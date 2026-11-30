@@ -19,6 +19,7 @@ import type { PoolClient } from "pg";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { frozenStationPlansSql } from "./station-plan.sql";
+import { dossierSourceHash, type DossierOperation } from "../domain/of-dossier";
 import { stationCalendarDate } from "../domain/station-calendar-date";
 
 import {
@@ -1130,6 +1131,7 @@ export type WorklistRow = {
   has_plan_document: boolean;
   first_article_required: boolean;
   first_article_passed: boolean;
+  prepared_prelaunch: boolean;
   parent_of_id: number | null;
   child_of_count: number;
   child_of_pending: number;
@@ -1142,6 +1144,8 @@ export type WorklistRow = {
  * boucle applicative, ni requête par ligne. Le filtrage (utilisateur, machine,
  * atelier, statut d'OF) est SERVEUR : le client ne reçoit jamais une file
  * complète qu'il devrait filtrer lui-même.
+ * Le hash du dossier est vérifié avec le même calcul que le démarrage. Les
+ * entrées nécessaires sont agrégées par OF dans cette requête.
  */
 export async function repoWorklist(params: {
   machineId: string | null;
@@ -1161,13 +1165,41 @@ export async function repoWorklist(params: {
              o.priority::text AS of_priority, to_char(o.date_fin_prevue, 'YYYY-MM-DD') AS date_fin_prevue,
              o.quantite_lancee, o.quantite_bonne, o.quantite_rebut,
              o.piece_technique_id, o.affaire_id, o.parent_of_id,
-             o.technical_snapshot, o.technical_snapshot_sha256, o.piece_technique_version_id
+             o.technical_snapshot, o.technical_snapshot_sha256, o.piece_technique_version_id,
+             validation.source_hash AS prepared_source_hash
         FROM public.of_operations op
         JOIN public.ordres_fabrication o ON o.id = op.of_id
-       WHERE o.statut::text NOT IN ('BROUILLON', 'ANNULE', 'TERMINE')
+        LEFT JOIN public.machines scoped_machine ON scoped_machine.id=op.machine_id
+        LEFT JOIN LATERAL (
+          SELECT v.source_hash, v.invalidated_at
+            FROM public.of_dossier_validations v
+           WHERE v.of_id=o.id AND o.statut::text IN ('BROUILLON','PLANIFIE')
+           ORDER BY v.decided_at DESC,v.id DESC
+           LIMIT 1
+        ) validation ON true
+       WHERE o.statut::text NOT IN ('ANNULE', 'TERMINE')
          AND op.status::text NOT IN ('DONE', 'CANCELLED')
+         AND ($3::text IS NULL OR scoped_machine.workshop_zone IS NULL OR scoped_machine.workshop_zone=$3)
+         AND (
+           o.statut::text NOT IN ('BROUILLON','PLANIFIE')
+           OR (o.statut::text='PLANIFIE' AND validation.source_hash IS NULL)
+           OR (
+             o.technical_readiness='VALIDATED' AND o.technical_snapshot_sha256 IS NOT NULL
+             AND o.piece_technique_version_id IS NOT NULL
+             AND validation.source_hash IS NOT NULL AND validation.invalidated_at IS NULL
+             AND (op.revision_id IS NULL OR EXISTS (
+               SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'
+             ))
+             AND EXISTS (
+               SELECT 1 FROM public.planning_events slot
+                WHERE slot.of_operation_id=op.id AND slot.archived_at IS NULL
+                  AND slot.status<>'CANCELLED' AND slot.end_ts>slot.start_ts
+                  AND (slot.machine_id IS NOT NULL OR slot.poste_id IS NOT NULL)
+             )
+           )
+         )
           AND ($1::uuid IS NULL OR NOT $4::boolean OR op.machine_id = $1 OR op.machine_id IS NULL)
-          AND (NOT $6::boolean OR EXISTS(SELECT 1 FROM public.of_material_needs mn
+          AND (NOT $5::boolean OR EXISTS(SELECT 1 FROM public.of_material_needs mn
             WHERE mn.of_id=o.id AND mn.operation_id=op.id AND mn.need_kind='MATIERE'
               AND mn.superseded_at IS NULL AND mn.technical_version_id=o.piece_technique_version_id))
          AND (
@@ -1180,9 +1212,24 @@ export async function repoWorklist(params: {
                 AND (pt.code_piece ILIKE '%' || $2 || '%' OR pt.designation ILIKE '%' || $2 || '%')
            )
          )
+       ORDER BY o.date_fin_prevue NULLS LAST, op.phase, op.id
        LIMIT 500
+    ),
+    prepared_dossiers AS (
+      SELECT c.of_id, jsonb_agg(jsonb_build_object(
+               'id', op.id::text, 'phase', op.phase, 'label', op.designation,
+               'setup', op.tp::float8, 'unit', op.tf_unit::float8,
+               'base', op.qte::float8, 'coefficient', op.coef::float8
+             )) AS operations
+        FROM (SELECT DISTINCT of_id FROM candidate_ops WHERE prepared_source_hash IS NOT NULL) c
+        JOIN public.of_operations op ON op.of_id=c.of_id
+       WHERE op.revision_id IS NULL OR EXISTS (
+         SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'
+       )
+       GROUP BY c.of_id
     )
     SELECT c.*,
+           dossier.operations AS prepared_operations,
            pt.code_piece AS piece_code,
            pt.designation AS piece_designation,
            a.reference AS affaire_reference,
@@ -1231,6 +1278,7 @@ export async function repoWorklist(params: {
                 AND child.statut::text NOT IN ('TERMINE', 'ANNULE')
            ) AS child_of_pending
       FROM candidate_ops c
+      LEFT JOIN prepared_dossiers dossier ON dossier.of_id=c.of_id
       LEFT JOIN public.pieces_techniques pt ON pt.id = c.piece_technique_id
       LEFT JOIN public.affaire a ON a.id = c.affaire_id
       LEFT JOIN public.machines m ON m.id = c.machine_id
@@ -1239,21 +1287,34 @@ export async function repoWorklist(params: {
           FROM public.production_quantity_declarations d
          WHERE d.operation_id = c.operation_id
       ) qc ON true
-     WHERE ($3::text IS NULL OR m.workshop_zone IS NULL OR m.workshop_zone = $3)
-     ORDER BY c.date_fin_prevue NULLS LAST, c.phase
-     LIMIT $5
+     ORDER BY c.date_fin_prevue NULLS LAST, c.phase, c.operation_id
     `,
     [
       params.machineId,
       params.q,
       params.workshopZone,
       params.machineOnly,
-      params.limit,
       params.materialOnly??false,
     ]
   );
 
-  return rows.map((r) => ({
+  const acceptedDossiers = new Map<number, boolean>();
+  return rows.filter((r) => {
+    if (r.of_statut === "PLANIFIE" && !r.prepared_source_hash) return true;
+    if (r.of_statut !== "BROUILLON" && r.of_statut !== "PLANIFIE") return true;
+    const ofId = num(r.of_id);
+    if (!acceptedDossiers.has(ofId)) {
+      const valid = Boolean(r.prepared_source_hash) && Array.isArray(r.prepared_operations) &&
+        dossierSourceHash({
+          technicalHash: r.technical_snapshot_sha256,
+          revision: r.piece_technique_version_id,
+          quantity: num(r.quantite_lancee),
+          operations: r.prepared_operations as DossierOperation[],
+        }) === r.prepared_source_hash;
+      acceptedDossiers.set(ofId, valid);
+    }
+    return acceptedDossiers.get(ofId);
+  }).slice(0, params.limit).map((r) => ({
     operation_id: r.operation_id as string,
     phase: num(r.phase),
     designation: r.designation as string,
@@ -1284,6 +1345,7 @@ export async function repoWorklist(params: {
     has_plan_document: Boolean(r.has_plan_document),
     first_article_required: Boolean(r.first_article_required),
     first_article_passed: Boolean(r.first_article_passed),
+    prepared_prelaunch: Boolean(r.prepared_source_hash),
     parent_of_id: r.parent_of_id === null || r.parent_of_id === undefined ? null : num(r.parent_of_id),
     child_of_count: num(r.child_of_count),
     child_of_pending: num(r.child_of_pending),

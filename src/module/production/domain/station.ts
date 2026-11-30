@@ -579,6 +579,7 @@ export type ReadinessLevel = (typeof READINESS_LEVELS)[number];
 
 export type WorklistSignals = {
   of_statut: string;
+  prepared_prelaunch?: boolean;
   operation_status: string;
   has_pending_predecessor: boolean;
   has_active_execution_by_other: boolean;
@@ -616,11 +617,21 @@ export function assessOperationReadiness(signals: WorklistSignals): ReadinessAss
   const reasons: ReadinessAssessment["reasons"] = [];
 
   const statut = (signals.of_statut ?? "").toUpperCase();
-  if (OF_BLOCKING_STATUSES.has(statut)) {
+  if (OF_BLOCKING_STATUSES.has(statut) && !(statut === "BROUILLON" && signals.prepared_prelaunch)) {
     reasons.push({
       code: "OF_NOT_LAUNCHED",
       label: `Ordre de fabrication en statut ${statut.toLowerCase()} : non pointable.`,
       severity: "BLOCKING",
+    });
+  }
+
+  if (signals.prepared_prelaunch || statut === "PLANIFIE") {
+    reasons.push({
+      code: "CHECK_EXECUTION_READINESS",
+      label: signals.prepared_prelaunch
+        ? "Dossier validé et opération planifiée. Ouvrez le dossier pour vérifier la disponibilité avant de démarrer."
+        : "Opération planifiée. Ouvrez le dossier pour vérifier les conditions de démarrage.",
+      severity: "WARNING",
     });
   }
 
