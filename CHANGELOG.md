@@ -1,5 +1,7 @@
 # Changelog
 
+- Commandes clients : le filtre multistatuts est appliqué avant le total et la pagination. Le filtre historique à un seul statut reste disponible.
+
 - UNRELEASED — La liste des pièces techniques accepte les fiches historiques dont le champ « En fabrication » est vide. L’API renvoie `false` dans ce cas, comme sur la fiche individuelle.
 
 - UNRELEASED : une gamme peut porter des machines autorisées, un temps de programmation et un drapeau d’amélioration par opération. Lors de l’enregistrement de la gamme, les OF existants encore en préparation conservent leur définition ou prennent la nouvelle selon le choix utilisateur. Le patch `20261119_gamme_atelier.sql` prépare les nouveaux centres et la trace du premier OF ayant validé la préparation après signalement.

@@ -59,6 +59,23 @@ describe("commande list read owner", () => {
     expect(query.mock.calls[1][0]).toContain("OFFSET $10");
   });
 
+  it("applies a validated status set to both the count and rows before pagination", async () => {
+    const query = vi.fn().mockResolvedValueOnce({ rows: [{ total: 3 }] }).mockResolvedValueOnce({ rows: [] });
+    const owner = createCommandeListReadRepository({
+      pool: { query } as unknown as Pool, normalizedCommandeStatusSql: () => "normalized_status", toInt: Number,
+    });
+    const statuses = ["ATTENTE_TECHNIQUE", "ATTENTE_STOCK"];
+    await owner.repoListCommandes(listCommandesQuerySchema.parse({ statuts: statuses.join(", "), page: 2, pageSize: 2 }));
+    expect(query.mock.calls[0][1]).toEqual([statuses]);
+    expect(query.mock.calls[1][1]).toEqual([statuses, 2, 2]);
+    for (const [sql] of query.mock.calls) expect(sql).toContain("(normalized_status) = ANY($1::text[])");
+    expect(query.mock.calls[1][0].indexOf("ANY($1::text[])")).toBeLessThan(query.mock.calls[1][0].indexOf("LIMIT $2"));
+  });
+
+  it.each(["", "ATTENTE_STOCK,UNKNOWN", "ATTENTE_STOCK,"])("rejects an invalid status set %s", (statuts) => {
+    expect(listCommandesQuerySchema.safeParse({ statuts }).success).toBe(false);
+  });
+
   it("keeps default ordering/pagination and an absent count as an empty result", async () => {
     const query = vi.fn().mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
     const owner = createCommandeListReadRepository({
@@ -119,9 +136,10 @@ describe("commande list extraction proof", () => {
       .toBe(body(base, "repoListCommandes").split("const dataSql")[0]);
     expect(facade).toMatch(/export async function repoListCommandes\(filters: ListCommandesQueryDTO\)/);
     expect(facade).toContain("return commandeListReadRepository.repoListCommandes(filters);");
-    for (const name of ["sortColumn", "sortDirection", "buildListWhere"]) {
-      expect(body(owner, name, name === "buildListWhere")).toBe(body(base, name));
+    for (const name of ["sortColumn", "sortDirection"]) {
+      expect(body(owner, name)).toBe(body(base, name));
     }
+    // The query tests above verify legacy WHERE behavior and the additive status-set filter.
   });
 
   it("preserves invocation-time pool lookup in the actual public facade function", async () => {
