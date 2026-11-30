@@ -3,6 +3,25 @@
 CERP stores SQL patch files in `db/patches/`. The local-first production
 database is PostgreSQL on HYPERBOX2, database `cerp_prod`.
 
+## Regroupement d’usinage entre deux OF
+
+`20261130_production_machining_groups.sql` crée deux tables vides pour lier les
+phases d’usinage compatibles de deux OF validés. Les deux OF, leurs matières,
+leurs pointages, leur planning, leurs commandes et leurs traitements restent
+administrés par leurs parcours existants. Chaque membre ne peut appartenir
+qu’à un regroupement d’usinage actif. La déliaison conserve le journal et les
+quantités de la décision initiale. Le patch prend brièvement les verrous de
+référence nécessaires sur les clés OF et utilisateur, sans réécriture métier.
+
+L’API expose le drapeau de disponibilité après application du patch. Le
+repli applicatif conserve les tables et leur historique. Une ancienne API
+continue de lire les OF indépendamment du lien. Avant de revenir à une
+ancienne API qui ne connaît pas les liens actifs, déliez-les par l’API qui
+les a créés ou suspendez les mutations de quantité et consolidation sur
+les OF concernés pendant le repli. Le patch demande
+une restauration vérifiée sur une copie et une approbation séparée avant
+une application dans toute base servie.
+
 ## Numérotation des lots et des barres reçues
 
 `20261127_stock_lot_numbering.sql` ajoute deux séries indépendantes par base.
