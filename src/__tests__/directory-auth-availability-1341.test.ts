@@ -17,17 +17,30 @@ vi.mock("../module/auth/repository/auth.repository", () => ({
 }));
 
 import { authenticateToken } from "../module/auth/middlewares/auth.middleware";
+import { canActOnCommandeWorkflowCheckpoint } from "../module/commande-client/domain/commande-client-rbac";
+import { buildAuditContext } from "../module/planning/controllers/planning.controller";
 
 const secret = "directory-auth-availability-fixture-1341";
 const app = express();
 app.get("/protected", authenticateToken, (_req, res) => res.json({ ok: true }));
+app.post("/planning/checkpoint/:assignment", authenticateToken, (req, res) => {
+  const audit = buildAuditContext(req);
+  const allowed = canActOnCommandeWorkflowCheckpoint({
+    user_id: audit.user_id,
+    user_role: audit.role,
+    responsible_role: "planning",
+    assigned_user_id: req.params.assignment === "other" ? 92 : null,
+  });
 
-function token() {
+  res.status(allowed ? 200 : 403).json({ role: audit.role, primary_role: req.user?.primary_role });
+});
+
+function token(role = "Employee") {
   return jwt.sign({
     id: 91,
     username: "FIXTURE",
     email: "fixture@example.invalid",
-    role: "Employee",
+    role,
     session_epoch: 4,
     directory_session: "dir_fixture",
     directory_profile_id: "f2f4ec1c-45ca-44e8-a9df-21d00c5d7e34",
@@ -81,6 +94,48 @@ describe("directory authentication availability boundary (#1341)", () => {
     mocks.validate.mockResolvedValueOnce({ username: "FIXTURE", email: "fixture@example.invalid", role: "Employee", roles: ["Employee"] });
 
     await request(app).get("/protected").set("Authorization", `Bearer ${token()}`).expect(200, { ok: true });
+  });
+
+  const administrator = "Administrateur Systeme et Reseau";
+  const planningRole = `${administrator} | Planification`;
+
+  it.each([
+    {
+      scenario: "allows the current secondary planning role",
+      assignment: "unassigned",
+      roles: [administrator, "Planification"],
+      jwtRole: administrator,
+      expectedRole: planningRole,
+      expectedStatus: 200,
+    },
+    {
+      scenario: "denies a planning role removed from the directory despite the old JWT claim",
+      assignment: "unassigned",
+      roles: [administrator],
+      jwtRole: planningRole,
+      expectedRole: administrator,
+      expectedStatus: 403,
+    },
+    {
+      scenario: "denies a planning checkpoint assigned to another user",
+      assignment: "other",
+      roles: [administrator, "Planification"],
+      jwtRole: planningRole,
+      expectedRole: planningRole,
+      expectedStatus: 403,
+    },
+  ])("$scenario", async ({ assignment, roles, jwtRole, expectedRole, expectedStatus }) => {
+    mocks.validate.mockResolvedValueOnce({
+      username: "FIXTURE",
+      email: "fixture@example.invalid",
+      role: administrator,
+      roles,
+    });
+
+    await request(app)
+      .post(`/planning/checkpoint/${assignment}`)
+      .set("Authorization", `Bearer ${token(jwtRole)}`)
+      .expect(expectedStatus, { role: expectedRole, primary_role: administrator });
   });
 
   it("does not ask the directory to validate a JWT that fails signature verification", async () => {
