@@ -6,7 +6,7 @@ import {readMaterialTx} from "./of-material.repository";
 import {materialWorkflowEnabled,readOfDossierTx,type DossierDb} from "./of-dossier.repository";
 import {materialPropertiesFingerprint} from "../domain/of-material";
 import {readMaterialReservationAvailabilityTx,type MaterialReservationAvailability} from './material-reservation-availability.repository';
-import {assertOperationQuantityCeiling,evaluateOperationReadiness,type OperationReadinessFacts} from "../domain/operation-readiness";
+import {assertOperationQuantityCeiling,canRecordBarSurplus,evaluateOperationReadiness,type OperationReadinessFacts} from "../domain/operation-readiness";
 import {assertOperationalLotQualityEligibility} from "../../qualite/repository/quality-operational-gate.repository";
 import {readOfComponentCoverageTx} from './of-component-coverage.repository';
 import {readSubcontractFlows,readExternalTransfers,subcontractFlowInstalled} from '../../subcontract/subcontract-flow.repository';
@@ -137,9 +137,13 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
         return {id:d.predecessor,label:d.label,done:d.status==='DONE'||openingPredecessor?.status==='COMPLETED',good,transferred:Math.min(good,d.transferred+openingGood),partial:d.partial,minimum:d.minimum??1,origin:openingPredecessor?'CUTOVER_OPENING' as const:undefined};
       })};
     const firstMachining=operations.find(o=>['TOURNAGE','FRAISAGE','REPRISE'].includes(o.kind??''));
-    const quantityKind=row?.kind==='DECOUPE'&&firstMachining?.kind==='TOURNAGE'&&coverage.needs.some(n=>n.operationId===op.id&&n.debitRule?.form==='BAR')?'POTENTIAL' as const:'ACTUAL' as const;
-    return {...evaluateOperationReadiness(facts),machineId:row?.machine_id??null,materialOperation:coverage.needs.some(n=>n.operationId===op.id&&(n.debitRule?.form!=='UNIT'||n.consumed<n.required)),
-      assemblyOperation:row?.kind==='ASSEMBLAGE',quantityKind,
+    const operationNeeds=coverage.needs.filter(n=>n.operationId===op.id);
+    const quantityKind=row?.kind==='DECOUPE'&&firstMachining?.kind==='TOURNAGE'&&operationNeeds.some(n=>n.debitRule?.form==='BAR')?'POTENTIAL' as const:'ACTUAL' as const;
+    const barSurplusAllowed=row?.kind==='DECOUPE'&&operationNeeds.length>0
+      &&operationNeeds.every(n=>n.debitRule?.form==='BAR'&&n.unit?.trim().toLowerCase()==='mm')
+      &&dependencies.some(edge=>edge.predecessor===op.id&&dossier.operations.some(next=>next.id===edge.successor&&next.phase>op.phase&&next.status!=='CANCELLED'));
+    return {...evaluateOperationReadiness(facts),machineId:row?.machine_id??null,materialOperation:operationNeeds.some(n=>n.debitRule?.form!=='UNIT'||n.consumed<n.required),
+      assemblyOperation:row?.kind==='ASSEMBLAGE',quantityKind,barSurplusAllowed,
       ...(opening?{openingCheckpoint:{...opening}}:{}),
       successors:dependencies.filter(d=>d.predecessor===op.id).flatMap(d=>{const next=dossier.operations.find(o=>o.id===d.successor);return next?[{id:next.id,label:next.label,minimum:d.minimum??1}]:[]})};
   });
@@ -199,11 +203,13 @@ export async function lockMaterialExecutionTx(tx:PoolClient,ofId:number){
   return enabled;
 }
 
-export async function assertMaterialQuantityTx(tx:DossierDb,ofId:number,operationId:string|null,delta:{qty_good:number;qty_scrap:number;qty_pending_control:number;qty_rework:number}){
+export async function assertMaterialQuantityTx(tx:DossierDb,ofId:number,operationId:string|null,delta:{qty_good:number;qty_scrap:number;qty_pending_control:number;qty_rework:number},trackedBarSurplus=false){
   if(!operationId)throw new HttpError(409,'OPERATION_REQUIRED','Choisissez l’opération concernée par cette déclaration.');
   const current=await readOperationReadinessTx(tx,ofId);
   const operation=current.operations.find(o=>o.id===operationId);
   if(!operation)throw new HttpError(404,'OF_OPERATION_NOT_FOUND','Opération introuvable dans cet OF.');
+  if(trackedBarSurplus&&(!canRecordBarSurplus(operation)||delta.qty_pending_control!==0||delta.qty_rework!==0))
+    throw new HttpError(409,'MATERIAL_BAR_SURPLUS_NOT_ALLOWED','Le surplus est réservé au débit physique de barres sur une découpe intermédiaire en cours.');
   const coverage=await readMaterialTx(tx,ofId);
   const needs=coverage.needs.filter(n=>n.operationId===operationId);
   const consumedAvailable=needs.length?Math.max(0,Math.min(...needs.map(n=>{
@@ -211,7 +217,8 @@ export async function assertMaterialQuantityTx(tx:DossierDb,ofId:number,operatio
     return perBlank>0?Math.floor((n.consumed-(n.consumptionAdjustment??0))/perBlank+1e-9)-operation.processedQuantity:0;
   }))):null;
   const state=(await tx.query<{status:string}>('SELECT statut::text AS status FROM public.ordres_fabrication WHERE id=$1',[ofId])).rows[0];
-  assertOperationQuantityCeiling({executionStatus:state?.status??'',operationStatus:operation.status,available:operation.availableQuantity,consumedAvailable,
+  assertOperationQuantityCeiling({executionStatus:state?.status??'',operationStatus:operation.status,
+    available:trackedBarSurplus?delta.qty_good+delta.qty_scrap:operation.availableQuantity,consumedAvailable,
     good:delta.qty_good,scrap:delta.qty_scrap,pending:delta.qty_pending_control,rework:delta.qty_rework});
   return {operation,version:current.version};
 }

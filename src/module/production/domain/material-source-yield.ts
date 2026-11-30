@@ -8,6 +8,7 @@ export function materialSourceYields(input: {
   good: number;
   scrap: number;
   varianceReason?: string | null;
+  requirePhysicalMinimum?: boolean;
   sources: Array<{ id: string; quantity: number; groupKey?: string; yield?: { good: number; scrap: number };
     bars?:Array<{barId:string;quantity:number;yield?:{good:number;scrap:number}}> }>;
 }):Array<{id:string;good:number;scrap:number}> {
@@ -53,6 +54,8 @@ export function materialSourceYields(input: {
   }
   for (const source of groups.values()) {
     const expected = quantity((source.good + source.scrap) * (input.rule.unitsPerBlank + input.rule.kerfPerBlank));
+    if (input.requirePhysicalMinimum && quantity(source.quantity) < expected)
+      throw new HttpError(422, 'MATERIAL_BAR_SURPLUS_CAPACITY', 'La longueur coupée sur chaque barre doit couvrir tous ses bruts, surplus compris.');
     if (quantity(source.quantity) === expected) continue;
     if (input.rule.form === 'UNIT')
       throw new HttpError(422, 'MATERIAL_SOURCE_YIELD_CONVERSION_MISMATCH', 'Les bruts unitaires déclarés par lot ne correspondent pas aux unités prélevées.');

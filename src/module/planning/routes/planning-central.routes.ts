@@ -7,6 +7,8 @@ import { masterPlan } from '../controllers/planning-master-plan.controller';
 import { approveRecovery, previewRecoveryApproval } from '../controllers/urgency-approval.controller';
 import { cancelDeliveryUrgencyRetainingProduction, restoreDeliveryUrgency } from '../../livraisons/controllers/delivery-urgency.controller';
 import { previewRecoveryGrouping,applyRecoveryGrouping,listRecoveryGroupingCandidates } from '../controllers/recovery-consolidation.controller';
+import { previewOfLaunchQuantity, updateOfLaunchQuantity } from '../../production/controllers/of-launch-quantity.controller';
+import { getCuttingSurplus, previewCuttingSurplus } from '../controllers/cutting-surplus.controller';
 const router=Router();
 router.use('/industrial',industrialRouter);
 // Authentication and module scope are enforced by the parent planning router.
@@ -19,6 +21,10 @@ router.post("/workshop-calendar",requirePlanningCapability("manage_schedule"),ce
 router.get('/ofs/:ofId/preparation',requirePlanningCapability('read'),centralOfProcurement);
 router.post('/ofs/:ofId/preparation',requirePlanningCapability('manage_schedule'),centralSaveOfProcurement);
 router.post('/ofs/:ofId/auto-plan',requirePlanningCapability('manage_schedule'),centralAutoOf);
+router.get('/ofs/:id/launch-quantity',requirePlanningCapability('manage_schedule'),previewOfLaunchQuantity);
+router.patch('/ofs/:id/launch-quantity',requirePlanningCapability('manage_schedule'),updateOfLaunchQuantity);
+router.get('/ofs/:id/cutting-surplus',requirePlanningCapability('manage_schedule'),getCuttingSurplus);
+router.post('/ofs/:id/cutting-surplus/preview',requirePlanningCapability('manage_schedule'),previewCuttingSurplus);
 router.get("/snapshot",requirePlanningCapability("read"),centralSnapshot);
 router.get("/operations/:operationId/observations",requirePlanningCapability("read"),centralObservations);
 router.post("/simulations",requirePlanningCapability("manage_schedule"),centralSimulate);

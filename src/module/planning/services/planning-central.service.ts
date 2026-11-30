@@ -1,3 +1,5 @@
+import { attachCuttingSurplus, readCuttingSurplusProofs, summarizeCuttingSurplus, type CuttingSurplusIntent } from '../repository/cutting-surplus.repository';
+import { committedCapacityMinutes, operationCapacityMinutes } from '../domain/central-scheduler';
 import type { PoolClient } from "pg";
 import { computeSchedule } from './central-compute';
 import { dependencyClosure } from '../domain/central-dependencies';
@@ -16,6 +18,7 @@ import {scopeClientUrgency,assertUrgencyResult} from './client-urgency-scope';
 import { isPendingRecoveryPlanningTx } from '../repository/recovery-planning-permission.repository';
 
 const levels: CentralSnapshot["activation"][] = ["OBSERVE","READ","SIMULATE","COMMIT","EXECUTE","LEARN"];
+const noSlotChanges = (): ScheduleResult => ({ changes: [], forecasts: {}, conflicts: [], affected: [], feasible: true });
 function commandResult(result:ScheduleResult):ScheduleResult {
   const affected=new Set(result.affected);
   return {...result,forecasts:Object.fromEntries(Object.entries(result.forecasts).filter(([id])=>affected.has(id)))};
@@ -68,7 +71,18 @@ export function assertCentralActivation(actual: CentralSnapshot["activation"], r
 }
 function stale() { return new HttpError(409,"PLANNING_SIMULATION_OBSOLETE",
   "Les données ont changé. Recalculez la simulation avant de l'appliquer.",{recalculate:true}); }
-async function simulationSnapshot(input:CentralSimulationInput,tx:PoolClient) {
+type SimulationInput = CentralSimulationInput & { cuttingSurplus?: CuttingSurplusIntent };
+async function assertCuttingSurplusInput(input: SimulationInput, tx: PoolClient) {
+  if (!input.cuttingSurplus) return [];
+  const { ofId, token, debitIds } = input.cuttingSurplus;
+  const proofs = await readCuttingSurplusProofs(tx, [ofId]);
+  const candidate = summarizeCuttingSurplus(proofs);
+  if (candidate.token !== token || !candidate.blanks || candidate.pieces === null ||
+      candidate.debitIds.join() !== debitIds.join()) throw stale();
+  return proofs;
+}
+
+async function simulationSnapshot(input:SimulationInput,tx:PoolClient) {
   const dependencies=await readCentralDependencies(tx);
   let included: Set<string>;
   try { included=dependencyClosure(dependencies,input.changes.map(c=>c.taskId),'both'); }
@@ -88,6 +102,19 @@ async function simulationSnapshot(input:CentralSimulationInput,tx:PoolClient) {
   const capacityResourceIds=selected.resources.filter(r=>ids.has(r.id)||capacities.has(r.capacityId??r.id)).map(r=>r.id);
   const snapshot=await scopeClientUrgency(await readCentralSnapshot({...query,capacityResourceIds},tx,false),input,tx);
   if(input.preserveCommitted)for(const task of snapshot.tasks)if(task.committed)task.locked=true;
+  if (input.cuttingSurplus) {
+    attachCuttingSurplus(snapshot.tasks, await assertCuttingSurplusInput(input, tx), input.cuttingSurplus);
+    const moving = new Set(input.changes.map(change => change.taskId));
+    for (const task of snapshot.tasks) {
+      if (!moving.has(task.id)) {
+        task.locked = true;
+        continue;
+      }
+      const resource = snapshot.resources.find(item => item.id === task.resourceIds[0]);
+      if (task.committed && resource)
+        task.cuttingCapacityFloorMinutes = committedCapacityMinutes(resource, task.committed, input.from);
+    }
+  }
   return snapshot;
 }
 
@@ -111,34 +138,38 @@ export async function previewCentralWindow(input: CentralPreviewInput, signal?: 
     (!input.resource_id||t.resourceIds.includes(input.resource_id)||t.forecastResourceIds?.includes(input.resource_id))&&
     [t.reference,t.ofNumber,t.label].some(v=>v?.toLocaleLowerCase('fr').includes(search)))
     .map(t=>({taskId:t.id,earliestStart:input.earliestStart,autoAssign:input.autoAssign&&t.source==='OPERATION'}));
-  const result = await computeSchedule({tasks:snapshot.tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,from:input.from,requested},signal);
+  const result = await computeSchedule({tasks:snapshot.tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,from:input.from,requested,reserveOperationMargin:true},signal);
   const current = await readCentralSettings();
   return {readOnly:true as const,revision:snapshot.revision,stale:current.revision!==snapshot.revision,
     examined:snapshot.tasks.length,requested:requested.length,result,
     tasks:snapshot.tasks.map(({id,label,ofNumber,reference})=>({id,label,ofNumber,reference}))};
 }
-export async function createCentralSimulation(input:CentralSimulationInput,audit:AuditContext,key:string) {
-  return command(audit,key,"simulate",input,async tx=>{
+export async function createCentralSimulation(input:SimulationInput,audit:AuditContext,key:string) {
+  return command(audit,key,"simulate",input,tx => createCentralSimulationTx(input, audit, tx));
+}
+
+async function createCentralSimulationTx(input: SimulationInput, audit: AuditContext, tx: PoolClient) {
     // Optimistic reads avoid blocking another planner's commit while calculating.
     // Every canonical writer advances the durable revision; check both boundaries.
     const before=await readCentralSettings(tx);
-    const snapshot=await simulationSnapshot(input,tx);
-    assertCentralActivation(snapshot.activation,"SIMULATE");
-    if(snapshot.revision!==input.revision||before.revision!==input.revision||(await readCentralSettings(tx)).revision!==input.revision)throw stale();
-    if(snapshot.nextCursor)throw new HttpError(422,"PLANNING_WINDOW_TOO_DENSE","Réduisez la fenêtre de simulation.");
-    const tasksById=new Map(snapshot.tasks.map(t=>[t.id,t]));
+    const snapshot = input.cuttingSurplus && !input.changes.length ? null : await simulationSnapshot(input, tx);
+    if (!snapshot) await assertCuttingSurplusInput(input, tx);
+    assertCentralActivation(snapshot?.activation ?? before.activation, "SIMULATE");
+    if ((snapshot && snapshot.revision !== input.revision) || before.revision !== input.revision ||
+        (await readCentralSettings(tx)).revision !== input.revision) throw stale();
+    if (snapshot?.nextCursor) throw new HttpError(422,"PLANNING_WINDOW_TOO_DENSE","Réduisez la fenêtre de simulation.");
+    const tasksById = new Map(snapshot?.tasks.map(t => [t.id,t]));
     for(const change of input.changes) {
       const task=tasksById.get(change.taskId);
       if(!task || task.version!==change.expectedVersion)throw stale();
     }
-    const result=assertUrgencyResult(commandResult(await computeSchedule({tasks:snapshot.tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,
-      from:input.from,requested:input.changes})),snapshot,input);
+    const result = snapshot ? assertUrgencyResult(commandResult(await computeSchedule({tasks:snapshot.tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,
+      from:input.from,requested:input.changes,reserveOperationMargin:true})),snapshot,input) : noSlotChanges();
     const latest=(await tx.query<{revision:string}>('SELECT revision::text FROM public.planning_central_settings WHERE singleton FOR SHARE')).rows[0];
     if(latest.revision!==input.revision)throw stale();
     const {rows}=await tx.query<{id:string}>(`INSERT INTO public.planning_simulations(created_by,base_revision,request,result)
-      VALUES($1,$2,$3::jsonb,$4::jsonb) RETURNING id::text`,[audit.user_id,snapshot.revision,JSON.stringify(input),JSON.stringify(result)]);
-    return {id:rows[0].id,revision:snapshot.revision,result};
-  });
+      VALUES($1,$2,$3::jsonb,$4::jsonb) RETURNING id::text`,[audit.user_id,input.revision,JSON.stringify(input),JSON.stringify(result)]);
+    return {id:rows[0].id,revision:input.revision,result};
 }
 export async function getCentralSimulation(id:string,audit:AuditContext) {
   const {rows}=await pool.query("SELECT id,base_revision::text AS revision,result,status,created_at FROM public.planning_simulations WHERE id=$1::uuid AND created_by=$2",
@@ -146,18 +177,18 @@ export async function getCentralSimulation(id:string,audit:AuditContext) {
   if(!rows[0])throw new HttpError(404,"PLANNING_SIMULATION_NOT_FOUND","Simulation introuvable.");
   return rows[0];
 }
-async function auditApplication(tx:PoolClient,audit:AuditContext,id:string,result:ScheduleResult) {
+async function auditApplication(tx:PoolClient,audit:AuditContext,id:string,result:ScheduleResult,cuttingSurplus?:CuttingSurplusIntent) {
   await repoInsertAuditLog({user_id:audit.user_id,tx,ip:audit.ip,user_agent:audit.user_agent,device_type:audit.device_type,
     os:audit.os,browser:audit.browser,body:{event_type:"ACTION",action:"planning.central.apply",page_key:audit.page_key,
       entity_type:"planning_simulations",entity_id:id,path:audit.path,client_session_id:audit.client_session_id,
-      details:{changes:result.changes}}});
+      details:{changes:result.changes,...(cuttingSurplus?{cuttingSurplus}:{})}}});
 }
 export async function applyCentralSimulation(id:string,revision:string,audit:AuditContext,key:string) {
   return command(audit,key,"apply",{id,revision},async tx=>{
     const {rows:states}=await tx.query<{revision:string;activation:CentralSnapshot["activation"]}>(
       "SELECT revision::text,activation FROM public.planning_central_settings WHERE singleton FOR UPDATE");
     assertCentralActivation(states[0].activation,"COMMIT");
-    const {rows}=await tx.query<{base_revision:string;request:CentralSimulationInput;result:ScheduleResult;status:string}>(
+    const {rows}=await tx.query<{base_revision:string;request:SimulationInput;result:ScheduleResult;status:string}>(
       "SELECT base_revision::text,request,result,status FROM public.planning_simulations WHERE id=$1::uuid AND created_by=$2 FOR UPDATE",
       [id,audit.user_id]);
     const simulation=rows[0];
@@ -166,13 +197,17 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
     if(states[0].revision!==revision || simulation.base_revision!==revision)throw stale();
     if(!simulation.result.feasible)throw new HttpError(409,"PLANNING_SIMULATION_INFEASIBLE","Résolvez les conflits de la simulation.");
     const input=simulation.request;
-    const current=await simulationSnapshot(input,tx);
+    if (input.cuttingSurplus && (Date.now() >= Date.parse(input.cuttingSurplus.expiresAt) ||
+        simulation.result.changes.some(change => Date.parse(change.after.start) < Date.now()))) throw stale();
+    const current = input.cuttingSurplus && !input.changes.length ? null : await simulationSnapshot(input, tx);
+    if (!current) await assertCuttingSurplusInput(input, tx);
     // Recompute from canonical state, never trust a client-supplied or outdated schedule result.
-    const result=assertUrgencyResult(commandResult(await computeSchedule({tasks:current.tasks,resources:current.resources,dependencies:current.dependencies,from:input.from,requested:input.changes})),current,input);
+    const result = current ? assertUrgencyResult(commandResult(await computeSchedule({tasks:current.tasks,resources:current.resources,dependencies:current.dependencies,from:input.from,requested:input.changes,reserveOperationMargin:true})),current,input)
+      : noSlotChanges();
     if(!result.feasible || centralCanonicalJson(result.changes)!==centralCanonicalJson(simulation.result.changes))throw stale();
     // Batch moves can exchange slots; exclusions are checked against the final transaction state.
     await tx.query("SET CONSTRAINTS planning_events_machine_no_overlap,planning_events_poste_no_overlap DEFERRED");
-    const tasksById=new Map(current.tasks.map(t=>[t.id,t]));
+    const tasksById=new Map(current?.tasks.map(t=>[t.id,t]));
     const replanOfs = new Set(input.changes.flatMap(change => {
       const task = tasksById.get(change.taskId);
       return change.rescheduleCommitted && task?.ofId && task.commitment === 'COMMITTED' && task.committed ? [task.ofId] : [];
@@ -237,9 +272,17 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
       } else throw new HttpError(409,"PLANNING_LEGACY_PROGRAMMING_REVIEW","Cette programmation utilise encore le parcours de déplacement historique.");
     }
     await tx.query("SET CONSTRAINTS planning_events_machine_no_overlap,planning_events_poste_no_overlap IMMEDIATE");
+    if (input.cuttingSurplus) {
+      await tx.query('UPDATE public.planning_central_settings SET revision=revision+1,updated_at=clock_timestamp() WHERE singleton');
+      await tx.query(`
+        INSERT INTO public.planning_recalculation_jobs(entity_table,entity_id,source_revision)
+        SELECT 'planning_tasks',t.id,s.revision FROM public.planning_central_settings s
+        CROSS JOIN public.planning_tasks t JOIN public.of_operations op ON op.id=t.operation_id
+        WHERE s.singleton AND op.of_id=$1`, [input.cuttingSurplus.ofId]);
+    }
     const final=await readCentralSettings(tx);
     await tx.query("UPDATE public.planning_simulations SET status='APPLIED',applied_at=clock_timestamp(),applied_revision=$2 WHERE id=$1::uuid",[id,final.revision]);
-    await auditApplication(tx,audit,id,result);
+    await auditApplication(tx,audit,id,result,input.cuttingSurplus);
     return {id,revision:final.revision,result};
   });
 }
@@ -264,4 +307,68 @@ export async function createOfAutoSimulation(ofId:number,earliestStart:string,au
  if(changes.length>100)throw new HttpError(422,'PLANNING_OF_TOO_DENSE','Cet OF dépasse 100 opérations. Préparez son découpage avec le planificateur.');
  const intent={revision,from,to,changes,preserveCommitted:true};
  return {...await createCentralSimulation(intent,audit,key),intent,tasks};
+}
+
+/** Reuses the same calendar, dependencies and conflict checks as a normal move. */
+export async function createCuttingSurplusSimulation(ofId: number, token: string, audit: AuditContext, key: string) {
+  return command(audit, key, 'simulate-cutting-surplus', { ofId, token }, async tx => {
+    const settings = await readCentralSettings(tx);
+    assertCentralActivation(settings.activation, 'SIMULATE');
+    const proofs = await readCuttingSurplusProofs(tx, [ofId]);
+    const candidate = summarizeCuttingSurplus(proofs);
+    if (candidate.token !== token || !candidate.blanks) throw stale();
+    if (candidate.pieces === null) throw new HttpError(409, 'CUTTING_SURPLUS_YIELD_REQUIRED',
+      'Le rendement de découpe ou le chemin des opérations ne permet pas de chiffrer automatiquement ces bruts.');
+    const phase = proofs[0].phase;
+    const dates = (await tx.query<{ task_id: string; end_at: string | null }>(`
+      SELECT t.id AS task_id,(SELECT max(e.end_ts)::text FROM public.planning_events e
+        WHERE e.of_operation_id=op.id AND e.archived_at IS NULL AND e.status<>'CANCELLED') AS end_at
+      FROM public.planning_tasks t JOIN public.of_operations op ON op.id=t.operation_id
+      WHERE op.of_id=$1 AND op.phase>$2 AND op.status::text<>'CANCELLED'
+        AND (op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'))
+      ORDER BY t.id LIMIT 101`, [ofId, phase])).rows;
+    if (!dates.length || dates.length > 100) throw new HttpError(409, 'CUTTING_SURPLUS_OPERATIONS_UNAVAILABLE',
+      'Les opérations suivantes doivent être disponibles dans le planning.');
+    const now = Date.now();
+    const from = new Date(Math.ceil((now + 60_000) / 60_000) * 60_000).toISOString();
+    const lastSlot = Math.max(Date.parse(from), ...dates.flatMap(row => row.end_at ? [Date.parse(row.end_at)] : []));
+    const to = new Date(lastSlot + 42 * 86400000).toISOString();
+    if (Date.parse(to) - Date.parse(from) > 367 * 86400000) throw new HttpError(409, 'CUTTING_SURPLUS_WINDOW_TOO_LONG',
+      'Un créneau est trop éloigné. Reprenez le planning de l’OF depuis sa fiche.');
+    const selected = await readCentralSnapshot({ from, to, limit: 1000, of_id: ofId,
+      includeTaskIds: dates.map(row => row.task_id), taskIdsOnly: true }, tx, false);
+    const considered = selected.tasks;
+    if (selected.revision !== settings.revision || considered.length !== dates.length) throw stale();
+    const closedOperations = considered.filter(task => task.locked || task.commitment === 'STARTED' || task.commitment === 'DONE').length;
+    const movable = considered.filter(task => !task.external && task.committed &&
+      task.commitment === 'COMMITTED' && !task.locked);
+    const nextStarts = movable.map(task => Date.parse(task.committed!.start)).filter(start => start > now);
+    const expiresAt = new Date(Math.min(now + 300_000, ...nextStarts)).toISOString();
+    const cuttingSurplus = { ofId, token, debitIds: candidate.debitIds, expiresAt };
+    attachCuttingSurplus(considered, proofs, cuttingSurplus);
+    const tooShort = movable.filter(task => {
+      if (!task.cuttingSurplusPieces) return false;
+      const resource = selected.resources.find(item => item.id === task.resourceIds[0]);
+      const estimate = resource && (task.resourceEstimates?.[resource.id] ?? task.estimate);
+      if (!resource || !estimate || estimate.unitMinutes <= 0) throw new HttpError(409, 'CUTTING_SURPLUS_DURATION_REQUIRED',
+        'Renseignez la ressource et le temps unitaire des opérations restantes.');
+      return operationCapacityMinutes(task, estimate) > committedCapacityMinutes(resource, task.committed!, from) + 1e-6;
+    });
+    const affected = dependencyClosure(selected.dependencies, tooShort.map(task => task.id), 'downstream');
+    const changes = movable.filter(task => affected.has(task.id)).map(task => ({
+      taskId: task.id, expectedVersion: task.version, rescheduleCommitted: true as const,
+      earliestStart: new Date(Math.max(Date.parse(from), Date.parse(task.committed!.start))).toISOString(),
+    }));
+    const input = { revision: selected.revision, from, to, changes, cuttingSurplus };
+    const simulation = await createCentralSimulationTx(input, audit, tx);
+    const endings = considered.map(task => simulation.result.forecasts[task.id]?.end ??
+      task.actual?.end ?? task.committed?.end ?? null);
+    const projectedCompletion = simulation.result.feasible && endings.every((end): end is string => end !== null)
+      ? endings.sort().at(-1) ?? null : null;
+    return {
+      ...simulation, blanks: candidate.blanks, pieces: candidate.pieces, closedOperations, projectedCompletion,
+      customerDue: considered[0]?.internal ? null : considered[0]?.due ?? null,
+      operations: considered.map(task => ({ id: task.id, label: task.label })),
+    };
+  });
 }

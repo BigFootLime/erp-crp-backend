@@ -1,5 +1,7 @@
 import { HttpError } from '../../../utils/httpError';
 
+export const MATERIAL_BAR_REUSABLE_MIN_MM = 150;
+
 export type MaterialBar = {
   id: string;
   code?: string;
@@ -147,7 +149,7 @@ export function consumeMaterialBar(input: {
   if (length - cut - discarded < other) conflict('Cette barre conserve une quantité réservée à un autre besoin.');
   if (length - cut - discarded < other + units(input.bar.depreciatedMm ?? 0))
     conflict('Cette barre conserve de la matière dépréciée. Traitez les non-conformités avant de la solder.');
-  if (discarded > 150000 && !input.acknowledgedLargeRemainder)
-    throw new HttpError(409, 'MATERIAL_BAR_CLOSURE_WARNING', 'Le reliquat dépasse 150 mm. Confirmez son solde pour continuer.');
+  if (discarded >= units(MATERIAL_BAR_REUSABLE_MIN_MM) && !input.acknowledgedLargeRemainder)
+    throw new HttpError(409, 'MATERIAL_BAR_CLOSURE_WARNING', 'Le reliquat mesure 150 mm ou plus. Confirmez son solde pour continuer.');
   return { remainingMm: (length - cut - discarded) / 1000, nextVersion: input.bar.version + 1 };
 }

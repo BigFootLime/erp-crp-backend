@@ -1,21 +1,39 @@
+import type { PoolClient } from 'pg';
 import db from '../../../config/database';
 import { HttpError } from '../../../utils/httpError';
-import { profitability } from '../domain/gamme-profitability';
+import { findGammeEconomicQuantity, profitability } from '../domain/gamme-profitability';
 import { catalogueNetHt } from '../../commande-fournisseur/domain/catalogue-line-pricing';
 import { ofDocumentMaterialCutting } from '../../production/domain/of-document-technical-source';
 
 const money=(value:number)=>Math.round(value*100)/100;
 const numeric=(value:unknown):number|null=>value===null||value===undefined?null:Number.isFinite(Number(value))?Number(value):null;
 
-export async function repoGammeProfitability(gammeId:string,quantity:number){
- const tx=await db.connect();
- try{
-  await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+type Amount = number | string | null;
+type OperationCost = {
+ id: string; phase: number | null; type_operation: string; tp: Amount; tf_unit: Amount; qte: Amount; coef: Amount;
+ taux_horaire: Amount; taux_horaire_source: string | null; prix_vente_horaire: Amount; devise: string;
+};
+type PurchaseCost = {
+ id: string; designation: string | null; type_achat: string; quantite: Amount; unite_prix: string | null;
+ longueur_mm: Amount; quantite_pieces: Amount; unit_price: Amount; forfait_ht: Amount; minimum_facturation_ht: Amount;
+};
+
+async function readGammeProfitabilityDataTx(tx: Pick<PoolClient, 'query'>, gammeId: string) {
   const context=(await tx.query<{piece_id:string;version_id:string;prix_unitaire:string|null;ensemble:boolean}>(`SELECT p.id::text AS piece_id,g.piece_technique_version_id::text AS version_id,p.prix_unitaire,p.ensemble FROM public.gammes g JOIN public.piece_technique_versions v ON v.id=g.piece_technique_version_id JOIN public.pieces_techniques p ON p.id=v.piece_technique_id WHERE g.id=$1::uuid`,[gammeId])).rows[0];
   if(!context)throw new HttpError(404,'NOT_FOUND','Gamme introuvable.');
-  const operations=(await tx.query(`SELECT o.id::text,o.phase,o.type_operation,o.tp,o.tf_unit,o.qte,o.coef,o.taux_horaire,o.taux_horaire_source,o.prix_vente_horaire,COALESCE(cf.devise,'EUR') AS devise FROM public.pieces_techniques_operations o LEFT JOIN public.centres_frais cf ON cf.id=o.cf_id WHERE o.gamme_id=$1::uuid ORDER BY o.ordre,o.id`,[gammeId])).rows;
-  const purchases=(await tx.query(`SELECT id::text,designation,type_achat,quantite,unite_prix,longueur_mm,quantite_pieces,CASE WHEN minimum_facturation_ht IS NOT NULL THEN COALESCE(prix,pu_achat) ELSE COALESCE(pu_achat,prix) END AS unit_price,forfait_ht,minimum_facturation_ht FROM public.pieces_techniques_achats WHERE piece_technique_id=$1::uuid AND piece_technique_version_id=$2::uuid ORDER BY id`,[context.piece_id,context.version_id])).rows;
-  const missing:string[]=[];
+  const operations=(await tx.query<OperationCost>(`SELECT o.id::text,o.phase,o.type_operation,o.tp,o.tf_unit,o.qte,o.coef,o.taux_horaire,o.taux_horaire_source,o.prix_vente_horaire,COALESCE(cf.devise,'EUR') AS devise FROM public.pieces_techniques_operations o LEFT JOIN public.centres_frais cf ON cf.id=o.cf_id WHERE o.gamme_id=$1::uuid ORDER BY o.ordre,o.id`,[gammeId])).rows;
+  const purchases=(await tx.query<PurchaseCost>(`SELECT id::text,designation,type_achat,quantite,unite_prix,longueur_mm,quantite_pieces,CASE WHEN minimum_facturation_ht IS NOT NULL THEN COALESCE(prix,pu_achat) ELSE COALESCE(pu_achat,prix) END AS unit_price,forfait_ht,minimum_facturation_ht FROM public.pieces_techniques_achats WHERE piece_technique_id=$1::uuid AND piece_technique_version_id=$2::uuid ORDER BY id`,[context.piece_id,context.version_id])).rows;
+  return { context, operations, purchases };
+}
+
+type GammeProfitabilityData = Awaited<ReturnType<typeof readGammeProfitabilityDataTx>>;
+
+type ProfitabilityEvidence = GammeProfitabilityData & { missingEvidence?: string[] };
+
+function evaluateGammeProfitability<GammeId extends string | null>(
+  { context, operations, purchases, missingEvidence }: ProfitabilityEvidence, gammeId: GammeId, quantity: number,
+) {
+  const missing = [...missingEvidence ?? []];
   if(context.ensemble)missing.push('Coût des sous-ensembles non inclus dans cette gamme');
   if(!operations.length)missing.push('Aucune opération dans la gamme');
   const opMargins=operations.map(op=>{
@@ -57,9 +75,121 @@ export async function repoGammeProfitability(gammeId:string,quantity:number){
   const partPrice=sellingPrice!==null&&sellingPrice>0?sellingPrice:null;
   if(partPrice===null)missing.push('Prix de vente de la pièce non renseigné');
   const allCostsKnown=missing.every(reason=>reason==='Prix de vente de la pièce non renseigné');
-  const result={gamme_id:gammeId,piece_id:context.piece_id,quantity,currency:'EUR',part_unit_price:partPrice,operation_cost:labour,purchase_cost:purchasesTotal,known_cost:money(labour+purchasesTotal),missing,
+  return {gamme_id:gammeId,piece_id:context.piece_id,quantity,currency:'EUR',part_unit_price:partPrice,operation_cost:labour,purchase_cost:purchasesTotal,known_cost:money(labour+purchasesTotal),missing,
    global:profitability(partPrice===null?null:money(partPrice*quantity),allCostsKnown?money(labour+purchasesTotal):null),operations:opMargins,purchases:purchaseCosts,
    basis:'Réglage compté une fois pour le lot ; temps unitaire et achats appliqués à la quantité. Marge sur prix de vente HT. Hors frais non présents dans le dossier.'};
-  await tx.query('COMMIT');return result;
- }catch(error){await tx.query('ROLLBACK');throw error;}finally{tx.release();}
+}
+
+function costIsNonDecreasing({ operations, purchases }: GammeProfitabilityData): boolean {
+ const nonNegative = (value: Amount) => Number.isFinite(Number(value ?? 0)) && Number(value ?? 0) >= 0;
+ return operations.every(op => [op.tp, op.tf_unit, op.qte, op.coef, op.taux_horaire].every(nonNegative))
+  && purchases.every(p => [p.quantite, p.unit_price, p.forfait_ht, p.minimum_facturation_ht].every(nonNegative));
+}
+
+function estimateGammeProfitability<GammeId extends string | null>(data: ProfitabilityEvidence, gammeId: GammeId, quantity: number,
+ options?: { economicFrom?: number },
+): ReturnType<typeof evaluateGammeProfitability<GammeId>> & { economic_quantity?: number | null } {
+ const result = evaluateGammeProfitability(data, gammeId, quantity);
+ if (options?.economicFrom === undefined) return result;
+
+ const partPrice = result.part_unit_price;
+ const economic_quantity = partPrice === null ? null : findGammeEconomicQuantity(
+  options.economicFrom,
+  candidate => (candidate === quantity ? result : evaluateGammeProfitability(data, gammeId, candidate)).global,
+  candidate => money(partPrice * candidate),
+  costIsNonDecreasing(data),
+ );
+ return { ...result, economic_quantity };
+}
+
+export async function readGammeProfitabilityTx(tx: Pick<PoolClient, 'query'>, gammeId: string, quantity: number,
+ options?: { economicFrom?: number },
+) {
+ return estimateGammeProfitability(await readGammeProfitabilityDataTx(tx, gammeId), gammeId, quantity, options);
+}
+
+const frozenRecord = (value: unknown): Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const frozenText = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null;
+function frozenAmount(value: unknown): number | null {
+  const amount = typeof value === 'number' || frozenText(value) !== null ? numeric(value) : null;
+  return amount !== null && amount >= 0 ? amount : null;
+}
+
+/** The OF keeps its manufacturing inputs even when the current technical routing is edited. */
+export async function readFrozenOfProfitabilityTx(tx: Pick<PoolClient, 'query'>, ofId: number, quantity: number,
+  options?: { economicFrom?: number },
+) {
+  const row = (await tx.query<{ piece_id: string; version_id: string; prix_unitaire: string | null; ensemble: boolean; snapshot: unknown }>(
+    `SELECT p.id::text AS piece_id,o.piece_technique_version_id::text AS version_id,
+        p.prix_unitaire,p.ensemble,o.technical_snapshot AS snapshot
+       FROM public.ordres_fabrication o JOIN public.pieces_techniques p ON p.id=o.piece_technique_id
+      WHERE o.id=$1::bigint AND o.technical_snapshot_sha256 IS NOT NULL`, [ofId],
+  )).rows[0];
+  if (!row || Object.keys(frozenRecord(row.snapshot)).length === 0) return null;
+  const snapshot = frozenRecord(row.snapshot);
+  const preparedPurchases = frozenRecord(snapshot.preparation_evidence).purchases;
+  const hasPreparedPurchases = Array.isArray(preparedPurchases);
+  const purchaseRows = hasPreparedPurchases ? preparedPurchases : snapshot.achats;
+  const missingEvidence: string[] = [];
+  if (!Array.isArray(purchaseRows)) missingEvidence.push('Achats absents du dossier figé');
+
+  const operations: OperationCost[] = (Array.isArray(snapshot.operations) ? snapshot.operations : []).map((value, index) => {
+    const op = frozenRecord(value);
+    const id = frozenText(op.id) ?? `operation-${index + 1}`;
+    const phase = frozenAmount(op.phase), type_operation = frozenText(op.type_operation) ?? '';
+    const tp = frozenAmount(op.tp), tf_unit = frozenAmount(op.tf_unit), qte = frozenAmount(op.qte), coef = frozenAmount(op.coef);
+    if (!type_operation || [tp, tf_unit, qte, coef].some(amount => amount === null))
+      missingEvidence.push(`Temps ou coefficient absent du dossier figé · OP ${phase ?? id}`);
+    return {
+      id, phase, type_operation, tp, tf_unit, qte, coef, taux_horaire: frozenAmount(op.taux_horaire),
+      taux_horaire_source: frozenText(op.taux_horaire_source), prix_vente_horaire: frozenAmount(op.prix_vente_horaire),
+      devise: frozenText(op.devise) ?? '',
+    };
+  });
+  const purchases: PurchaseCost[] = (Array.isArray(purchaseRows) ? purchaseRows : []).map((value, index) => {
+    const purchase = frozenRecord(value);
+    const id = frozenText(purchase.id) ?? `achat-${index + 1}`;
+    const designation = frozenText(purchase.designation) ?? frozenText(purchase.nom);
+    const label = designation ?? id;
+    const type_achat = frozenText(purchase.type_achat) ?? '';
+    const unite_prix = frozenText(purchase.unite_prix);
+    const quantite = frozenAmount(purchase.quantite);
+    const quantite_pieces = frozenAmount(purchase.quantite_pieces);
+    const longueur_mm = frozenAmount(purchase.longueur_mm);
+    const forfait_ht = frozenAmount(purchase.forfait_ht);
+    const minimum_facturation_ht = frozenAmount(purchase.minimum_facturation_ht);
+    if (!type_achat || !unite_prix || quantite === null)
+      missingEvidence.push(`Quantité ou unité absente du dossier figé · ${label}`);
+    if (type_achat === 'MATIERE' && ['MM', 'M'].includes(unite_prix?.toUpperCase() ?? '')
+      && (!(quantite_pieces && quantite_pieces > 0) || !(longueur_mm && longueur_mm > 0)))
+      missingEvidence.push(`Longueur ou rendement de coupe absent du dossier figé · ${label}`);
+    if (!hasPreparedPurchases && type_achat === 'TRAITEMENT'
+      && !['forfait_ht', 'minimum_facturation_ht'].every(field => Object.prototype.hasOwnProperty.call(purchase, field)))
+      missingEvidence.push(`Minimum ou forfait du traitement absent du dossier historique · ${label}`);
+    const unit_price = minimum_facturation_ht !== null
+      ? frozenAmount(purchase.prix) ?? frozenAmount(purchase.pu_achat)
+      : frozenAmount(purchase.pu_achat) ?? frozenAmount(purchase.prix);
+    return { id, designation, type_achat, quantite, unite_prix, longueur_mm, quantite_pieces, unit_price, forfait_ht, minimum_facturation_ht };
+  });
+  const manufacturingMode = frozenText(frozenRecord(snapshot.version).manufacturing_mode);
+  const ensemble = manufacturingMode === 'ASSEMBLY' || (Array.isArray(snapshot.nomenclature) && snapshot.nomenclature.length > 0)
+    || (manufacturingMode === null && row.ensemble);
+  const context = { piece_id: row.piece_id, version_id: row.version_id, prix_unitaire: row.prix_unitaire, ensemble };
+  return estimateGammeProfitability({ context, operations, purchases, missingEvidence }, frozenText(frozenRecord(snapshot.gamme).id), quantity, options);
+}
+
+export async function repoGammeProfitability(gammeId: string, quantity: number, options?: { economicFrom?: number }) {
+ const tx = await db.connect();
+ try {
+  await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  const data = await readGammeProfitabilityDataTx(tx, gammeId);
+  await tx.query('COMMIT');
+  return estimateGammeProfitability(data, gammeId, quantity, options);
+ } catch (error) {
+  await tx.query('ROLLBACK');
+  throw error;
+ } finally {
+  tx.release();
+ }
 }

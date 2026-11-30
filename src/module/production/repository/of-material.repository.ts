@@ -39,7 +39,7 @@ const cuttingForPurchase=(purchase:Purchase,finishedPieces:number)=>{
   return {longueurCoupeMm:cut,piecesParBrut,brutsParPiece:1/piecesParBrut,nombreBruts,longueurTotaleMm:cut===null?null:quantity(nombreBruts*cut)};
 };
 
-export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfiguration=false){
+export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfiguration: boolean | 'launch-quantity' = false){
   const dossier=await readOfDossierTx(tx,ofId);
   const of=(await tx.query(`SELECT ${effectivePreparationVersionSql("o")}::text AS revision,o.technical_snapshot_sha256 AS hash,o.client_id,o.technical_preparation,
     COALESCE(o.technical_snapshot->'preparation_evidence'->'purchases',
@@ -145,7 +145,7 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     const row=saved.find(n=>n.source_ref===p.id&&n.technical_version_id===of.revision&&!n.superseded_at);
     const article=articles.find(a=>a.id===p.article_id);
     const configurationProposal=proposeMaterialConfiguration(p,article,draftOperations.length?draftOperations:defaults.operations,of.client_id);
-    const proposed=previewConfiguration&&!row&&configurationProposal.operationId&&configurationProposal.debitRule?.form!=='SHEET'?configurationProposal:null;
+    const proposed=previewConfiguration&&!row&&(configurationProposal.operationId||previewConfiguration==='launch-quantity')&&configurationProposal.debitRule?.form!=='SHEET'?configurationProposal:null;
     const requirements=row?.requirements??proposed?.requirements??emptyRequirements();
     const debitRule=row?.debit_rule??proposed?.debitRule??null;
     const operation=[...dossier.operations,...draftOperations].find(op=>op.id===(row?.operation_id??proposed?.operationId))??null;

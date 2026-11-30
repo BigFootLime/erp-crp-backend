@@ -30,6 +30,38 @@ beforeEach(()=>{
     sql.startsWith('SELECT q.qty_good')?[{good:18,released:0,edge_released:0}]:sql.includes('INSERT INTO public.production_transfer_batches')?[{id:'transfer'}]:[]}));
 });
 describe('débit matière, déclaration et transfert',()=>{
+  function surplusDebit(length=6961.5,allowed=true):MaterialDebit {
+    Object.assign(current.needs[0],{unit:'mm',barInventories:{batch:{}},debitRule:{form:'BAR',stockUnit:'mm',unitsPerBlank:110,kerfPerBlank:.5,yieldValidated:true,piecesPerBlank:2}});
+    current.needs[0].candidates[0].lot={...lot,unit:'mm'};
+    m.readiness.mockResolvedValue({operations:[{id:'cut',status:'RUNNING',canStart:true,availableQuantity:60,remainingQuantity:60,barSurplusAllowed:allowed,blockers:[]}]});
+    return {...body,good:63,scrap:0,scrapReason:null,successorOperationId:null,sources:[
+      {reservationId:'reservation',quantity:length,expectedVersion:4,bars:[{barId:'bar',quantity:length,expectedVersion:7}]}]};
+  }
+  it('traces three extra physical blanks with an estimated yield and transfers only the sixty planned blanks',async()=>{
+    const command={...surplusDebit(),successorOperationId:'turn'};
+    const auth={reservationId:'reservation',quantityMm:6961.5,extraMm:331.5,barIds:['bar']};
+    const plan={changes:[],batchIds:['batch'],consumptions:new Map([['reservation',auth]])};
+    m.barPlan.mockResolvedValue(plan);m.consume.mockResolvedValue({reservationId:'reservation',stockMovementId:'movement',quantity:6961.5,extendedQuantity:331.5});
+    tx.query.mockImplementation(async(sql:string)=>({rows:sql.startsWith('SELECT id::text,phase')?current.operations:
+      sql.startsWith('SELECT q.qty_good')?[{good:63,released:0,edge_released:0}]:sql.includes('INSERT INTO public.production_transfer_batches')?[{id:'transfer'}]:[]}));
+    const result=await debitOfMaterial(19,command,audit);
+    expect(result.surplus).toEqual({good:3,scrap:0,finishedPieces:6});
+    expect(m.barPlan).toHaveBeenCalledWith(tx,[expect.objectContaining({surplusNeedId:'need',quantity:6961.5})],new Map([['need',331.5]]));
+    expect(m.consume).toHaveBeenCalledWith(tx,expect.objectContaining({quantity:6961.5,barDiscardAllowance:0,physicalBarDebit:auth}),audit);
+    expect(m.declare).toHaveBeenCalledWith(expect.objectContaining({trackedBarDebitId:result.debitId,body:expect.objectContaining({qty_good:63})}));
+    expect(m.barApply.mock.invocationCallOrder[0]).toBeLessThan(m.declare.mock.invocationCallOrder[0]);
+    expect(tx.query.mock.calls.find(([sql])=>sql.includes('INSERT INTO public.production_transfer_batches'))?.[1]).toEqual(['cut','turn',60,result.debitId,1]);
+    expect(tx.query).toHaveBeenCalledWith('COMMIT');
+  });
+  it('refuses surplus without real extra length, even with a variance reason',async()=>{
+    await expect(debitOfMaterial(19,{...surplusDebit(6630),varianceReason:'Écart de longueur expliqué.'},audit)).rejects.toThrow(/couvrir|coupée/i);
+    expect(m.barPlan).not.toHaveBeenCalled();expect(m.consume).not.toHaveBeenCalled();
+    expect(tx.query).toHaveBeenCalledWith('ROLLBACK');
+  });
+  it('refuses surplus on an operation with no eligible downstream step',async()=>{
+    await expect(debitOfMaterial(19,surplusDebit(6961.5,false),audit)).rejects.toMatchObject({code:'MATERIAL_DEBIT_QUANTITY_EXCEEDED'});
+    expect(m.barPlan).not.toHaveBeenCalled();expect(m.declare).not.toHaveBeenCalled();
+  });
   it('requires physical bar selection for a prepared BAR need before consuming stock',async()=>{
     Object.assign(current.needs[0],{unit:'mm',barInventories:{},debitRule:{form:'BAR',stockUnit:'mm',unitsPerBlank:110,kerfPerBlank:.5,yieldValidated:true}});
     current.needs[0].candidates[0].lot={...lot,unit:'mm'};
