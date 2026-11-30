@@ -28,6 +28,9 @@ import { HttpError } from "../../../utils/httpError";
 import { hasLegacyRoleFragment } from "../../access-control/domain/legacy-role-adaptation";
 import { roleHasMachineCapability, type MachineCapability } from "../domain/machine-rbac";
 import { roleHasOfCapability, type OfCapability } from "../domain/of-rbac";
+import {
+  createMachiningGroup, getMachiningGroup, previewMachiningGroup, unlinkMachiningGroup,
+} from "../controllers/machining-group.controller";
 import {readMaterial,configureMaterial,confirmMaterial,verifyMaterialLot,readOperationReadiness,debitMaterial,customerMaterial,correctDebitMaterial,transferMaterial,reconcileMaterial,prepareMaterialPurchases,chooseMaterialSupplier} from "../controllers/of-material.controller";
 import {readConsumables,configureConsumable,prepareConsumables,withdrawConsumable,reconcileConsumables,prepareConsumablePurchases} from '../controllers/consumable-procurement.controller';
 import {
@@ -250,6 +253,10 @@ router.delete("/postes/:id", requireAdmin, archivePoste);
 router.get("/ofs", listOrdresFabrication);
 router.get('/workbench/config',requireOfCapability('read'),productionWorkbenchConfig);
 router.get('/worklist',requireOfCapability('read'),productionWorklist);
+router.get('/ofs/:id/machining-group',requireOfCapability('read'),getMachiningGroup);
+router.post('/machining-groups/preview',requireOfCapability('generate'),previewMachiningGroup);
+router.post('/machining-groups',requireOfCapability('generate'),createMachiningGroup);
+router.post('/machining-groups/:id/unlink',requireOfCapability('generate'),unlinkMachiningGroup);
 router.post('/consolidations/preview',requireOfCapability('generate'),previewConsolidation);
 router.post('/consolidations',requireOfCapability('generate'),createConsolidation);
 router.get('/consolidations/:id',requireOfCapability('read'),getConsolidation);

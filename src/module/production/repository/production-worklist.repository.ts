@@ -159,10 +159,13 @@ export async function repoProductionWorkbenchConfig() {
     await pool.query<{
       enabled: boolean;
       consolidation_enabled: boolean;
+      machining_grouping_enabled: boolean;
     }>(`SELECT
     (EXISTS(SELECT 1 FROM public.app_feature_flags WHERE key='PRODUCTION_WORKBENCH' AND enabled)
     OR EXISTS(SELECT 1 FROM public.ordres_fabrication WHERE preparation_rules_version>=1 AND statut::text NOT IN ('ANNULE','CLOTURE','TERMINE'))) AS enabled,
-    EXISTS(SELECT 1 FROM public.app_feature_flags WHERE key='PRODUCTION_CONSOLIDATION' AND enabled) AS consolidation_enabled`)
+    EXISTS(SELECT 1 FROM public.app_feature_flags WHERE key='PRODUCTION_CONSOLIDATION' AND enabled) AS consolidation_enabled,
+    to_regclass('public.production_machining_groups') IS NOT NULL
+      AND to_regclass('public.production_machining_group_members') IS NOT NULL AS machining_grouping_enabled`)
   ).rows[0];
   return row;
 }
