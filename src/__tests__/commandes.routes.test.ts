@@ -154,6 +154,7 @@ describe("/api/v1/commandes", () => {
     });
 
     expect(typeof res.body.items[0].id).toBe("number");
+    expect(res.body).not.toHaveProperty("applied_statuts");
 
     expect(mocks.poolQuery).toHaveBeenCalledTimes(2);
 
@@ -173,6 +174,15 @@ describe("/api/v1/commandes", () => {
     expect(statusProjectionSql).toContain("THEN 'AR_ENVOYE'");
     expect(statusProjectionSql).toContain("THEN 'LIVRE'");
     expect(statusProjectionSql).not.toMatch(/THEN '(ENREGISTREE|PLANIFIEE|AR_ENVOYEE|LIVREE)'/);
+  });
+
+  it("confirms the applied status set on the HTTP list only when requested", async () => {
+    mocks.poolQuery.mockResolvedValueOnce({ rows: [{ total: 1 }] })
+      .mockResolvedValueOnce({ rows: [{ id: "42", statut: "ATTENTE_TECHNIQUE" }] });
+    const statuses = ["ATTENTE_TECHNIQUE", "ATTENTE_STOCK"];
+    const res = await request(app).get("/api/v1/commandes").query({ statuts: statuses.join(",") });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ total: 1, items: [{ id: 42, statut: "ATTENTE_TECHNIQUE" }], applied_statuts: statuses });
   });
 
   it("GET /api/v1/commandes/:id returns include structures", async () => {

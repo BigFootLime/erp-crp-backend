@@ -55,6 +55,11 @@ export function createCommandeListReadRepository(deps: {
       where.push(`(${normalizedCommandeStatusSql("st.nouveau_statut")}) = ${p}`);
     }
 
+    if (filters.statuts?.length) {
+      const p = push(filters.statuts);
+      where.push(`(${normalizedCommandeStatusSql("st.nouveau_statut")}) = ANY(${p}::text[])`);
+    }
+
     if (filters.order_type) {
       const p = push(filters.order_type);
       where.push(`cc.order_type = ${p}`);
