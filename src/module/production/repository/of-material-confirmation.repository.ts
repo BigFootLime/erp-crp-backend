@@ -6,7 +6,7 @@ import {quantity,materialBalance,materialSelectionCoverage,barBlankStep,lotCompa
 import {physicalMaterialSelection} from '../domain/of-material-bars';
 import {HttpError} from '../../../utils/httpError';
 import {repoCreateStockReservation} from '../../stock/repository/stock-reservation.repository';
-import {createMaterialDraftsTx,type MaterialDraftLine} from '../../commande-fournisseur/repository/commande-fournisseur.repository';
+import {materialPurchaseSection, saveMaterialPurchaseNeedsTx, type MaterialPurchaseNeedInput} from '../../commande-fournisseur/repository/material-purchasing.repository';
 import {lockFutureMaterialSupplyTx,allocateFutureMaterialSupplyTx} from './material-future-supply.repository';
 import {savePurchasePreparationsTx} from './purchase-preparation.repository';
 
@@ -38,7 +38,7 @@ export async function confirmOfMaterial(ofId:number,body:MaterialConfirmation,au
     await tx.query("SELECT id FROM public.lots WHERE id IN (SELECT lot_id FROM public.stock_batches WHERE id=ANY($1::uuid[])) ORDER BY id FOR UPDATE",[batchIds]);
     const locked=await readMaterialTx(tx,ofId);
     if(locked.version!==current.version)throw new HttpError(409,"MATERIAL_COVERAGE_CHANGED","Un lot ou un approvisionnement a changé. Actualisez la proposition.");
-    const drafts:MaterialDraftLine[]=[],reservedIds:string[]=[],pending:Array<{needKey:string;message:string}>=[];
+    const purchaseNeeds:MaterialPurchaseNeedInput[]=[],reservedIds:string[]=[],pending:Array<{needKey:string;message:string}>=[];
     const assignedPurchases: MaterialConfirmation["futureSelections"]=[];
     for(const initialNeed of current.needs){
       // Earlier needs may have reserved the same physical bar. Re-read its
@@ -84,16 +84,15 @@ export async function confirmOfMaterial(ofId:number,body:MaterialConfirmation,au
       if(buy.problem)throw new HttpError(422,'MATERIAL_PURCHASE_CONSTRAINT',buy.problem);
       if(!buy.assigned)continue;
       if(need.supplyMode==="CUSTOMER"){pending.push({needKey:need.key,message:`Préparer l’appel de ${buy.assigned} ${need.unit} au client.`});continue;}
-      if(!canPurchase){pending.push({needKey:need.key,message:"Faire préparer le brouillon par un utilisateur habilité aux achats."});continue;}
-      if(!need.supplierId){pending.push({needKey:need.key,message:"Préparation d’achat enregistrée avec la quantité manquante. Choisissez le fournisseur pour créer la commande brouillon."});continue;}
+      if(!canPurchase){pending.push({needKey:need.key,message:"Faire enregistrer le besoin matière par un utilisateur habilité aux achats."});continue;}
       if(need.futureSupplies.some(s=>!s.reasons.length&&quantity(s.available-(futureSelections.find(f=>f.lineId===s.id)?.quantity??0))>0)&&!body.existingPurchasesReviewed)
         throw new HttpError(409,'MATERIAL_EXISTING_PURCHASE_REVIEW','Un achat attendu reste disponible. Examinez son affectation avant de créer une nouvelle commande.');
-      drafts.push({needId:need.id!,sourceRef:need.key,ofId,articleId:need.articleId!,designation:need.designation,supplierId:need.supplierId,currency:need.currency,destinationId:need.destinationId,unit:buy.unit!,stockUnit:need.unit!,coefficient:buy.coefficient,quantity:buy.ordered,assigned:buy.assigned,price:need.price,due:current.operations.find(o=>o.id===need.operationId)?.start?.slice(0,10)??null,operation:need.operationLabel!,requirements:[need.requirements.grade,need.requirements.condition,...Object.entries(need.requirements.dimensions).map(([name,value])=>`${name} : ${value} mm minimum`),...need.requirements.certificates,...need.requirements.manualChecks].filter((x):x is string=>!!x)});
+      purchaseNeeds.push({technicalVersion:current.technicalVersion,selectionSource:"MATERIAL_CONFIRMATION",sourceBarLengthMm:need.sourceBarLengthMm,section:materialPurchaseSection(need.requirements.dimensions,need.designation),needId:need.id!,sourceRef:need.key,ofId,articleId:need.articleId!,designation:need.designation,supplierId:need.supplierId,currency:need.currency,destinationId:need.destinationId,unit:buy.unit!,stockUnit:need.unit!,coefficient:buy.coefficient,quantity:buy.ordered,assigned:buy.assigned,price:need.price,due:current.operations.find(o=>o.id===need.operationId)?.start?.slice(0,10)??null,operation:need.operationLabel!,requirements:[need.requirements.grade,need.requirements.condition,...Object.entries(need.requirements.dimensions).map(([name,value])=>`${name} : ${value} mm minimum`),...need.requirements.certificates,...need.requirements.manualChecks].filter((x):x is string=>!!x)});
     }
     if([...body.selections,...body.futureSelections].some(s=>!current.needs.some(n=>n.key===s.needKey)))throw new HttpError(422,"MATERIAL_NEED_NOT_FOUND","Le besoin sélectionné n’existe plus.");
-    const commands=await createMaterialDraftsTx(tx,drafts,audit);
+    const materialNeedIds=await saveMaterialPurchaseNeedsTx(tx,purchaseNeeds,audit);
     if(canPurchase){const live=await readMaterialTx(tx,ofId);await savePurchasePreparationsTx(tx,live.purchasePreparations,'MATIERE',ofId,live.version,audit);}
-    return {coverage:await readMaterialTx(tx,ofId),commands,reservedIds,pending,futureAssigned:assignedPurchases};
+    return {coverage:await readMaterialTx(tx,ofId),commands:[],materialNeedIds,reservedIds,pending,futureAssigned:assignedPurchases};
   });
 }
 

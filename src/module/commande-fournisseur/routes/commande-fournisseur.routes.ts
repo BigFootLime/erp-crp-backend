@@ -1,4 +1,9 @@
 import { Router, type RequestHandler } from "express";
+import { createSecureUpload } from "../../../shared/uploads/secure-upload";
+import {
+  addRfqSuppliers, awardRfq, cancelRfq, createRfq, downloadRfqAttachment, getRfq, getRfqPdf, listPurchaseNeeds,
+  listRfqs, orderPurchaseNeeds, saveRfqResponse, sendRfq, uploadRfqAttachment, withdrawPurchaseNeed,
+} from "../controllers/material-purchasing.controller";
 import { generalTermsHandlers } from "../../../shared/commercial-terms/commercial-terms.http";
 import { requestHasGrantedAccountModuleAccess } from "../../access-control/context/account-module-access.context";
 
@@ -152,6 +157,23 @@ router.post(
   requireCapability("create"),
   confirmPropositions,
 );
+
+const uploadMaterialRfqResponse = createSecureUpload("material-rfq-response", { storage: "memory" }).single("file");
+router.get("/material-purchasing/needs", requireCapability("read"), listPurchaseNeeds);
+router.post("/material-purchasing/needs/order", requireCapability("create"), orderPurchaseNeeds);
+router.delete("/material-purchasing/needs/:id", requireCapability("update_draft"), withdrawPurchaseNeed);
+router.get("/material-purchasing/rfqs", requireCapability("read"), requireCapability("prices"), listRfqs);
+router.get("/material-purchasing/rfqs/:id", requireCapability("read"), requireCapability("prices"), getRfq);
+router.post("/material-purchasing/rfqs", requireCapability("update_draft"), requireCapability("prices"), createRfq);
+router.post("/material-purchasing/rfqs/:id/suppliers", requireCapability("update_draft"), requireCapability("prices"), addRfqSuppliers);
+router.get("/material-purchasing/rfqs/:id/pdf", requireCapability("read"), requireCapability("prices"), getRfqPdf);
+router.post("/material-purchasing/rfqs/:id/send", requireCapability("send"), requireCapability("prices"), sendRfq);
+router.put("/material-purchasing/rfqs/:id/suppliers/:supplierId/response", requireCapability("update_draft"), requireCapability("prices"), saveRfqResponse);
+router.post("/material-purchasing/rfqs/:id/suppliers/:supplierId/attachment", requireCapability("update_draft"), requireCapability("prices"), uploadMaterialRfqResponse, uploadRfqAttachment);
+router.get("/material-purchasing/rfqs/:id/suppliers/:supplierId/attachment", requireCapability("read"), requireCapability("prices"), downloadRfqAttachment);
+router.get("/material-purchasing/rfqs/:id/suppliers/:supplierId/attachments/:attachmentId", requireCapability("read"), requireCapability("prices"), downloadRfqAttachment);
+router.post("/material-purchasing/rfqs/:id/award", requireCapability("create"), requireCapability("prices"), awardRfq);
+router.post("/material-purchasing/rfqs/:id/cancel", requireCapability("update_draft"), requireCapability("prices"), cancelRfq);
 
 router.get("/:id", requireCapability("read"), getCommandeFournisseur);
 router.get("/:id/email", requireCapability("send"), previewSupplierEmail);

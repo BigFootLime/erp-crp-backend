@@ -72,7 +72,7 @@ import {
   recordSupplierPoOfficialPrintSVC,
 } from "../services/commande-fournisseur.service";
 
-function buildAuditContext(req: Request): AuditContext {
+export function buildAuditContext(req: Request): AuditContext {
   const user = req.user;
   if (!user)
     throw new HttpError(401, "UNAUTHORIZED", "Authentication required");
