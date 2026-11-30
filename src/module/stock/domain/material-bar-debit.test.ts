@@ -6,6 +6,17 @@ const holds=[{barId:'a',reservationId:'r1',remainingMm:210},{barId:'a',reservati
 const source=(reservationId='r1',barId='a',quantity=210):PhysicalBarDebitSource=>({reservationId,batchId:'batch',quantity,bars:[{barId,quantity,expectedVersion:1}]});
 const plan=(sources=[source()])=>planPhysicalBarDebit({bars,holds,sources});
 describe('physical bar debit',()=>{
+  it('cuts 63 blanks against 60 reserved from the same free bar and preserves unrelated holds',()=>{
+    const sources=[{...source('r1','a',6961.5),surplusNeedId:'need'}];
+    const trial={bars:[{...bars[0],lengthMm:7000},{...bars[1]}],holds:[
+      {barId:'a',reservationId:'r1',remainingMm:6630},{barId:'a',reservationId:'foreign',remainingMm:30},holds[2],
+    ],sources,surplusCutLimits:new Map([['need',331.5]])};
+    expect(planPhysicalBarDebit(trial)).toMatchObject([{remainingMm:38.5,sources:[{reservationId:'r1',cutMm:6961.5,heldBeforeMm:6630,heldAfterMm:0,extraCutMm:331.5}]}]);
+    expect(()=>planPhysicalBarDebit({...trial,surplusCutLimits:undefined})).toThrow(/surplus autorisé/);
+    expect(()=>planPhysicalBarDebit({...trial,holds:[trial.holds[0],{...trial.holds[1],remainingMm:39},holds[2]]})).toThrow(/autre besoin/);
+    expect(()=>planPhysicalBarDebit({...trial,bars:[{...trial.bars[0],depreciatedMm:9},trial.bars[1]]})).toThrow(/dépréciée/);
+    expect(()=>planPhysicalBarDebit({...trial,holds:trial.holds.slice(1)})).toThrow(/réservation/);
+  });
   it('combines two accounting sources on one bar and preserves all other holds',()=>{
     const changes=plan([source(),source('r2','a',11)]);
     expect(changes).toHaveLength(1);expect(changes[0]).toMatchObject({remainingMm:779,nextVersion:2});

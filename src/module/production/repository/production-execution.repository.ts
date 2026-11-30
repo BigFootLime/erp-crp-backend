@@ -2161,8 +2161,12 @@ export async function repoDeclareQuantity(params: {
   transactionClient?: PoolClient;
   /** Prelinked by the material debit proof in that same transaction. */
   declarationId?: string;
+  /** Only set after the physical cut stock movements and immutable proof are posted in this transaction. */
+  trackedBarDebitId?: string;
 }): Promise<{ id: string }> {
   if(params.declarationId&&!params.transactionClient)throw new HttpError(409,'MATERIAL_DECLARATION_TRANSACTION_REQUIRED','La preuve du débit et sa déclaration doivent partager la transaction.');
+  if(params.trackedBarDebitId&&(!params.transactionClient||!params.declarationId))
+    throw new HttpError(409,'MATERIAL_DECLARATION_TRANSACTION_REQUIRED','Le surplus exige le débit physique dans cette transaction.');
   const client = params.transactionClient ?? await pool.connect();
   const ownsTransaction = !params.transactionClient;
   try {
@@ -2289,7 +2293,25 @@ export async function repoDeclareQuantity(params: {
       qty_pending_control: params.body.qty_pending_control ?? 0,
     };
     assertFiniteQuantities(delta);
-    if(materialExecution)await assertMaterialQuantityTx(client,params.body.of_id,operationId,delta);
+    const trackedBarSurplus=Boolean(params.trackedBarDebitId);
+    if(trackedBarSurplus){
+      const proof=(await client.query<{verified:boolean}>(`SELECT EXISTS (
+        SELECT 1 FROM public.production_material_debits d
+        WHERE d.id=$1::uuid AND d.declaration_id=$2::uuid AND d.command_key=$3::uuid
+          AND d.of_id=$4 AND d.operation_id=$5::uuid AND d.compensates_id IS NULL
+          AND EXISTS(SELECT 1 FROM public.production_material_debit_sources s WHERE s.debit_id=d.id)
+          AND NOT EXISTS(SELECT 1 FROM public.production_material_debit_sources s WHERE s.debit_id=d.id AND (
+            s.cut_qty<=0 OR NOT EXISTS(
+              SELECT 1 FROM public.stock_material_bar_events e
+              CROSS JOIN LATERAL jsonb_array_elements(e.after_state->'sources') source
+              WHERE e.command_key=d.command_key AND e.action='CUT' AND source->>'stockMovementId'=s.stock_movement_id::text
+            )
+          ))
+      ) AS verified`,[params.trackedBarDebitId,params.declarationId,params.idempotencyKey,params.body.of_id,operationId])).rows[0];
+      if(!materialExecution||proof?.verified!==true)
+        throw new HttpError(409,'MATERIAL_BAR_SURPLUS_PROOF_REQUIRED','Le surplus doit correspondre aux sorties physiques et au débit de cette opération.');
+    }
+    if(materialExecution)await assertMaterialQuantityTx(client,params.body.of_id,operationId,delta,trackedBarSurplus);
 
     if (delta.qty_scrap > 0 && !params.body.scrap_reason_code) {
       throw new HttpError(422, "PRODUCTION_QUANTITY_SCRAP_REASON_REQUIRED", "Une cause de rebut est obligatoire.");
@@ -2312,12 +2334,14 @@ export async function repoDeclareQuantity(params: {
     );
     const alreadyDeclared = Number(declaredRes.rows[0]?.qty_good ?? 0)
       + Number(declaredRes.rows[0]?.qty_scrap ?? 0);
+    const declared=delta.qty_good+delta.qty_scrap;
+    const quantityTarget=Number(of.quantite_lancee);
     assertWithinRemaining({
-      declared: delta.qty_good + delta.qty_scrap,
+      declared,
       alreadyDeclared,
-      quantityTarget: Number(of.quantite_lancee),
-      overproductionTolerance: 0,
-      reason: params.body.overproduction_reason ?? null,
+      quantityTarget,
+      overproductionTolerance: trackedBarSurplus?Math.max(0,alreadyDeclared+declared-quantityTarget):0,
+      reason: trackedBarSurplus?'Débit physique de barres tracé':params.body.overproduction_reason??null,
     });
 
     const ins = await client.query<{ id: string }>(
@@ -2367,7 +2391,8 @@ export async function repoDeclareQuantity(params: {
       action: "production.execution.declare-quantity",
       entity_type: "production_quantity_declarations",
       entity_id: id,
-      details: { of_id: params.body.of_id, operation_id: operationId, ...delta, no_stock_movement: true },
+      details: { of_id: params.body.of_id, operation_id: operationId, ...delta, no_stock_movement: true,
+        ...(trackedBarSurplus?{material_bar_surplus_debit_id:params.trackedBarDebitId}:{}) },
     });
 
     await syncProvisionalSubcontractDraftsTx(client,params.body.of_id,params.audit);

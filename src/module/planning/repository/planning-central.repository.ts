@@ -1,3 +1,4 @@
+import { attachCuttingSurplus, readCuttingSurplusProofs } from './cutting-surplus.repository';
 import { resolvePlanningClientColor } from "../domain/planning-client-color";
 import { readOperationQualifications } from "./planning-operation-resources.repository";
 import { hydratePlanningSupply } from './planning-supply-state';
@@ -357,6 +358,8 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
   // Keep boundary edges for the inspector and scheduler, without sending the complete graph on every UI page.
   const dependencies = (await readCentralDependencies(tx)).filter(d=>taskIds.has(d.predecessorId)||taskIds.has(d.successorId));
   await hydrateExternalPlanning(tx,tasks,resources,dependencies,query.from,query.to);
+  const ofIds = [...new Set(tasks.flatMap(task => task.ofId !== null && task.source === 'OPERATION' ? [task.ofId] : []))];
+  attachCuttingSurplus(tasks, await readCuttingSurplusProofs(tx, ofIds));
   await hydratePlanningSupply(tx,tasks);
   // Historical transfers covered the previous cycle. A restarted successor
   // must wait for the newly added pieces when forecasting the complete batch.

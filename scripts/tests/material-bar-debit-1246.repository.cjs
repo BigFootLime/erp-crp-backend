@@ -25,7 +25,7 @@ async function setup(lengths,allocations){
 async function post(plan,batch){
  const consumed=[];
  for(const [reservationId,a] of plan.consumptions){
-  assert.equal(materialBarConsumptionExtra(a,reservationId,a.quantityMm),a.extraMm);
+  assert.equal(materialBarConsumptionExtra(tx,a,reservationId,a.quantityMm).extra,a.extraMm);
   await tx.query('UPDATE public.stock_batches SET qty_total=qty_total-$2,qty_reserved=qty_reserved+$3-$2 WHERE id=$1',[batch,a.quantityMm,a.extraMm]);
   await tx.query("UPDATE public.stock_reservations SET qty_reserved=qty_reserved+$3,qty_consumed=qty_consumed+$2,status=CASE WHEN qty_reserved+$3=qty_consumed+$2 THEN 'CONSUMED' ELSE 'ACTIVE' END,row_version=row_version+1 WHERE id=$1",[reservationId,a.quantityMm,a.extraMm]);
   const stockMovementId=id(),owner=materialBarDebitPostingOwner(tx,a,stockMovementId);
@@ -52,7 +52,7 @@ async function main(){
  const f=await setup([1000,500],[{b:0,r:'a',q:210},{b:0,r:'b',q:11},{b:1,r:'other',q:300}]);
  const sources=[{reservationId:f.r('a'),batchId:f.batch,quantity:210,bars:[{barId:f.barIds[0],expectedVersion:1,quantity:210}]},
   {reservationId:f.r('b'),batchId:f.batch,quantity:11,bars:[{barId:f.barIds[0],expectedVersion:1,quantity:11}]}];
- assert.throws(()=>materialBarConsumptionExtra({reservationId:f.r('a'),quantityMm:210,extraMm:0,barIds:[f.barIds[0]]},f.r('a'),210),/parcours de découpe/);pass('a forged partial-consumption authorization is rejected');
+ assert.throws(()=>materialBarConsumptionExtra(tx,{reservationId:f.r('a'),quantityMm:210,extraMm:0,barIds:[f.barIds[0]]},f.r('a'),210),/parcours de découpe/);pass('a forged partial-consumption authorization is rejected');
  await tx.query('BEGIN');let plan=await prepareMaterialBarDebitTx(tx,sources),consumed=await post(plan,f.batch);
  await applyMaterialBarDebitTx(tx,plan,{commandKey:id(),actor:1246,reason:'Fixture failure after physical write',consumed});
  await tx.query('ROLLBACK');let stock=await readMaterialBarInventoryTx(tx,f.batch);
@@ -89,6 +89,30 @@ async function main(){
  inverses=await restore(g.batch,consumed,proofs);await applyMaterialBarCorrectionTx(tx,proofs,{commandKey:id(),actor:1246,reason:'Correct physical bar closure',inverses});await tx.query('COMMIT');
  stock=await readMaterialBarInventoryTx(tx,g.batch);assert.equal(stock.status,'CONFIRMED');assert.equal(stock.batch.physicalMm,1000);assert.equal(stock.batch.reservedMm,250);
  assert.equal(stock.reservations.find(r=>r.id===g.r('a')).remainingMm,200);pass('closure compensation removes its temporary extension and restores both original holds');
+ const h=await setup([7000,500],[{b:0,r:'cut',q:6630},{b:0,r:'other',q:30},{b:1,r:'cut',q:100}]);
+ const extraCut=[{reservationId:h.r('cut'),batchId:h.batch,quantity:6961.5,surplusNeedId:'need',bars:[{barId:h.barIds[0],expectedVersion:1,quantity:6961.5}]}];
+ const extraLimits=new Map([['need',331.5]]);
+ await tx.query('BEGIN');await assert.rejects(prepareMaterialBarDebitTx(tx,extraCut),/surplus autorisé/);await tx.query('ROLLBACK');
+ await tx.query('BEGIN');const {id:otherHold}= (await tx.query('SELECT reservation_id AS id FROM public.stock_material_bar_reservations WHERE bar_id=$1 AND reservation_id=$2',[h.barIds[0],h.r('other')])).rows[0];
+ await tx.query('UPDATE public.stock_material_bar_reservations SET remaining_length_mm=39 WHERE bar_id=$1 AND reservation_id=$2',[h.barIds[0],otherHold]);
+ await tx.query('UPDATE public.stock_reservations SET qty_reserved=39 WHERE id=$1',[otherHold]);
+ await tx.query('UPDATE public.stock_batches SET qty_reserved=qty_reserved+9 WHERE id=$1',[h.batch]);
+ await assert.rejects(prepareMaterialBarDebitTx(tx,extraCut,extraLimits),/autre besoin/);await tx.query('ROLLBACK');
+ pass('physical 63/60 surplus is refused without proof or with insufficient free length on its selected bar');
+ const exactCutKey=id();await tx.query('BEGIN');plan=await prepareMaterialBarDebitTx(tx,extraCut,extraLimits);
+ const voucher=plan.consumptions.get(h.r('cut'));
+ assert.deepEqual(materialBarConsumptionExtra(tx,voucher,h.r('cut'),6961.5),{extra:331.5,extraCut:331.5});
+ consumed=await post(plan,h.batch);await applyMaterialBarDebitTx(tx,plan,{commandKey:exactCutKey,actor:1246,reason:'Physical surplus of three blanks',consumed});await tx.query('COMMIT');
+ stock=await readMaterialBarInventoryTx(tx,h.batch);assert.equal(stock.batch.physicalMm,538.5);assert.equal(stock.batch.reservedMm,130);
+ assert.equal(stock.bars.find(b=>b.id===h.barIds[0]).lengthMm,38.5);
+ assert.deepEqual(stock.holds.map(x=>x.remainingMm).sort((a,b)=>a-b),[30,100]);
+ assert.equal((await tx.query(`SELECT (after_state->'sources'->0->>'extraCutMm')::float8 AS extra FROM public.stock_material_bar_events WHERE action='CUT' AND command_key=$1`,[exactCutKey])).rows[0].extra,331.5);
+ pass('physical 63/60 surplus consumes precisely the observed 331.5 free mm with trace and retains 130 mm of unrelated holds');
+ await tx.query('BEGIN');proofs=await prepareMaterialBarCorrectionTx(tx,exactCutKey,consumed.map(c=>({reservationId:c.reservationId,movementId:c.stockMovementId,quantity:c.quantity,extended:c.extended})));
+ inverses=await restore(h.batch,consumed,proofs);await applyMaterialBarCorrectionTx(tx,proofs,{commandKey:id(),actor:1246,reason:'Undo the physical surplus',inverses});await tx.query('COMMIT');
+ stock=await readMaterialBarInventoryTx(tx,h.batch);assert.equal(stock.batch.physicalMm,7500);assert.equal(stock.batch.reservedMm,6760);
+ assert.deepEqual(stock.holds.map(x=>x.remainingMm).sort((a,b)=>a-b),[30,100,6630]);
+ pass('compensation of the physical surplus restores the exact original holds and length');
  console.log(`MATERIAL1246_DEBIT_REPOSITORY_PASS: ${passed} real PostgreSQL debit/correction checks`);
 }
 main().catch(error=>{console.error(error.name+': '+error.message);process.exitCode=1;}).finally(()=>tx.end());

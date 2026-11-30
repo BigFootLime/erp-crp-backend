@@ -73,7 +73,7 @@ export async function runPlanningForecastOnce(){
     const requested=tasks.filter(t=>t.commitment!=='DONE'&&!t.locked&&(activeIds.has(t.id)||t.source==='PROGRAMMING'))
       .map(t=>({taskId:t.id,earliestStart:now,
         autoAssign:t.source==='OPERATION'&&!t.external&&!t.committed&&!t.actual?.start&&t.commitment==='FORECAST'}));
-    const result=await computeSchedule({tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,from:now,requested});
+    const result=await computeSchedule({tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,from:now,requested,reserveOperationMargin:true});
     // Expensive reads/calculation do not hold the global writer lock. Reject an
     // obsolete result instead of publishing a mixture of revisions.
     const latest=(await tx.query<{revision:string}>('SELECT revision::text FROM public.planning_central_settings WHERE singleton FOR UPDATE')).rows[0];

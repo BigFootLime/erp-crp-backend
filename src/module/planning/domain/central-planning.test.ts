@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { estimateDuration } from "./central-estimation";
 import { outstanding, proposeCoverage, sourceAvailable } from "./central-coverage";
 import { addWorkingDays, expandCalendar } from "./central-calendar";
-import { capacitySlot, schedule } from "./central-scheduler";
+import { capacitySlot, operationCapacityMinutes, schedule } from "./central-scheduler";
 import type { CentralTask, CoverageSource, Demand, Resource } from "../types/planning-central.types";
 const from = "2026-09-07T06:00:00.000Z";
 const resource: Resource = { id: "machine:1", kind: "MACHINE", label: "DMU", timezone: "Europe/Paris",
@@ -62,6 +62,27 @@ describe("planning central — couverture économique", () => {
     expect(result[0].allocations).toEqual([]);
   });
 });
+describe("capacité et surplus de découpe", () => {
+  it("réserve 20 % sur l'opération et absorbe trois bruts supplémentaires dans la marge", () => {
+    const operation = task("usiner", { quantity: 60 });
+    const estimate = { ...operation.estimate!, remainingMinutes: 60, unitMinutes: 1 };
+    expect(operationCapacityMinutes(operation, estimate)).toBe(72);
+    expect(operationCapacityMinutes({ ...operation, cuttingSurplusPieces: 3 }, estimate)).toBe(72);
+    expect(operationCapacityMinutes({ ...operation, cuttingSurplusPieces: 13 }, estimate)).toBe(73);
+    expect(operationCapacityMinutes({ ...operation, source: "PROGRAMMING" }, estimate)).toBe(60);
+  });
+
+  it("intègre le dépassement dans la simulation sans réserver une seconde marge", () => {
+    const base = task("usiner", { quantity: 60, cuttingSurplusPieces: 15 });
+    const operation = { ...base, estimate: { ...base.estimate!, remainingMinutes: 60, unitMinutes: 1 } };
+    const result = schedule({ tasks: [operation], resources: [resource], dependencies: [], from, reserveOperationMargin: true,
+      requested: [{ taskId: operation.id, earliestStart: from }] });
+    expect(result.feasible).toBe(true);
+    expect(result.changes[0].after).toEqual({ start: from, end: "2026-09-07T07:15:00.000Z" });
+    expect(operation.quantity).toBe(60);
+  });
+});
+
 describe("planning central — estimation explicable", () => {
   const base = { contextKey: "R:C:FRAISAGE:DMU:P1", routingSetupMinutes: 60, routingUnitMinutes: 10, quantity: 100,
     good: 20, scrap: 5, rework: 2, setupCompletedMinutes: 30, observations: [] };

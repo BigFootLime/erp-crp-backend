@@ -3754,6 +3754,7 @@ export async function repoUpdateOrdreFabrication(params: {
   id: number;
   patch: UpdateOfBodyDTO;
   audit: AuditContext;
+  quantityOnly?: true;
 }): Promise<OrdreFabricationDetail | null> {
   const client = await pool.connect();
   const updated = await withRealtimeOutboxTransaction(client, async (client) => {
@@ -3933,7 +3934,12 @@ export async function repoUpdateOrdreFabrication(params: {
         { statut: currentStatut }
       );
     }
-    if (hasStructuralChange && params.audit.user_role !== undefined && !roleHasOfCapability(params.audit.user_role, "edit_prelaunch")) {
+    const planningQuantityOnly = params.quantityOnly && params.patch.quantite_lancee !== undefined &&
+      Boolean(params.patch.expected_updated_at) &&
+      patchKeys.every(key => key === "quantite_lancee" || key === "expected_updated_at");
+    if (hasStructuralChange && params.audit.user_role !== undefined &&
+      !roleHasOfCapability(params.audit.user_role, "edit_prelaunch") &&
+      !(planningQuantityOnly && roleHasOfCapability(params.audit.user_role, "plan_validate"))) {
       throw new HttpError(403, "OF_EDIT_FORBIDDEN", "Votre rôle ne permet pas de modifier la structure d'un OF.");
     }
 
@@ -3963,6 +3969,8 @@ export async function repoUpdateOrdreFabrication(params: {
     }
 
     if (params.patch.quantite_lancee !== undefined) {
+      if (Number(params.patch.quantite_lancee) < Number(ofRow.quantite_bonne))
+        throw new HttpError(422, "OF_QUANTITY_BELOW_PRODUCED", "La quantité ne peut pas être inférieure aux pièces déjà déclarées.");
       await assertMachiningGroupAdditionalQuantityEditable(client, params.id);
     }
 

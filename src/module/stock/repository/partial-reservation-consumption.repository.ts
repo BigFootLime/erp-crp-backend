@@ -47,14 +47,14 @@ async function consumeReservationTx(tx: PoolClient, input: ReservedInput, audit:
   const tracked=await reservationHasPhysicalBarsTx(tx,input.reservationId);
   if(tracked&&!input.physicalBarDebit)throw new HttpError(409,'MATERIAL_BAR_DEBIT_REQUIRED','Sélectionnez les barres dans le parcours de découpe.');
   if(input.physicalBarDebit&&(!tracked||input.kind&&input.kind!=='MATIERE'))throw new HttpError(409,'MATERIAL_BAR_DEBIT_REQUIRED','Cette réservation ne correspond pas aux barres préparées.');
-  // Free discarded length belongs to the selected bar. An unused hold on a
-  // different bar must not silently fund it or disappear from that other bar.
-  const extra=input.physicalBarDebit?materialBarConsumptionExtra(input.physicalBarDebit,input.reservationId,input.quantity)
-    :Math.max(0,input.quantity-(row.qty_reserved-row.qty_consumed));
+  // The selected physical bar funds any extension. Holds on other bars remain intact.
+  const {extra,extraCut}=input.physicalBarDebit?materialBarConsumptionExtra(tx,input.physicalBarDebit,input.reservationId,input.quantity)
+    :{extra:Math.max(0,input.quantity-(row.qty_reserved-row.qty_consumed)),extraCut:0};
   if(extra>0){
-    // Only the explicitly measured discarded end of a bar may extend this
-    // reservation. Free stock and quality release are rechecked under locks.
-    if(!Number.isFinite(input.barDiscardAllowance)||extra>(input.barDiscardAllowance??0)+1e-9||input.kind==='CONSOMMABLE'||input.kind==='COMPONENT')
+    // Allow the measured discarded end of a bar plus the authorized physical surplus cut.
+    // Free stock and quality release are rechecked under locks.
+    const discardAllowance=input.barDiscardAllowance??0;
+    if(!Number.isFinite(discardAllowance)||extra>discardAllowance+extraCut+1e-9||input.kind==='CONSOMMABLE'||input.kind==='COMPONENT')
       throw new HttpError(409,'MATERIAL_DEBIT_RESERVATION_EXCEEDED','Le prélèvement dépasse la réservation.');
     if(row.lot_id)await assertOperationalLotQualityEligibility({client:tx,lotId:row.lot_id,qty:extra,unit:row.unit,purpose:'RESERVE'});
     assertStockConsumptionAllowed(state,{movement_type:'RESERVE',qty:extra});

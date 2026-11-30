@@ -57,6 +57,14 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
     remainingQuantity:remaining,availableQuantity,canStart:remaining>0&&!blockers.length,partial:availableQuantity<remaining,blockers,warnings};
 }
 
+export function canRecordBarSurplus(operation: {
+  barSurplusAllowed: boolean; status: string; canStart: boolean;
+  remainingQuantity: number; blockers: ReadonlyArray<{code:string}>;
+}) {
+  return operation.barSurplusAllowed && operation.status==='RUNNING' && (operation.canStart
+    || (operation.remainingQuantity===0&&operation.blockers.length>0&&operation.blockers.every(b=>b.code==='QUANTITY_COMPLETE')));
+}
+
 /** Good, rejected, awaiting inspection and awaiting rework are exclusive outputs.
  * Rework time is recorded as an activity; resolving an output needs a correction. */
 export function assertOperationQuantityCeiling(f: {
