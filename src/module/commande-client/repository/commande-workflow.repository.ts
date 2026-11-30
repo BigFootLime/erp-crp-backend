@@ -30,6 +30,8 @@ import {
   assertCommandeQualityReleased,
 } from "./commande-fulfillment-guards.repository";
 import { assertOrderManufacturingPlanned } from "./commande-ar-readiness.repository";
+import { AR_REVISION_WORKFLOW_STATUSES } from "../domain/commande-ar-revision";
+import { readPendingCommandeArRevision } from "./commande-ar-revision.repository";
 
 type Queryable = Pick<PoolClient, "query">;
 
@@ -606,6 +608,8 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
     fulfilment_mode?: string | null;
     statut: CommandeWorkflowStatus;
     raw_statut: string | null;
+    ar_sent_at?: string | null;
+    updated_at?: string | null;
   };
 
   function isSupplierDropship(fulfilmentMode: unknown): boolean {
@@ -701,6 +705,8 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
       order_type: string | null;
       fulfilment_mode: string | null;
       raw_statut: string | null;
+      ar_sent_at: string | null;
+      updated_at: string | null;
     }>(
       `
         SELECT
@@ -709,6 +715,8 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
           cc.client_id,
           cc.order_type,
           cc.fulfilment_mode,
+          cc.ar_sent_at::text,
+          cc.updated_at::text,
           st.nouveau_statut AS raw_statut
         FROM commande_client cc
         LEFT JOIN LATERAL (
@@ -734,6 +742,8 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
       order_type: row.order_type,
       fulfilment_mode: row.fulfilment_mode,
       raw_statut: row.raw_statut,
+      ar_sent_at: row.ar_sent_at,
+      updated_at: row.updated_at,
       statut,
     };
     return options.forUpdate ? repoRetireCommandeTechnicalReview(tx, header) : header;
@@ -1031,8 +1041,19 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
       }
       await repoEnsureCommandeWorkflowCheckpoints(client, commandeId, header.statut);
       const checkpoints = await loadCommandeWorkflowCheckpoints(client, commandeId);
+      const arSent = checkpoints.find(cp => cp.checkpoint_code === "ar_sent" && cp.status === "done");
+      const revision = header.ar_sent_at && header.updated_at && AR_REVISION_WORKFLOW_STATUSES.has(header.statut) &&
+        arSent && canActOnCommandeWorkflowCheckpoint({
+          user_id:userId, user_role:userRole, responsible_role:arSent.responsible_role, assigned_user_id:arSent.assigned_user_id,
+        }) ? await readPendingCommandeArRevision(client, commandeId) : null;
       await client.query("COMMIT");
-      return buildWorkflowView(header, checkpoints, { user_id: userId, user_role: userRole });
+      return {
+        ...buildWorkflowView(header, checkpoints, { user_id: userId, user_role: userRole }),
+        ...(revision ? {ar_revision: {
+          pending:true as const, can_prepare:true as const, revision_token:revision.proof.token,
+          source_revision:header.updated_at!, previous_reference:revision.previous.reference,
+        }} : {}),
+      };
     } catch (e) {
       await client.query("ROLLBACK");
       throw e;

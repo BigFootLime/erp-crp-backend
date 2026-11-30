@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => ({
   markFailed: vi.fn(),
   readArchived: vi.fn(),
   findArchive: vi.fn(),
+  findRevisionReplay: vi.fn(),
+  resolveOfficialArchive: vi.fn(),
+  generationEnvelope: vi.fn(),
   readGeneralTerms: vi.fn().mockResolvedValue(null),
   connect: vi.fn(),
   loadGeneration: vi.fn(),
@@ -42,7 +45,7 @@ vi.mock("../../../shared/documents/issuer-identity.repository", () => ({
   readIssuerParty: mocks.issuer,
 }));
 vi.mock("../../../shared/authoritative-documents/authoritative-document.service", () => ({
-  getOfficialDocumentGenerationEnvelope: vi.fn(),
+  getOfficialDocumentGenerationEnvelope: mocks.generationEnvelope,
   getOfficialPdfDto: vi.fn(),
   readOfficialPdfBytes: mocks.readArchived,
   recordOfficialPdfPrintIntent: vi.fn(),
@@ -57,12 +60,15 @@ vi.mock("../repository/commande-ar.repository", () => ({
   repoCreateCommandeArDraft: mocks.createDraft,
   repoFinalizeCommandeArSend: mocks.finalizeSend,
   repoFindCommandeArOfficialArchiveId: mocks.findArchive,
+  repoFindCommandeArRevisionReplay: mocks.findRevisionReplay,
+  repoResolveCommandeArOfficialArchive: mocks.resolveOfficialArchive,
   repoGetCommandeArDraft: vi.fn(),
   repoLoadCommandeArGenerationData: mocks.loadGeneration,
   repoMarkCommandeArFailed: mocks.markFailed,
 }));
 
-import { buildCommandeArPdfBuffer, renderCommandeArOfficialPdf, svcGenerateCommandeAr, svcSendCommandeAr } from "./commande-ar.service";
+import { buildCommandeArPdfBuffer, renderCommandeArOfficialPdf, svcCreateCommandeArOfficial, svcGenerateCommandeAr, svcSendCommandeAr, svcSendCommandeArOfficial } from "./commande-ar.service";
+import { sendAcknowledgementSchema } from "../validators/commande-ar.validators";
 import type { AuthoritativePdfArchiveRecord } from "../../../shared/authoritative-documents/authoritative-document.types";
 
 
@@ -378,5 +384,70 @@ describe("AR line delivery dates #1119", () => {
       mkdirSync(process.env.OBS065_RENDER_PROOF_DIR, { recursive: true });
       writeFileSync(path.join(process.env.OBS065_RENDER_PROOF_DIR, "ar-line-dates.pdf"), bytes);
     }
+  });
+});
+
+describe("document officiel AR révisé", () => {
+  const archiveId = "33333333-3333-4333-8333-333333333333";
+  const proof = {kind:"DELIVERY_PROMISE_REVISION",token:"f".repeat(64),previous_ar_id:"initial",
+    roots:[{id:"root",version:"2",revision_event_id:"event"}]};
+  it("returns the generated revision's exact pending archive even when another is last", async () => {
+    vi.clearAllMocks();
+    mocks.connect.mockResolvedValueOnce({release:vi.fn()});
+    mocks.findRevisionReplay.mockResolvedValueOnce({...GENERATED_DRAFT,status:"SENT"});
+    mocks.generationEnvelope.mockResolvedValueOnce({state:"ARCHIVED",latest_document:{id:"different-document"}});
+    mocks.findArchive.mockResolvedValueOnce(archiveId);
+    const result = await svcCreateCommandeArOfficial({
+      commande_id:123,user_id:7,user_role:"Secretaire",idempotency_key:"replay-AR-v2",
+      source_revision:"order-version",reissue_reason:"Décalage validé",expected_promise_revision:proof.token,
+    });
+    expect(result).toMatchObject({ar_id:GENERATED_DRAFT.ar_id,archive_id:archiveId});
+    expect(mocks.findArchive).toHaveBeenCalledWith(123,GENERATED_DRAFT.ar_id,true);
+    expect(mocks.createDraft).not.toHaveBeenCalled();
+  });
+
+  it("accepts the operator's Test send without customer recipients and forwards its idempotency key", async () => {
+    vi.clearAllMocks();
+    vi.stubEnv("CERP_EMAIL_TEST_MODE","test");
+    vi.stubEnv("CERP_E2E_ISOLATED","");
+    try {
+      const input = sendAcknowledgementSchema.parse({
+        params:{id:"123",documentId:archiveId},
+        body:{recipient_emails:[],idempotency_key:"claim-AR-v2"},
+      });
+      mocks.resolveOfficialArchive.mockResolvedValueOnce(GENERATED_DRAFT.ar_id);
+      mocks.claimSend.mockResolvedValueOnce({
+        kind:"claimed",draft:{...GENERATED_DRAFT,content_snapshot:{...GENERATED_DRAFT.content_snapshot,ar_promise_revision:proof}},
+        lock_token:"token",idempotency_key:"claim-AR-v2",contacts:[],
+      });
+      mocks.findArchive.mockResolvedValueOnce(archiveId);
+      mocks.readArchived.mockResolvedValueOnce({bytes:ARCHIVED_PDF,filename:"AR-00000123-v2.pdf"});
+      mocks.sendEmail.mockResolvedValueOnce({ok:true,id:"provider-isolated"});
+      mocks.finalizeSend.mockResolvedValueOnce({result:{ar_id:GENERATED_DRAFT.ar_id},notifications:[]});
+      await svcSendCommandeArOfficial({commande_id:123,archive_id:archiveId,user_id:7,user_role:"Secretaire",body:input.body});
+      expect(mocks.claimSend).toHaveBeenCalledWith(expect.objectContaining({
+        idempotency_key:"claim-AR-v2",recipient_emails:[],
+      }));
+      expect(mocks.sendEmail).toHaveBeenCalledWith(expect.objectContaining({
+        to:["sender@example.test"],subject:expect.stringContaining("Accusé de réception révisé"),
+        idempotencyKey:"claim-AR-v2",
+        attachments:[{filename:"AR-00000123-v2.pdf",content:ARCHIVED_PDF,contentType:"application/pdf"}],
+      }));
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("rejects the same empty recipient list before any claim in Production mode", async () => {
+    vi.clearAllMocks();
+    vi.stubEnv("NODE_ENV","production");
+    vi.stubEnv("CERP_EMAIL_TEST_MODE","");
+    vi.stubEnv("CERP_ENVIRONMENT","production");
+    vi.stubEnv("DATABASE_URL","postgresql://fixture@127.0.0.1/cerp_prod");
+    try {
+      await expect(svcSendCommandeAr({
+        commande_id:123,user_id:7,user_role:"Secretaire",body:{...SEND_BODY,recipient_emails:[]},
+      })).rejects.toMatchObject({status:422,code:"COMMANDE_AR_RECIPIENT_REQUIRED"});
+      expect(mocks.claimSend).not.toHaveBeenCalled();
+      expect(mocks.sendEmail).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
   });
 });

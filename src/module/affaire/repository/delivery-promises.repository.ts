@@ -5,6 +5,7 @@ import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import { enqueueEntityChanged } from "../../../shared/realtime/realtime-outbox.service";
 import { centralCanonicalJson } from "../../planning/domain/central-canonical-json";
+import { enqueueCommandeArRevisionNotice } from "../../commande-client/repository/commande-ar-revision.repository";
 import { assertPromiseParts, measureDeliveryPromises, type DeliveryMeasure } from "../domain/delivery-promises";
 import type { AuditContext } from "../types/affaire.types";
 import type { ReviseDeliveryPromisesInput } from "../validators/delivery-promises.validators";
@@ -133,6 +134,11 @@ export async function reviseDeliveryPromises(affaireId: number, input: ReviseDel
                 throw new HttpError(409, "IDEMPOTENCY_KEY_REUSED", "Cette clé a déjà servi à une autre modification.");
             return { root_id: replay.root_id, replayed: true };
         }
+        // AR generation and send claims take this same order lock. Planning
+        // still comes first for the writer which also changes its revision.
+        await tx.query(`SELECT cc.id FROM public.commande_client cc
+          JOIN public.delivery_promise_roots r ON r.commande_id=cc.id
+          WHERE r.id=$1::uuid AND r.affaire_id=$2 FOR UPDATE OF cc`, [input.root_id, affaireId]);
         const root = (await tx.query<Root>(rootsSql + " WHERE r.id=$1::uuid AND r.affaire_id=$2 FOR UPDATE OF r", [input.root_id, affaireId])).rows[0];
         if (!root)
             throw new HttpError(404, "PROMISE_NOT_FOUND", "Engagement introuvable dans cette affaire.");
@@ -165,6 +171,7 @@ export async function reviseDeliveryPromises(affaireId: number, input: ReviseDel
             body: { event_type: "ACTION", action: "affaire.delivery-promise.revise", entity_type: "affaire", entity_id: String(affaireId), page_key: audit.page_key, path: audit.path, client_session_id: audit.client_session_id,
                 details: { root_id: root.id, initial_ar_id: root.ar_id, reason: input.reason, before, after: input.parts, client_id: root.client_id } } });
         await enqueueEntityChanged(tx, { entityType: "AFFAIRE", entityId: String(affaireId), action: "updated", module: "affaires", at: new Date().toISOString(), invalidateKeys: [`affaires:detail:${affaireId}`] }, { deduplicationKey: `delivery-promise:${event.id}` });
+        await enqueueCommandeArRevisionNotice(tx, root.commande_id, event.id);
         return { root_id: root.id, version: root.version + 1, event_id: event.id, replayed: false };
     });
 }

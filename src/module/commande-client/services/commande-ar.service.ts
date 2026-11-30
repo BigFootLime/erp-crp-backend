@@ -24,12 +24,14 @@ import {
   repoClaimCommandeArSend,
   repoCreateCommandeArDraft,
   repoFindCommandeArOfficialArchiveId,
+  repoFindCommandeArRevisionReplay,
   repoFinalizeCommandeArSend,
   repoLoadCommandeArGenerationData,
   repoListCommandeArDrafts,
   repoMarkCommandeArFailed,
   repoResolveCommandeArOfficialArchive,
   repoReadActiveArSenderEmail,
+  type CommandeArStoredDraft,
 } from "../repository/commande-ar.repository";
 import pool from "../../../config/database";
 import type { AuthoritativePdfArchiveRecord } from "../../../shared/authoritative-documents/authoritative-document.types";
@@ -42,6 +44,7 @@ import {
   sha256Canonical,
 } from "../domain/commande-ar-fingerprint";
 import { customerCommandeComment } from "../domain/commande-public-comment";
+import { onlyArPromiseDatesChanged, readArPromiseRevisionProof } from "../domain/commande-ar-revision";
 
 const ACKNOWLEDGEMENT_DOCUMENT_KIND = "CUSTOMER_ORDER_ACKNOWLEDGEMENT";
 
@@ -124,29 +127,33 @@ export function buildCommandeArEmailContent(params: {
   reference: string;
   contact: CommandeArEmailContact | null;
   custom_message?: string | null;
+  revised?: boolean;
 }): { subject: string; text: string; html: string } {
   const contactName = params.contact
     ? [params.contact.civility, params.contact.first_name, params.contact.last_name].filter((part) => part?.trim()).join(" ").trim()
     : "";
   const greeting = contactName || "Madame, Monsieur";
   const customerReference = params.customer_reference?.trim() || null;
-  const orderAcknowledgement = customerReference
-    ? `Nous vous confirmons la prise en compte de votre commande ${customerReference}.`
-    : "Nous vous confirmons la prise en compte de votre commande.";
+  const orderAcknowledgement = params.revised
+    ? `Nous vous confirmons les nouvelles échéances de votre commande${customerReference ? ` ${customerReference}` : ""}.`
+    : customerReference
+      ? `Nous vous confirmons la prise en compte de votre commande ${customerReference}.`
+      : "Nous vous confirmons la prise en compte de votre commande.";
+  const documentLabel = params.revised ? "Accusé de réception révisé" : "Accusé de réception";
   const lines = [
     `Bonjour ${greeting},`,
     "",
     orderAcknowledgement,
     "",
-    `Veuillez trouver en pièce jointe notre accusé de réception ${params.reference}.`,
+    `Veuillez trouver en pièce jointe notre ${documentLabel.toLowerCase()} ${params.reference}.`,
   ];
   if (params.custom_message?.trim()) lines.push("", params.custom_message.trim());
   lines.push("", "Cordialement,", "Croix Rousse Précision");
   const text = lines.join("\n");
   return {
     subject: customerReference
-      ? `Accusé de réception de votre commande ${customerReference} — ${params.reference}`
-      : `Accusé de réception de votre commande — ${params.reference}`,
+      ? `${documentLabel} de votre commande ${customerReference} — ${params.reference}`
+      : `${documentLabel} de votre commande — ${params.reference}`,
     text,
     html: renderCommandeArEmailHtml(text),
   };
@@ -360,14 +367,30 @@ export async function svcGenerateCommandeAr(params: {
   source_revision?: string | null;
   reissue_reason?: string | null;
   idempotency_key?: string | null;
+  expected_promise_revision?: string;
 }): Promise<CommandeArDraft> {
   const client = await pool.connect();
   try {
-    await repoAuthorizeCommandeArGeneration({
+    if (params.expected_promise_revision) {
+      if (!params.idempotency_key || !params.source_revision) {
+        throw new HttpError(409, "COMMANDE_AR_REVISION_ARCHIVE_REQUIRED", "Utilisez le document officiel pour réviser un AR envoyé.");
+      }
+      if (!params.reissue_reason?.trim()) {
+        throw new HttpError(422, "OFFICIAL_DOCUMENT_REISSUE_REASON_REQUIRED", "Un motif de réémission est requis.");
+      }
+      const replay = await repoFindCommandeArRevisionReplay({
+        tx:client, commande_id:params.commande_id, user_id:params.user_id, user_role:params.user_role,
+        idempotency_key:params.idempotency_key, promise_revision:params.expected_promise_revision,
+        source_revision:params.source_revision, reason:params.reissue_reason,
+      });
+      if (replay) return publicCommandeArDraft(replay, [], true);
+    }
+    const revision = await repoAuthorizeCommandeArGeneration({
       tx: client,
       commande_id: params.commande_id,
       user_id: params.user_id,
       user_role: params.user_role,
+      ...(params.expected_promise_revision ? {expected_promise_revision: params.expected_promise_revision} : {}),
     });
     const data = await repoLoadCommandeArGenerationData(client, params.commande_id);
     if (!data) {
@@ -399,6 +422,9 @@ export async function svcGenerateCommandeAr(params: {
       lines: data.lines.map((line) => ({ designation: line.designation, code_piece: line.code_piece, quantite: String(line.quantite), unite: line.unite, prix_unitaire_ht: String(line.prix_unitaire_ht), taux_tva: line.taux_tva == null ? null : String(line.taux_tva), total_ttc: String(line.total_ttc), delai_client: line.delai_client ?? null,...(line.promise_schedule?.length?{promise_schedule:line.promise_schedule}:{}) })), issuer,
     };
     const contentSnapshot = buildCommandeArContentSnapshot(data);
+    if (revision && !onlyArPromiseDatesChanged(revision.previous.snapshot, contentSnapshot)) {
+      throw new HttpError(409, "COMMANDE_AR_REVISION_COMMERCIAL_CHANGE", "Une donnée commerciale a changé depuis l’AR envoyé.");
+    }
     const contentFingerprint = sha256Canonical(contentSnapshot);
     const defaultContact = recipientSuggestions.filter((suggestion) => suggestion.is_default && suggestion.contact_id).length === 1
       ? data.contacts.find((contact) => contact.contact_id === recipientSuggestions.find((suggestion) => suggestion.is_default)?.contact_id) ?? null
@@ -434,11 +460,13 @@ export async function svcGenerateCommandeAr(params: {
         customer_reference: customerReference,
         reference,
         contact: defaultContact,
+        revised: Boolean(revision),
       }).subject,
       body_text_factory: ({ reference }) => buildCommandeArEmailContent({
         customer_reference: customerReference,
         reference,
         contact: defaultContact,
+        revised: Boolean(revision),
       }).text,
       recipient_suggestions: recipientSuggestions,
       content_fingerprint: contentFingerprint,
@@ -448,11 +476,19 @@ export async function svcGenerateCommandeAr(params: {
       official_request_idempotency_key: params.idempotency_key ?? undefined,
       official_expected_source_revision: params.source_revision ?? undefined,
       official_reissue_reason: params.reissue_reason ?? undefined,
+      ...(params.expected_promise_revision ? {expected_promise_revision:params.expected_promise_revision} : {}),
     });
 
-    return {
+    return publicCommandeArDraft(draft, recipientSuggestions);
+  } finally {
+    client.release();
+  }
+}
+
+function publicCommandeArDraft(draft: CommandeArStoredDraft, recipientSuggestions: CommandeArRecipientSuggestion[], reused = false): CommandeArDraft {
+  return {
       ar_id: draft.ar_id,
-      commande_id: params.commande_id,
+      commande_id: draft.commande_id,
       document_id: draft.document_id,
       document_name: draft.document_name,
       reference: draft.reference,
@@ -466,12 +502,9 @@ export async function svcGenerateCommandeAr(params: {
       sent_at: draft.sent_at,
       preview_path: draft.preview_path,
       is_obsolete: false,
-      reused_draft: false,
+      reused_draft: reused,
       recipient_suggestions: recipientSuggestions,
-    };
-  } finally {
-    client.release();
-  }
+  };
 }
 
 export async function svcSendCommandeAr(params: {
@@ -481,6 +514,10 @@ export async function svcSendCommandeAr(params: {
   body: SendCommandeArBodyDTO;
 }): Promise<CommandeArSendResult> {
   const recipientEmails = params.body.recipient_emails.map((email) => email.trim().toLowerCase());
+  const isolatedSink = process.env.CERP_E2E_ISOLATED === "1" && process.env.CERP_E2E_MANAGED_STACK === "1" && process.env.CERP_E2E_EMAIL_SINK === "1";
+  if (!recipientEmails.length && (!isTestEmailEnvironment() || isolatedSink)) {
+    throw new HttpError(422, "COMMANDE_AR_RECIPIENT_REQUIRED", "Sélectionnez un destinataire pour envoyer l’accusé de réception.");
+  }
   const recipientContactIds = [...params.body.recipient_contact_ids];
   const payloadFingerprint = sha256Canonical({
     recipient_emails: [...recipientEmails].sort(),
@@ -507,7 +544,6 @@ export async function svcSendCommandeAr(params: {
   try {
     // The actor comes from authentication, never from the recipient form. The
     // isolated harness still permits only its loopback example.local sink.
-    const isolatedSink = process.env.CERP_E2E_ISOLATED === "1" && process.env.CERP_E2E_MANAGED_STACK === "1" && process.env.CERP_E2E_EMAIL_SINK === "1";
     const testSenderEmail = isTestEmailEnvironment() && !isolatedSink
       ? await repoReadActiveArSenderEmail(params.user_id)
       : undefined;
@@ -556,6 +592,7 @@ export async function svcSendCommandeAr(params: {
       reference: draft.reference,
       contact: selectedContact,
       custom_message: emailBodyOverride ? null : params.body.message,
+      revised: readArPromiseRevisionProof(draft.content_snapshot) !== null,
     });
     // `email_body` is the complete operator-reviewed text exposed by the
     // preparation dialog. Older callers use `message`, which is inserted in
@@ -677,13 +714,18 @@ export async function svcListCommandeArVersions(params: {
 
 export async function svcCreateCommandeArOfficial(params: {
   commande_id: number; user_id: number; user_role: string | null | undefined; source_revision: string; reissue_reason?: string | null; idempotency_key: string;
+  expected_promise_revision?: string;
 }) {
   // The repository performs source freshness and reissue checks while holding
   // the command row lock, after handling a same-key replay.
   const draft = await svcGenerateCommandeAr(params);
-  return getOfficialDocumentGenerationEnvelope({
+  const envelope = await getOfficialDocumentGenerationEnvelope({
     tx: pool, entityType: "commande-client", entityId: String(draft.commande_id), documentKind: ACKNOWLEDGEMENT_DOCUMENT_KIND, baseUrl: acknowledgementBase(params.commande_id),
   });
+  if (!params.expected_promise_revision) return envelope;
+  const archiveId = await repoFindCommandeArOfficialArchiveId(params.commande_id, draft.ar_id, true);
+  if (!archiveId) throw new HttpError(409, "ACKNOWLEDGEMENT_ARCHIVE_MISSING", "Le document correspondant à cette révision est introuvable.");
+  return {...envelope, ar_id:draft.ar_id, archive_id:archiveId};
 }
 
 const acknowledgementBase = (commandeId: number) => `/commandes/${commandeId}/acknowledgements`;
