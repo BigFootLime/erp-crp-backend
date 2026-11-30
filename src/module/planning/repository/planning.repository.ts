@@ -8,6 +8,7 @@ import pool from "../../../config/database";
 import { readWorkstationDefaults } from '../../production/repository/workstation-defaults.repository';
 import { isWorkstationType, resolveDefaultPoste } from '../../production/domain/workstation-defaults';
 import { readPlanningEligibleOfIds } from "./planning-of-eligibility.repository";
+import { confirmOfScheduleTx } from "./planning-confirmation.repository";
 import { ROUTING_ALLOWED_MACHINES_SQL } from "./planning-operation-resources.repository";
 import {assertMaintenanceMachineUnblockedTx} from "../../production/repository/operator-maintenance-read.repository";
 import { transferSecureUploadToDestination } from "../../../shared/uploads/secure-upload";
@@ -964,6 +965,7 @@ async function maybePromoteOfAndCommandeAfterPlanning(params: {
     running_ops: number;
     active_events: number;
     order_type: string | null;
+    confirm_explicitly: boolean;
   }>(
     `
       SELECT
@@ -971,6 +973,9 @@ async function maybePromoteOfAndCommandeAfterPlanning(params: {
         o.commande_id::text AS commande_id,
         o.numero,
         cc.order_type,
+        (o.preparation_rules_version IS NOT NULL OR EXISTS (
+          SELECT 1 FROM public.of_dossier_validations v WHERE v.of_id=o.id
+        )) AS confirm_explicitly,
         COUNT(op.id)::int AS total_ops,
         COUNT(op.id) FILTER (WHERE op.status = 'DONE'::of_operation_status)::int AS done_ops,
         COUNT(op.id) FILTER (WHERE op.status = 'RUNNING'::of_operation_status)::int AS running_ops,
@@ -1020,7 +1025,7 @@ async function maybePromoteOfAndCommandeAfterPlanning(params: {
   if (currentStatus !== "ANNULE" && currentStatus !== "CLOTURE") {
     if (row.total_ops > 0 && row.done_ops === row.total_ops) nextStatus = "TERMINE";
     else if (row.running_ops > 0) nextStatus = "EN_COURS";
-    else if (row.active_events > 0 && currentStatus === "BROUILLON") nextStatus = "PLANIFIE";
+    else if (!row.confirm_explicitly && row.active_events > 0 && currentStatus === "BROUILLON") nextStatus = "PLANIFIE";
   }
 
   if (nextStatus && nextStatus !== currentStatus) {
@@ -1046,7 +1051,7 @@ async function maybePromoteOfAndCommandeAfterPlanning(params: {
   }
 
   const commandeId = toNullableInt(row.commande_id, "ordres_fabrication.commande_id");
-  if (!commandeId || row.active_events <= 0) return [];
+  if (row.confirm_explicitly || !commandeId || row.active_events <= 0) return [];
   const internalOrder = String(row.order_type ?? "").toUpperCase() === "INTERNE";
 
   // Scheduling an operation is durable on its own. Do not roll it back or
@@ -1167,6 +1172,38 @@ export async function repoValidatePlanningForAr(params: {
   const skipped: PlanningValidationResult["skipped_commandes"] = [];
 
   return withRealtimeOutboxTransaction(client, async () => {
+    const confirmed: NonNullable<PlanningValidationResult["of_results"]> = [];
+    let requestedOrders = params.body.commande_ids;
+    const settings = (await client.query<{ revision: string; activation: string }>(
+      "SELECT revision::text,activation FROM public.planning_central_settings WHERE singleton FOR UPDATE",
+    )).rows[0];
+    if (params.body.of_ids) {
+      if (settings?.revision !== params.body.expected_planning_revision) {
+        throw new HttpError(409, "PLANNING_REVISION_CONFLICT", "Le planning a changé. Actualisez avant de le valider.");
+      }
+      if (!settings || !["COMMIT", "EXECUTE", "LEARN"].includes(settings.activation)) {
+        throw new HttpError(409, "PLANNING_NOT_COMMITTABLE", "La validation du planning n’est pas disponible.");
+      }
+      const selected = [...new Set(params.body.of_ids)];
+      const orders = (await client.query<{ id: string; numero: string; commande_id: string | null }>(`
+        SELECT o.id::text,o.numero,COALESCE(o.commande_id,l.commande_id)::text AS commande_id
+        FROM public.ordres_fabrication o LEFT JOIN public.commande_ligne l ON l.id=o.commande_ligne_id
+        WHERE o.id=ANY($1::bigint[]) ORDER BY o.id`, [selected])).rows;
+      if (selected.length !== orders.length) throw new HttpError(404, "PLANNING_OF_NOT_FOUND", "Un OF sélectionné est introuvable.");
+      requestedOrders = [...new Set(orders.flatMap(row => row.commande_id ? [toInt(row.commande_id, "commande_client.id")] : []))].sort((a,b) => a-b);
+      for (const commande_id of requestedOrders) {
+        await repoAssertPlanningCheckpointAccess({ tx: client, commande_id, user_id: params.audit.user_id, user_role: params.audit.role });
+      }
+      for (const row of orders) {
+        const of_id = toInt(row.id, "ordres_fabrication.id");
+        const result = await confirmOfScheduleTx(client, of_id, params.audit.user_id);
+        confirmed.push({ of_id, numero: row.numero, ...result });
+        if (result.kind === "CONFIRMED") await enqueueEntityChanged(client, {
+          entityType: "OF", entityId: row.id, action: "updated", module: "production", at: new Date().toISOString(),
+          invalidateKeys: ["production:ofs", `production:of:${of_id}`],
+        }, { deduplicationKey: `planning-confirmation:${settings.revision}:${of_id}` });
+      }
+    }
     const where: string[] = [
       "e.archived_at IS NULL",
       "e.status <> 'CANCELLED'::planning_event_status",
@@ -1181,8 +1218,8 @@ export async function repoValidatePlanningForAr(params: {
     if (params.body.event_ids?.length) {
       where.push(`e.id = ANY(${push(params.body.event_ids)}::uuid[])`);
     }
-    if (params.body.commande_ids?.length) {
-      where.push(`o.commande_id = ANY(${push(params.body.commande_ids)}::bigint[])`);
+    if (!params.body.of_ids && requestedOrders) {
+      where.push(`o.commande_id = ANY(${push(requestedOrders)}::bigint[])`);
     }
     if (params.body.from && params.body.to) {
       const fromP = push(params.body.from);
@@ -1199,14 +1236,17 @@ export async function repoValidatePlanningForAr(params: {
       order_type: string | null;
     };
 
+    const chosen = params.body.of_ids
+      ? `SELECT unnest(${push(requestedOrders ?? [])}::bigint[]) AS commande_id`
+      : `SELECT DISTINCT o.commande_id
+          FROM public.planning_events e
+          LEFT JOIN public.of_operations op ON op.id=e.of_operation_id
+          JOIN public.ordres_fabrication o ON o.id=COALESCE(e.of_id,op.of_id)
+          WHERE ${where.join(" AND ")}`;
     const candidatesRes = await client.query<CandidateRow>(
       `
         WITH candidate_ids AS (
-          SELECT DISTINCT o.commande_id
-          FROM public.planning_events e
-          LEFT JOIN public.of_operations op ON op.id = e.of_operation_id
-          JOIN public.ordres_fabrication o ON o.id = COALESCE(e.of_id, op.of_id)
-          WHERE ${where.join(" AND ")}
+          ${chosen}
         )
         SELECT
           cc.id::text AS commande_id,
@@ -1226,8 +1266,8 @@ export async function repoValidatePlanningForAr(params: {
     const candidates = candidatesRes.rows;
     const candidateIds = new Set(candidates.map((row) => toInt(row.commande_id, "commande_client.id")));
 
-    if (params.body.commande_ids?.length) {
-      const requested = Array.from(new Set(params.body.commande_ids));
+    if (requestedOrders?.length) {
+      const requested = Array.from(new Set(requestedOrders));
       const missing = requested.filter((id) => !candidateIds.has(id));
       if (missing.length) {
         const missingRes = await client.query<{ id: string; numero: string }>(
@@ -1258,11 +1298,18 @@ export async function repoValidatePlanningForAr(params: {
       const commandeId = toInt(row.commande_id, "commande_client.id");
       const internalOrder = String(row.order_type ?? "").toUpperCase() === "INTERNE";
       if (row.ar_sent_at) {
+        const deliveryAffaires = params.body.of_ids ? (await client.query<{ id: number; reference: string }>(`
+          SELECT DISTINCT a.id::int AS id,a.reference
+          FROM public.delivery_promise_roots r JOIN public.affaire a ON a.id=r.affaire_id
+          WHERE r.commande_id=$1 ORDER BY a.reference,a.id::int`, [commandeId])).rows : undefined;
         skipped.push({
           commande_id: commandeId,
           numero: row.numero,
           reason: "AR_ALREADY_SENT",
-          message: "AR deja envoye; planning verrouille.",
+          message: params.body.of_ids
+            ? "Un AR a déjà été envoyé. Révisez l’engagement de livraison de l’affaire si la date client a changé."
+            : "AR deja envoye; planning verrouille.",
+          ...(deliveryAffaires?.length ? {delivery_affaires: deliveryAffaires} : {}),
         });
         continue;
       }
@@ -1301,6 +1348,14 @@ export async function repoValidatePlanningForAr(params: {
         user_role: params.audit.role,
       });
       try {
+        if (!params.body.of_ids) {
+          const prepared = (await client.query<{id: string}>(`
+            SELECT o.id::text FROM public.ordres_fabrication o LEFT JOIN public.commande_ligne l ON l.id=o.commande_ligne_id
+            WHERE (o.commande_id=$1 OR l.commande_id=$1) AND o.statut='BROUILLON'
+              AND EXISTS(SELECT 1 FROM public.of_dossier_validations v WHERE v.of_id=o.id AND v.invalidated_at IS NULL)
+            ORDER BY o.id`, [commandeId])).rows;
+          for (const of of prepared) await confirmOfScheduleTx(client, Number(of.id), params.audit.user_id);
+        }
         await assertOrderManufacturingPlanned(client, commandeId);
         transition = await repoApplyCommandeWorkflowMilestone({
           tx: client,
@@ -1349,6 +1404,7 @@ export async function repoValidatePlanningForAr(params: {
       details: {
         event_ids: params.body.event_ids ?? null,
         commande_ids: params.body.commande_ids ?? null,
+        of_results: params.body.of_ids ? confirmed : null,
         from: params.body.from ?? null,
         to: params.body.to ?? null,
         validated_commandes: validated.map((item) => item.commande_id),
@@ -1375,6 +1431,7 @@ export async function repoValidatePlanningForAr(params: {
     }
     const commandeIds = validated.map((item) => item.commande_id);
     return {
+      ...(params.body.of_ids ? { of_results: confirmed } : {}),
       validated_commandes: validated,
       skipped_commandes: skipped,
       ar_prompt: {

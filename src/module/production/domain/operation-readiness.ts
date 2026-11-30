@@ -5,6 +5,7 @@ export type OperationBlocker = {code: string; message: string; action: string; t
 export type OperationReadinessFacts = {
   id: string; label: string; phase: number; status: string; targetQuantity: number; processedQuantity: number;
   dossierComplete: boolean; executionStatus: string; planned: boolean; machineBlocked: boolean;
+  planningConfirmationRequired?: boolean;
   preparationMissing: boolean; programRequired: boolean; programReady: boolean; qualityBlocked: boolean;
    componentsMissing: boolean; inspectionMissing?: boolean; wholeOfMaterialBlockers?: string[];
   materials: Array<{label: string; availableBlanks: number; allowPartial: boolean; blockers: string[]}>;
@@ -20,6 +21,8 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
   if (!["BROUILLON", "PLANIFIE", "EN_COURS", "EN_PAUSE"].includes(f.executionStatus)) block("OF_CLOSED", "Cet OF est clôturé ou annulé.", "Consulter son historique", "dossier");
   if (!f.dossierComplete) block("DOSSIER_INCOMPLETE", "Le dossier doit être Complet avant le démarrage.", "Compléter ou revalider le dossier", "dossier");
   if (!f.planned) block("OPERATION_NOT_PLANNED", "Cette opération ne possède pas de créneau engagé.", "Planifier cette opération", "planning");
+  else if (f.planningConfirmationRequired && f.executionStatus === "BROUILLON") block("PLANNING_CONFIRMATION_REQUIRED",
+    "Le planning de cet OF doit être validé avant le démarrage.", "Valider le planning", "planning");
   if (["DONE", "CANCELLED", "BLOCKED"].includes(f.status)) block("OPERATION_UNAVAILABLE", f.status === "DONE" ? "Cette opération est déjà terminée." : "Cette opération est suspendue ou annulée.", "Consulter l’opération", "operations");
   if (f.machineBlocked) block("MACHINE_UNAVAILABLE", "La ressource affectée est indisponible.", "Vérifier la ressource ou la réaffecter", "planning");
    if (f.preparationMissing) block("MATERIAL_PREPARATION_MISSING", "Un besoin matière n’est pas encore relié à son opération.", "Compléter la préparation matière", "matiere");

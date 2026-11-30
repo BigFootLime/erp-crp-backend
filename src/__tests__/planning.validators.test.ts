@@ -5,11 +5,25 @@ import {
   createPlanningEventSchema,
   isValidPlanningDateTime,
   listPlanningEventsQuerySchema,
+  validatePlanningForArSchema,
 } from "../module/planning/validators/planning.validators";
 import {
   planningIntelligenceQuerySchema,
   planningPreferencesBodySchema,
 } from "../module/planning/validators/planning-intelligence.validators";
+
+describe("planning confirmation selection", () => {
+  it("requires the central snapshot revision for explicit OF confirmation", () => {
+    expect(validatePlanningForArSchema.safeParse({ body: { of_ids: [15], expected_planning_revision: "824" } }).success).toBe(true);
+    expect(validatePlanningForArSchema.safeParse({ body: { of_ids: [15] } }).success).toBe(false);
+    expect(validatePlanningForArSchema.safeParse({ body: { commande_ids: [15], expected_planning_revision: "824" } }).success).toBe(false);
+    expect(validatePlanningForArSchema.safeParse({ body: { of_ids: [15], expected_planning_revision: "824", commande_ids: [15] } }).success).toBe(false);
+  });
+
+  it("keeps existing Classic Planning command selection", () => {
+    expect(validatePlanningForArSchema.safeParse({ body: { commande_ids: [15] } }).success).toBe(true);
+  });
+});
 
 describe("planning datetime validation", () => {
   it("accepts more than 100 offset-qualified ISO-8601 combinations", () => {
