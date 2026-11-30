@@ -6,7 +6,7 @@ import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repos
 import { enqueueEntityChanged } from "../../../shared/realtime/realtime-outbox.service";
 import { centralCanonicalJson } from "../../planning/domain/central-canonical-json";
 import { enqueueCommandeArRevisionNotice } from "../../commande-client/repository/commande-ar-revision.repository";
-import { assertPromiseParts, measureDeliveryPromises, type DeliveryMeasure } from "../domain/delivery-promises";
+import { assertPromiseParts, measureDeliveryPromises, outstandingPromiseSchedule, type DeliveryMeasure } from "../domain/delivery-promises";
 import type { AuditContext } from "../types/affaire.types";
 import type { ReviseDeliveryPromisesInput } from "../validators/delivery-promises.validators";
 import type { RecordDeliveryPromiseEvidenceInput } from "../validators/delivery-promises.validators";
@@ -150,9 +150,12 @@ export async function reviseDeliveryPromises(affaireId: number, input: ReviseDel
         if (!currentAllocation || Math.abs(currentAllocation.quantity - root.initial_quantity) > 0.000001)
             throw new HttpError(409, "PROMISE_ORDER_QUANTITY_CHANGED", "La quantité commerciale a été modifiée depuis l'AR. Réconciliez l'avenant de commande avant de répartir les dates.");
         assertPromiseParts(input.parts, root.initial_quantity - root.shipped_quantity);
-        const before = (await tx.query(`SELECT p.id::text,p.quantity::float8,p.due_date::text,
+        const before = (await tx.query<Pick<Part, "id" | "quantity" | "due_date" | "shipped_quantity">>(`SELECT p.id::text,p.quantity::float8,p.due_date::text,
       COALESCE((SELECT sum(s.quantity) FROM public.delivery_promise_shipments s WHERE s.part_id=p.id),0)::float8 AS shipped_quantity
       FROM public.delivery_promise_parts p WHERE p.root_id=$1::uuid AND p.retired_at IS NULL ORDER BY p.due_date,p.id FOR UPDATE`, [root.id])).rows;
+        if (centralCanonicalJson(outstandingPromiseSchedule(before)) === centralCanonicalJson(outstandingPromiseSchedule(input.parts))) {
+            return { root_id: root.id, version: root.version, replayed: false };
+        }
         const event = (await tx.query<{
             id: string;
         }>(`INSERT INTO public.delivery_promise_events(root_id,actor_id,request_key,request,reason,before_parts,after_parts)
