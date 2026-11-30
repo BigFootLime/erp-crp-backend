@@ -59,7 +59,13 @@ export function roleHasCommandeFournisseurCapability(
   role: string | null | undefined,
   capability: CommandeFournisseurCapability
 ): boolean {
-  if (hasGrantedAccountModuleAccess()) return true;
+  return hasGrantedAccountModuleAccess() || roleHasStrictCommandeFournisseurCapability(role, capability);
+}
+
+export function roleHasStrictCommandeFournisseurCapability(
+  role: string | null | undefined,
+  capability: CommandeFournisseurCapability,
+): boolean {
   if (!role) return false;
   const normalized = role.trim().toLowerCase();
   if (!normalized) return false;

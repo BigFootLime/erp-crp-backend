@@ -5,12 +5,16 @@ import {
   listRfqs, orderPurchaseNeeds, saveRfqResponse, sendRfq, uploadRfqAttachment, withdrawPurchaseNeed,
 } from "../controllers/material-purchasing.controller";
 import { generalTermsHandlers } from "../../../shared/commercial-terms/commercial-terms.http";
-import { requestHasGrantedAccountModuleAccess } from "../../access-control/context/account-module-access.context";
+import {
+  requestHasElevatedAccountModuleAccess,
+  requestHasGrantedAccountModuleAccess,
+} from "../../access-control/context/account-module-access.context";
 
 import { HttpError } from "../../../utils/httpError";
 import { requireSupplierSandbox } from "../../supplier-sandbox/middlewares/supplier-sandbox.middleware";
 import {
   roleHasCommandeFournisseurCapability,
+  roleHasStrictCommandeFournisseurCapability,
   type CommandeFournisseurCapability,
 } from "../domain/commande-fournisseur-rbac";
 import {
@@ -158,22 +162,39 @@ router.post(
   confirmPropositions,
 );
 
+// An ordinary module grant admits the request to the router. Sensitive purchasing
+// actions still require the role capability or an elevated supplier module grant.
+function requireMaterialPurchasingCapabilities(...capabilities: CommandeFournisseurCapability[]): RequestHandler {
+  return (req, _res, next) => {
+    const elevatedSupplierAccess = req.accountModuleAccess?.moduleKey === "commandes-fournisseurs"
+      && requestHasElevatedAccountModuleAccess(req);
+    if (elevatedSupplierAccess || capabilities.every(
+      capability => roleHasStrictCommandeFournisseurCapability(req.user?.role, capability),
+    )) {
+      next();
+      return;
+    }
+
+    next(new HttpError(403, "FORBIDDEN", "Votre rôle ne permet pas cette action sur les commandes fournisseurs."));
+  };
+}
+
 const uploadMaterialRfqResponse = createSecureUpload("material-rfq-response", { storage: "memory" }).single("file");
-router.get("/material-purchasing/needs", requireCapability("read"), listPurchaseNeeds);
-router.post("/material-purchasing/needs/order", requireCapability("create"), orderPurchaseNeeds);
-router.delete("/material-purchasing/needs/:id", requireCapability("update_draft"), withdrawPurchaseNeed);
-router.get("/material-purchasing/rfqs", requireCapability("read"), requireCapability("prices"), listRfqs);
-router.get("/material-purchasing/rfqs/:id", requireCapability("read"), requireCapability("prices"), getRfq);
-router.post("/material-purchasing/rfqs", requireCapability("update_draft"), requireCapability("prices"), createRfq);
-router.post("/material-purchasing/rfqs/:id/suppliers", requireCapability("update_draft"), requireCapability("prices"), addRfqSuppliers);
-router.get("/material-purchasing/rfqs/:id/pdf", requireCapability("read"), requireCapability("prices"), getRfqPdf);
-router.post("/material-purchasing/rfqs/:id/send", requireCapability("send"), requireCapability("prices"), sendRfq);
-router.put("/material-purchasing/rfqs/:id/suppliers/:supplierId/response", requireCapability("update_draft"), requireCapability("prices"), saveRfqResponse);
-router.post("/material-purchasing/rfqs/:id/suppliers/:supplierId/attachment", requireCapability("update_draft"), requireCapability("prices"), uploadMaterialRfqResponse, uploadRfqAttachment);
-router.get("/material-purchasing/rfqs/:id/suppliers/:supplierId/attachment", requireCapability("read"), requireCapability("prices"), downloadRfqAttachment);
-router.get("/material-purchasing/rfqs/:id/suppliers/:supplierId/attachments/:attachmentId", requireCapability("read"), requireCapability("prices"), downloadRfqAttachment);
-router.post("/material-purchasing/rfqs/:id/award", requireCapability("create"), requireCapability("prices"), awardRfq);
-router.post("/material-purchasing/rfqs/:id/cancel", requireCapability("update_draft"), requireCapability("prices"), cancelRfq);
+router.get("/material-purchasing/needs", requireMaterialPurchasingCapabilities("read"), listPurchaseNeeds);
+router.post("/material-purchasing/needs/order", requireMaterialPurchasingCapabilities("create"), orderPurchaseNeeds);
+router.delete("/material-purchasing/needs/:id", requireMaterialPurchasingCapabilities("update_draft"), withdrawPurchaseNeed);
+router.get("/material-purchasing/rfqs", requireMaterialPurchasingCapabilities("read", "prices"), listRfqs);
+router.get("/material-purchasing/rfqs/:id", requireMaterialPurchasingCapabilities("read", "prices"), getRfq);
+router.post("/material-purchasing/rfqs", requireMaterialPurchasingCapabilities("update_draft", "prices"), createRfq);
+router.post("/material-purchasing/rfqs/:id/suppliers", requireMaterialPurchasingCapabilities("update_draft", "prices"), addRfqSuppliers);
+router.get("/material-purchasing/rfqs/:id/pdf", requireMaterialPurchasingCapabilities("read", "prices"), getRfqPdf);
+router.post("/material-purchasing/rfqs/:id/send", requireMaterialPurchasingCapabilities("send", "prices"), sendRfq);
+router.put("/material-purchasing/rfqs/:id/suppliers/:supplierId/response", requireMaterialPurchasingCapabilities("update_draft", "prices"), saveRfqResponse);
+router.post("/material-purchasing/rfqs/:id/suppliers/:supplierId/attachment", requireMaterialPurchasingCapabilities("update_draft", "prices"), uploadMaterialRfqResponse, uploadRfqAttachment);
+router.get("/material-purchasing/rfqs/:id/suppliers/:supplierId/attachment", requireMaterialPurchasingCapabilities("read", "prices"), downloadRfqAttachment);
+router.get("/material-purchasing/rfqs/:id/suppliers/:supplierId/attachments/:attachmentId", requireMaterialPurchasingCapabilities("read", "prices"), downloadRfqAttachment);
+router.post("/material-purchasing/rfqs/:id/award", requireMaterialPurchasingCapabilities("create", "prices"), awardRfq);
+router.post("/material-purchasing/rfqs/:id/cancel", requireMaterialPurchasingCapabilities("update_draft", "prices"), cancelRfq);
 
 router.get("/:id", requireCapability("read"), getCommandeFournisseur);
 router.get("/:id/email", requireCapability("send"), previewSupplierEmail);

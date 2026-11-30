@@ -8,7 +8,7 @@ export type GeneratedRouteContract = {
   rbac: readonly string[];
 };
 
-export const GENERATED_ROUTE_SOURCE_SHA256 = "df6349cd8e7c6e3a7388b002669dbc5ad68658a4acbc3b8c5ecd5220d64208d9";
+export const GENERATED_ROUTE_SOURCE_SHA256 = "1a549f956c926331ddc2d0518429793774b664e3a6aab2e34d98c2975e431e1e";
 export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
@@ -4669,7 +4669,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:127",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:131",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4686,7 +4686,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:147",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:151",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4703,7 +4703,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:178",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:199",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4720,7 +4720,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/commandes-fournisseurs/{id}",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:216",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:237",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4737,7 +4737,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/accuse",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:249",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:270",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4754,7 +4754,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}/consultations",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:204",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:225",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4773,7 +4773,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/consultations/commands",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:210",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:231",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4792,7 +4792,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/documents",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:251",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:272",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4809,7 +4809,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}/documents/{documentId}",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:252",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:273",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4826,7 +4826,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/duplicate",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:297",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:318",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4843,7 +4843,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}/email",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:179",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:200",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4860,7 +4860,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/email",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:181",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:202",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4877,7 +4877,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/email/document",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:180",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:201",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4894,7 +4894,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}/general-terms",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:115",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:119",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4911,7 +4911,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "put",
     "path": "/commandes-fournisseurs/{id}/general-terms",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:116",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:120",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4943,7 +4943,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/lignes",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:222",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:243",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4960,7 +4960,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "delete",
     "path": "/commandes-fournisseurs/{id}/lignes/{ligneId}",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:238",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:259",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4977,7 +4977,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/commandes-fournisseurs/{id}/lignes/{ligneId}",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:233",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:254",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -4994,7 +4994,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "put",
     "path": "/commandes-fournisseurs/{id}/lignes/{ligneId}/treatment-estimate",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:223",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:244",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5011,7 +5011,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/lignes/reorder",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:228",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:249",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5028,7 +5028,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}/official-documents",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:261",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:282",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5045,7 +5045,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/official-documents",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:266",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:287",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5062,7 +5062,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}/official-documents/{documentId}",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:271",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:292",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5079,7 +5079,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}/official-documents/{documentId}/download",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:281",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:302",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5096,7 +5096,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}/official-documents/{documentId}/general-terms",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:121",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:125",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5113,7 +5113,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}/official-documents/{documentId}/preview",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:276",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:297",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5130,7 +5130,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/official-documents/{documentId}/print-intents",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:286",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:307",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5147,7 +5147,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}/open-contracts",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:192",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:213",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5166,7 +5166,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/open-contracts/commands",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:198",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:219",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5185,7 +5185,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}/qualification",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:182",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:203",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5202,7 +5202,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/receptions/resync",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:292",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:313",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5219,7 +5219,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/{id}/transition",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:244",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:265",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5236,7 +5236,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/{id}/treatment-estimates",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:187",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:208",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5253,7 +5253,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/kpis",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:128",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:132",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5270,287 +5270,263 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/material-purchasing/needs",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:162",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:183",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(read)",
+      "requireMaterialPurchasingCapabilities(read)",
       "listPurchaseNeeds"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(read)"
+      "requireMaterialPurchasingCapabilities(read)"
     ]
   },
   {
     "method": "delete",
     "path": "/commandes-fournisseurs/material-purchasing/needs/{id}",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:164",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:185",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(update_draft)",
+      "requireMaterialPurchasingCapabilities(update_draft)",
       "withdrawPurchaseNeed"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(update_draft)"
+      "requireMaterialPurchasingCapabilities(update_draft)"
     ]
   },
   {
     "method": "post",
     "path": "/commandes-fournisseurs/material-purchasing/needs/order",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:163",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:184",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(create)",
+      "requireMaterialPurchasingCapabilities(create)",
       "orderPurchaseNeeds"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(create)"
+      "requireMaterialPurchasingCapabilities(create)"
     ]
   },
   {
     "method": "get",
     "path": "/commandes-fournisseurs/material-purchasing/rfqs",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:165",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:186",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(read)",
-      "requireCapability(prices)",
+      "requireMaterialPurchasingCapabilities(read,prices)",
       "listRfqs"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(read)",
-      "requireCapability(prices)"
+      "requireMaterialPurchasingCapabilities(read,prices)"
     ]
   },
   {
     "method": "post",
     "path": "/commandes-fournisseurs/material-purchasing/rfqs",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:167",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:188",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(update_draft)",
-      "requireCapability(prices)",
+      "requireMaterialPurchasingCapabilities(update_draft,prices)",
       "createRfq"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(update_draft)",
-      "requireCapability(prices)"
+      "requireMaterialPurchasingCapabilities(update_draft,prices)"
     ]
   },
   {
     "method": "get",
     "path": "/commandes-fournisseurs/material-purchasing/rfqs/{id}",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:166",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:187",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(read)",
-      "requireCapability(prices)",
+      "requireMaterialPurchasingCapabilities(read,prices)",
       "getRfq"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(read)",
-      "requireCapability(prices)"
+      "requireMaterialPurchasingCapabilities(read,prices)"
     ]
   },
   {
     "method": "post",
     "path": "/commandes-fournisseurs/material-purchasing/rfqs/{id}/award",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:175",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:196",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(create)",
-      "requireCapability(prices)",
+      "requireMaterialPurchasingCapabilities(create,prices)",
       "awardRfq"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(create)",
-      "requireCapability(prices)"
+      "requireMaterialPurchasingCapabilities(create,prices)"
     ]
   },
   {
     "method": "post",
     "path": "/commandes-fournisseurs/material-purchasing/rfqs/{id}/cancel",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:176",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:197",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(update_draft)",
-      "requireCapability(prices)",
+      "requireMaterialPurchasingCapabilities(update_draft,prices)",
       "cancelRfq"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(update_draft)",
-      "requireCapability(prices)"
+      "requireMaterialPurchasingCapabilities(update_draft,prices)"
     ]
   },
   {
     "method": "get",
     "path": "/commandes-fournisseurs/material-purchasing/rfqs/{id}/pdf",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:169",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:190",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(read)",
-      "requireCapability(prices)",
+      "requireMaterialPurchasingCapabilities(read,prices)",
       "getRfqPdf"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(read)",
-      "requireCapability(prices)"
+      "requireMaterialPurchasingCapabilities(read,prices)"
     ]
   },
   {
     "method": "post",
     "path": "/commandes-fournisseurs/material-purchasing/rfqs/{id}/send",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:170",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:191",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(send)",
-      "requireCapability(prices)",
+      "requireMaterialPurchasingCapabilities(send,prices)",
       "sendRfq"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(send)",
-      "requireCapability(prices)"
+      "requireMaterialPurchasingCapabilities(send,prices)"
     ]
   },
   {
     "method": "post",
     "path": "/commandes-fournisseurs/material-purchasing/rfqs/{id}/suppliers",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:168",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:189",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(update_draft)",
-      "requireCapability(prices)",
+      "requireMaterialPurchasingCapabilities(update_draft,prices)",
       "addRfqSuppliers"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(update_draft)",
-      "requireCapability(prices)"
+      "requireMaterialPurchasingCapabilities(update_draft,prices)"
     ]
   },
   {
     "method": "get",
     "path": "/commandes-fournisseurs/material-purchasing/rfqs/{id}/suppliers/{supplierId}/attachment",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:173",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:194",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(read)",
-      "requireCapability(prices)",
+      "requireMaterialPurchasingCapabilities(read,prices)",
       "downloadRfqAttachment"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(read)",
-      "requireCapability(prices)"
+      "requireMaterialPurchasingCapabilities(read,prices)"
     ]
   },
   {
     "method": "post",
     "path": "/commandes-fournisseurs/material-purchasing/rfqs/{id}/suppliers/{supplierId}/attachment",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:172",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:193",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(update_draft)",
-      "requireCapability(prices)",
+      "requireMaterialPurchasingCapabilities(update_draft,prices)",
       "uploadMaterialRfqResponse",
       "uploadRfqAttachment"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(update_draft)",
-      "requireCapability(prices)"
+      "requireMaterialPurchasingCapabilities(update_draft,prices)"
     ]
   },
   {
     "method": "get",
     "path": "/commandes-fournisseurs/material-purchasing/rfqs/{id}/suppliers/{supplierId}/attachments/{attachmentId}",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:174",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:195",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(read)",
-      "requireCapability(prices)",
+      "requireMaterialPurchasingCapabilities(read,prices)",
       "downloadRfqAttachment"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(read)",
-      "requireCapability(prices)"
+      "requireMaterialPurchasingCapabilities(read,prices)"
     ]
   },
   {
     "method": "put",
     "path": "/commandes-fournisseurs/material-purchasing/rfqs/{id}/suppliers/{supplierId}/response",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:171",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:192",
     "middleware": [
       "anonymous",
       "authenticateToken",
       "moduleAccessGate",
-      "requireCapability(update_draft)",
-      "requireCapability(prices)",
+      "requireMaterialPurchasingCapabilities(update_draft,prices)",
       "saveRfqResponse"
     ],
     "authenticated": true,
     "rbac": [
       "moduleAccessGate",
-      "requireCapability(update_draft)",
-      "requireCapability(prices)"
+      "requireMaterialPurchasingCapabilities(update_draft,prices)"
     ]
   },
   {
     "method": "get",
     "path": "/commandes-fournisseurs/promise-exceptions",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:129",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:133",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5567,7 +5543,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/propositions/confirm",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:155",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:159",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5584,7 +5560,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/propositions/preview",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:150",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:154",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5601,7 +5577,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/commandes-fournisseurs/supplier-sandbox-proposals",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:134",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:138",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5620,7 +5596,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/supplier-sandbox-proposals/{proposalId}/review",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:140",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:144",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -5639,7 +5615,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/commandes-fournisseurs/totaux/simulate",
-    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:148",
+    "source": "src/module/commande-fournisseur/routes/commande-fournisseur.routes.ts:152",
     "middleware": [
       "anonymous",
       "authenticateToken",
