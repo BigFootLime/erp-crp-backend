@@ -244,6 +244,13 @@ function generatedOperation(route: GeneratedRouteContract): OpenApiOperation {
     }
   }
   if (idempotent) parameters.push({ $ref: "#/components/parameters/IdempotencyKey" });
+  if (key === "get /commandes") {
+    parameters.push({
+      name: "statuts", in: "query", schema: { type: "string", maxLength: 512 },
+      description: "Liste de statuts de workflow séparés par des virgules. Appliquée au total et aux lignes avant pagination, en plus du filtre statut si présent. La réponse confirme la liste par applied_statuts.",
+      example: "ATTENTE_TECHNIQUE,ATTENTE_STOCK,ATTENTE_OF,ATTENTE_PLANNING",
+    });
+  }
   const operation: OpenApiOperation = {
     tags: [tagFor(route)],
     summary: `${route.method.toUpperCase()} ${route.path}`,

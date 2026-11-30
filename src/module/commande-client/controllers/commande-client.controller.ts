@@ -220,7 +220,7 @@ export const listCommandes: RequestHandler = async (req, res, next) => {
       return;
     }
     const out = await listCommandesSVC(parsed.data);
-    res.json(out);
+    res.json(parsed.data.statuts ? { ...out, applied_statuts: parsed.data.statuts } : out);
   } catch (err) {
     next(err);
   }

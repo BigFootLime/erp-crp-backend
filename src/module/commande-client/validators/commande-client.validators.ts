@@ -12,7 +12,7 @@ export const createQuickTechnicalPieceBodySchema = z.object({
 }).strict();
 
 export type CreateQuickTechnicalPieceBodyDTO = z.infer<typeof createQuickTechnicalPieceBodySchema>;
-import { COMMANDE_CHECKPOINT_STATUSES } from "../workflow/commande-client-workflow.definition";
+import { COMMANDE_CHECKPOINT_STATUSES, COMMANDE_WORKFLOW_STATUSES } from "../workflow/commande-client-workflow.definition";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Invalid date (expected YYYY-MM-DD)");
 
@@ -394,6 +394,10 @@ export const listCommandesQuerySchema = z.object({
   q: z.string().optional(),
   client_id: z.string().optional(),
   statut: z.string().optional(),
+  statuts: z.string().max(512)
+    .transform((value) => value.split(",").map((status) => status.trim()))
+    .pipe(z.array(z.enum(COMMANDE_WORKFLOW_STATUSES)).min(1).max(COMMANDE_WORKFLOW_STATUSES.length))
+    .optional(),
   order_type: commandeOrderTypeSchema.optional(),
   from: z.string().optional(),
   to: z.string().optional(),
