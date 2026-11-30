@@ -7,6 +7,15 @@ const pendingDownstreamCodes = new Set([
   "EXTERNAL_RETURN_UNAVAILABLE", "PREDECESSOR_UNAVAILABLE", "PREREQUISITE_MISSING",
   "DURATION_MISSING", "RESOURCE_MISSING", "NO_CAPACITY",
 ]);
+export const OPERATION_CAPACITY_MARGIN = 0.20;
+
+export function operationCapacityMinutes(task: CentralTask, estimate: NonNullable<CentralTask["estimate"]>, margin = OPERATION_CAPACITY_MARGIN) {
+  if (task.source !== "OPERATION" || task.external) return estimate.remainingMinutes;
+  const extra = task.cuttingSurplusPieces ? task.cuttingSurplusPieces * estimate.unitMinutes : 0;
+  return Math.max(estimate.remainingMinutes * (1 + margin),
+    estimate.remainingMinutes + extra, task.cuttingCapacityFloorMinutes ?? 0);
+}
+
 function intersects(a: Interval, b: Interval) { return ms(a.start) < ms(b.end) && ms(b.start) < ms(a.end); }
 type NumericInterval = { start: number; end: number };
 function normalized(intervals: NumericInterval[]): NumericInterval[] {
@@ -27,6 +36,13 @@ function calendarWindows(resource: Resource) {
   }
   return result;
 }
+export function committedCapacityMinutes(resource: Resource, interval: Interval, at: string) {
+  const from = Math.max(ms(interval.start), ms(at));
+  const to = ms(interval.end);
+  return calendarWindows(resource).reduce((sum, window) =>
+    sum + Math.max(0, Math.min(to, window.end) - Math.max(from, window.start)), 0) / 60000;
+}
+
 /** Sweep shared opening intervals and reservations once; closed shifts may be bridged, reservations may not. */
 export function capacitySlot(resources: Resource[], occupied: Map<string, Interval[]>, earliest: number, minutes: number): Interval | null {
   if (!resources.length || minutes <= 0 || !Number.isFinite(minutes) || !Number.isFinite(earliest)) return null;
@@ -72,7 +88,9 @@ export function schedule(input: {
   tasks: CentralTask[]; resources: Resource[]; dependencies: Dependency[]; from: string;
   requested: Array<{ taskId: string; earliestStart: string; resourceIds?: string[]; autoAssign?: boolean }>;
   signal?: AbortSignal;
+  reserveOperationMargin?: boolean;
 }): ScheduleResult {
+  const margin = input.reserveOperationMargin ? OPERATION_CAPACITY_MARGIN : 0;
   const result: ScheduleResult = { changes: [], forecasts: {}, conflicts: [], feasible: false, affected: [] };
   const byId = new Map(input.tasks.map(t => [t.id, t]));
   const resourceMap = new Map(input.resources.map(r => [r.id, r]));
@@ -163,7 +181,7 @@ export function schedule(input: {
         if (requests.has(t.id)) conflict(t.id, "LOCKED", "Une opération commencée ou verrouillée conserve son créneau.");
         continue;
       }
-      if (!t.estimate || t.estimate.remainingMinutes <= 0) { conflict(t.id, "DURATION_MISSING", "Durée à définir."); continue; }
+      if (!t.estimate || operationCapacityMinutes(t, t.estimate, margin) <= 0) { conflict(t.id, "DURATION_MISSING", "Durée à définir."); continue; }
       const req = requests.get(t.id);
       let ids = req?.autoAssign ? [...new Set(t.eligibleResourceIds)].filter(id => {
         const resource = resourceMap.get(id);
@@ -198,11 +216,12 @@ export function schedule(input: {
       // Unresolved physical blockers require a dated availability supplied by the owning module.
       if (t.blockers.length && !t.earliestStart) { conflict(t.id, "PREREQUISITE_MISSING", t.blockers.join(" · ")); continue; }
       const alternatives = req?.autoAssign ? resources.flatMap(resource => {
-        const minutes = t.resourceEstimates?.[resource.id]?.remainingMinutes ?? t.estimate!.remainingMinutes;
+        const minutes = operationCapacityMinutes(t, t.resourceEstimates?.[resource.id] ?? t.estimate!, margin);
         const slot = capacitySlot([resource], occupied, earliest, minutes);
         return slot ? [{ slot, id: resource.id }] : [];
       }).sort((a,b) => ms(a.slot.end)-ms(b.slot.end) || ms(a.slot.start)-ms(b.slot.start) || a.id.localeCompare(b.id)) : [];
-      const duration = ids.length === 1 ? t.resourceEstimates?.[ids[0]]?.remainingMinutes ?? t.estimate.remainingMinutes : t.estimate.remainingMinutes;
+      const estimate = ids.length === 1 ? t.resourceEstimates?.[ids[0]] ?? t.estimate : t.estimate;
+      const duration = operationCapacityMinutes(t, estimate, margin);
       const slot = req?.autoAssign ? alternatives[0]?.slot : capacitySlot(resources, occupied, earliest, duration);
       if (!slot) { conflict(t.id, "NO_CAPACITY", "Aucun créneau réalisable dans les calendriers chargés."); continue; }
       if (req?.autoAssign) ids = [alternatives[0].id];

@@ -2,19 +2,25 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import pool from "../../../config/database";
 import { readCentralResources, readCentralSnapshot } from "./planning-central.repository";
-import { applyCentralSimulation, createCentralSimulation, unplanCentral } from "../services/planning-central.service";
+import { applyCentralSimulation, createCentralSimulation, createCuttingSurplusSimulation, unplanCentral } from "../services/planning-central.service";
+import { readOfCuttingSurplus } from "./cutting-surplus.repository";
 import {readMaterialTx} from '../../production/repository/of-material.repository';
 import type { AuditContext } from "./planning.repository";
 const databaseUrl=new URL(process.env.DATABASE_URL || "http://invalid");
 const managed=process.env.CERP_E2E_MANAGED_STACK==="1" && databaseUrl.hostname==="127.0.0.1" && databaseUrl.port==="55432" && databaseUrl.pathname==="/cerp_test" && databaseUrl.username==="cerp_e2e";
 const localCoverage=process.env.CERP_PLANNING_COVERAGE_PG==='1'&&process.env.DATABASE_URL==='postgresql://cerp_e2e@127.0.0.1:5197/cerp_test';
-const isolated=process.env.CERP_E2E_ISOLATED==="1" && (managed || localCoverage || process.env.DATABASE_URL==="postgresql://cerp_e2e@127.0.0.1:55636/cerp_test");
+const localCutting=process.env.CERP_CUTTING_SURPLUS_PG==='1' &&
+  databaseUrl.hostname==='127.0.0.1' && databaseUrl.pathname==='/cerp_test' &&
+  !!process.env.CERP_CUTTING_SURPLUS_PG_DATA;
+const isolated=process.env.CERP_E2E_ISOLATED==="1" && (managed || localCoverage || localCutting || process.env.DATABASE_URL==="postgresql://cerp_e2e@127.0.0.1:55636/cerp_test");
 const from="2026-09-07T06:00:00.000Z",to="2026-09-14T18:00:00.000Z";
 describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
   let actor:number, previousActivation:string;
   const audit=():AuditContext=>({user_id:actor,role:"Responsable Programmation",ip:null,user_agent:null,device_type:null,os:null,browser:null,path:"/planning/v2",page_key:"planning",client_session_id:null});
   beforeAll(async()=>{
-    if(localCoverage)expect((await pool.query('SHOW data_directory')).rows[0].data_directory).toBe('/tmp/cerp-planning-963-pg');
+    if(localCutting) expect((await pool.query('SHOW data_directory')).rows[0].data_directory)
+      .toBe(process.env.CERP_CUTTING_SURPLUS_PG_DATA);
+    else if(localCoverage)expect((await pool.query('SHOW data_directory')).rows[0].data_directory).toBe('/tmp/cerp-planning-963-pg');
     else if(managed) expect((await pool.query("SELECT current_database() AS db,current_user AS role")).rows[0]).toEqual({db:"cerp_test",role:"cerp_e2e"});
     else expect((await pool.query("SHOW data_directory")).rows[0].data_directory).toBe("/tmp/cerp-planning-20260906-pg/data");
     actor=Number((await pool.query("SELECT id FROM public.users WHERE username='E2E_PLANNER'")).rows[0].id);
@@ -26,6 +32,9 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
     const suffix=randomUUID().slice(0,8),piece=randomUUID(),version=randomUUID(),task=randomUUID(),calendar=randomUUID();
     const user=Number((await pool.query(`INSERT INTO public.users(username,password,email,role,status)
       VALUES($1,'DISABLED_TEST_CREDENTIAL',$2,'Responsable Programmation','Active') RETURNING id`,["PLANNING-"+suffix,suffix+"@example.invalid"])).rows[0].id);
+    await pool.query(`INSERT INTO public.user_role_assignments(user_id,role_key,assigned_by)
+      SELECT u.id,r.role_key,$2 FROM public.users u JOIN public.app_roles r ON r.role_key=u.role::text AND r.is_active
+      WHERE u.id=$1 ON CONFLICT DO NOTHING`,[user,actor]);
     await pool.query(`INSERT INTO public.pieces_techniques(id,client_id,name_piece,code_piece,designation,statut,en_fabrication,root_piece_technique_id,version_number,piece_critique)
       VALUES($1,'901',$2,$2,'Pièce synthétique planning','ACTIVE',true,$1,1,false)`,[piece,"P717-"+suffix]);
     await pool.query(`INSERT INTO public.piece_technique_versions(id,piece_technique_id,indice,plan_reference,statut,is_current,version_interne,code_metier,code_metier_normalise,document_requirements_policy)
@@ -38,9 +47,10 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
     return {task:"version-program:"+task,user,calendar,piece,version};
   }
   async function operationFixture(purchase?:{sourceRef:string;article:string;supplier:string},
-    identity?: { planReference:string; index:string; designation:string }) {
-    const f=await fixture(),machine=randomUUID(),revision=randomUUID(),operations=[randomUUID(),randomUUID()];
-    const snapshot=JSON.stringify({operations:[{phase:10,machine_family_code:"F"},{phase:20,machine_family_code:"F"}],
+    identity?: { planReference:string; index:string; designation:string }, chain = false) {
+    const f=await fixture(),machine=randomUUID(),revision=randomUUID();
+    const operations=Array.from({length:chain?3:2},()=>randomUUID());
+    const snapshot=JSON.stringify({operations:operations.map((_,index)=>({phase:(index+1)*10,machine_family_code:"F"})),
       ...(identity ? { version: { plan_reference:identity.planReference, indice_externe:identity.index },
         piece:{ designation:identity.designation } } : {}),
       ...(purchase?{preparation_evidence:{purchases:[{id:purchase.sourceRef,article_id:purchase.article,type_achat:'MATIERE',quantite:10,unite_prix:'u',fournisseur_id:purchase.supplier}]}}:{})}),sha=createHash("sha256").update(snapshot).digest("hex");
@@ -51,16 +61,90 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
         VALUES($1,$2,'Machine planning synthétique','MILLING','ACTIVE',true,'F',$3,$3)`,[machine,"P717-M-"+machine.slice(0,8),actor]);
       await tx.query("INSERT INTO public.planning_resource_calendars(resource_id,machine_id,calendar_id) VALUES($1,$2,$3)",["machine:"+machine,machine,f.calendar]);
       const of=Number((await tx.query(`INSERT INTO public.ordres_fabrication(numero,piece_technique_id,piece_technique_version_id,quantite_lancee,statut,technical_snapshot,technical_snapshot_sha256,technical_snapshot_at,technical_readiness,created_by)
-        VALUES($1,$2,$3,10,'BROUILLON',$4,$5,now(),'INCOMPLETE',$6) RETURNING id`,["P717-OF-"+machine.slice(0,8),f.piece,f.version,snapshot,sha,actor])).rows[0].id);
+        VALUES($1,$2,$3,10,'BROUILLON',$4,$5,now(),'VALIDATED',$6) RETURNING id`,["P717-OF-"+machine.slice(0,8),f.piece,f.version,snapshot,sha,actor])).rows[0].id);
       await tx.query("INSERT INTO public.of_technical_snapshots(of_id,piece_technique_version_id,snapshot,snapshot_sha256,created_by) VALUES($1,$2,$3,$4,$5)",[of,f.version,snapshot,sha,actor]);
       await tx.query("INSERT INTO public.of_revisions(id,of_id,revision_rank,revision_code,snapshot,snapshot_sha256,author_user_id,statut) VALUES($1,$2,0,'R00',$3,$4,$5,'ACTIVE')",[revision,of,snapshot,sha,actor]);
       for(let i=0;i<operations.length;i++) await tx.query(`INSERT INTO public.of_operations(id,of_id,revision_id,phase,designation,machine_id,machine_family_code,tp,tf_unit,qte,coef)
-        VALUES($1,$2,$3,$4,$5,$6,'F',1,0.1,1,1)`,[operations[i],of,revision,(i+1)*10,"Opération synthétique "+i,machine]);
-      await tx.query("INSERT INTO public.planning_operation_dependencies(predecessor_id,successor_id) VALUES($1,$2)",operations.map(id=>"op:"+id));
+        VALUES($1,$2,$3,$4,$5,$6,'F',1,$7,1,1)`,[operations[i],of,revision,(i+1)*10,"Opération synthétique "+i,machine,i===2?0.05:0.1]);
+      for (let i=1;i<operations.length;i++) await tx.query(
+        "INSERT INTO public.planning_operation_dependencies(predecessor_id,successor_id) VALUES($1,$2)",
+        [operations[i-1],operations[i]].map(id=>"op:"+id));
       await tx.query("COMMIT");
       return {of,operations,machine,calendar:f.calendar,piece:f.piece,version:f.version,snapshotHash:sha};
     } catch(error) {await tx.query("ROLLBACK");throw error;} finally {tx.release();}
   }
+
+  it.each([
+    { blanks: 3, cumulative: 3, duration: 144, moved: false },
+    { blanks: 6, cumulative: 6, duration: 156, moved: true },
+  ])('examine $blanks bruts supplémentaires, puis actualise la capacité sur décision', async ({ blanks, cumulative, duration, moved }) => {
+    const f = await operationFixture(undefined, undefined, true);
+    const [cut, next, final] = f.operations;
+    const key = randomUUID(), declaration = randomUUID(), debit = randomUUID(), event = randomUUID(), finalEvent = randomUUID();
+    const sqlDate = (offset: number) => new Date(Date.now() + offset).toISOString();
+    const tomorrow = new Date(Date.now() + 86_400_000);
+    tomorrow.setUTCHours(9, 0, 0, 0);
+    while ([0, 6].includes(tomorrow.getUTCDay())) tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    const slotStart = tomorrow.toISOString();
+    const originalEnd = new Date(tomorrow.getTime() + 144 * 60_000).toISOString();
+    const originalFinalEnd = new Date(tomorrow.getTime() + (144 + 108) * 60_000).toISOString();
+    const tx = await pool.connect();
+    try {
+      await tx.query('BEGIN');
+      await tx.query("INSERT INTO public.of_release_decisions(of_id,decision,override,evidence,decided_by) VALUES($1,'RELEASED',false,'{}',$2)", [f.of, actor]);
+      // The historical frozen order already has a signed release. Newer dossier gates are covered by the workshop recipe.
+      await tx.query("UPDATE public.ordres_fabrication SET statut='EN_COURS',technical_readiness='VALIDATED',preparation_rules_version=NULL WHERE id=$1", [f.of]);
+      await tx.query("UPDATE public.of_operations SET status='DONE',started_at=$2,ended_at=$3 WHERE id=$1", [cut, sqlDate(-120_000), sqlDate(-60_000)]);
+      await tx.query(`
+        INSERT INTO public.planning_events(id,kind,status,priority,of_id,of_operation_id,title,start_ts,end_ts,machine_id,created_by,updated_by)
+        VALUES($1,'OF_OPERATION','PLANNED','NORMAL',$2,$3,'Usinage après découpe',$4,$5,$6,$7,$7)`,
+      [event, f.of, next, slotStart, originalEnd, f.machine, actor]);
+      await tx.query(`
+        INSERT INTO public.planning_events(id,kind,status,priority,of_id,of_operation_id,title,start_ts,end_ts,machine_id,created_by,updated_by)
+        VALUES($1,'OF_OPERATION','PLANNED','NORMAL',$2,$3,'Finition', $4,$5,$6,$7,$7)`,
+      [finalEvent, f.of, final, originalEnd, originalFinalEnd, f.machine, actor]);
+      await tx.query(`
+        INSERT INTO public.production_quantity_declarations(id,of_id,operation_id,qty_good,unite,declared_by)
+        VALUES($1,$2,$3,$4,'u',$5)`, [declaration, f.of, cut, 10 + blanks, actor]);
+      // The separate cutting integration test posts stock. This fixture signs only
+      // the proof consumed by planning so both calendar cases are deterministic.
+      await tx.query(`
+        INSERT INTO public.of_material_commands(idempotency_key,actor_id,of_id,command_type,payload_hash,response)
+        VALUES($1,$2,$3,'DEBIT',$4,$5::jsonb)`, [key, actor, f.of, '1'.repeat(64),
+      JSON.stringify({ surplus: { good: blanks, scrap: 0, finishedPieces: cumulative } })]);
+      await tx.query(`
+        INSERT INTO public.production_material_debits(id,of_id,operation_id,technical_version_id,declaration_id,command_key,source_version,created_by,quantity_kind)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'POTENTIAL')`, [debit, f.of, cut, f.version, declaration, key, '2'.repeat(64), actor]);
+      await tx.query('COMMIT');
+    } catch (error) {
+      await tx.query('ROLLBACK');
+      throw error;
+    } finally {
+      tx.release();
+    }
+    const currentEnd = async (id = event) => (await pool.query<{ end: Date }>(
+      'SELECT end_ts AS "end" FROM public.planning_events WHERE id=$1', [id])).rows[0].end.toISOString();
+    const proof = await readOfCuttingSurplus(f.of);
+    expect(proof).toMatchObject({ blanks, pieces: cumulative });
+    const requestKey = randomUUID();
+    const preview = await createCuttingSurplusSimulation(f.of, proof.token, audit(), requestKey);
+    expect(preview.result.feasible, JSON.stringify(preview.result.conflicts)).toBe(true);
+    expect(preview.result.changes.length).toBe(moved ? 2 : 0);
+    expect(await currentEnd()).toBe(originalEnd);
+    expect(await currentEnd(finalEvent)).toBe(originalFinalEnd);
+    expect((await createCuttingSurplusSimulation(f.of, proof.token, audit(), requestKey)).id).toBe(preview.id);
+    await applyCentralSimulation(preview.id, preview.revision, audit(), randomUUID());
+    const expectedEnd = new Date(tomorrow.getTime() + duration * 60_000).toISOString();
+    expect(await currentEnd()).toBe(expectedEnd);
+    const finalEnd = new Date(tomorrow.getTime() + (duration+108) * 60_000).toISOString();
+    expect(await currentEnd(finalEvent)).toBe(finalEnd);
+    expect(preview.projectedCompletion).toBe(finalEnd);
+    expect((await readOfCuttingSurplus(f.of)).blanks).toBe(0);
+    expect((await pool.query('SELECT quantite_lancee::int AS quantity FROM public.ordres_fabrication WHERE id=$1', [f.of])).rows[0].quantity).toBe(10);
+    await expect(createCuttingSurplusSimulation(f.of, proof.token, audit(), randomUUID()))
+      .rejects.toMatchObject({ code: 'PLANNING_SIMULATION_OBSOLETE' });
+  });
+
   it("projects frozen plan identity ahead of the linked version and part record",async()=>{
     const readLegacyValidatedSnapshot = async (ofId:number) => {
       await pool.query("UPDATE public.ordres_fabrication SET technical_readiness='VALIDATED',preparation_rules_version=1 WHERE id=$1",[ofId]);

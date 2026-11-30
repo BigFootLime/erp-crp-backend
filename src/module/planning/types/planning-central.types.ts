@@ -36,6 +36,9 @@ export type CentralTask = {
     fullReadyAt:string|null; firstBatchReadyAt:string|null; issues:string[];plannedReturnAt?:string;forecastLeadDays?:number };
   procurementWarnings?:string[];
   resourceEstimates?: Record<string, Estimate>;
+  cuttingSurplusPieces?: number;
+  cuttingCapacityFloorMinutes?: number;
+  pendingCuttingSurplus?: number;
   id: string; source: "OPERATION" | "PROGRAMMING" | "DRAFT";
   operationId: string | null; programmingId: string | null; ofId: number | null; orderId: number | null;
   clientId?: string | null;

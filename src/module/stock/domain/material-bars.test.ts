@@ -69,7 +69,12 @@ describe('physical debit #1246', () => {
     expect(() => consumeMaterialBar(row)).toThrow(/150 mm/);
     expect(consumeMaterialBar({ ...row, acknowledgedLargeRemainder: true }).remainingMm).toBe(0);
   });
-  it('does not warn at exactly 150mm', () => { expect(consumeMaterialBar({ ...input(), cutMm: 2850, discardedMm: 150, close: true }).remainingMm).toBe(0); });
+  it('requires acknowledgment at exactly 150mm', () => {
+    const row = { ...input(), cutMm: 2850, discardedMm: 150, close: true };
+    expect(() => consumeMaterialBar(row)).toThrow(/150 mm/);
+    expect(consumeMaterialBar({ ...row, acknowledgedLargeRemainder: true }).remainingMm).toBe(0);
+    expect(consumeMaterialBar({ ...row, cutMm: 2850.001, discardedMm: 149.999 }).remainingMm).toBe(0);
+  });
   it('rejects closure of only part of a bar', () => { expect(() => consumeMaterialBar({ ...input(), close: true })).toThrow(/toute la longueur/); });
   it('rejects consuming another OF reservation even with acknowledgement', () => { expect(() => consumeMaterialBar({ ...input(), discardedMm: 2779, close: true, acknowledgedLargeRemainder: true, heldByOtherNeedsMm: 100 })).toThrow(/autre besoin/); });
   it('rejects stale versions and quantities beyond the bar', () => {

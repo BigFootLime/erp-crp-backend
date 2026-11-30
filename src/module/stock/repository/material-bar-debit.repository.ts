@@ -6,11 +6,12 @@ import { createMaterialBarPostingOwner } from './material-bar-posting-owner';
 
 type Db=Pick<PoolClient,'query'>;
 export type MaterialBarConsumption={reservationId:string;quantityMm:number;extraMm:number;barIds:string[]};
-const authorizedConsumptions=new WeakMap<MaterialBarConsumption,{tx:Db;batchId:string}>();
-export function materialBarConsumptionExtra(value:MaterialBarConsumption,reservationId:string,quantity:number){
-  if(!authorizedConsumptions.has(value)||value.reservationId!==reservationId||Math.round(value.quantityMm*1000)!==Math.round(quantity*1000))
+const authorizedConsumptions=new WeakMap<MaterialBarConsumption,{tx:Db;batchId:string;extraCutMm:number}>();
+export function materialBarConsumptionExtra(tx:Db,value:MaterialBarConsumption,reservationId:string,quantity:number){
+  const authorization=authorizedConsumptions.get(value);
+  if(authorization?.tx!==tx||value.reservationId!==reservationId||Math.round(value.quantityMm*1000)!==Math.round(quantity*1000))
     throw new HttpError(409,'MATERIAL_BAR_DEBIT_REQUIRED','Sélectionnez les barres dans le parcours de découpe.');
-  return value.extraMm;
+  return {extra:value.extraMm,extraCut:authorization.extraCutMm};
 }
 
 export function materialBarDebitPostingOwner(tx:Db,value:MaterialBarConsumption,movementId:string){
@@ -21,21 +22,22 @@ export function materialBarDebitPostingOwner(tx:Db,value:MaterialBarConsumption,
 
 /** Planning/OF and all source lots are already locked by the production owner.
  * All canonical debits and applyMaterialBarDebitTx must share this transaction. */
-export async function prepareMaterialBarDebitTx(tx:Db,sources:PhysicalBarDebitSource[]){
+export async function prepareMaterialBarDebitTx(tx:Db,sources:PhysicalBarDebitSource[],surplusCutLimits?:ReadonlyMap<string,number>){
   const inventories=[];
   for(const batchId of [...new Set(sources.map(s=>s.batchId))].sort()){
     const inventory=await lockMaterialBarInventoryTx(tx,batchId);
     if(inventory.status!=='CONFIRMED')throw new HttpError(409,'MATERIAL_BAR_REVIEW_REQUIRED',inventory.warning??'Vérifiez les barres avant le débit.');
     inventories.push(inventory);
   }
-  const changes=planPhysicalBarDebit({bars:inventories.flatMap(i=>i.bars),holds:inventories.flatMap(i=>i.holds),sources});
+  const changes=planPhysicalBarDebit({bars:inventories.flatMap(i=>i.bars),holds:inventories.flatMap(i=>i.holds),sources,surplusCutLimits});
   const consumptions=new Map<string,MaterialBarConsumption>();
   for(const source of sources){
     const allocations=changes.flatMap(change=>change.sources.filter(s=>s.reservationId===source.reservationId));
     const value={reservationId:source.reservationId,barIds:source.bars.map(b=>b.barId),
       quantityMm:allocations.reduce((sum,s)=>sum+Math.round((s.cutMm+s.discardedMm)*1000),0)/1000,
       extraMm:allocations.reduce((sum,s)=>sum+Math.round(s.extraMm*1000),0)/1000};
-    authorizedConsumptions.set(value,{tx,batchId:source.batchId});consumptions.set(source.reservationId,value);
+    const extraCutMm=allocations.reduce((sum,s)=>sum+Math.round(s.extraCutMm*1000),0)/1000;
+    authorizedConsumptions.set(value,{tx,batchId:source.batchId,extraCutMm});consumptions.set(source.reservationId,value);
   }
   return {changes,consumptions,batchIds:inventories.map(i=>i.batch.id)};
 }

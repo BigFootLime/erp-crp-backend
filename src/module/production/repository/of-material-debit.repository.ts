@@ -7,6 +7,8 @@ import {readOperationReadinessTx} from './operation-readiness.repository';
 import {lotCompatibility,quantity} from '../domain/of-material';
 import {actualDebitBalance} from '../domain/material-debit-balance';
 import {materialSourceYields} from '../domain/material-source-yield';
+import {canRecordBarSurplus} from '../domain/operation-readiness';
+import {MATERIAL_BAR_REUSABLE_MIN_MM} from '../../stock/domain/material-bars';
 import {createMaterialRemnantTx} from '../../stock/repository/material-remnant.repository';
 import {consumeMaterialReservationTx} from '../../stock/repository/partial-reservation-consumption.repository';
 import {prepareMaterialBarDebitTx,applyMaterialBarDebitTx} from '../../stock/repository/material-bar-debit.repository';
@@ -45,10 +47,12 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
     }
     const readiness=await readOperationReadinessTx(tx,ofId);
     const operation=readiness.operations.find(op=>op.id===body.operationId);
-    if(!operation||operation.status!=='RUNNING'||!operation.canStart)
+    if(!operation||operation.status!=='RUNNING'||(!operation.canStart&&!canRecordBarSurplus(operation)))
       throw new HttpError(409,'MATERIAL_DEBIT_OPERATION_NOT_STARTED','Démarrez cette opération et vérifiez ses prérequis avant de débiter.',{operation});
     const measured=needs.some(n=>n.debitRule?.form!=='UNIT');
-    if(body.good+body.scrap>(measured?operation.remainingQuantity:operation.availableQuantity))
+    const limit=measured?operation.remainingQuantity:operation.availableQuantity;
+    const surplus=Math.max(0,body.good+body.scrap-Math.floor(limit));
+    if(surplus&&(!canRecordBarSurplus(operation)||body.scrap>Math.floor(limit)||sources.some(s=>!s.source.bars?.length)))
       throw new HttpError(409,'MATERIAL_DEBIT_QUANTITY_EXCEEDED','Les bruts déclarés dépassent la quantité utilisable.',{available:operation.availableQuantity});
     const remnants=body.remnants??[];
     const discarded=(source:MaterialDebit['sources'][number])=>quantity(source.bars?.reduce((sum,b)=>sum+(b.barClosure?.discardedQuantity??0),0)??source.barClosure?.discardedQuantity??0);
@@ -62,12 +66,12 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
       if(!s.source.barClosure)continue;
       if(s.need.debitRule?.form!=='BAR'||s.need.unit?.toLowerCase()!=='mm')
         throw new HttpError(422,'MATERIAL_BAR_CLOSURE_INVALID','Le solde avec reliquat mesuré est réservé aux barres gérées en millimètres.');
-      if(s.source.barClosure.discardedQuantity>150&&!s.source.barClosure.acknowledgedLargeRemainder)
-        throw new HttpError(409,'MATERIAL_BAR_CLOSURE_WARNING','Le reliquat dépasse 150 mm. Confirmez explicitement son solde ; celui-ci reste possible.');
+      if(s.source.barClosure.discardedQuantity>=MATERIAL_BAR_REUSABLE_MIN_MM&&!s.source.barClosure.acknowledgedLargeRemainder)
+        throw new HttpError(409,'MATERIAL_BAR_CLOSURE_WARNING','Le reliquat mesure 150 mm ou plus. Confirmez explicitement son solde ; celui-ci reste possible.');
     }
     const balances=needs.map(need=>({need,balance:actualDebitBalance({rule:need.debitRule!,blanks:body.good+body.scrap,varianceReason:body.varianceReason,
       sources:sources.filter(s=>s.need.id===need.id).map(s=>({id:s.source.reservationId,quantity:s.source.quantity+discarded(s.source),remnant:remnants.find(r=>r.reservationId===s.source.reservationId)?.quantity??0}))})}));
-    const yields=needs.flatMap(need=>materialSourceYields({rule:need.debitRule!,good:body.good,scrap:body.scrap,varianceReason:body.varianceReason,
+    const yields=needs.flatMap(need=>materialSourceYields({rule:need.debitRule!,good:body.good,scrap:body.scrap,varianceReason:body.varianceReason,requirePhysicalMinimum:surplus>0,
       sources:sources.filter(s=>s.need.id===need.id).map(s=>({id:s.source.reservationId,groupKey:s.candidate.lot.batchId,yield:s.source.yield,bars:s.source.bars,
         quantity:s.source.quantity-(remnants.find(r=>r.reservationId===s.source.reservationId)?.quantity??0)}))}));
     for(const remnant of remnants){
@@ -75,8 +79,9 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
       if(!need||!remnant.dimensions.longueur_mm||need.debitRule?.form==='SHEET'&&!remnant.dimensions.largeur_mm)
         throw new HttpError(422,'MATERIAL_REMNANT_DIMENSIONS_REQUIRED','Précisez la longueur de chaque chute et la largeur des chutes de tôle.');
     }
+    const surplusCutLimits=surplus>0?new Map(needs.map(need=>[need.id!,quantity(surplus*(need.debitRule!.unitsPerBlank+need.debitRule!.kerfPerBlank))])):undefined;
     const physicalPlan=await prepareMaterialBarDebitTx(tx,sources.filter(s=>s.source.bars).map(s=>({reservationId:s.source.reservationId,
-      batchId:s.candidate.lot.batchId,quantity:s.source.quantity,bars:s.source.bars!})));
+      batchId:s.candidate.lot.batchId,quantity:s.source.quantity,bars:s.source.bars!,...(surplus>0?{surplusNeedId:s.need.id!}:{})})),surplusCutLimits);
     const consumed=[];
     for(const s of [...sources].sort((a,b)=>a.source.reservationId.localeCompare(b.source.reservationId)))
       consumed.push({needId:s.need.id!,...await consumeMaterialReservationTx(tx,{...s.source,ofId,operationId:body.operationId,
@@ -87,8 +92,9 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
     const debitId=randomUUID(),declarationId=randomUUID();
     // The deferred declaration FK allows the measured yield proof to exist
     // before the canonical declaration rechecks its material quantity credit.
+    const surplusNote=surplus>0?`Surplus de découpe : ${surplus} brut(s) conforme(s) au-delà de la quantité prévue.`:null;
     await tx.query(`INSERT INTO public.production_material_debits(id,of_id,operation_id,technical_version_id,declaration_id,command_key,source_version,note,created_by,quantity_kind)
-      VALUES($1::uuid,$2,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7,$8,$9,$10)`,[debitId,ofId,body.operationId,current.technicalVersion,declarationId,body.idempotencyKey,current.version,[body.note,body.varianceReason].filter(Boolean).join('\n'),audit.user_id,operation.quantityKind]);
+      VALUES($1::uuid,$2,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7,$8,$9,$10)`,[debitId,ofId,body.operationId,current.technicalVersion,declarationId,body.idempotencyKey,current.version,[body.note,body.varianceReason,surplusNote].filter(Boolean).join('\n'),audit.user_id,operation.quantityKind]);
     for(const s of consumed){const source=body.sources.find(source=>source.reservationId===s.reservationId)!;
       const observed=yields.find(y=>y.id===s.reservationId)!;
       const rule=balances.find(b=>b.need.id===s.needId)!.need.debitRule!;
@@ -97,6 +103,7 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
       quantity((observed.good+observed.scrap)*(rule.unitsPerBlank+rule.kerfPerBlank)),s.quantity,source.quantity,discarded(source),Boolean(source.barClosure||source.bars?.some(b=>b.barClosure)),s.extendedQuantity??0,observed.good,observed.scrap]);
     }
     const declaration=await repoDeclareQuantity({transactionClient:tx,declarationId,idempotencyKey:body.idempotencyKey,audit,
+      ...(surplus>0?{trackedBarDebitId:debitId}:{}),
       body:{of_id:ofId,operation_id:body.operationId,...(pointageId?{pointage_id:pointageId}:{}),qty_good:body.good,qty_scrap:body.scrap,qty_pending_control:0,qty_rework:0,
         scrap_reason_code:body.scrapReason,unite:'u',note:body.note}});
     const createdRemnants=[];
@@ -106,10 +113,15 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
         VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7::jsonb,$8)`,[debitId,remnant.reservationId,result.lotId,result.stockMovementId,result.quantity,result.unit,JSON.stringify(remnant.dimensions),audit.user_id]);
       createdRemnants.push(result);
     }
-    if(body.successorOperationId){
+    if(body.successorOperationId&&(!surplus||body.good>surplus)){
       await releaseMaterialTransferTx(tx,{ofId,debitId,operationId:body.operationId,successorOperationId:body.successorOperationId,
-        quantity:body.good,key:body.idempotencyKey,reason:body.note},audit);
+        quantity:body.good-surplus,key:body.idempotencyKey,reason:body.note},audit);
     }
-    return {coverage:await readMaterialTx(tx,ofId),debitId,declarationId:declaration.id,consumed,remnants:createdRemnants};
+    const yieldsPerBlank=needs.map(need=>need.debitRule?.piecesPerBlank);
+    const potentialPieces=surplus>0&&yieldsPerBlank.every((value):value is number=>value!==undefined&&Number.isFinite(value)&&value>0)
+      ?Math.floor(surplus*Math.min(...yieldsPerBlank)+1e-9):null;
+    const finishedPieces=potentialPieces!==null&&Number.isSafeInteger(potentialPieces)?potentialPieces:null;
+    return {coverage:await readMaterialTx(tx,ofId),debitId,declarationId:declaration.id,consumed,remnants:createdRemnants,
+      ...(surplus>0?{surplus:{good:surplus,scrap:0,finishedPieces}}:{})};
   },station?.authorizeTransaction);
 }

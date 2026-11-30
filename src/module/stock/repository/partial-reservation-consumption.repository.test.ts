@@ -26,7 +26,7 @@ describe('orchestration du débit de réservation dans la transaction propriéta
     expect(m.create).not.toHaveBeenCalled();expect(tx.query.mock.calls.some(([sql])=>sql.startsWith('UPDATE'))).toBe(false);
   });
   it('extends only the discarded free length while retaining the hold on another bar',async()=>{
-    m.tracked.mockResolvedValue(true);m.physicalExtra.mockReturnValue(400);m.states.mockResolvedValue(new Map([['source',{qty_reserved:250}]]));
+    m.tracked.mockResolvedValue(true);m.physicalExtra.mockReturnValue({extra:400,extraCut:0});m.states.mockResolvedValue(new Map([['source',{qty_reserved:250}]]));
     const tx={query:vi.fn(async(sql:string)=>({rows:sql.startsWith('SELECT lot_id::text')?[{lot_id:'lot'}]:sql.includes('FROM public.stock_reservations r')?
       [{article_id:'article',lot_id:'lot',stock_batch_id:'batch',stock_level_id:'level',magasin_id:'magasin',emplacement_id:1,unit:'mm',
         qty_reserved:200,qty_consumed:0,qty_prepared:0,row_version:4,status:'ACTIVE',unexpired:true}]:[]}))};
@@ -34,10 +34,19 @@ describe('orchestration du débit de réservation dans la transaction propriéta
     const owner={kind:'DEBIT'};m.physicalOwner.mockReturnValue(owner);
     const result=await consumeMaterialReservationTx(tx as never,{...input,quantity:500,barDiscardAllowance:400,physicalBarDebit},audit);
     expect(result).toMatchObject({quantity:500,remaining:100,extendedQuantity:400,status:'ACTIVE'});
-    expect(m.physicalExtra).toHaveBeenCalledWith(physicalBarDebit,input.reservationId,500);
+    expect(m.physicalExtra).toHaveBeenCalledWith(tx,physicalBarDebit,input.reservationId,500);
     expect(m.physicalOwner).toHaveBeenCalledWith(tx,physicalBarDebit,'movement');
     expect(m.post.mock.calls[0][6]).toBe(owner);
     expect(m.quality).toHaveBeenCalledWith(expect.objectContaining({qty:400,unit:'mm'}));
+  });
+  it('refuses a physical surplus if the locked batch no longer has free stock',async()=>{
+    m.tracked.mockResolvedValue(true);m.physicalExtra.mockReturnValue({extra:3,extraCut:3});
+    m.assert.mockImplementation((_state,action)=>{if(action.movement_type==='RESERVE')throw new Error('stock libre insuffisant');});
+    const tx=client(),physicalBarDebit={reservationId:input.reservationId,quantityMm:63,extraMm:3,barIds:['bar']};
+    await expect(consumeMaterialReservationTx(tx as never,{...input,quantity:63,physicalBarDebit},audit)).rejects.toThrow(/stock libre insuffisant/);
+    expect(m.quality).toHaveBeenCalledWith(expect.objectContaining({qty:3,lotId:'lot'}));
+    expect(tx.query.mock.calls.some(([sql])=>sql.startsWith('UPDATE'))).toBe(false);
+    expect(m.create).not.toHaveBeenCalled();
   });
   it('retire uniquement 20 du stock réservé, publie la sortie et conserve 40',async()=>{
     const tx=client();
