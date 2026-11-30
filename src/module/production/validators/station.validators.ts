@@ -148,17 +148,22 @@ export type StationHeartbeatDTO = z.infer<typeof stationHeartbeatSchema>;
 /* File de travail et dossier                                                 */
 /* -------------------------------------------------------------------------- */
 
+const worklistQueryBoolean = z.union([
+  z.boolean(),
+  z.enum(["true", "false"]).transform((value) => value === "true"),
+]);
+
 export const stationWorklistQuerySchema = z.object({
   /** Recherche libre : numéro d'OF, code pièce, désignation. */
   q: z.string().trim().max(120).optional(),
   /** Inclure les opérations non prêtes, pour comprendre ce qui bloque. */
-  include_blocked: z.coerce.boolean().default(false),
+  include_blocked: worklistQueryBoolean.default(false),
   /**
    * Restreindre à la machine confirmée. Par défaut `true` : un opérateur devant
    * un tour n'a rien à faire de la file de la fraiseuse.
    */
-  machine_only: z.coerce.boolean().default(true),
-  material_only: z.enum(['true','false']).optional().transform(v=>v==='true'),
+  machine_only: worklistQueryBoolean.default(true),
+  material_only: worklistQueryBoolean.default(false),
   limit: z.coerce.number().int().min(1).max(100).default(30),
 });
 export type StationWorklistQueryDTO = z.infer<typeof stationWorklistQuerySchema>;

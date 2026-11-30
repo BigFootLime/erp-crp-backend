@@ -700,6 +700,7 @@ export async function svcWorklist(params: {
     const remaining = row.quantite_lancee - row.quantite_bonne - row.quantite_rebut;
     const readiness = assessOperationReadiness({
       of_statut: row.of_statut,
+      prepared_prelaunch: row.prepared_prelaunch,
       operation_status: row.operation_status,
       has_pending_predecessor: row.has_pending_predecessor,
       has_active_execution_by_other:
@@ -783,7 +784,7 @@ export async function svcWorklist(params: {
     )
   );
 
-  const recommended = filtered.find((item) => item.mine) ?? filtered.find((item) => item.readiness === "READY") ?? filtered[0] ?? null;
+  const recommended = filtered.find((item) => item.mine) ?? filtered.find((item) => item.readiness === "READY") ?? null;
 
   return {
     server_time: new Date().toISOString(),
