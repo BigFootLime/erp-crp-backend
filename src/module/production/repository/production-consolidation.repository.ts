@@ -35,6 +35,7 @@ import { restoreConsolidationHoldsTx } from "./consolidation-material-holds.repo
 import { readMaterialOriginPolicyTx } from './of-material-policy.repository';
 import { readOfDossierTx } from './of-dossier.repository';
 import type { AuditContext } from "./production.repository";
+import { assertNoActiveMachiningGroups } from "./machining-group-guards.repository";
 import type { ConsolidationRequest } from "../validators/production-workbench.validators";
 
 type Db = Pick<PoolClient, "query">;
@@ -104,6 +105,7 @@ async function readSources(
 async function previewTx(tx: Db, request: ConsolidationRequest, lock = false) {
   await assertConsolidationEnabled(tx);
   const sources = await readSources(tx, request, lock);
+  await assertNoActiveMachiningGroups(tx, sources.map(source => source.id));
   if (request.producer_of_id) return previewExistingSurplusTx(tx, request, sources, lock);
   const plan = buildConsolidationPlan(sources, request.surplus_quantity);
   const ids=sources.map(s=>s.id);

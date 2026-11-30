@@ -10,7 +10,9 @@ export type DossierFacts = {
   revision: string | null; quantity: number; operations: DossierOperation[];
 };
 /** Intentional: moving a committed slot doesn't change the prepared product. */
-export function dossierSourceHash(f: DossierFacts): string {
+export function dossierSourceHash(f: Pick<DossierFacts, "technicalHash" | "revision" | "quantity"> & {
+  operations: Array<Pick<DossierOperation, "id" | "phase" | "label" | "setup" | "unit" | "base" | "coefficient">>;
+}): string {
   return createHash("sha256").update(JSON.stringify({
     hash:f.technicalHash,revision:f.revision,quantity:f.quantity,
     operations:f.operations.map(o => [o.id,o.phase,o.label,o.setup,o.unit,o.base,o.coefficient]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))),

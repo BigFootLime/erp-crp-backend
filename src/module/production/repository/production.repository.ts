@@ -83,6 +83,7 @@ import { assertOfPreparationReady, evaluateOfPreparation, freezeInheritedPrepara
 import {assertMaterialOperationStartTx,usesOperationReadiness,lockMaterialExecutionTx} from './operation-readiness.repository';
 import { releasePrelaunchPurchaseAllocationsTx } from "./of-prelaunch-cancellation.repository";
 import {assertUrgencyRecoveryStartTx} from './urgency-recovery-gate.repository';
+import { assertMachiningGroupAdditionalQuantityEditable } from './machining-group-guards.repository';
 
 export type AuditContext = {
   user_id: number;
@@ -3959,6 +3960,10 @@ export async function repoUpdateOrdreFabrication(params: {
           throw new HttpError(409, "OF_LOCKED_AFTER_AR", "OF is locked after AR has been sent");
         }
       }
+    }
+
+    if (params.patch.quantite_lancee !== undefined) {
+      await assertMachiningGroupAdditionalQuantityEditable(client, params.id);
     }
 
     const cancelledPurchaseAllocations = statutChanges && requestedStatut === "ANNULE" && isOfPrelaunch(currentStatut)

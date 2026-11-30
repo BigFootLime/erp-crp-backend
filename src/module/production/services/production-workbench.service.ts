@@ -34,3 +34,10 @@ export {
 } from "../repository/production-consolidation.repository";
 
 export { repoProductionWorkbenchConfig as svcProductionWorkbenchConfig } from "../repository/production-worklist.repository";
+
+export {
+  repoCreateMachiningGroup as svcCreateMachiningGroup,
+  repoGetMachiningGroup as svcGetMachiningGroup,
+  repoPreviewMachiningGroup as svcPreviewMachiningGroup,
+  repoUnlinkMachiningGroup as svcUnlinkMachiningGroup,
+} from "../repository/machining-group.repository";
