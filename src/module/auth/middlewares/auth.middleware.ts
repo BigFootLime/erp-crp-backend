@@ -6,6 +6,7 @@ import {
   requestHasGrantedAccountModuleAccess,
 } from "../../access-control/context/account-module-access.context";
 import {
+  authorizationRole,
   effectiveRoleHasAny,
   hasAnyAssignedRole,
   normalizeAssignedRoles,
@@ -110,7 +111,14 @@ export const authenticateToken: RequestHandler = (req, res, next) => {
     req.user = decoded;
     if(sharedDirectoryClient()){
       void validateSiteDirectoryToken(pool,decoded).then(identity=>{
-        req.user={...decoded,username:identity.username,email:identity.email??'',role:identity.role,primary_role:identity.role,roles:identity.roles};
+        req.user = {
+          ...decoded,
+          username: identity.username,
+          email: identity.email ?? "",
+          role: authorizationRole(identity.role, identity.roles),
+          primary_role: identity.role,
+          roles: identity.roles,
+        };
         enforceAuthenticatedCompany(req, res, next);
       }).catch(error=>{
         const failure = directoryAuthenticationFailure(error);
