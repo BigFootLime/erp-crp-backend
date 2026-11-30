@@ -63,7 +63,13 @@ export function roleHasStockCapability(
   role: string | null | undefined,
   capability: StockCapability
 ): boolean {
-  if (hasGrantedAccountModuleAccess()) return true;
+  return hasGrantedAccountModuleAccess() || roleHasStrictStockCapability(role, capability);
+}
+
+export function roleHasStrictStockCapability(
+  role: string | null | undefined,
+  capability: StockCapability
+): boolean {
   const normalized = (role ?? "").trim().toLowerCase();
   if (!normalized) return false;
   return NEEDLES[capability].some((needle) => normalized.includes(needle));

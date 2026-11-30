@@ -2,6 +2,7 @@ const MIB = 1024 * 1024;
 
 export type UploadUsage =
   | "business-document"
+  | "material-rfq-response"
   | "technical-document"
   | "machine-document"
   | "quality-document"
@@ -115,6 +116,13 @@ export const UPLOAD_POLICIES: Readonly<Record<UploadUsage, UploadPolicy>> = Obje
     25 * MIB,
     10,
     BUSINESS_DOCUMENT_EXTENSIONS
+  ),
+  "material-rfq-response": policy(
+    "material-rfq-response",
+    "réponse à un appel d’offres",
+    10 * MIB,
+    1,
+    new Set([".pdf", ".png", ".jpg", ".jpeg", ".webp"])
   ),
   "technical-document": policy(
     "technical-document",

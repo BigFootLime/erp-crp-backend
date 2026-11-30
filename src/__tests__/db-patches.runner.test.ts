@@ -53,6 +53,18 @@ const md15PatchFilename = "20261026_metrology_md15_profile_codes.sql";
 const md15PatchChecksum =
   "814333d4521a11239a4f70745ff6ff2e4cebb506617b4645cd4c9147cfe0ef1d";
 
+it.each([
+  "20261130_cut_plan_reservation_sources.sql",
+  "20261130_material_purchasing.sql",
+])("accepts the immutable stock and purchasing patch %s in isolation", (filename) => {
+  const inventory = runner.listPatches(resolve(repoRoot, "db/patches"));
+  expect(runner.parseArgs(["up", "--dry-run", "--only", filename])).toMatchObject({ only: filename, dryRun: true });
+  const patch = runner.immutableOnlyPatch(inventory, filename)!;
+  expect(patch.filename).toBe(filename);
+  expect(() => runner.immutableOnlyPatch([{ ...patch, sha256: "0".repeat(64) }], filename))
+    .toThrow(/checksum mismatch/);
+});
+
 it("freezes the conforming subcontract completion patch for a single-patch preview", async () => {
   const filename='20261106_procurement_conforming_completion_1836.sql';
   const patches=runner.listPatches(resolve(repoRoot,'db/patches'));

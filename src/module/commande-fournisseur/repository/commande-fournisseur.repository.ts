@@ -2430,22 +2430,25 @@ export type MaterialDraftLine = {
   allocations?: Array<{needId:string|null;sourceRef:string;ofId:number;assigned:number}>;
 };
 /** Called inside the coverage transaction, after reservations and net-shortage checks. */
-export async function createMaterialDraftsTx(tx: PoolClient, lines: MaterialDraftLine[], audit: AuditContext) {
+export async function createMaterialDraftsTx(
+  tx: PoolClient, lines: MaterialDraftLine[], audit: AuditContext, options?: { standalone?: boolean },
+) {
   const groups = new Map<string, MaterialDraftLine[]>();
   for (const line of lines) {
-    const key = JSON.stringify([line.supplierId, line.currency, line.destinationId]);
+    const key = JSON.stringify([line.supplierId, line.currency, options?.standalone ? null : line.destinationId]);
     groups.set(key, [...(groups.get(key) ?? []), line]);
   }
   const commands: Array<{id: string; code: string}> = [];
   for (const group of groups.values()) {
     const first = group[0];
     assertFournisseurCommandable(await fetchFournisseurMini(tx, first.supplierId));
-    const reusable = first.ofId && !group.some(l=>l.subcontract) ? await findUntouchedMaterialDraftTx(tx,first) : null;
+    const reusable = !options?.standalone && first.ofId && !group.some(l=>l.subcontract) ? await findUntouchedMaterialDraftTx(tx,first) : null;
     const code = reusable?.code ?? await generateCommandeFournisseurCode(tx);
+    const destinationId = group.every(line => line.destinationId === first.destinationId) ? first.destinationId : null;
     const id = reusable?.id ?? (await tx.query<{id:string}>(`INSERT INTO public.commande_fournisseur
       (code,origine,fournisseur_id,devise,magasin_livraison_id,note_interne,created_by,updated_by)
       VALUES($1,$6,$2::uuid,$3,$4::uuid,'Approvisionnement préparé. Confirmer les quantités, prix et délais avant validation.', $5,$5) RETURNING id`,
-      [code,first.supplierId,first.currency,first.destinationId,audit.user_id,group.some(l=>l.ofId)?'RUPTURE_OF':'MANUEL'])).rows[0].id;
+      [code,first.supplierId,first.currency,destinationId,audit.user_id,group.some(l=>l.ofId)?'RUPTURE_OF':'MANUEL'])).rows[0].id;
     const position = reusable ? Number((await tx.query('SELECT COALESCE(max(position),0) AS position FROM public.commande_fournisseur_ligne WHERE commande_id=$1::uuid',[id])).rows[0].position) : 0;
     const catalogueQuantities=catalogueBatchQuantities(group.map(line=>({catalogue_id:line.catalogueId,article_id:line.articleId,unite:line.unit,quantite:line.quantity})));
     for (const [index,line] of group.entries()) {
