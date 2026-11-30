@@ -2,6 +2,13 @@ import {describe,it,expect} from "vitest";
 import {assertOperationQuantityCeiling,evaluateOperationReadiness,type OperationReadinessFacts} from "./operation-readiness";
 const base:OperationReadinessFacts={id:"cut",label:"Découpe",phase:10,status:"TODO",targetQuantity:100,processedQuantity:0,dossierComplete:true,executionStatus:"BROUILLON",planned:true,machineBlocked:false,preparationMissing:false,programRequired:false,programReady:false,qualityBlocked:false,componentsMissing:false,materials:[{label:"Bruts",availableBlanks:60,allowPartial:true,blockers:[]}],predecessors:[]};
 describe("autorisation par opération et quantité",()=>{
+  it('attend la confirmation du planning sans lever le manque matière après validation',()=>{
+    const pending=evaluateOperationReadiness({...base,planningConfirmationRequired:true});
+    expect(pending).toMatchObject({canStart:false,blockers:[expect.objectContaining({code:'PLANNING_CONFIRMATION_REQUIRED'})]});
+    expect(evaluateOperationReadiness({...base,planningConfirmationRequired:true,executionStatus:'PLANIFIE'}).canStart).toBe(true);
+    expect(evaluateOperationReadiness({...base,executionStatus:'PLANIFIE',materials:[],wholeOfMaterialBlockers:['Bruts manquants']}))
+      .toMatchObject({canStart:false,blockers:[expect.objectContaining({code:'OF_FULL_MATERIAL_REQUIRED'})]});
+  });
   it('un retour complet exige encore le transfert physique explicite',()=>expect(evaluateOperationReadiness({...base,materials:[],predecessors:[{id:'external',label:'Traitement',good:100,done:true,transferred:0,partial:false,minimum:1,requireTransfer:true}]}).canStart).toBe(false));
   it('40 retours transférés autorisent exactement 40 pièces si la gamme permet le partiel',()=>expect(evaluateOperationReadiness({...base,materials:[],predecessors:[{id:'external',label:'Traitement',good:40,done:false,transferred:40,partial:true,minimum:20,requireTransfer:true}]})).toMatchObject({canStart:true,availableQuantity:40}));
   it('40 retours libérés autorisent un passage partiel même sans ancien réglage de gamme',()=>expect(evaluateOperationReadiness({...base,materials:[],predecessors:[{id:'external',label:'Traitement',good:100,done:true,transferred:40,partial:false,minimum:1,requireTransfer:true}]})).toMatchObject({canStart:true,availableQuantity:40,warnings:[expect.objectContaining({code:'PREDECESSOR_PARTIAL:external'})]}));

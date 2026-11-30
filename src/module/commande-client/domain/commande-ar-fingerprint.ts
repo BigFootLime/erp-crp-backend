@@ -130,7 +130,7 @@ export function buildCommandeArContentSnapshot(data: CommandeArFingerprintSource
 }
 
 /** Normalizes both legacy v1 snapshots and current v2 snapshots for comparison. */
-export function normalizeCommandeArContentSnapshot(value: unknown): Record<string, unknown> | null {
+export function normalizeCommandeArContentSnapshot(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const snapshot = value as Record<string, unknown>;
   if (!snapshot.header || typeof snapshot.header !== "object" || Array.isArray(snapshot.header) || !Array.isArray(snapshot.lines)) return null;

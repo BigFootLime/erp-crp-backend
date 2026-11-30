@@ -22,6 +22,8 @@ import {
 } from "./commande-client.repository";
 import { canActOnCommandeWorkflowCheckpoint } from "../domain/commande-client-rbac";
 import { buildCommandeArContentSnapshot, isCommandeArSnapshotCurrent } from "../domain/commande-ar-fingerprint";
+import { AR_REVISION_WORKFLOW_STATUSES, onlyArPromiseDatesChanged, readArPromiseRevisionProof } from "../domain/commande-ar-revision";
+import { AR_PROMISE_SCHEDULE_SQL, readPendingCommandeArRevision, type PendingCommandeArRevision } from "./commande-ar-revision.repository";
 import { readTermsSelection, freezeGeneralTerms } from "../../../shared/commercial-terms/commercial-terms.repository";
 import type { GeneralTermsSnapshot } from "../../../shared/commercial-terms/commercial-terms.domain";
 import { normalizeCommandeWorkflowStatus } from "../workflow/commande-client-workflow.definition";
@@ -66,7 +68,7 @@ export async function repoResolveCommandeArOfficialArchive(commandeId: number, a
 }
 
 /** Finds the immutable order-scoped issuance corresponding to a legacy AR draft. */
-export async function repoFindCommandeArOfficialArchiveId(commandeId: number, arId: string): Promise<string | null> {
+export async function repoFindCommandeArOfficialArchiveId(commandeId: number, arId: string, includePending = false): Promise<string | null> {
   const result = await pool.query<{ id: string }>(
     `SELECT a.id::text AS id
        FROM public.authoritative_pdf_archives a
@@ -74,10 +76,10 @@ export async function repoFindCommandeArOfficialArchiveId(commandeId: number, ar
       WHERE a.entity_type = 'commande-client' AND a.entity_id = $1::text
         AND a.document_kind = 'CUSTOMER_ORDER_ACKNOWLEDGEMENT'
         AND a.source_snapshot->>'acknowledgement_id' = $2::text
-        AND o.status = 'ARCHIVED'
+        AND ($3::boolean OR o.status = 'ARCHIVED')
       ORDER BY a.document_version DESC
       LIMIT 1`,
-    [commandeId, arId]
+    [commandeId, arId, includePending]
   );
   return result.rows[0]?.id ?? null;
 }
@@ -273,16 +275,19 @@ export async function repoAuthorizeCommandeArGeneration(params: {
   user_id: number;
   user_role: string | null | undefined;
   stage?: "preview" | "generate" | "send" | "history";
-}): Promise<void> {
+  expected_promise_revision?: string;
+}): Promise<PendingCommandeArRevision | void> {
   const access = await params.tx.query<{
     raw_statut: string | null;
     checkpoint_status: string | null;
     responsible_role: string | null;
     assigned_user_id: number | null;
+    ar_sent_at: string | null;
   }>(
     `
       SELECT
         st.nouveau_statut AS raw_statut,
+        cc.ar_sent_at::text,
         cp.status AS checkpoint_status,
         cp.responsible_role,
         cp.assigned_user_id::int AS assigned_user_id
@@ -338,6 +343,17 @@ export async function repoAuthorizeCommandeArGeneration(params: {
       [params.commande_id],
     );
     if (existing.rows.length) return;
+  }
+  if (params.expected_promise_revision) {
+    if (!row.ar_sent_at || row.checkpoint_status !== "done" || !AR_REVISION_WORKFLOW_STATUSES.has(currentStatus)) {
+      throw new HttpError(409, "COMMANDE_AR_REVISION_NOT_ALLOWED", "Cette commande ne permet pas de réviser un AR déjà envoyé.");
+    }
+    const revision = await readPendingCommandeArRevision(params.tx, params.commande_id);
+    if (!revision || revision.proof.token !== params.expected_promise_revision) {
+      throw new HttpError(409, "COMMANDE_AR_PROMISE_REVISION_CHANGED", "Les engagements à confirmer ont changé. Rechargez la commande.");
+    }
+    await assertOrderArReady(params.tx, params.commande_id);
+    return revision;
   }
   if ((!preparing && currentStatus !== "AR_PRET") || row.checkpoint_status !== "active") {
     throw new HttpError(
@@ -445,15 +461,7 @@ export async function repoLoadCommandeArGenerationData(tx: DbQueryer, commandeId
         cl.total_ttc::float8 AS total_ttc
         ,cl.delai_client::text AS delai_client
         ,cl.delai_interne::text AS delai_interne
-        ,CASE WHEN EXISTS(SELECT 1 FROM public.delivery_promise_events ev JOIN public.delivery_promise_roots root ON root.id=ev.root_id WHERE root.line_id=cl.id)
-         THEN (SELECT jsonb_agg(jsonb_build_object('quantity',q.quantity::text,'due_date',q.due_date::text) ORDER BY q.due_date) FROM
-          (SELECT due_date,sum(quantity) AS quantity FROM (
-            SELECT p.due_date,p.quantity FROM public.delivery_promise_roots root JOIN public.delivery_promise_parts p ON p.root_id=root.id
-             WHERE root.line_id=cl.id AND p.retired_at IS NULL
-            UNION ALL SELECT sh.due_date_at_shipment,sh.quantity FROM public.delivery_promise_roots root JOIN public.delivery_promise_parts p ON p.root_id=root.id
-             JOIN public.delivery_promise_shipments sh ON sh.part_id=p.id WHERE root.line_id=cl.id AND p.retired_at IS NOT NULL
-          ) promised GROUP BY due_date) q)
-         END AS promise_schedule
+        ,${AR_PROMISE_SCHEDULE_SQL} AS promise_schedule
       FROM public.commande_ligne cl
       WHERE cl.commande_id = $1
       ORDER BY cl.id ASC
@@ -572,6 +580,7 @@ export async function repoCreateCommandeArDraft(params: {
   /** Expected `commande_client.updated_at` supplied by the authoritative collection POST. */
   official_expected_source_revision?: string | null;
   official_reissue_reason?: string | null;
+  expected_promise_revision?: string;
 }): Promise<CommandeArStoredDraft> {
   const client = await pool.connect();
   const documentId = crypto.randomUUID();
@@ -592,15 +601,30 @@ export async function repoCreateCommandeArDraft(params: {
     // The PDF was rendered outside this transaction. Revalidate the status,
     // active checkpoint and actor after acquiring the command lock so a send
     // that committed in the meantime cannot be followed by a stale draft.
-    await repoAuthorizeCommandeArGeneration({
+    if (params.expected_promise_revision) {
+      if (!params.official_request_idempotency_key || !params.official_source_snapshot || !params.official_expected_source_revision) {
+        throw new HttpError(409, "COMMANDE_AR_REVISION_ARCHIVE_REQUIRED", "Utilisez le document officiel pour réviser un AR envoyé.");
+      }
+      if (!params.official_reissue_reason?.trim()) {
+        throw new HttpError(422, "OFFICIAL_DOCUMENT_REISSUE_REASON_REQUIRED", "Un motif de réémission est requis.");
+      }
+      const replay = await repoFindCommandeArRevisionReplay({
+        tx, commande_id: params.commande_id, user_id: params.user_id, user_role: params.user_role,
+        idempotency_key: params.official_request_idempotency_key, promise_revision: params.expected_promise_revision,
+        source_revision: params.official_expected_source_revision, reason: params.official_reissue_reason,
+      });
+      if (replay) return replay;
+    }
+    const revision = await repoAuthorizeCommandeArGeneration({
       tx,
       stage: "generate",
       commande_id: params.commande_id,
       user_id: params.user_id,
       user_role: params.user_role,
+      expected_promise_revision: params.expected_promise_revision,
     });
 
-    if (params.official_request_idempotency_key) {
+    if (!revision && params.official_request_idempotency_key) {
       const replay = await tx.query<{ ar_id: string | null }>(
         `SELECT source_snapshot->>'acknowledgement_id' AS ar_id
            FROM public.authoritative_pdf_archives
@@ -625,6 +649,24 @@ export async function repoCreateCommandeArDraft(params: {
     ) {
       throw new HttpError(409, "OFFICIAL_DOCUMENT_SOURCE_REVISION_CONFLICT", "La source du document a changé. Rechargez avant de générer.");
     }
+    if (revision) {
+      const currentData = await repoLoadCommandeArGenerationData(tx, params.commande_id);
+      const currentSnapshot = currentData && buildCommandeArContentSnapshot(currentData);
+      if (!onlyArPromiseDatesChanged(revision.previous.snapshot, currentSnapshot)) {
+        throw new HttpError(409, "COMMANDE_AR_REVISION_COMMERCIAL_CHANGE", "Une donnée commerciale a changé depuis l’AR envoyé.");
+      }
+      if (!isCommandeArSnapshotCurrent({
+        storedSnapshot: params.content_snapshot,
+        storedFingerprint: params.content_fingerprint ?? null,
+        currentSnapshot,
+      })) {
+        throw new HttpError(409, "COMMANDE_AR_PROMISE_REVISION_CHANGED", "Les engagements à confirmer ont changé. Rechargez la commande.");
+      }
+    }
+    const revisionEvidence = revision ? {
+      ar_promise_revision: revision.proof,
+      ar_promise_revision_reason: params.official_reissue_reason!.trim(),
+    } : {};
 
     if (params.official_request_idempotency_key) {
       const prior = await tx.query<{ count: string }>(
@@ -720,7 +762,7 @@ export async function repoCreateCommandeArDraft(params: {
         bodyText,
         params.user_id,
         params.content_fingerprint ?? null,
-        JSON.stringify(params.content_snapshot ?? null),
+        JSON.stringify(revision ? { ...(params.content_snapshot as Record<string, unknown>), ...revisionEvidence } : params.content_snapshot ?? null),
         pdfSha256,
         JSON.stringify({ recipient_suggestions: params.recipient_suggestions }),
       ]
@@ -758,6 +800,7 @@ export async function repoCreateCommandeArDraft(params: {
         sourceRevision: archivedSourceRevision,
         sourceSnapshot: {
           ...params.official_source_snapshot,
+          ...revisionEvidence,
           acknowledgement_id: arId,
           acknowledgement_number: version.reference,
         },
@@ -775,7 +818,7 @@ export async function repoCreateCommandeArDraft(params: {
 
     await insertCommandeEvent(tx, {
       commande_id: params.commande_id,
-      event_type: "AR_GENERATED",
+      event_type: revision ? "AR_REVISION_GENERATED" : "AR_GENERATED",
       new_values: {
         ar_id: arId,
         document_id: documentId,
@@ -787,6 +830,7 @@ export async function repoCreateCommandeArDraft(params: {
         source_revision: archivedSourceRevision,
         document_version: documentVersion,
         reissue_reason: params.official_reissue_reason?.trim() ?? null,
+        ...revisionEvidence,
       },
       user_id: params.user_id,
     });
@@ -960,6 +1004,36 @@ async function repoAuthorizeCommandeArReplay(params: {
   const checkpoint = access.rows[0];
   if (!checkpoint) throw new HttpError(409, "COMMAND_CHECKPOINT_MISSING", "Le checkpoint d'envoi de l'AR est absent.");
   assertCommandeArCheckpointAccess({ checkpoint, user_id: params.user_id, user_role: params.user_role });
+}
+
+export async function repoFindCommandeArRevisionReplay(params: {
+  tx: DbQueryer;
+  commande_id: number;
+  user_id: number;
+  user_role: string | null | undefined;
+  idempotency_key: string;
+  promise_revision: string;
+  source_revision: string;
+  reason: string;
+}): Promise<CommandeArStoredDraft | null> {
+  const row = (await params.tx.query<{
+    ar_id: string; source_revision: string; source_snapshot: Record<string, unknown>;
+  }>(`
+    SELECT source_snapshot->>'acknowledgement_id' AS ar_id,source_revision,source_snapshot
+    FROM public.authoritative_pdf_archives
+    WHERE idempotency_key=$1 AND entity_type='commande-client' AND entity_id=$2::text
+      AND document_kind='CUSTOMER_ORDER_ACKNOWLEDGEMENT'
+  `,[params.idempotency_key,params.commande_id])).rows[0];
+  if (!row) return null;
+  await repoAuthorizeCommandeArReplay(params);
+  if (readArPromiseRevisionProof(row.source_snapshot)?.token !== params.promise_revision ||
+      row.source_revision !== params.source_revision ||
+      row.source_snapshot.ar_promise_revision_reason !== params.reason.trim()) {
+    throw new HttpError(409, "ACKNOWLEDGEMENT_IDEMPOTENCY_CONFLICT", "Cette clé est déjà liée à une autre demande de génération.");
+  }
+  const draft = await repoGetCommandeArDraft({commande_id:params.commande_id,ar_id:row.ar_id,tx:params.tx});
+  if (!draft) throw new HttpError(409, "ACKNOWLEDGEMENT_IDEMPOTENCY_CONFLICT", "La clé d'idempotence ne peut pas être rapprochée.");
+  return draft;
 }
 
 export async function repoListCommandeArDrafts(params: {
@@ -1148,6 +1222,7 @@ export async function repoClaimCommandeArSend(params: {
         },
       };
     }
+    const revisionProof = readArPromiseRevisionProof(draft.content_snapshot);
     const currentData = await repoLoadCommandeArGenerationData(client, params.commande_id);
     if (!currentData) throw new HttpError(404, "COMMANDE_NOT_FOUND", "Commande introuvable");
     if (!isCommandeArSnapshotCurrent({
@@ -1164,6 +1239,7 @@ export async function repoClaimCommandeArSend(params: {
       commande_id: params.commande_id,
       user_id: params.user_id,
       user_role: params.user_role,
+      expected_promise_revision: revisionProof?.token,
     });
     const emailSetting = await readCommercialEmailSetting(client);
     if (!emailSetting.value_json.enabled) {
@@ -1188,6 +1264,15 @@ export async function repoClaimCommandeArSend(params: {
     }
     if (draft.status !== "GENERATED" && draft.status !== "FAILED") {
       throw new HttpError(409, "COMMANDE_AR_NOT_SENDABLE", "Cet accusé de réception ne peut pas être envoyé");
+    }
+    if (revisionProof) {
+      const competing = await client.query(`
+        SELECT 1 FROM public.commande_ar_log
+        WHERE commande_id=$1 AND status='SENDING' AND id<>$2::uuid LIMIT 1
+      `, [params.commande_id, params.ar_id]);
+      if (competing.rows.length) {
+        throw new HttpError(409, "COMMANDE_AR_SEND_IN_PROGRESS", "Un autre accusé de réception de cette commande est en cours d’envoi.");
+      }
     }
 
     const requestedKey = params.idempotency_key?.trim() || null;
@@ -1353,39 +1438,45 @@ export async function repoFinalizeCommandeArSend(params: {
     const sentAt = update.rows[0]?.sent_at;
     if (!sentAt) throw new HttpError(409, "COMMANDE_AR_SEND_CLAIM_LOST", "La réservation d'envoi de l'AR a expiré");
 
-    await tx.query("SELECT public.capture_initial_delivery_promises($1::bigint)", [params.commande_id]);
-
-    const stockOnlyFlowRes = await tx.query<{ stock_only_flow: boolean }>(
-      `SELECT COALESCE((metadata->>'stock_only_flow')::boolean, false) AS stock_only_flow FROM public.commande_client_workflow_checkpoint WHERE commande_id = $1::bigint AND checkpoint_code = 'ar_sent' LIMIT 1`,
-      [params.commande_id]
-    );
-    const cover = stockOnlyFlowRes.rows[0]?.stock_only_flow === true
-      ? await readOrderArCoverage(tx, params.commande_id)
-      : null;
-    const stockOnlyFlow = cover?.complete === true && !cover.has_of;
-    const statusOut = await repoApplyCommandeWorkflowMilestone({
-      tx,
-      commande_id: params.commande_id,
-      nouveau_statut: "AR_ENVOYE",
-      cause: "ar_send",
-      commentaire: params.commentaire,
-      user_id: params.sent_by,
-      completed_checkpoint_codes: ["ar_sent"],
-      active_checkpoint_code: stockOnlyFlow ? "delivery" : "production_launch",
-    });
-    if (stockOnlyFlow) {
-      await repoEnsureCommandeWorkflowStatus({
+    const revisionProof = readArPromiseRevisionProof(draft.content_snapshot);
+    let stockOnlyFlow = false;
+    let notifications: AppNotification[] = [];
+    // Delivery of a new PDF confirms those exact dates. It does not repeat
+    // the initial AR's operational handoff, even if a newer revision is pending.
+    if (!revisionProof) {
+      await tx.query("SELECT public.capture_initial_delivery_promises($1::bigint)", [params.commande_id]);
+      const stockOnlyFlowRes = await tx.query<{ stock_only_flow: boolean }>(
+        `SELECT COALESCE((metadata->>'stock_only_flow')::boolean, false) AS stock_only_flow FROM public.commande_client_workflow_checkpoint WHERE commande_id = $1::bigint AND checkpoint_code = 'ar_sent' LIMIT 1`,
+        [params.commande_id]
+      );
+      const cover = stockOnlyFlowRes.rows[0]?.stock_only_flow === true
+        ? await readOrderArCoverage(tx, params.commande_id) : null;
+      stockOnlyFlow = cover?.complete === true && !cover.has_of;
+      const statusOut = await repoApplyCommandeWorkflowMilestone({
         tx,
         commande_id: params.commande_id,
-        nouveau_statut: "PRET_LIVRAISON",
+        nouveau_statut: "AR_ENVOYE",
         cause: "ar_send",
-        commentaire: "AR envoyé : livraison et sortie de stock désormais autorisées",
+        commentaire: params.commentaire,
         user_id: params.sent_by,
+        completed_checkpoint_codes: ["ar_sent"],
+        active_checkpoint_code: stockOnlyFlow ? "delivery" : "production_launch",
       });
+      notifications = statusOut.notifications;
+      if (stockOnlyFlow) {
+        await repoEnsureCommandeWorkflowStatus({
+          tx,
+          commande_id: params.commande_id,
+          nouveau_statut: "PRET_LIVRAISON",
+          cause: "ar_send",
+          commentaire: "AR envoyé : livraison et sortie de stock désormais autorisées",
+          user_id: params.sent_by,
+        });
+      }
     }
     await insertCommandeEvent(tx, {
       commande_id: params.commande_id,
-      event_type: "AR_SENT",
+      event_type: revisionProof ? "AR_REVISION_SENT" : "AR_SENT",
       new_values: {
         ar_id: params.ar_id,
         document_id: draft.document_id,
@@ -1394,21 +1485,22 @@ export async function repoFinalizeCommandeArSend(params: {
         recipient_contact_ids: params.recipient_contact_ids,
         provider: params.provider_name,
         email_provider_id: params.email_provider_id,
+        ...(revisionProof ? {ar_promise_revision:revisionProof} : {}),
       },
       user_id: params.sent_by,
     });
-    for (const notification of statusOut.notifications) {
+    for (const notification of notifications) {
       await enqueueAppNotificationCreated(tx, notification.user_id, notification, { deduplicationKey: `notification:${notification.id}` });
     }
     await enqueueEntityChanged(tx, {
       entityType: "COMMANDE_CLIENT",
       entityId: String(params.commande_id),
-      action: "status_changed",
+      action: revisionProof ? "updated" : "status_changed",
       module: "commandes-clients",
       at: sentAt,
       invalidateKeys: ["commandes:list", `commandes:detail:${params.commande_id}`],
     }, { deduplicationKey: `commande-ar:${params.ar_id}:sent` });
-    if (!stockOnlyFlow) {
+    if (!revisionProof && !stockOnlyFlow) {
       await reconcileCommandeProductionMilestonesInTransaction({ client: tx, actorUserId: params.sent_by, orderIds: [params.commande_id] });
     }
     return {
@@ -1422,7 +1514,7 @@ export async function repoFinalizeCommandeArSend(params: {
         recipient_emails: normalizedEmails(params.recipient_emails),
         email_provider_id: params.email_provider_id,
       },
-      notifications: statusOut.notifications,
+      notifications,
     };
   });
 }

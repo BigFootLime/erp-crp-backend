@@ -1,5 +1,13 @@
 import { z } from "zod";
 
+const uniqueRecipientEmails = z.array(z.string().email()).superRefine((values, ctx) => {
+  const normalized = values.map((value) => value.trim().toLowerCase());
+  if (new Set(normalized).size !== normalized.length) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Duplicate recipient email" });
+});
+const uniqueRecipientContactIds = z.array(z.string().guid()).superRefine((values, ctx) => {
+  if (new Set(values).size !== values.length) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Duplicate recipient contact" });
+}).optional().default([]);
+
 export const generateCommandeArSchema = z.object({
   params: z.object({
     id: z.string().regex(/^\d+$/, "id must be an integer"),
@@ -17,13 +25,8 @@ export const sendCommandeArSchema = z.object({
   }),
   body: z.object({
     ar_id: z.string().guid(),
-    recipient_emails: z.array(z.string().email()).min(1).superRefine((values, ctx) => {
-      const normalized = values.map((value) => value.trim().toLowerCase());
-      if (new Set(normalized).size !== normalized.length) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Duplicate recipient email" });
-    }),
-    recipient_contact_ids: z.array(z.string().guid()).optional().default([]).superRefine((values, ctx) => {
-      if (new Set(values).size !== values.length) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Duplicate recipient contact" });
-    }),
+    recipient_emails: uniqueRecipientEmails.min(1),
+    recipient_contact_ids: uniqueRecipientContactIds,
     email_body: z.string().trim().min(1).max(20000).optional().nullable(),
     message: z.string().trim().max(20000).optional().nullable(),
     idempotency_key: z.string().trim().min(8).max(200).optional().nullable(),
@@ -42,16 +45,20 @@ export const createAcknowledgementSchema = z.object({
     // into audit provenance and lets the UI correlate a per-attempt request.
     source_revision: z.string().trim().min(1).max(160),
     reissue_reason: z.string().trim().min(3).max(500).optional().nullable(),
+    expected_promise_revision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   }).strict(),
 });
 
 export const sendAcknowledgementSchema = z.object({
   params: acknowledgementDocumentParamsSchema,
   body: z.object({
-    recipient_emails: z.array(z.string().email()).min(1),
-    recipient_contact_ids: z.array(z.string().guid()).optional().default([]),
+    // A Test send can use the authenticated sender's address. The service
+    // enforces a recipient outside that rerouted environment.
+    recipient_emails: uniqueRecipientEmails,
+    recipient_contact_ids: uniqueRecipientContactIds,
     email_body: z.string().trim().min(1).max(20000).optional().nullable(),
     message: z.string().trim().max(20000).optional().nullable(),
+    idempotency_key: z.string().trim().min(8).max(200).optional().nullable(),
   }),
 });
 

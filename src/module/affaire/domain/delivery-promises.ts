@@ -4,6 +4,16 @@ export type PromisePart = {
     due_date: string;
 };
 const EPSILON = 0.000001;
+export function outstandingPromiseSchedule(parts: (PromisePart & { shipped_quantity?: number })[]) {
+    const totals = new Map<string, number>();
+    for (const part of parts) {
+        const quantity = Math.round((part.quantity - (part.shipped_quantity ?? 0)) / EPSILON);
+        if (quantity <= 0) continue;
+        totals.set(part.due_date, (totals.get(part.due_date) ?? 0) + quantity);
+    }
+    return [...totals.entries()].sort(([left], [right]) => left.localeCompare(right));
+}
+
 /** Commercial promises never redistribute physical stock or production coverage. */
 export function assertPromiseParts(parts: PromisePart[], remaining: number) {
     if (remaining <= EPSILON)

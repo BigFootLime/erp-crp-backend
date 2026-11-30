@@ -49,7 +49,11 @@ export const createAcknowledgement: RequestHandler = asyncHandler(async (req, re
   if (typeof key !== "string" || key.trim().length < 8 || key.trim().length > 120) {
     throw new HttpError(400, "IDEMPOTENCY_KEY_REQUIRED", "Une clé d'idempotence est requise.");
   }
-  const out = await svcCreateCommandeArOfficial({ commande_id: Number(parsed.params.id), user_id: getUserId(req), user_role: req.user?.role, source_revision: parsed.body.source_revision, reissue_reason: parsed.body.reissue_reason, idempotency_key: key.trim() });
+  const out = await svcCreateCommandeArOfficial({
+    commande_id: Number(parsed.params.id), user_id: getUserId(req), user_role: req.user?.role,
+    source_revision: parsed.body.source_revision, reissue_reason: parsed.body.reissue_reason, idempotency_key: key.trim(),
+    ...(parsed.body.expected_promise_revision ? {expected_promise_revision:parsed.body.expected_promise_revision} : {}),
+  });
   res.status(201).json(out);
 });
 
