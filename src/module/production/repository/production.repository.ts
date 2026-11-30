@@ -1,3 +1,5 @@
+import type { CutPlan } from '../domain/of-cut-plan';
+import { saveCutPlanTx } from './of-cut-plan.repository';
 import { publishPreparationDefinitionTx } from "./preparation-publication.repository";
 import { completePreparedDossierTx } from "./of-dossier.repository";
 import { readOfDeliveryAffairs } from './of-document-commercial.repository';
@@ -3755,6 +3757,7 @@ export async function repoUpdateOrdreFabrication(params: {
   patch: UpdateOfBodyDTO;
   audit: AuditContext;
   quantityOnly?: true;
+  cutPlan?: CutPlan;
 }): Promise<OrdreFabricationDetail | null> {
   const client = await pool.connect();
   const updated = await withRealtimeOutboxTransaction(client, async (client) => {
@@ -3765,6 +3768,7 @@ export async function repoUpdateOrdreFabrication(params: {
       id: string;
       commande_id: string | null;
       statut: string;
+      launch_quantity: number;
       technical_readiness: string;
       quantite_bonne: number;
       updated_at: string | null;
@@ -3774,6 +3778,7 @@ export async function repoUpdateOrdreFabrication(params: {
           id::text AS id,
           commande_id::text AS commande_id,
           statut::text AS statut,
+          quantite_lancee::float8 AS launch_quantity,
           technical_readiness,
           quantite_bonne::float8 AS quantite_bonne,
           to_char(
@@ -3789,6 +3794,17 @@ export async function repoUpdateOrdreFabrication(params: {
     const ofRow = exists.rows[0] ?? null;
     if (!ofRow?.id) {
       return false;
+    }
+
+    const cutHash=params.cutPlan ? crypto.createHash('sha256').update(JSON.stringify([params.id,params.patch,params.cutPlan])).digest('hex') : undefined;
+    if (params.cutPlan) {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[params.cutPlan.requestId]);
+      const receipt=(await client.query('SELECT of_id,actor_id,command_type,payload_hash FROM public.of_material_commands WHERE idempotency_key=$1',[params.cutPlan.requestId])).rows[0];
+      if (receipt) {
+        if (Number(receipt.of_id)!==params.id || receipt.actor_id!==params.audit.user_id || receipt.command_type!=='CUT_PLAN' || receipt.payload_hash!==cutHash)
+          throw new HttpError(409,'IDEMPOTENCY_KEY_REUSED','Cette validation a déjà été utilisée pour un autre plan.');
+        return true;
+      }
     }
 
     // #170 : verrou optimiste — même mécanique que affaire/devis/machines.
@@ -3974,6 +3990,13 @@ export async function repoUpdateOrdreFabrication(params: {
       await assertMachiningGroupAdditionalQuantityEditable(client, params.id);
     }
 
+    if (params.cutPlan) {
+      if (['TERMINE','CLOTURE','ANNULE'].includes(currentStatut)) throw new HttpError(409,'OF_CUT_PLAN_CLOSED','Cet OF est terminé.');
+      await saveCutPlanTx(client, params.id, params.patch.quantite_lancee ?? ofRow.launch_quantity, params.cutPlan, params.audit);
+      await client.query(`INSERT INTO public.of_material_commands(idempotency_key,actor_id,of_id,command_type,payload_hash,response)
+        VALUES($1,$2,$3,'CUT_PLAN',$4,$5::jsonb)`,[params.cutPlan.requestId,params.audit.user_id,params.id,cutHash,JSON.stringify({id:params.id})]);
+    }
+
     const cancelledPurchaseAllocations = statutChanges && requestedStatut === "ANNULE" && isOfPrelaunch(currentStatut)
       ? await releasePrelaunchPurchaseAllocationsTx(client, params.id) : [];
     const sets: string[] = [];
@@ -4022,6 +4045,7 @@ export async function repoUpdateOrdreFabrication(params: {
       entity_id: String(params.id),
       details: {
         patch: params.patch,
+        ...(params.cutPlan ? {cut_plan:params.cutPlan} : {}),
         ...(cancelledPurchaseAllocations.length ? { cancelled_purchase_allocations: cancelledPurchaseAllocations, physical_stock_unchanged: true } : {}),
       },
     });

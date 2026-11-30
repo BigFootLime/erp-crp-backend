@@ -12,6 +12,7 @@ import { readMaterialTx } from '../../production/repository/of-material.reposito
 import { readSubcontractProcurementTx } from '../../subcontract/subcontract-procurement.repository';
 import { isSubcontractPieceUnit } from '../../subcontract/subcontract-procurement.domain';
 import { createMaterialDraftsTx,type MaterialDraftLine } from '../../commande-fournisseur/repository/commande-fournisseur.repository';
+import { materialPurchaseSection,readActiveMaterialPurchaseNeedsTx,saveMaterialPurchaseNeedTx } from '../../commande-fournisseur/repository/material-purchasing.repository';
 import type { AuditContext } from '../../production/repository/production.repository';
 import { readPlanningSupplyStates,supplyEntrySchema,type PlanningSupplyState } from './planning-supply-state';
 
@@ -27,7 +28,7 @@ const matchesMaterialUnit=(offer:{unit:string;stock_unit:string|null;coefficient
     ?(!offer.stock_unit||offer.stock_unit===unit)&&(offer.coefficient===null||offer.coefficient===1)
     :offer.stock_unit===unit&&offer.coefficient!==null&&offer.coefficient>0);
 type MaterialPrice={articleId:string;supplierId:string;unit:string;price:number;currency:string};
-type Entry={key:string;kind:'MATIERE'|'PRESTATION';sourceRef:string;operationId:string|null;label:string;unit:string|null;missing:number;required:number;stock?:{reserved:number;consumed:number;expected:number;receivedBlocked:number;proposed:number};materialReview?:{form:string;operation:string|null;grade:string|null;condition:string|null;dimensions:Record<string,number>;unitsPerBlank:number;kerfPerBlank:number;piecesPerBlank:number;newDefinition:boolean;needsDefinition:boolean;barReview:boolean;customer:boolean;futurePurchase:boolean};supplierId:string|null;catalogueId:string|null;due:string|null;actions:string[];articleId:string|null;needId:string|null;destinationId:string|null;currency:string;price:number|null;orders:Array<{id:string;code:string;status?:string;quantity?:number;due?:string|null;supplierName?:string|null}>;offers:Array<{id:string;supplierId:string;label:string;unit:string}>};
+type Entry={key:string;kind:'MATIERE'|'PRESTATION';sourceRef:string;operationId:string|null;label:string;unit:string|null;missing:number;required:number;stock?:{reserved:number;consumed:number;expected:number;receivedBlocked:number;proposed:number};materialReview?:{form:string;operation:string|null;grade:string|null;condition:string|null;dimensions:Record<string,number>;unitsPerBlank:number;kerfPerBlank:number;piecesPerBlank:number;newDefinition:boolean;needsDefinition:boolean;barReview:boolean;customer:boolean;futurePurchase:boolean};supplierId:string|null;catalogueId:string|null;due:string|null;actions:string[];articleId:string|null;needId:string|null;destinationId:string|null;currency:string;price:number|null;orders:Array<{id:string;code:string;status?:string;quantity?:number;due?:string|null;supplierName?:string|null}>;offers:Array<{id:string;supplierId:string;label:string;unit:string}>;materialNeed?:{id:string;status:'OPEN'|'RFQ';quantity:number;unit:string;rfqId:string|null}};
 export async function readPlanningProcurementTx(tx:Pick<PoolClient,'query'>,ofId:number){
  const material=await readMaterialTx(tx,ofId,true),service=await readSubcontractProcurementTx(tx,ofId);
  const state=(await readPlanningSupplyStates(tx,[ofId])).get(ofId);
@@ -49,10 +50,13 @@ export async function readPlanningProcurementTx(tx:Pick<PoolClient,'query'>,ofId
   WHERE l.article_id=ANY($1::uuid[]) AND l.statut_ligne='ACTIVE' AND l.prix_unitaire_ht IS NOT NULL
     AND c.statut IN ('APPROUVEE','ENVOYEE','ACCUSE_RECU','PARTIELLEMENT_RECUE','RECUE','CLOTUREE')
   ORDER BY l.article_id,c.fournisseur_id,l.unite,c.created_at DESC,l.id DESC`,[material.needs.flatMap(n=>n.articleId?[n.articleId]:[])])).rows;
+ const activeNeeds=await readActiveMaterialPurchaseNeedsTx(tx,ofId);
  const entries:Entry[]=[];
  const linked=(sourceRef:string,operationId?:string|null)=>[...new Map(lines.filter(l=>l.source_ref===sourceRef&&(!operationId||l.operation_id===operationId)).map(l=>[l.order_id,{id:l.order_id,code:l.code,status:l.status,due:l.due,supplierName:l.supplier_name,quantity:lines.filter(row=>row.order_id===l.order_id&&row.source_ref===sourceRef).reduce((sum,row)=>sum+row.quantity,0)}])).values()];
  for(const need of material.needs){
   const key='MATIERE:'+need.key,saved=state?.entries.find(e=>e.key===key);
+  const pending=activeNeeds.find(row=>row.snapshot.sourceRef===need.key &&
+    (!row.snapshot.technicalVersion||row.snapshot.technicalVersion===material.technicalVersion));
   entries.push({key,kind:'MATIERE',sourceRef:need.key,operationId:need.operationId??need.configurationProposal?.operationId??null,label:need.designation,unit:need.unit,required:need.required,
    stock:{reserved:need.reserved,consumed:need.consumed,expected:need.expected,receivedBlocked:need.receivedBlocked,proposed:materialQuantity(need.missing-need.purchaseMissing)},
    ...(need.debitRule?{materialReview:{form:need.debitRule.form,operation:need.operationLabel,grade:need.requirements.grade,condition:need.requirements.condition,
@@ -60,6 +64,8 @@ export async function readPlanningProcurementTx(tx:Pick<PoolClient,'query'>,ofId
     newDefinition:canReviewMaterial(need),needsDefinition:!need.reviewed&&!canReviewMaterial(need),barReview:need.purchaseRequiresBarReview,
     customer:need.supplyMode==='CUSTOMER',futurePurchase:need.futureSupplies.some(s=>!s.reasons.length&&s.available>0)}}:{}),
    missing:Math.max(0,need.purchaseMissing),supplierId:need.supplierId,catalogueId:saved?saved.catalogueId:need.catalog?.id??offers.find(o=>o.article_id===need.articleId&&o.supplier_id===need.supplierId&&matchesMaterialUnit(o,need.unit))?.id??null,due:saved?.due??(need.purchaseMissing>0?defaultProcurementDay(lines.filter(l=>l.source_ref===need.key).map(l=>l.created_at).sort()[0]??new Date().toISOString()):null),
+   ...(pending?{materialNeed:{id:pending.id,status:pending.status==='RFQ'?'RFQ':'OPEN',
+    quantity:pending.snapshot.quantity,unit:pending.snapshot.unit,rfqId:pending.rfqId}}:{}),
    actions:need.blockers,articleId:need.articleId,needId:need.id,destinationId:need.destinationId,currency:need.currency,price:need.price,orders:linked(need.key),
    offers:offers.filter(o=>o.article_id===need.articleId&&matchesMaterialUnit(o,need.unit)).map(o=>({id:o.id,supplierId:o.supplier_id,label:o.label,unit:o.unit}))});
  }
@@ -76,7 +82,11 @@ export async function readPlanningProcurementTx(tx:Pick<PoolClient,'query'>,ofId
    offers:eligible.map(o=>({id:o.id,supplierId:o.supplier_id,label:o.label,unit:o.unit}))});
  }
  const warnings=await readProcurementWarningsTx(tx,ofId,material.technicalVersion,service.of.quantity,[...service.purchases,...material.needs.map(n=>({id:n.key,type_achat:'MATIERE',article_id:n.articleId,designation:n.designation}))]);
- for(const entry of entries)entry.actions=warnings.get(entry.sourceRef)??entry.actions;
+ for(const entry of entries){
+  entry.actions=warnings.get(entry.sourceRef)??entry.actions;
+  if(entry.materialNeed)entry.actions=[...new Set([...entry.actions,entry.materialNeed.status==='RFQ'
+    ?'Appel d’offres matière en cours.':'Besoin enregistré dans Commerce fournisseur → Besoins matière.'])];
+ }
  return {of:{id:ofId,number:material.number},version:coverageFingerprint({material:material.version,service:service.version,state,lines,materialPrices,entries}),entries,state,materialPrices,suppliers:material.suppliers as Array<{id:string;name:string}>,material,service,lines,offers};
 }
 export function planningProcurementDto(current:Awaited<ReturnType<typeof readPlanningProcurementTx>>,canReadPrices=false){
@@ -114,6 +124,7 @@ export async function savePlanningProcurementTx(tx:PoolClient,ofId:number,body:z
   if(new Set(body.entries.map(e=>e.key)).size!==body.entries.length||body.entries.length!==entries.length||body.entries.some(e=>!entries.some(row=>row.key===e.key)))throw new HttpError(422,'PLANNING_SUPPLY_INVALID','Relisez les besoins de cet OF.');
   const saved:PlanningSupplyState['entries']=current.state?.entries.filter(e=>!entries.some(selected=>selected.key===e.key))??[];
   const createdOrders:Array<{id:string;code:string}>=[];
+  const materialNeedIds:string[]=[];
   for(let input of body.entries){
    const entry=current.entries.find(e=>e.key===input.key)!;
    if(input.supplierId&&!current.suppliers.some(s=>s.id===input.supplierId))throw new HttpError(422,'PLANNING_SUPPLIER_INVALID','Choisissez un fournisseur actif.');
@@ -128,18 +139,18 @@ export async function savePlanningProcurementTx(tx:PoolClient,ofId:number,body:z
    const physicalNeed=current.material.needs.find(n=>n.key===entry.sourceRef);
    const awaitingMaterial=entry.kind==='MATIERE'&&physicalNeed&&physicalNeed.required>physicalNeed.consumed+physicalNeed.reserved;
    if(awaitingMaterial&&!input.due)input={...input,due:defaultProcurementDay(anchor)};
-   if(awaitingMaterial&&input.due&&input.due!==entry.due&&input.due<parisDay(new Date(Date.parse(anchor)+86400000).toISOString()))throw new HttpError(422,'MATERIAL_FORECAST_TOO_EARLY','Prévoir au minimum 24 h après la création du brouillon matière.');
+   if(awaitingMaterial&&input.due&&input.due!==entry.due&&input.due<parisDay(new Date(Date.parse(anchor)+86400000).toISOString()))throw new HttpError(422,'MATERIAL_FORECAST_TOO_EARLY','Prévoir au minimum 24 h après l’enregistrement du besoin matière.');
    if(entry.missing>0&&current.material.technicalHash&&!(body.deferMaterialPurchase&&entry.kind==='MATIERE')){
     const materialNeed=entry.kind==='MATIERE'?current.material.needs.find(n=>n.key===entry.sourceRef):undefined;
     const lastPrice=materialNeed&&current.materialPrices.find(p=>p.articleId===entry.articleId&&p.supplierId===input.supplierId&&p.unit===unit);
     if(!input.due)actions.push(entry.kind==='PRESTATION'?'Renseigner le retour prévu pour dater la suite.':'Renseigner la disponibilité prévue de la matière.');
-    if(!input.supplierId)actions.push('Besoin d’achat conservé : choisir le fournisseur pour générer la commande brouillon.');
-    else if(!canPurchase)actions.push('Faire préparer le brouillon par une personne habilitée aux achats.');
+    if(entry.kind==='PRESTATION'&&!input.supplierId)actions.push('Choisir le fournisseur pour générer la commande de prestation.');
+    else if(!canPurchase)actions.push('Faire traiter le besoin par une personne habilitée aux achats.');
     else if(!current.material.technicalHash||!entry.articleId||!unit||entry.kind==='PRESTATION'&&(!entry.operationId||!isSubcontractPieceUnit(unit)))actions.push('Compléter l’article, l’unité ou la phase avant de générer le brouillon.');
     else if(materialNeed?.supplyMode==='CUSTOMER')actions.push('Matière client : préparer un appel client, sans achat fournisseur.');
     else if(materialNeed?.purchaseRequiresBarReview)actions.push('Vérifiez les barres en stock avant d’acheter.');
     else if(materialNeed&&(materialNeed.blockers.length||current.material.previousNeeds.length))actions.push('Complétez la définition matière ou rapprochez les anciens engagements avant d’acheter.');
-    else if(entry.kind==='MATIERE'&&current.material.needs.find(n=>n.key===entry.sourceRef)?.futureSupplies.some(s=>!s.reasons.length&&s.available>0))actions.push('Un achat attendu existe : le rapprocher du besoin avant de créer un autre brouillon.');
+    else if(materialNeed?.futureSupplies.some(s=>!s.reasons.length&&s.available>0))actions.push('Un achat attendu existe : le rapprocher du besoin avant de demander un autre approvisionnement.');
     else {
      const need=materialNeed;
      const coefficient=need?offer?.coefficient??1:1;
@@ -150,12 +161,21 @@ export async function savePlanningProcurementTx(tx:PoolClient,ofId:number,body:z
      const purchase=need?materialPurchaseQuantity(Math.ceil(entry.missing/coefficient*1000-1e-8)/1000,minimum,pack,unit,need.sourceBarLengthMm,{stockUnit:entry.unit,coefficient}):null;
      if(purchase?.problem)throw new HttpError(422,'MATERIAL_PURCHASE_CONSTRAINT',purchase.problem);
      const quantity=purchase?.ordered??entry.missing;
-     const created=await createMaterialDraftsTx(tx,[{ofId,sourceRef:entry.sourceRef,needId:entry.needId,articleId:entry.articleId!,designation:entry.label,
+     const line={ofId,sourceRef:entry.sourceRef,needId:entry.needId,articleId:entry.articleId!,designation:entry.label,
       supplierId:input.supplierId,...(need&&entry.unit?{stockUnit:entry.unit,coefficient}:{}),currency:lastPrice?.currency??offer?.currency??(input.supplierId===entry.supplierId?entry.currency:'EUR'),destinationId:entry.destinationId,unit:unit!,quantity,assigned:entry.kind==='MATIERE'?entry.missing:0,price:lastPrice?.price??offer?.price??(input.supplierId===entry.supplierId?entry.price:null),due:input.due,
-      catalogueId:offer?.id,type:entry.kind==='PRESTATION'?'SOUS_TRAITANCE':'MATIERE',operation:entry.operationId?current.material.operations.find(o=>o.id===entry.operationId)?.label??entry.label:entry.label,requirements:need?[need.requirements.grade,need.requirements.condition,...need.requirements.certificates,...need.requirements.manualChecks,...Object.entries(need.requirements.dimensions).map(([key,value])=>`${key}: ${value} mm minimum`)].filter((v):v is string=>!!v):[],
-      ...(entry.kind==='MATIERE'?{allocations:[{needId:entry.needId,sourceRef:entry.sourceRef,ofId,assigned:entry.missing}]}:{subcontract:{operationId:entry.operationId!,materialOriginId:current.service.origins.length===1?current.service.origins[0].id:null,
-       snapshot:{purchase:current.service.purchases.find(p=>p.id===entry.sourceRef),planningForecast:true,unit:unit!,quantity:entry.missing,technicalHash:current.material.technicalHash}}})} satisfies MaterialDraftLine],audit);
-     orders.push(...created);createdOrders.push(...created);actions.push('Commande fournisseur en brouillon : prix, exigences et origines à confirmer avant validation.');
+      catalogueId:offer?.id,operation:entry.operationId?current.material.operations.find(o=>o.id===entry.operationId)?.label??entry.label:entry.label,requirements:need?[need.requirements.grade,need.requirements.condition,...need.requirements.certificates,...need.requirements.manualChecks,...Object.entries(need.requirements.dimensions).map(([key,value])=>`${key}: ${value} mm minimum`)].filter((v):v is string=>!!v):[],
+     };
+     if(need){
+      const id=await saveMaterialPurchaseNeedTx(tx,{...line,technicalVersion:current.material.technicalVersion,
+       ofQuantityAtSelection:current.material.quantity,selectionSource:'PLANNING',sourceBarLengthMm:need.sourceBarLengthMm,section:materialPurchaseSection(need.requirements.dimensions,need.designation)},audit);
+      materialNeedIds.push(id);
+      actions.push(entry.materialNeed?.status==='RFQ'?'Appel d’offres matière en cours.':'Besoin enregistré dans Commerce fournisseur → Besoins matière.');
+     }else{
+      const created=await createMaterialDraftsTx(tx,[{...line,supplierId:input.supplierId!,type:'SOUS_TRAITANCE',
+       subcontract:{operationId:entry.operationId!,materialOriginId:current.service.origins.length===1?current.service.origins[0].id:null,
+        snapshot:{purchase:current.service.purchases.find(p=>p.id===entry.sourceRef),planningForecast:true,unit:unit!,quantity:entry.missing,technicalHash:current.material.technicalHash}}} satisfies MaterialDraftLine],audit);
+      orders.push(...created);createdOrders.push(...created);actions.push('Commande fournisseur en brouillon : prix, exigences et origines à confirmer avant validation.');
+     }
     }
    }
    if(entry.kind==='PRESTATION'&&entry.operationId&&canPurchase){
@@ -168,7 +188,7 @@ export async function savePlanningProcurementTx(tx:PoolClient,ofId:number,body:z
   await tx.query(`UPDATE public.ordres_fabrication SET technical_preparation=COALESCE(technical_preparation,'{}'::jsonb)||jsonb_build_object('planning_supply',$2::jsonb),updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1`,[ofId,JSON.stringify(state),audit.user_id]);
   await tx.query('UPDATE public.planning_central_settings SET revision=revision+1,updated_at=clock_timestamp() WHERE singleton');
   await tx.query("INSERT INTO public.planning_recalculation_jobs(entity_table,entity_id,source_revision) SELECT 'ordres_fabrication',$1,revision FROM public.planning_central_settings WHERE singleton",[String(ofId)]);
-  return {...planningProcurementDto(await readPlanningProcurementTx(tx,ofId)),messages:saved.filter(e=>entries.some(entry=>entry.key===e.key)).flatMap(e=>e.actions),orders:createdOrders};
+  return {...planningProcurementDto(await readPlanningProcurementTx(tx,ofId)),messages:saved.filter(e=>entries.some(entry=>entry.key===e.key)).flatMap(e=>e.actions),orders:createdOrders,materialNeedIds};
 }
 
 /** Called after the technical snapshot is frozen, while the caller holds Planning then OF. */

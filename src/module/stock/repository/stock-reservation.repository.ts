@@ -2,6 +2,7 @@ import db from "../../../config/database";
 import type { PoolClient } from "pg";
 import { assertLegacyMaterialWrite } from "./of-material-write-guard";
 import { assertMaterialReservationOriginTx } from '../../production/repository/of-material-policy.repository';
+import { effectivePreparationVersionSql } from "../../production/repository/effective-preparation-version.sql";
 import { HttpError } from "../../../utils/httpError";
 import { readTrackedMaterialBarInventoryTx, planMaterialBarReservation, allocateMaterialBarReservationTx, releaseMaterialBarReservationTx, reservationHasPhysicalBarsTx } from './material-bar-holds.repository';
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
@@ -213,12 +214,31 @@ export async function repoGetStockReservation(id: string, tx: Pick<PoolClient,"q
   return { reservation: row, events: events.rows };
 }
 
+type CutReservationSource = { sourceRef: string; technicalVersion: string };
+
+async function assertCutReservationSourceTx(
+  tx: PoolClient, ofId: number, articleId: string, cutSource: CutReservationSource,
+) {
+  const { rowCount } = await tx.query(`
+    SELECT o.id FROM public.ordres_fabrication o
+    JOIN public.pieces_techniques_achats p ON p.piece_technique_id=o.piece_technique_id
+      AND p.piece_technique_version_id=$3::uuid AND p.id=$2::uuid
+    WHERE o.id=$1 AND o.technical_snapshot_sha256 IS NULL AND p.type_achat='MATIERE'
+      AND p.article_id=$4::uuid AND ${effectivePreparationVersionSql("o")}=$3::uuid
+    FOR UPDATE OF o`,
+    [ofId, cutSource.sourceRef, cutSource.technicalVersion, articleId],
+  );
+  if (!rowCount) throw new HttpError(409, "OF_CUT_SOURCE_CHANGED",
+    "Le besoin matière de cette version n’est plus disponible. Rechargez le plan de coupe.");
+}
+
 export async function repoCreateStockReservation(
   body: CreateStockReservationBodyDTO,
   audit: AuditContext,
   idempotencyKey: string,
   transaction?: PoolClient,
-  materialNeedId?: string
+  materialNeedId?: string,
+  cutSource?: CutReservationSource,
 ): Promise<StockReservationDetail> {
   const client = transaction ?? await db.connect();
   try {
@@ -227,7 +247,7 @@ export async function repoCreateStockReservation(
       audit,
       idempotency_key: idempotencyKey,
       command_type: "RESERVATION_CREATE",
-      request_payload: body,
+      request_payload: cutSource ? { ...body, cutSource } : body,
     });
     if (command.existing) {
       if (!transaction) await client.query("COMMIT");
@@ -236,7 +256,14 @@ export async function repoCreateStockReservation(
       return existing;
     }
 
-    if(body.source.source_type==="OF"&&!materialNeedId)await assertLegacyMaterialWrite(client,body.source.of_id,body.article_id);
+    if (cutSource) {
+      if (body.source.source_type !== "OF" || materialNeedId || !body.lot_id || !body.barAllocations?.length) {
+        throw new HttpError(422, "OF_CUT_SOURCE_INVALID", "Réservez des barres exactes pour ce besoin de préparation d’OF.");
+      }
+      await assertCutReservationSourceTx(client, body.source.of_id, body.article_id, cutSource);
+    } else if (body.source.source_type === "OF" && !materialNeedId) {
+      await assertLegacyMaterialWrite(client, body.source.of_id, body.article_id);
+    }
     if (body.source.source_type === 'OF')
       await assertMaterialReservationOriginTx(client, body.source.of_id, materialNeedId, body.lot_id, body.article_id);
 
@@ -336,7 +363,7 @@ export async function repoCreateStockReservation(
     }
 
     const source = sourceReference(body);
-    // A material complement extends its existing canonical need/lot hold.
+    // A material complement extends the hold for the same source and lot.
     // The stock/quality locks above serialize the available increment; the
     // unique index remains the final protection against duplicate holds.
     const inserted = await client.query<{ id: string; qty_reserved: number }>(
@@ -359,15 +386,18 @@ export async function repoCreateStockReservation(
           correlation_id,
           created_by,
           updated_by,
-          material_need_id
+          material_need_id${cutSource ? ', cut_source_ref, cut_version_id' : ''}
         )
         VALUES (
           $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7,
           $8::bigint,$9::bigint,$10::uuid,$11::bigint,
-          'ACTIVE',$12,$13::timestamptz,$14::uuid,$15,$15,$16::uuid
+          'ACTIVE',$12,$13::timestamptz,$14::uuid,$15,$15,$16::uuid${cutSource ? ',$17::uuid,$18::uuid' : ''}
         )
-        ON CONFLICT (material_need_id, article_id, location_id, lot_id)
-          WHERE status='ACTIVE' AND lot_id IS NOT NULL AND material_need_id IS NOT NULL
+        ON CONFLICT ${cutSource
+          ? `(of_id,cut_version_id,cut_source_ref,article_id,location_id,lot_id)
+            WHERE status='ACTIVE' AND lot_id IS NOT NULL AND material_need_id IS NULL AND cut_source_ref IS NOT NULL`
+          : `(material_need_id,article_id,location_id,lot_id)
+            WHERE status='ACTIVE' AND lot_id IS NOT NULL AND material_need_id IS NOT NULL`}
         DO UPDATE SET
           qty_reserved = stock_reservations.qty_reserved + EXCLUDED.qty_reserved,
           reason = EXCLUDED.reason,
@@ -397,6 +427,7 @@ export async function repoCreateStockReservation(
         command.correlation_id,
         audit.user_id,
         materialNeedId ?? null,
+        ...(cutSource ? [cutSource.sourceRef, cutSource.technicalVersion] : []),
       ]
     );
     const reservationId = inserted.rows[0]?.id;
