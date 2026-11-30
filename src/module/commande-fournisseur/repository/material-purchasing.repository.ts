@@ -17,6 +17,7 @@ export type MaterialPurchaseNeedInput = Omit<MaterialDraftLine, "supplierId" | "
   section?: string;
   sourceBarLengthMm?: number | null;
   usablePerBar?: number | null;
+  ofQuantityAtSelection?: number;
   technicalVersion?: string | null;
   selectionSource?: "CUT_PLAN" | "MATERIAL_CONFIRMATION" | "PLANNING";
 };
@@ -27,12 +28,13 @@ export type MaterialPurchaseNeedRow = {
   orderId: string | null;
   articleCode: string;
   ofNumber: string;
+  currentOfQuantity: number;
   snapshot: MaterialPurchaseNeedInput;
   rfqId: string | null;
   updatedAt: string;
 };
 
-const needColumns = `b.id::text, b.status, b.order_id::text AS "orderId", a.code AS "articleCode", o.numero AS "ofNumber",
+const needColumns = `b.id::text, b.status, b.order_id::text AS "orderId", a.code AS "articleCode", o.numero AS "ofNumber", o.quantite_lancee::float8 AS "currentOfQuantity",
   b.snapshot, b.updated_at::text AS "updatedAt",
   (SELECT r.id::text FROM public.material_rfq_lines l
     JOIN public.material_rfqs r ON r.id=l.rfq_id WHERE l.need_id=b.id
@@ -55,7 +57,8 @@ function purchaseNeedDto({ snapshot, ...row }: MaterialPurchaseNeedRow) {
     needId, ofId, articleId, designation, unit, stockUnit, quantity, assigned, due, supplierId, sourceBarLengthMm, section,
   } = snapshot;
   return {
-    ...row, needId, ofId, articleId, designation, unit, stockUnit: stockUnit ?? unit, quantity, assigned, due, supplierId,
+    ...row, quantityReduced: snapshot.ofQuantityAtSelection !== undefined && row.currentOfQuantity < snapshot.ofQuantityAtSelection,
+    needId, ofId, articleId, designation, unit, stockUnit: stockUnit ?? unit, quantity, assigned, due, supplierId,
     sourceBarLengthMm: sourceBarLengthMm ?? null, section: section ?? designation,
   };
 }
@@ -167,12 +170,26 @@ export async function lockMaterialPurchaseNeedsTx(tx: PoolClient, ids: string[])
   return ids.map(id => byId.get(id)!);
 }
 
-export function assertPurchaseNeedsCurrent(rows: Awaited<ReturnType<typeof lockMaterialPurchaseNeedsTx>>, status: "OPEN" | "RFQ") {
+export async function assertPurchaseNeedsCurrent(tx: PoolClient, rows: Awaited<ReturnType<typeof lockMaterialPurchaseNeedsTx>>, status: "OPEN" | "RFQ") {
   if (rows.some(row => row.status !== status || row.superseded ||
     row.snapshot.technicalVersion && row.snapshot.technicalVersion !== row.version ||
     ["ANNULE", "TERMINE", "CLOTURE"].includes(row.ofStatus))) {
     throw new HttpError(409, "MATERIAL_NEED_CHANGED",
       "Un besoin est déjà traité ou sa version d’OF a changé. Actualisez les besoins avant de continuer.");
+  }
+  const reduced = rows.filter(row => row.snapshot.ofQuantityAtSelection !== undefined &&
+    row.currentOfQuantity < row.snapshot.ofQuantityAtSelection);
+  if (!reduced.length) return;
+  const { readMaterialTx } = await import("../../production/repository/of-material.repository");
+  for (const ofId of new Set(reduced.map(row => row.snapshot.ofId))) {
+    const current = await readMaterialTx(tx, ofId, "launch-quantity");
+    for (const row of reduced.filter(item => item.snapshot.ofId === ofId)) {
+      const need = current.needs.find(item => item.key === row.snapshot.sourceRef);
+      if (!need || row.snapshot.assigned - need.missing > 0.0005) {
+        throw new HttpError(409, "MATERIAL_NEED_EXCEEDS_DEMAND",
+          "La quantité de l’OF a diminué. Réexaminez le besoin matière avant de commander. Si un appel est ouvert, annulez-le pour ajuster le besoin.");
+      }
+    }
   }
 }
 
@@ -208,7 +225,7 @@ export async function orderMaterialPurchaseNeeds(ids: string[], supplierId: stri
       );
       if (order) return { commands: [order] };
     }
-    assertPurchaseNeedsCurrent(needs, "OPEN");
+    await assertPurchaseNeedsCurrent(tx, needs, "OPEN");
     const lines = needs.map(need => materialNeedToOrderLine({ ...need.snapshot, needId: need.effectiveNeedId }, supplierId));
     if (new Set(lines.map(line => line.currency)).size > 1) {
       throw new HttpError(422, "MATERIAL_NEED_CURRENCIES_MIXED", "Traitez les besoins dans des commandes séparées par devise.");

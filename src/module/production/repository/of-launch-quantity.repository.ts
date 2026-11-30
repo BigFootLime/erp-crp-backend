@@ -1,6 +1,7 @@
 import pool from '../../../config/database';
 import { readFrozenOfProfitabilityTx, readGammeProfitabilityTx } from '../../gammes/repository/gamme-profitability.repository';
 import { isOfPrelaunch, type OfStatut } from '../domain/of-status';
+import { describeCutLots } from '../domain/of-cut-plan';
 import { chooseLaunchBar, estimateLaunchBars } from '../domain/of-launch-bar';
 import { materialWorkflowEnabled } from './of-dossier.repository';
 import { readMaterialTx } from './of-material.repository';
@@ -43,7 +44,11 @@ function describeLaunchStock(material: Material, minimumQuantity: number) {
     const physical = quantitiesKnown && !originsUnresolved ? planMaterialCapacity(material, bars) : null;
     return {
       key: need.key, articleCode: need.articleCode, articleId: need.articleId, designation: need.designation,
-      form: rule?.form ?? null, grade, section,
+      form: rule?.form ?? (need.sourceBarLengthMm ? 'BAR' : null), grade, section,
+      openPurchase:need.openPurchase,
+      purchaseLengthMm: need.supplyMode==='PURCHASE' ? need.sourceBarLengthMm : null,
+      coveredMm: need.usableReserved + need.consumed + need.receivedBlocked + need.expected,
+      lots: describeCutLots(need, acceptsLot),
       blankLengthMm: rule?.form === 'BAR' ? rule.unitsPerBlank * (rule.stockUnit.trim().toLowerCase() === 'm' ? 1000 : 1)
         : dimensions.longueur_mm ?? null,
       kerfMm: rule?.form === 'BAR' && rule.stockUnit.trim().toLowerCase() === 'mm' ? rule.kerfPerBlank : null,
@@ -66,6 +71,7 @@ function describeLaunchStock(material: Material, minimumQuantity: number) {
     ? chooseLaunchBar(assessed[0].bars, minimumQuantity) : null;
   return {
     stock: {
+      version: material.version,
       physical,
       prudentFrom: physical === null ? null : Math.floor(physical * 0.8),
       prudentTo: physical === null ? null : Math.floor(physical * 0.9),
@@ -73,14 +79,14 @@ function describeLaunchStock(material: Material, minimumQuantity: number) {
       originsRequireReview: originsUnresolved || originsRequireReview,
       needs: needs.map(({ bars, articleId: _articleId, ...need }) => ({
         ...need,
-        bars: bars.slice(0, 50).map(({ lotId: _lotId, ...bar }) => bar),
+        bars: bars.map(({ lotId: _lotId, ...bar }) => bar),
       })),
     },
     bar,
   };
 }
 
-export async function readOfLaunchQuantity(ofId: number, quantity?: number, summaryOnly = false) {
+export async function readOfLaunchQuantity(ofId: number, quantity?: number, summaryOnly = false, materialOnly = false) {
   const tx = await pool.connect();
   try {
     await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -91,7 +97,7 @@ export async function readOfLaunchQuantity(ofId: number, quantity?: number, summ
       FROM public.ordres_fabrication o LEFT JOIN public.commande_client c ON c.id=o.commande_id
       WHERE o.id=$1`, [ofId])).rows[0];
     const prelaunch = isOfPrelaunch(of.statut as OfStatut);
-    const gamme = summaryOnly || of.technical_snapshot_sha256 ? undefined : (await tx.query<{ id: string }>(`
+    const gamme = materialOnly || summaryOnly || of.technical_snapshot_sha256 ? undefined : (await tx.query<{ id: string }>(`
       SELECT g.id::text FROM public.gammes g
       WHERE g.piece_technique_version_id=$1::uuid AND (g.id=$2::uuid OR g.is_current)
       ORDER BY (g.id=$2::uuid) DESC NULLS LAST,g.created_at DESC,g.id LIMIT 1`,
@@ -99,10 +105,10 @@ export async function readOfLaunchQuantity(ofId: number, quantity?: number, summ
     const target = quantity ?? of.quantite_lancee;
     const minimum = Math.max(of.quantite_lancee, detail.good);
     const economic = quantity === undefined ? { economicFrom: minimum } : undefined;
-    const estimate = summaryOnly || target <= 0 ? null : of.technical_snapshot_sha256
+    const estimate = materialOnly || summaryOnly || target <= 0 ? null : of.technical_snapshot_sha256
       ? await readFrozenOfProfitabilityTx(tx, ofId, target, economic)
       : gamme ? await readGammeProfitabilityTx(tx, gamme.id, target, economic) : null;
-    const stock = !summaryOnly && quantity === undefined && prelaunch && await materialWorkflowEnabled(tx)
+    const stock = !summaryOnly && quantity === undefined && !['ANNULE','CLOTURE','TERMINE'].includes(of.statut) && await materialWorkflowEnabled(tx)
       ? describeLaunchStock(await readMaterialTx(tx, ofId, 'launch-quantity'), minimum)
       : null;
     await tx.query('COMMIT');

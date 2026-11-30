@@ -1,4 +1,4 @@
-import { previewOfLaunchQuantity } from '../controllers/of-launch-quantity.controller';
+import { previewOfLaunchQuantity, previewMaterialCutPlan, updateOfLaunchQuantity, updateMaterialCutPlan } from '../controllers/of-launch-quantity.controller';
 import { ofAssemblyUsage } from "../controllers/of-assembly-usage.controller";
 import {productionWorkbenchConfig} from '../controllers/production-workbench.controller';
 import {prepareOperationProgramming} from '../controllers/production-workbench.controller';
@@ -265,6 +265,9 @@ router.post('/consolidations/:id/dissolve',requireOfCapability('cancel'),dissolv
 router.get('/ofs/:id/improvement-returns',requireOfCapability('read'),ofImprovementReturns);
 router.get('/ofs/:id/workbench',requireOfCapability('read'),preparationWorkbench);
 router.get('/ofs/:id/launch-quantity',requireAnyOfCapability(['edit_prelaunch','plan_validate']),previewOfLaunchQuantity);
+router.patch('/ofs/:id/launch-quantity',requireOfCapability('edit_prelaunch'),updateOfLaunchQuantity);
+router.get('/ofs/:id/material/cut-plan',requireOfCapability('read'),previewMaterialCutPlan);
+router.patch('/ofs/:id/material/cut-plan',requireOfCapability('read'),updateMaterialCutPlan);
 router.get('/ofs/:id/dossier',requireOfCapability('read'),readDossier);
 router.get('/ofs/:id/material-review',requireOfCapability('read'),readOfMaterialReview);
 router.post('/ofs/:id/material-review',requireOfCapability('read'),saveOfMaterialReview);

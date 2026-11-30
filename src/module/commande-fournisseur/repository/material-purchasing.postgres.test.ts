@@ -33,8 +33,8 @@ describe.skipIf(!isolated)("Achats matière sur PostgreSQL jetable", () => {
       "SELECT id::int FROM public.users WHERE status='Active' ORDER BY id LIMIT 1",
     );
     const { rows: [of] } = await pool.query<{ id: number; version: string }>(
-      `INSERT INTO public.ordres_fabrication(numero,client_id,article_id,piece_technique_id,technical_preparation,created_by,updated_by)
-       SELECT $1,client_id,article_id,piece_technique_id,jsonb_build_object('selected_version_id',piece_technique_version_id),$2,$2
+      `INSERT INTO public.ordres_fabrication(numero,client_id,article_id,piece_technique_id,technical_preparation,quantite_lancee,created_by,updated_by)
+       SELECT $1,client_id,article_id,piece_technique_id,jsonb_build_object('selected_version_id',piece_technique_version_id),50,$2,$2
        FROM public.ordres_fabrication
        WHERE article_id IS NOT NULL AND client_id IS NOT NULL AND piece_technique_version_id IS NOT NULL
        ORDER BY id LIMIT 1 RETURNING id::int,technical_preparation->>'selected_version_id' AS version`,
@@ -52,7 +52,7 @@ describe.skipIf(!isolated)("Achats matière sur PostgreSQL jetable", () => {
     const needs = await withRealtimeOutboxTransaction(await pool.connect(), tx => saveMaterialPurchaseNeedsTx(tx,
       sourceRefs.map((sourceRef, index) => ({ needId: null, ofId: of.id, sourceRef,
         articleId: articles[index % 2].id, designation: `Barre synthétique ${index + 1}`, supplierId: null,
-        technicalVersion: of.version, selectionSource: "CUT_PLAN", sourceBarLengthMm: 3020, section: `Ø ${25 + index} mm`,
+        ofQuantityAtSelection: 50, technicalVersion: of.version, selectionSource: "CUT_PLAN", sourceBarLengthMm: 3020, section: `Ø ${25 + index} mm`,
         currency: "EUR", destinationId: null, unit: "barre", stockUnit: "mm", coefficient: 3020, usablePerBar: 3000, quantity: 2,
         assigned: 5500, price: null, due: "2027-01-12", requirements: ["Certificat 3.1"], operation: "Découpe",
       })), { user_id: actor.id }));
@@ -119,6 +119,12 @@ describe.skipIf(!isolated)("Achats matière sur PostgreSQL jetable", () => {
     const offers = tierIds.map((tierId, index) => ({ tierId, price: 42 + index, delay: 5 + index, supplierReference: `REF-${index}` }));
     await api.put(`${base}/rfqs/${created.id}/suppliers/${suppliers[0]}/response`).send({ offers }).expect(200);
     const award = { supplierId: suppliers[0], tierIds };
+    await pool.query("UPDATE public.ordres_fabrication SET quantite_lancee=20 WHERE id=$1", [of.id]);
+    const staleAward = await api.post(`${base}/rfqs/${created.id}/award`).send(award).expect(409);
+    expect(staleAward.body.code).toBe("MATERIAL_NEED_EXCEEDS_DEMAND");
+    const staleOrder = await api.post(`${base}/needs/order`).send({needIds:[needs[2]],supplierId:suppliers[1]}).expect(409);
+    expect(staleOrder.body.code).toBe("MATERIAL_NEED_EXCEEDS_DEMAND");
+    await pool.query("UPDATE public.ordres_fabrication SET quantite_lancee=50 WHERE id=$1", [of.id]);
     const [awarded, replay] = await Promise.all([
       api.post(`${base}/rfqs/${created.id}/award`).send(award).expect(200),
       api.post(`${base}/rfqs/${created.id}/award`).send(award).expect(200),

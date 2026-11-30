@@ -145,7 +145,7 @@ export async function createMaterialRfq(input: MaterialsRfqDraft, audit: AuditCo
     const ids = input.lines.map(line => line.needId);
     await lockMaterialPurchaseNeedOfsTx(tx, ids);
     const needs = await lockMaterialPurchaseNeedsTx(tx, ids);
-    assertPurchaseNeedsCurrent(needs, "OPEN");
+    await assertPurchaseNeedsCurrent(tx, needs, "OPEN");
     const { rows: currency } = await tx.query("SELECT code FROM public.currencies WHERE code=$1", [input.currency]);
     if (!currency.length) throw new HttpError(422, "MATERIAL_RFQ_CURRENCY", "La devise n’existe pas.");
     const { rows: [header] } = await tx.query<{ id: string }>(
@@ -281,7 +281,7 @@ export async function awardMaterialRfq(id: string, input: MaterialRfqAward, audi
     const needIds = rows.map(row => row.needId);
     await lockMaterialPurchaseNeedOfsTx(tx, needIds);
     const needs = await lockMaterialPurchaseNeedsTx(tx, needIds);
-    assertPurchaseNeedsCurrent(needs, "RFQ");
+    await assertPurchaseNeedsCurrent(tx, needs, "RFQ");
     const lines = rows.map((row, index) => materialNeedToOrderLine({ ...row.snapshot,needId:needs[index].effectiveNeedId }, input.supplierId,
       { ...row, due: row.snapshot.due, currency: header.currency }));
     const commands = await createMaterialDraftsTx(tx, lines, audit, { standalone: true });

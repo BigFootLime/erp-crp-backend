@@ -3,6 +3,12 @@
 CERP stores SQL patch files in `db/patches/`. The local-first production
 database is PostgreSQL on HYPERBOX2, database `cerp_prod`.
 
+
+## Réservation des barres avant validation technique de l’OF
+
+`20261130_cut_plan_reservation_sources.sql` rattache chaque sélection à la ligne matière et à la version technique préparée. Les réservations successives de la même source peuvent se compléter. La validation technique rattache ensuite les réservations et les affectations d’achat au besoin de l’OF. Le paramètre existant `PRODUCTION_MATERIAL_WORKFLOW` active la sélection de coupe. Le scénario de retour applicatif conserve les deux patchs et les données de traçabilité. Suspendre les sélections avant gel pendant l’utilisation d’une version antérieure qui ignore ces identités.
+
+
 ## Besoins matière et appels d’offres
 
 `20261130_material_purchasing.sql` crée un registre additif des besoins et

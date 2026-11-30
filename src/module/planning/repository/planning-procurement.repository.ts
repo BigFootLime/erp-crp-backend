@@ -167,7 +167,7 @@ export async function savePlanningProcurementTx(tx:PoolClient,ofId:number,body:z
      };
      if(need){
       const id=await saveMaterialPurchaseNeedTx(tx,{...line,technicalVersion:current.material.technicalVersion,
-       selectionSource:'PLANNING',sourceBarLengthMm:need.sourceBarLengthMm,section:materialPurchaseSection(need.requirements.dimensions,need.designation)},audit);
+       ofQuantityAtSelection:current.material.quantity,selectionSource:'PLANNING',sourceBarLengthMm:need.sourceBarLengthMm,section:materialPurchaseSection(need.requirements.dimensions,need.designation)},audit);
       materialNeedIds.push(id);
       actions.push(entry.materialNeed?.status==='RFQ'?'Appel d’offres matière en cours.':'Besoin enregistré dans Commerce fournisseur → Besoins matière.');
      }else{
