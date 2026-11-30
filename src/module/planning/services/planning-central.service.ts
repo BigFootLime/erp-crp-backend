@@ -173,14 +173,23 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
     // Batch moves can exchange slots; exclusions are checked against the final transaction state.
     await tx.query("SET CONSTRAINTS planning_events_machine_no_overlap,planning_events_poste_no_overlap DEFERRED");
     const tasksById=new Map(current.tasks.map(t=>[t.id,t]));
+    const replanOfs = new Set(input.changes.flatMap(change => {
+      const task = tasksById.get(change.taskId);
+      return change.rescheduleCommitted && task?.ofId && task.commitment === 'COMMITTED' && task.committed ? [task.ofId] : [];
+    }));
     for(const change of result.changes) {
       const task=tasksById.get(change.taskId)!;
+      // The preview shows dependent displacements. A manual move can carry
+      // committed successors of the same OF, but never releases another OF.
+      const explicitReschedule = task.commitment === 'COMMITTED' && Boolean(task.committed) && task.ofId !== null && replanOfs.has(task.ofId);
       if(task.locked || task.commitment==="STARTED" || task.commitment==="DONE")throw stale();
       if(task.source==="DRAFT")throw new HttpError(409,"PLANNING_DRAFT_NOT_COMMITTABLE","Définissez les opérations avant d'engager la capacité.");
       if(task.external){
         if(task.external.packages.some(p=>p.departedAt))throw stale();
-        const orderLock=await tx.query("SELECT cc.ar_sent_at FROM public.ordres_fabrication o LEFT JOIN public.commande_client cc ON cc.id=o.commande_id WHERE o.id=$1 FOR UPDATE OF o",[task.ofId]);
-        if(orderLock.rows[0]?.ar_sent_at&&!input.urgency&&!await isPendingRecoveryPlanningTx(tx,task.ofId))throw new HttpError(409,"PLANNING_LOCKED_AFTER_AR","Le dossier figé nécessite le parcours de révision de l'OF.");
+        const orderLock=await tx.query(`SELECT cc.ar_sent_at FROM public.ordres_fabrication o
+          LEFT JOIN public.commande_ligne l ON l.id=o.commande_ligne_id
+          LEFT JOIN public.commande_client cc ON cc.id=COALESCE(o.commande_id,l.commande_id) WHERE o.id=$1 FOR UPDATE OF o`,[task.ofId]);
+        if(orderLock.rows[0]?.ar_sent_at&&!explicitReschedule&&!input.urgency&&!await isPendingRecoveryPlanningTx(tx,task.ofId))throw new HttpError(409,"PLANNING_LOCKED_AFTER_AR","Sélectionnez explicitement le créneau déjà placé pour le déplacer.");
         const lock=await tx.query('SELECT id FROM public.of_operations WHERE id=$1::uuid FOR UPDATE',[task.operationId]);
         if(!lock.rowCount)throw stale();
         const legacy=await tx.query<{id:string;status:string}>("SELECT id::text,status::text FROM public.planning_events WHERE of_operation_id=$1::uuid AND archived_at IS NULL AND status<>'CANCELLED' FOR UPDATE",[task.operationId]);
@@ -196,8 +205,10 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
           throw new HttpError(422,"PLANNING_RESOURCE_INVALID","Ressource d'opération incompatible.");
         await assertResourceSchedulable(tx,resource);
         await assertOperationResourceCompatible({tx,of_operation_id:task.operationId,resource});
-        const lock=await tx.query("SELECT cc.ar_sent_at FROM public.ordres_fabrication o LEFT JOIN public.commande_client cc ON cc.id=o.commande_id WHERE o.id=$1 FOR UPDATE OF o",[task.ofId]);
-        if(lock.rows[0]?.ar_sent_at&&!input.urgency&&!await isPendingRecoveryPlanningTx(tx,task.ofId))throw new HttpError(409,"PLANNING_LOCKED_AFTER_AR","Le dossier figé nécessite le parcours de révision de l'OF.");
+        const lock=await tx.query(`SELECT cc.ar_sent_at FROM public.ordres_fabrication o
+          LEFT JOIN public.commande_ligne l ON l.id=o.commande_ligne_id
+          LEFT JOIN public.commande_client cc ON cc.id=COALESCE(o.commande_id,l.commande_id) WHERE o.id=$1 FOR UPDATE OF o`,[task.ofId]);
+        if(lock.rows[0]?.ar_sent_at&&!explicitReschedule&&!input.urgency&&!await isPendingRecoveryPlanningTx(tx,task.ofId))throw new HttpError(409,"PLANNING_LOCKED_AFTER_AR","Sélectionnez explicitement le créneau déjà placé pour le déplacer.");
         const existing=await tx.query<{id:string}>(`SELECT id FROM public.planning_events WHERE of_operation_id=$1::uuid
           AND archived_at IS NULL AND status<>'CANCELLED' FOR UPDATE`,[task.operationId]);
         if(existing.rows.length>1)throw new HttpError(409,"PLANNING_SPLIT_OPERATION","Cette opération possède plusieurs créneaux à rapprocher.");

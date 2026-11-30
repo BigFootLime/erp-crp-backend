@@ -126,9 +126,11 @@ export type PlanningValidationSkippedCommande = {
     | "OPERATIONS_NOT_FULLY_PLANNED"
     | "WORKFLOW_NOT_ADVANCED";
   message: string;
+  delivery_affaires?: Array<{ id: number; reference: string }>;
 };
 
 export type PlanningValidationResult = {
+  of_results?: Array<{ of_id: number; numero: string } & import("../repository/planning-confirmation.repository").PlanningConfirmation>;
   validated_commandes: PlanningValidationCommande[];
   skipped_commandes: PlanningValidationSkippedCommande[];
   ar_prompt: {

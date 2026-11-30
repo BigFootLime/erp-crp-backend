@@ -113,6 +113,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     const noProgramming=row?.programming_preparation?.mode === "NOT_REQUIRED" && programmingPreparationCurrent(row.source_operation??{},row.version_id,row.programming_preparation);
     const facts:OperationReadinessFacts={id:op.id,label:op.label,phase:op.phase,status:op.status,targetQuantity:dossier.quantity,
       processedQuantity:Number(row?.good??0)+Number(row?.scrap??0)+Number(row?.pending??0)+Number(row?.rework??0)+openingProcessed,dossierComplete:dossier.status==='COMPLETE',executionStatus:dossier.executionStatus,
+      planningConfirmationRequired:dossier.status==='COMPLETE' && dossier.executionStatus==='BROUILLON' && op.status!=='RUNNING',
       planned:op.planned||['RUNNING','DONE'].includes(op.status),machineBlocked:row?.machine_unavailable===true||statuses.includes(row?.machine_status??''),
       preparationMissing:coverage.needs.some(n=>!n.id||!n.operationId||!n.reviewed)||coverage.previousNeeds.length>0,
        programRequired:!noProgramming&&row?.program_required===true,programReady:noProgramming||row?.program_ready===true,qualityBlocked:!row||row.quality_blocked,inspectionMissing:row?.inspection_missing===true,

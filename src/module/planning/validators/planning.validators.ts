@@ -224,6 +224,8 @@ export const validatePlanningForArSchema = z
       .object({
         event_ids: z.array(uuid).min(1).max(200).optional(),
         commande_ids: z.array(z.coerce.number().int().positive()).min(1).max(200).optional(),
+        of_ids: z.array(z.number().int().positive()).min(1).max(200).optional(),
+        expected_planning_revision: z.string().regex(/^\d+$/).optional(),
         from: dateTimeString.optional(),
         to: dateTimeString.optional(),
         commentaire: z.string().trim().max(4000).optional().nullable(),
@@ -234,7 +236,13 @@ export const validatePlanningForArSchema = z
         const hasCommandeIds = Array.isArray(v.commande_ids) && v.commande_ids.length > 0;
         const hasRange = Boolean(v.from && v.to);
 
-        if (!hasEventIds && !hasCommandeIds && !hasRange) {
+        if (Boolean(v.of_ids) !== Boolean(v.expected_planning_revision)) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["of_ids"], message: "La sélection d’OF exige la révision du planning." });
+        }
+        if (v.of_ids && (hasEventIds || hasCommandeIds || v.from || v.to)) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["of_ids"], message: "Confirmez une seule sélection à la fois." });
+        }
+        if (!v.of_ids && !hasEventIds && !hasCommandeIds && !hasRange) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             message: "Provide event_ids, commande_ids, or from/to",

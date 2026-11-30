@@ -24,6 +24,7 @@ const MODULE_ALIASES: Readonly<Record<string, string>> = {
 };
 
 const ENTITY_MODULES: Readonly<Record<string, string>> = {
+  AFFAIRE: "affaires",
   PROFORMA: "facturation",
   PROFORMA_AFFAIR: "facturation",
   DELIVERY_PREPAYMENT: "livraisons",
