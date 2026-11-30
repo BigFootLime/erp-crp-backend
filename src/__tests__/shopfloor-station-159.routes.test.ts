@@ -72,6 +72,7 @@ vi.mock("../module/auth/middlewares/auth.middleware", () => ({
 }));
 
 import app from "../config/app";
+import { dossierSourceHash } from "../module/production/domain/of-dossier";
 
 const BASE = "/api/v1/production/station";
 
@@ -782,6 +783,52 @@ describe("#159 — file de travail", () => {
     expect(res.body.items[0].readiness_reasons.map((r: { code: string }) => r.code)).toContain(
       "NO_TECHNICAL_SNAPSHOT"
     );
+  });
+
+  it("respecte false dans les filtres HTTP et conserve les valeurs par défaut", async () => {
+    on(/WITH candidate_ops AS/i, [worklistRow({ has_technical_snapshot: false })]);
+    const normal = await station(request(app).get(`${BASE}/worklist?include_blocked=false&machine_only=false&material_only=false`));
+    expect(normal.status).toBe(200);
+    expect(normal.body.items).toEqual([]);
+    expect(mocks.poolQuery.mock.calls.find(([sql]) => /WITH candidate_ops AS/i.test(sql))?.[1])
+      .toEqual([MACHINE_ID,null,"USINAGE",false,false]);
+
+    mocks.poolQuery.mockClear();
+    const defaults = await station(request(app).get(`${BASE}/worklist`));
+    expect(defaults.status).toBe(200);
+    expect(defaults.body.items).toEqual([]);
+    expect(mocks.poolQuery.mock.calls.find(([sql]) => /WITH candidate_ops AS/i.test(sql))?.[1])
+      .toEqual([MACHINE_ID,null,"USINAGE",true,false]);
+
+    mocks.poolQuery.mockClear();
+    const cutting = await station(request(app).get(`${BASE}/worklist?include_blocked=true&machine_only=true&material_only=true`));
+    expect(cutting.status).toBe(200);
+    expect(cutting.body.items).toHaveLength(1);
+    expect(mocks.poolQuery.mock.calls.find(([sql]) => /WITH candidate_ops AS/i.test(sql))?.[1])
+      .toEqual([null,null,"USINAGE",false,true]);
+
+    const invalid = await station(request(app).get(`${BASE}/worklist?include_blocked=maybe`));
+    expect(invalid.status).toBe(400);
+  });
+
+  it("rend consultable une opération préparée et planifiée sans annoncer qu'elle peut démarrer", async () => {
+    const operations = [{id:OPERATION_ID,phase:10,label:"Découpe",setup:0.4,unit:0.1,base:1,coefficient:1}];
+    const draft = worklistRow({
+      of_statut:"BROUILLON",
+      technical_snapshot_sha256:"technical",
+      piece_technique_version_id:OPERATION_ID,
+      prepared_operations:operations,
+      prepared_source_hash:dossierSourceHash({technicalHash:"technical",revision:OPERATION_ID,quantity:10,operations}),
+    });
+    on(/WITH candidate_ops AS/i, [draft, { ...draft, of_id: 43, quantite_lancee: 11 }]);
+    const res = await station(request(app).get(`${BASE}/worklist?material_only=true&include_blocked=false`));
+    expect(res.status).toBe(200);
+    expect(res.body.items).toHaveLength(1);
+    expect(res.body.recommended_operation_id).toBeNull();
+    expect(res.body.items[0]).toMatchObject({
+      of:{id:42,statut:"BROUILLON"}, readiness:"INCOMPLETE",
+      readiness_reasons:[{code:"CHECK_EXECUTION_READINESS",severity:"WARNING"}],
+    });
   });
 
   it("borne la taille de page demandée par le client", async () => {
