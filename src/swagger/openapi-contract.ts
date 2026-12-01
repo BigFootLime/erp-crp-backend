@@ -755,6 +755,7 @@ function componentSchemas(legacy: OpenApiObject): OpenApiObject {
           message: { type: "string" },
           code: { type: "string", nullable: true },
           path: { type: "string", nullable: true },
+          public_message: { type: "boolean", enum: [true], description: "Conseil 5xx public tiré d’un catalogue fermé." },
         },
         additionalProperties: true,
       },

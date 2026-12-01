@@ -21,7 +21,14 @@ export const errorResponseSchemas: Record<string, Schema> = {
   },
   HttpErrorEnvelope: {
     type: "object", additionalProperties: false, required: ["success", "message", "code", "path"],
-    properties: { success: { type: "boolean", enum: [false] }, message: { type: "string" }, code: { type: "string" }, path: { type: "string" }, details: {} },
+    properties: {
+      success: { type: "boolean", enum: [false] },
+      message: { type: "string" },
+      code: { type: "string" },
+      path: { type: "string" },
+      public_message: { type: "boolean", enum: [true], description: "Conseil 5xx public tiré d’un catalogue fermé." },
+      details: {},
+    },
   },
 };
 
