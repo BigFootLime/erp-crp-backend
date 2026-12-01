@@ -46,8 +46,16 @@ function describeLaunchStock(material: Material, minimumQuantity: number) {
       key: need.key, articleCode: need.articleCode, articleId: need.articleId, designation: need.designation,
       form: rule?.form ?? (need.sourceBarLengthMm ? 'BAR' : null), grade, section,
       openPurchase:need.openPurchase,
+      supplyMode: need.supplyMode,
       purchaseLengthMm: need.supplyMode==='PURCHASE' ? need.sourceBarLengthMm : null,
+      missingStockQuantity: need.missing,
       coveredMm: need.usableReserved + need.consumed + need.receivedBlocked + need.expected,
+      coverage: {
+        reservedMm: need.usableReserved,
+        consumedMm: need.consumed,
+        expectedMm: need.expected,
+        blockedMm: need.receivedBlocked,
+      },
       lots: describeCutLots(need, acceptsLot),
       blankLengthMm: rule?.form === 'BAR' ? rule.unitsPerBlank * (rule.stockUnit.trim().toLowerCase() === 'm' ? 1000 : 1)
         : dimensions.longueur_mm ?? null,

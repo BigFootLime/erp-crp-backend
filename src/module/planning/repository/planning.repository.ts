@@ -8,7 +8,7 @@ import pool from "../../../config/database";
 import { readWorkstationDefaults } from '../../production/repository/workstation-defaults.repository';
 import { isWorkstationType, resolveDefaultPoste } from '../../production/domain/workstation-defaults';
 import { readPlanningEligibleOfIds } from "./planning-of-eligibility.repository";
-import { confirmOfScheduleTx } from "./planning-confirmation.repository";
+import { confirmOfScheduleTx, PLANNING_CONFIRMATION_ACTION, readScheduleConfirmationStates } from "./planning-confirmation.repository";
 import { ROUTING_ALLOWED_MACHINES_SQL } from "./planning-operation-resources.repository";
 import {assertMaintenanceMachineUnblockedTx} from "../../production/repository/operator-maintenance-read.repository";
 import { transferSecureUploadToDestination } from "../../../shared/uploads/secure-upload";
@@ -1194,15 +1194,35 @@ export async function repoValidatePlanningForAr(params: {
       for (const commande_id of requestedOrders) {
         await repoAssertPlanningCheckpointAccess({ tx: client, commande_id, user_id: params.audit.user_id, user_role: params.audit.role });
       }
+      const schedules = await readScheduleConfirmationStates(client, selected);
+      let reconfirmed = false;
       for (const row of orders) {
         const of_id = toInt(row.id, "ordres_fabrication.id");
-        const result = await confirmOfScheduleTx(client, of_id, params.audit.user_id);
+        const schedule = schedules.get(of_id);
+        const decision = await confirmOfScheduleTx(client, of_id, params.audit.user_id);
+        const isReconfirmation = decision.kind === "ALREADY_CONFIRMED" && schedule?.required === true;
+        const result = isReconfirmation ? { kind: "CONFIRMED" as const } : decision;
         confirmed.push({ of_id, numero: row.numero, ...result });
-        if (result.kind === "CONFIRMED") await enqueueEntityChanged(client, {
-          entityType: "OF", entityId: row.id, action: "updated", module: "production", at: new Date().toISOString(),
-          invalidateKeys: ["production:ofs", `production:of:${of_id}`],
-        }, { deduplicationKey: `planning-confirmation:${settings.revision}:${of_id}` });
+        if (result.kind === "CONFIRMED") {
+          if (!schedule) throw new Error("PLANNING_CONFIRMATION_SCHEDULE_MISSING");
+          const validation = await insertAuditLog(client, params.audit, {
+            action: PLANNING_CONFIRMATION_ACTION,
+            entity_type: "of",
+            entity_id: row.id,
+            details: { fingerprint: schedule.fingerprint },
+          });
+          if (!validation?.id) throw new Error("PLANNING_CONFIRMATION_AUDIT_FAILED");
+          reconfirmed ||= isReconfirmation;
+          await enqueueEntityChanged(client, {
+            entityType: "OF", entityId: row.id, action: "updated", module: "production", at: new Date().toISOString(),
+            invalidateKeys: ["planning:events", "production:ofs", `production:of:${of_id}`],
+          }, { deduplicationKey: `planning-confirmation:${settings.revision}:${of_id}` });
+        }
       }
+      // Initial confirmation already invalidates the snapshot through the OF update trigger.
+      if (reconfirmed) await client.query(
+        "UPDATE public.planning_central_settings SET revision=revision+1,updated_at=clock_timestamp() WHERE singleton",
+      );
     }
     const where: string[] = [
       "e.archived_at IS NULL",
