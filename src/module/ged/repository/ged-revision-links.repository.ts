@@ -33,6 +33,8 @@ export async function repoListReusableRevisionDocuments(revisionId: string): Pro
         AND s.scan_status = 'clean' AND s.quarantine_status = 'released'
         AND target.statut <> 'OBSOLETE'
         AND EXISTS (SELECT 1 FROM public.ged_document_links l WHERE l.document_id = d.id)
+        AND NOT EXISTS (SELECT 1 FROM public.ged_document_links l
+          WHERE l.document_id=d.id AND l.link_role='PLAN_SOUS_TRAITANCE')
         AND NOT EXISTS (
           SELECT 1 FROM public.ged_document_links l
           LEFT JOIN public.piece_technique_versions source ON source.id::text = l.entity_id
@@ -54,8 +56,8 @@ export async function repoLockRevisionDocument(db: Db, documentId: string) {
        JOIN public.ged_upload_sessions s ON s.id = v.upload_session_id
       WHERE v.id = $1::uuid FOR SHARE OF v, s`, [doc.rows[0].current_version_id]);
   if (!version.rows[0]) return null;
-  const links = await db.query<{ entity_type: string; entity_id: string }>(
-    `SELECT entity_type, entity_id FROM public.ged_document_links
+  const links = await db.query<{ entity_type: string; entity_id: string; link_role: string | null }>(
+    `SELECT entity_type, entity_id, link_role FROM public.ged_document_links
       WHERE document_id = $1::uuid ORDER BY id FOR SHARE`, [documentId]);
   return { document: doc.rows[0], version: version.rows[0], links: links.rows };
 }

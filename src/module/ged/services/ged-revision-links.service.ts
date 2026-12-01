@@ -18,7 +18,7 @@ export async function reuseRevisionDocument(actor: GedActor, documentId: string,
   await assertGedParentLinkWritable(actor.id, { entity_type: "PIECE_TECHNIQUE_VERSION", entity_id: input.revision_id });
   return withGedTransaction(async tx => {
     const state = await repoLockRevisionDocument(tx, documentId);
-    if (!state || !state.links.length || state.links.some(link => link.entity_type !== "PIECE_TECHNIQUE_VERSION" ||
+    if (!state || !state.links.length || state.links.some(link => link.link_role === "PLAN_SOUS_TRAITANCE" || link.entity_type !== "PIECE_TECHNIQUE_VERSION" ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(link.entity_id))) {
       throw new HttpError(404, "GED_VERSION_NOT_FOUND", "Version introuvable.");
     }

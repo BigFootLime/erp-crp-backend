@@ -11,6 +11,8 @@ import type { AuditContext } from '../production/repository/production.repositor
 import { createMaterialDraftsTx, recomputeTotauxTx } from '../commande-fournisseur/repository/commande-fournisseur.repository';
 import { readSubcontractPredecessorsTx } from '../commande-fournisseur/repository/subcontract-purchase.repository';
 import { subcontractSelection, type SubcontractProcurementCommand, type SubcontractDemandCommand, type SubcontractSelection } from './subcontract-procurement.validators';
+import { readSubcontractPlanTx } from "./subcontract-plan.repository";
+import type { MaterialProvider } from "./subcontract-purchase-evidence.repository";
 import { assertSubcontractPieceUnit, assertSubcontractSupplement } from './subcontract-procurement.domain';
 import { servicePurchasePreparations, type ServicePreparation } from './subcontract-preparation.domain';
 import { readPurchasePreparationsTx, savePurchasePreparationsTx } from '../production/repository/purchase-preparation.repository';
@@ -27,7 +29,22 @@ type Purchase = {
     pu_achat?: number | string | null;
     forfait_ht?: number | string | null;
     minimum_facturation_ht?: number | string | null;
+    materialProvider?: MaterialProvider;
+    planVersionId?: string | null;
 };
+export async function readSubcontractMaterialPolicy(tx: Db, purchase: Purchase, pieceVersionId: string | null) {
+    if (!purchase.materialProvider) return { snapshot: {}, documents: [] };
+    const plan = purchase.planVersionId && pieceVersionId ? await readSubcontractPlanTx(tx, {
+        pieceVersionId, versionId: purchase.planVersionId,
+    }) : null;
+    const documents = purchase.materialProvider === "SUPPLIER"
+        ? ["BON_LIVRAISON", "CERTIFICAT_CONFORMITE", "CERTIFICAT_MATIERE"]
+        : ["BON_LIVRAISON", "CERTIFICAT_CONFORMITE"];
+    if (!plan) return { snapshot: { materialProvider: purchase.materialProvider }, documents };
+    const { storageKey: _storageKey, ...frozenPlan } = plan;
+    return { snapshot: { materialProvider: purchase.materialProvider, plan: frozenPlan }, documents };
+}
+
 export async function readSubcontractProcurementTx(tx: Db, ofId: number, selectionOverride?: SubcontractSelection) {
     const of = (await tx.query<{
         id: number;
@@ -46,7 +63,18 @@ export async function readSubcontractProcurementTx(tx: Db, ofId: number, selecti
     FROM public.ordres_fabrication o LEFT JOIN public.of_revisions r ON r.of_id=o.id AND r.statut='ACTIVE' WHERE o.id=$1`, [ofId])).rows[0];
     if (!of)
         throw new HttpError(404, 'OF_NOT_FOUND', 'OF introuvable.');
-    const purchases = of.purchases.filter(p => ['SOUS_TRAITANCE', 'TRAITEMENT'].includes(p.type_achat));
+    const servicePurchases = of.purchases.filter(p => ['SOUS_TRAITANCE', 'TRAITEMENT'].includes(p.type_achat));
+    const { rows: policies } = await tx.query<{
+        articleId: string; materialProvider: MaterialProvider; planVersionId: string | null; pieceVersionId: string;
+    }>(`SELECT d.article_id::text AS "articleId",d.material_provider AS "materialProvider",
+        d.plan_document_version_id::text AS "planVersionId",d.piece_technique_version_id::text AS "pieceVersionId"
+      FROM public.article_subcontract_definition d JOIN public.articles a ON a.id=d.article_id
+      WHERE d.article_id=ANY($1::uuid[]) AND (d.plan_document_version_id IS NOT NULL OR a.code LIKE 'ST-%')`,
+      [servicePurchases.flatMap(purchase => purchase.article_id ? [purchase.article_id] : [])]);
+    const purchases = servicePurchases.map(purchase => {
+        const policy = policies.find(policy => policy.articleId === purchase.article_id && policy.pieceVersionId === of.technicalVersion);
+        return policy ? { ...purchase, materialProvider: policy.materialProvider, planVersionId: policy.planVersionId } : purchase;
+    });
     const operations = (await tx.query<{
         id: string;
         sourceId: string | null;
@@ -173,17 +201,22 @@ export async function prepareSubcontractProcurement(ofId: number, body: Subcontr
             throw new HttpError(409, 'SUBCONTRACT_PROCUREMENT_CHANGED', 'Les origines, achats ou opérations ont changé. Relisez la préparation.');
         if (!current.of.hash)
             throw new HttpError(409, 'SUBCONTRACT_SNAPSHOT_REQUIRED', 'Validez le dossier technique de cet OF avant de préparer la sous-traitance.');
-        if (current.hasDirectMaterial && !current.origins.length)
-            throw new HttpError(409, 'SUBCONTRACT_MATERIAL_REQUIRED', 'Réservez les lots matière avant de préparer leurs lignes de sous-traitance.');
         const purchase = current.purchases.find(p => p.id === body.purchaseId), operation = current.operations.find(op => op.id === body.operationId), offer = current.offers.find(o => o.id === body.catalogueId);
         if (!purchase?.article_id || !operation || !offer || offer.articleId !== purchase.article_id || purchase.gamme_operation_id && purchase.gamme_operation_id !== operation.sourceId)
             throw new HttpError(422, 'SUBCONTRACT_PURCHASE_INVALID', 'Choisissez l’achat, sa phase de sous-traitance et les conditions fournisseur correspondantes.');
         if (body.destinationId && !current.destinations.some(d => d.id === body.destinationId))
             throw new HttpError(422, 'SUBCONTRACT_DESTINATION_INVALID', 'Choisissez un magasin existant.');
         assertSubcontractPieceUnit(offer.unit);
+        const supplierMaterial = purchase.materialProvider === "SUPPLIER";
+        const serviceOrigins = supplierMaterial ? [] : current.origins;
+        if (!supplierMaterial && current.hasDirectMaterial && !serviceOrigins.length)
+            throw new HttpError(409, 'SUBCONTRACT_MATERIAL_REQUIRED', 'Réservez les lots matière avant de préparer leurs lignes de sous-traitance.');
         const roots = body.rows.map(r => r.originId);
-        if (new Set(roots).size !== roots.length || (current.origins.length ? roots.some(id => !id || !current.origins.some(o => o.id === id)) : roots.length !== 1 || roots[0] !== null))
-            throw new HttpError(422, 'SUBCONTRACT_ORIGIN_INVALID', 'Choisissez une seule ligne pour chaque origine matière engagée dans cet OF.');
+        if (new Set(roots).size !== roots.length || (serviceOrigins.length ? roots.some(id => !id || !serviceOrigins.some(o => o.id === id)) : roots.length !== 1 || roots[0] !== null))
+            throw new HttpError(422, 'SUBCONTRACT_ORIGIN_INVALID', supplierMaterial
+              ? 'La matière est fournie par le sous-traitant. Préparez une seule ligne sans lot CRP.'
+              : 'Choisissez une seule ligne pour chaque origine matière engagée dans cet OF.');
+        const policy = await readSubcontractMaterialPolicy(tx, purchase, current.of.technicalVersion);
         const predecessors = current.predecessorState.find(state => state.operationId === operation.id)?.predecessors ?? [];
         assertSubcontractSupplement({ purchaseId: purchase.id, operationId: operation.id, ofQuantity: current.of.quantity,
             lines: current.drafts.filter(d=>!d.forecastOnly), rows: body.rows, predecessors });
@@ -198,9 +231,9 @@ export async function prepareSubcontractProcurement(ofId: number, body: Subcontr
           for(const orderId of new Set(provisional.map(d=>d.orderId)))await recomputeTotauxTx(tx,orderId);
           await preparationAudit(tx,audit,ofId,'production.subcontract.forecast.replaced',{line_ids:ids,reason:body.reason});
         }
-        const commands = await createMaterialDraftsTx(tx, body.rows.map(row => ({ type: 'SOUS_TRAITANCE' as const, needId: null, ofId, sourceRef: purchase.id, articleId: purchase.article_id!, designation: `${purchase.designation ?? purchase.nom ?? operation.label} · ${row.originId ? current.origins.find(o => o.id === row.originId)!.label : 'Sans MP directe'}`,
-            supplierId: offer.supplierId, currency: offer.currency, destinationId: body.destinationId, unit: offer.unit, quantity: row.quantity, assigned: 0, price: offer.price, due: body.due, delay: offer.delay, catalogueId: offer.id, supplierReference: offer.reference, requirements: [], operation: operation.label,
-            subcontract: { operationId: operation.id, materialOriginId: row.originId, snapshot: { purchase, operation, unit: offer.unit, origin: row.originId, quantity: row.quantity, reason: body.reason, technicalHash: current.of.hash, predecessors: current.predecessorState.find(s => s.operationId === operation.id) } } })), audit);
+        const commands = await createMaterialDraftsTx(tx, body.rows.map(row => ({ type: 'SOUS_TRAITANCE' as const, needId: null, ofId, sourceRef: purchase.id, articleId: purchase.article_id!, designation: `${purchase.designation ?? purchase.nom ?? operation.label} · ${row.originId ? serviceOrigins.find(o => o.id === row.originId)!.label : supplierMaterial ? 'Matière fournie par le sous-traitant' : 'Sans MP directe'}`,
+            supplierId: offer.supplierId, currency: offer.currency, destinationId: body.destinationId, unit: offer.unit, quantity: row.quantity, assigned: 0, price: offer.price, due: body.due, delay: offer.delay, catalogueId: offer.id, supplierReference: offer.reference, requirements: [], documentRequirements: policy.documents, operation: operation.label,
+            subcontract: { operationId: operation.id, materialOriginId: row.originId, snapshot: { purchase, operation, ...policy.snapshot, unit: offer.unit, origin: row.originId, quantity: row.quantity, reason: body.reason, technicalHash: current.of.hash, predecessors: current.predecessorState.find(s => s.operationId === operation.id) } } })), audit);
         const procurement = await readSubcontractProcurementTx(tx, ofId, { purchaseId: body.purchaseId, operationId: body.operationId,
             catalogueId: body.catalogueId, destinationId: body.destinationId, due: body.due });
         await savePurchasePreparationsTx(tx, procurement.purchasePreparations, 'PRESTATION', ofId, procurement.version, audit);

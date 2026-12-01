@@ -4,6 +4,7 @@ import { readCatalogueLinePriceTx,readCatalogueOrderQuantityTx,assertCatalogueMi
 import { catalogueBatchQuantities,catalogueQuantityKey } from '../domain/catalogue-order-quantity';
 import { priceCatalogueLine, changesCataloguePricing, type CataloguePriceSnapshot } from "../domain/catalogue-line-pricing";
 import {findUntouchedMaterialDraftTx,recordMaterialDraftBaselineTx} from './material-draft-baseline.repository';
+import { readSubcontractPurchaseEvidenceTx } from "../../subcontract/subcontract-purchase-evidence.repository";
 import { assertSubcontractPurchaseReadyTx,assertSubcontractLineIdentityTx } from './subcontract-purchase.repository';
 import {assertPurchaseLineCoveragePatch,type AllocatedPurchaseLine} from '../domain/purchase-line-coverage';
 import {assertLegacyMaterialWrite} from "../../stock/repository/of-material-write-guard";
@@ -121,6 +122,7 @@ async function buildSupplierPoCreationSnapshot(tx: DbQueryer, commandeId: string
   );
   const issuedAt=issuanceTime??String(h.issued_at);
   const issuer = await readIssuerParty({ at: issuedAt.slice(0, 10) });
+  const subcontractServices = enforceQualification ? await readSubcontractPurchaseEvidenceTx(tx, commandeId, true) : [];
   return {
     type: "SUPPLIER_PURCHASE_ORDER", code: String(h.code), status: String(h.statut), issued_at: issuedAt,
     supplier: {
@@ -146,6 +148,7 @@ async function buildSupplierPoCreationSnapshot(tx: DbQueryer, commandeId: string
     })),
     totals: { total_ht: String(h.total_ht), total_discount: String(h.total_remise), total_vat: String(h.total_tva), freight_ht: String(h.freight_ht), total_ttc: String(h.total_ttc) },
     issuer,
+    ...(subcontractServices.length ? { subcontract_services: subcontractServices } : {}),
     supplier_qualification: await readPurchaseQualificationTx(tx, commandeId, enforceQualification),
     supplier_open_contract: await readSupplierOpenContractProofTx(tx,commandeId,enforceQualification),
   };
@@ -2425,8 +2428,9 @@ export type MaterialDraftLine = {
   supplierId: string; currency: string; destinationId: string | null; unit: string;
   quantity: number; assigned: number; price: number | null; due: string | null;
   type?:"MATIERE"|"ARTICLE"|"SOUS_TRAITANCE";stockUnit?:string;coefficient?:number;catalogueId?:string|null;supplierReference?:string|null;delay?:number|null;
+  applyCataloguePricing?: boolean;
   subcontract?:{operationId:string;materialOriginId:string|null;snapshot:unknown};
-  requirements: string[]; operation: string;
+  requirements: string[]; operation: string; documentRequirements?: string[];
   allocations?: Array<{needId:string|null;sourceRef:string;ofId:number;assigned:number}>;
 };
 /** Called inside the coverage transaction, after reservations and net-shortage checks. */
@@ -2455,10 +2459,10 @@ export async function createMaterialDraftsTx(
       const lineId = await insertLigneTx(tx,id,position+index+1,{
         type:line.type??"MATIERE",article_id:line.articleId,designation:line.designation,unite:line.unit,unite_stock:line.stockUnit??line.unit,coef_conversion:line.coefficient??1,
         catalogue_id:line.catalogueId,reference_fournisseur:line.supplierReference,
-        apply_catalogue_pricing:line.type==='SOUS_TRAITANCE'&&line.price!==null,
+        apply_catalogue_pricing:line.applyCataloguePricing ?? (line.type==='SOUS_TRAITANCE'&&line.price!==null),
         quantite:line.quantity,prix_unitaire_ht:line.price,remise_pct:0,tva_pct:20,frais_ht:0,date_besoin:line.due,delai_jours:line.delay,
         of_id:line.ofId,operation_libelle:line.operation,magasin_id:line.destinationId,
-        exigences_qualite:line.requirements.map(valeur=>({type:"SPECIFICATION" as const,valeur,obligatoire:true})),documents_attendus:[],besoins:[],
+        exigences_qualite:line.requirements.map(valeur=>({type:"SPECIFICATION" as const,valeur,obligatoire:true})),documents_attendus:line.documentRequirements??[],besoins:[],
       },audit.user_id,true,catalogueQuantities.get(catalogueQuantityKey({catalogue_id:line.catalogueId,article_id:line.articleId,unite:line.unit,quantite:line.quantity})));
       if(line.subcontract)await tx.query(`INSERT INTO public.subcontract_purchase_origins(line_id,of_id,operation_id,material_origin_id,preparation_snapshot,created_by)
         VALUES($1::uuid,$2,$3::uuid,$4::uuid,$5::jsonb,$6)`,[lineId,line.ofId,line.subcontract.operationId,line.subcontract.materialOriginId,JSON.stringify(line.subcontract.snapshot),audit.user_id]);

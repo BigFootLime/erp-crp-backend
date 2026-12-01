@@ -8,16 +8,22 @@ import { isWorkstationType, resolveDefaultPoste, workstationDefaultsSchema, WORK
 
 type Query = Pick<PoolClient, "query">;
 type ResourceOperation = {id:string;designation:string;phase?:number|null;type_operation?:string|null;machine_id?:string|null;machine_ids?:string[]|null;poste_id?:string|null;machine_family_code:string|null};
-export async function prepareOperationResources(tx:Query, operations:readonly ResourceOperation[], ofId:number, allowHistoricalPhaseMatch = true) {
+export type PreparedManualPostes = Record<string,{poste_id:string;version_id:string}>;
+export async function prepareOperationResources(tx:Query, operations:readonly ResourceOperation[], ofId:number, allowHistoricalPhaseMatch = true,
+  prepared: PreparedManualPostes = {}, versionId?: string | null) {
   const setup=await readWorkstationDefaults(tx);
   const {rows:machines}=await tx.query<{id:string;name:string;family:string|null}>(`SELECT m.id::text,m.name,upper(btrim(m.machine_family_code)) AS family FROM public.machines m
     WHERE m.archived_at IS NULL AND m.status::text='ACTIVE' AND COALESCE((to_jsonb(m)->>'scheduling_enabled')::boolean,true)`);
   const {rows:assignments}=await tx.query<{source_id:string;phase:number;poste_id:string|null;machine_id:string|null}>(
-    "SELECT source_piece_operation_id::text AS source_id,phase,poste_id::text,machine_id::text FROM public.of_operations WHERE of_id=$1 AND status::text<>'CANCELLED'",[ofId]);
+    `SELECT source_piece_operation_id::text AS source_id,phase,poste_id::text,machine_id::text FROM public.of_operations op
+      WHERE of_id=$1 AND status::text<>'CANCELLED'
+        AND (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE'))`,[ofId]);
   return operations.map(operation=>{
     const assigned=assignments.find(row=>row.source_id===operation.id)
       ?? (allowHistoricalPhaseMatch ? assignments.find(row=>operation.phase!=null&&row.phase===operation.phase) : undefined);
-    const posteId=assigned?.poste_id??operation.poste_id;
+    const choice = prepared[operation.id];
+    const preparedId = choice && choice.version_id === versionId ? choice.poste_id : null;
+    const posteId=preparedId??assigned?.poste_id??operation.poste_id;
     const machineId=assigned?.machine_id??operation.machine_id;
     if(operation.type_operation==='SOUS_TRAITANCE')return {operation_id:operation.id,phase:operation.phase??null,label:operation.designation,resource:'Fournisseur de la prestation',source:'EXTERNAL',issue:null};
     const manual=isWorkstationType(operation.type_operation);
@@ -35,7 +41,12 @@ export async function prepareOperationResources(tx:Query, operations:readonly Re
     }
     if(manual&&!posteId){const usual=resolveDefaultPoste(operation.type_operation as keyof typeof WORKSTATION_LABELS,setup.defaults,setup.postes);if(usual)return {operation_id:operation.id,phase:operation.phase??null,label:operation.designation,resource:usual.label,source:'DEFAULT',issue:null};}
     const eligible=machines.filter(machine => (!!operation.machine_ids?.length || !!operation.machine_family_code) && isEligible(machine));
+    const manualPostes = operation.type_operation === 'AUTRE'
+      ? setup.postes.filter(row => row.is_active && !row.archived_at && !row.machine_id &&
+          (['AUTRE','MAIN_OEUVRE'].includes(row.code.trim().toUpperCase()) || row.id === setup.defaults.postes.AUTRE))
+      : [];
     return {operation_id:operation.id,phase:operation.phase??null,label:operation.designation,
+      ...(operation.type_operation === 'AUTRE' && !machineId ? {manual_postes:manualPostes.map(row=>({id:row.id,label:row.label}))} : {}),
       resource:eligible.length ? operation.machine_ids?.length ? eligible.map(machine=>machine.name).join(', ') : `${eligible.length} machine(s) compatible(s)` : null,source:'FAMILY',
       issue:posteId?'Le poste affecté est inactif, archivé ou incompatible avec cette opération.':eligible.length?null:manual?`Aucun poste de travail configuré pour ${WORKSTATION_LABELS[operation.type_operation as keyof typeof WORKSTATION_LABELS]}.`:'Aucune machine active qualifiée pour la famille de cette opération.'};
   });
@@ -46,9 +57,22 @@ export async function assignGeneratedWorkstationDefaults(tx:Query,ofId:number) {
   const setup=await readWorkstationDefaults(tx);
   const defaults=Object.fromEntries(WORKSTATION_TYPES.map(type=>[type,resolveDefaultPoste(type,setup.defaults,setup.postes)?.id??null]));
   await tx.query(`UPDATE public.of_operations op SET poste_id=p.id
-    FROM public.pieces_techniques_operations source,public.postes p
-    WHERE op.of_id=$1 AND op.source_piece_operation_id=source.id AND op.machine_id IS NULL AND op.poste_id IS NULL
-      AND p.id=($2::jsonb->>source.type_operation::text)::uuid AND p.is_active AND p.archived_at IS NULL AND p.machine_id IS NULL`,[ofId,JSON.stringify(defaults)]);
+    FROM public.pieces_techniques_operations source
+    CROSS JOIN public.ordres_fabrication ord
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN source.type_operation::text='AUTRE'
+        AND (ord.technical_preparation #>> ARRAY['manual_postes',source.id::text,'version_id']) =
+          COALESCE(NULLIF(ord.technical_preparation->>'selected_version_id',''),
+            NULLIF(ord.technical_preparation->>'selected_draft_version_id',''),ord.piece_technique_version_id::text)
+        THEN (ord.technical_preparation #>> ARRAY['manual_postes',source.id::text,'poste_id'])::uuid END AS poste_id
+    ) chosen
+    CROSS JOIN public.postes p
+    WHERE op.of_id=$1 AND op.source_piece_operation_id=source.id AND op.machine_id IS NULL
+      AND ord.id=op.of_id
+      AND (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE'))
+      AND (op.poste_id IS NULL OR chosen.poste_id IS NOT NULL)
+      AND p.id=COALESCE(chosen.poste_id,($2::jsonb->>source.type_operation::text)::uuid)
+      AND p.is_active AND p.archived_at IS NULL AND p.machine_id IS NULL`,[ofId,JSON.stringify(defaults)]);
 }
 export async function readWorkstationDefaults(tx: Query = pool) {
   const { rows } = await tx.query<{value_json: unknown; updated_at: string}>(

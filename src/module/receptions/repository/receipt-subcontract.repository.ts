@@ -12,12 +12,21 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
       type: string | null;
       lot_id: string | null;
       line_id: string | null;
+      supplier_material: boolean;
+      supplier_accepted: boolean;
     }>(
-      `SELECT cl.type,l.lot_id::text,cl.id::text AS line_id FROM public.reception_fournisseur_lignes l LEFT JOIN public.commande_fournisseur_ligne cl ON cl.id=l.commande_fournisseur_ligne_id WHERE l.id=$1::uuid`,
+      `SELECT cl.type,l.lot_id::text,cl.id::text AS line_id,
+       EXISTS(SELECT 1 FROM public.subcontract_purchase_origins origin WHERE origin.line_id=cl.id
+         AND origin.preparation_snapshot->>'materialProvider'='SUPPLIER') AS supplier_material,
+       EXISTS(SELECT 1 FROM public.subcontract_supplier_receipt_proofs proof WHERE proof.receipt_line_id=l.id) AS supplier_accepted
+       FROM public.reception_fournisseur_lignes l LEFT JOIN public.commande_fournisseur_ligne cl ON cl.id=l.commande_fournisseur_ligne_id
+       WHERE l.id=$1::uuid`,
       [lineId],
     )
   ).rows[0];
   if (context?.type !== "SOUS_TRAITANCE") return null;
+  if (context.supplier_material) return {required:true,linked:context.supplier_accepted,
+    supplierMaterial:true as const,links:[],options:[],returns:[]};
   const links = (
     await tx.query(
       `SELECT b.id::text,b.package_id::text,b.return_event_id::text,b.issue_event_id::text,b.quantity::float8,
@@ -55,13 +64,15 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
       [context.line_id],
     )
   ).rows.filter((event) => event.available > 0);
-  return { required: true, linked: links.length > 0, links, options, returns };
+  return { required: true, linked: links.length > 0, links, options, returns, supplierMaterial:undefined };
 }
 export async function assertReceiptSubcontractLinked(
   tx: Queryable,
   lineId: string,
 ) {
   const context = await readReceiptSubcontract(tx, lineId);
+  if (context?.supplierMaterial) throw new HttpError(409,"SUBCONTRACT_SUPPLIER_CONTROL_REQUIRED",
+    "Vérifiez le lot et les trois justificatifs depuis le retour fournisseur.");
   if (context && !context.linked)
     throw new HttpError(
       409,

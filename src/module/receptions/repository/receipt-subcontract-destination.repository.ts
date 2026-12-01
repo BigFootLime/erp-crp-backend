@@ -94,6 +94,7 @@ export async function routeConformingSubcontractReturn(tx: PoolClient, input: Re
   receptionId: string; sources: Sources; idempotencyKey: string;
   acceptedLot?: { id: string; articleId: string };
   customerId?: string;
+  supplierMaterial?: true;
 }) {
   const operation = await readOperation(tx, input.ofId, input.operationId);
   if (!operation.final || (await readSubcontractSuccessors(tx, input.operationId)).length) {
@@ -153,8 +154,9 @@ export async function routeConformingSubcontractReturn(tx: PoolClient, input: Re
   await processingEvent(tx, input.lineId, input.actor, SUBCONTRACT_FINISHED_STOCK, { ...result, operationId: input.operationId,
     originIds: input.sources.map(origin => origin.originId),
     originQuantities: Object.fromEntries(input.sources.map(origin => [origin.originId, origin.quantity])),
+    ...(input.supplierMaterial ? {materialProvider:"SUPPLIER",sourceLotId:input.lotId} : {}),
     quantity: input.quantity, stockMovementId: receipt.stock_movement_id });
-  if (!input.acceptedLot) {
+  if (!input.acceptedLot && !input.supplierMaterial) {
     await closeTreatmentReception(tx, input.receptionId, input.actor);
     await closeDeliveredTreatments(tx, input);
   }
@@ -265,7 +267,7 @@ export async function routeQualityReleasedSubcontractReturn(tx: PoolClient, inpu
   await routeConformingSubcontractReturn(tx, { ...input, receptionId: row.id, sources, ofId: first.ofId, operationId: first.operationId });
 }
 
-async function closeTreatmentReception(tx: PoolClient, receptionId: string, actor: QualityActor) {
+export async function closeTreatmentReception(tx: PoolClient, receptionId: string, actor: QualityActor) {
   const mixed = await tx.query(`SELECT 1 FROM public.reception_fournisseur_lignes l
     LEFT JOIN public.commande_fournisseur_ligne purchase ON purchase.id=l.commande_fournisseur_ligne_id
     WHERE l.reception_id=$1::uuid AND purchase.type IS DISTINCT FROM 'SOUS_TRAITANCE' LIMIT 1`, [receptionId]);

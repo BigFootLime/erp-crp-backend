@@ -1,7 +1,7 @@
 import { previewOfLaunchQuantity, previewMaterialCutPlan, updateOfLaunchQuantity, updateMaterialCutPlan } from '../controllers/of-launch-quantity.controller';
 import { ofAssemblyUsage } from "../controllers/of-assembly-usage.controller";
 import {productionWorkbenchConfig} from '../controllers/production-workbench.controller';
-import {prepareOperationProgramming} from '../controllers/production-workbench.controller';
+import {assignPreparationPoste,prepareOperationProgramming} from '../controllers/production-workbench.controller';
 import {generateInspectionTemplate} from '../controllers/production-workbench.controller';
 import { generateContractReplenishment } from '../controllers/contract-replenishment.controller';
 import { readAssemblyComponents, issueAssemblyComponents, readAssemblyWithdrawals, previewAssemblyReturn, submitAssemblyReturn } from '../controllers/assembly-component-consumption.controller';
@@ -308,6 +308,7 @@ router.post('/ofs/:id/workbench/stock-reuse',requireOfCapability('quality_decisi
 router.post('/ofs/:id/workbench/self-inspection',requireOfCapability('edit_prelaunch'),generateSelfInspection);
 router.post('/ofs/:id/workbench/inspection-template',requireOfCapability('edit_prelaunch'),generateInspectionTemplate);
 router.post('/ofs/:id/workbench/operation-programming',requireOfCapability('edit_prelaunch'),prepareOperationProgramming);
+router.post('/ofs/:id/workbench/manual-poste',requireOfCapability('edit_prelaunch'),assignPreparationPoste);
 router.get('/ofs/:id/workbench/self-inspection/:sheetId',requireOfCapability('read'),downloadSelfInspection);
 router.post("/ofs/generate/preview", requireOfCapability("generate"), previewOfGeneration);
 router.post("/ofs/generate", requireOfCapability("generate"), generateOfs);
