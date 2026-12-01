@@ -22,7 +22,7 @@ beforeEach(()=>{
   vi.resetAllMocks();current=coverage();tx={query:vi.fn().mockResolvedValue({rows:[]}),release:vi.fn()};
   m.command.mockImplementation((_of,_type,_body,_audit,work)=>withRealtimeOutboxTransaction(tx as never,client=>work(client,current)));
   m.read.mockImplementation(async()=>current);m.quality.mockResolvedValue({});
-  m.readiness.mockResolvedValue({operations:[{id:'cut',status:'RUNNING',canStart:true,availableQuantity:60}]});
+  m.readiness.mockResolvedValue({operations:[{id:'cut',status:'RUNNING',canStart:true,availableQuantity:60,declarableQuantity:60,maximumActualRemaining:66}]});
   m.consume.mockResolvedValue({reservationId:'reservation',stockMovementId:'movement',quantity:20,remaining:40,status:'ACTIVE'});
   m.declare.mockResolvedValue({id:'declaration'});
   m.barPlan.mockResolvedValue({changes:[],batchIds:[],consumptions:new Map()});m.barApply.mockResolvedValue(undefined);
@@ -33,7 +33,7 @@ describe('débit matière, déclaration et transfert',()=>{
   function surplusDebit(length=6961.5,allowed=true):MaterialDebit {
     Object.assign(current.needs[0],{unit:'mm',barInventories:{batch:{}},debitRule:{form:'BAR',stockUnit:'mm',unitsPerBlank:110,kerfPerBlank:.5,yieldValidated:true,piecesPerBlank:2}});
     current.needs[0].candidates[0].lot={...lot,unit:'mm'};
-    m.readiness.mockResolvedValue({operations:[{id:'cut',status:'RUNNING',canStart:true,availableQuantity:60,remainingQuantity:60,barSurplusAllowed:allowed,blockers:[]}]});
+    m.readiness.mockResolvedValue({operations:[{id:'cut',status:'RUNNING',canStart:true,availableQuantity:60,remainingQuantity:60,declarableQuantity:60,maximumActualRemaining:allowed?66:60,quantityKind:'ACTUAL',barSurplusAllowed:allowed,blockers:[]}]});
     return {...body,good:63,scrap:0,scrapReason:null,successorOperationId:null,sources:[
       {reservationId:'reservation',quantity:length,expectedVersion:4,bars:[{barId:'bar',quantity:length,expectedVersion:7}]}]};
   }
@@ -65,14 +65,14 @@ describe('débit matière, déclaration et transfert',()=>{
   it('requires physical bar selection for a prepared BAR need before consuming stock',async()=>{
     Object.assign(current.needs[0],{unit:'mm',barInventories:{},debitRule:{form:'BAR',stockUnit:'mm',unitsPerBlank:110,kerfPerBlank:.5,yieldValidated:true}});
     current.needs[0].candidates[0].lot={...lot,unit:'mm'};
-    m.readiness.mockResolvedValue({operations:[{id:'cut',status:'RUNNING',canStart:true,availableQuantity:60,remainingQuantity:60}]});
+    m.readiness.mockResolvedValue({operations:[{id:'cut',status:'RUNNING',canStart:true,availableQuantity:60,remainingQuantity:60,maximumActualRemaining:66,declarableQuantity:60}]});
     await expect(debitOfMaterial(19,body,audit)).rejects.toMatchObject({code:'MATERIAL_BAR_DEBIT_REQUIRED'});
     expect(m.consume).not.toHaveBeenCalled();expect(m.declare).not.toHaveBeenCalled();
   });
   it('joins physical closure, canonical consumption and observed yield in one transaction',async()=>{
     Object.assign(current.needs[0],{unit:'mm',barInventories:{batch:{}},debitRule:{form:'BAR',stockUnit:'mm',unitsPerBlank:110,kerfPerBlank:.5,yieldValidated:true}});
     current.needs[0].candidates[0].lot={...lot,unit:'mm'};
-    m.readiness.mockResolvedValue({operations:[{id:'cut',status:'RUNNING',canStart:true,availableQuantity:60,remainingQuantity:60}]});
+    m.readiness.mockResolvedValue({operations:[{id:'cut',status:'RUNNING',canStart:true,availableQuantity:60,remainingQuantity:60,maximumActualRemaining:66,declarableQuantity:60}]});
     const auth={reservationId:'reservation',quantityMm:500,extraMm:279,barIds:['bar']},plan={changes:[],batchIds:['batch'],consumptions:new Map([['reservation',auth]])};
     m.barPlan.mockResolvedValue(plan);m.consume.mockResolvedValue({reservationId:'reservation',stockMovementId:'movement',quantity:500,extendedQuantity:279});
     await debitOfMaterial(19,{...body,good:2,scrap:0,scrapReason:null,successorOperationId:null,varianceReason:'Reliquat écarté après mesure au poste.',sources:[
@@ -94,7 +94,7 @@ describe('débit matière, déclaration et transfert',()=>{
     need.unit='mm';need.debitRule={form:'BAR',stockUnit:'mm',unitsPerBlank:110,kerfPerBlank:.5,yieldValidated:true};
     need.candidates[0].lot={...need.candidates[0].lot,unit:'mm'};
     need.reservations.push({id:'topup',stock_batch_id:'batch'});
-    m.readiness.mockResolvedValue({operations:[{id:'cut',status:'RUNNING',canStart:true,availableQuantity:20,remainingQuantity:20}]});
+    m.readiness.mockResolvedValue({operations:[{id:'cut',status:'RUNNING',canStart:true,availableQuantity:20,remainingQuantity:20,maximumActualRemaining:22,declarableQuantity:20}]});
     m.consume.mockImplementation(async(_tx,source)=>({reservationId:source.reservationId,stockMovementId:`movement-${source.reservationId}`,quantity:source.quantity,remaining:0,status:'CONSUMED'}));
     await debitOfMaterial(19,{...body,good:2,scrap:0,scrapReason:null,successorOperationId:null,sources:[
       {reservationId:'reservation',quantity:210,expectedVersion:4,yield:{good:2,scrap:0}},
@@ -142,7 +142,7 @@ describe('débit matière, déclaration et transfert',()=>{
     await expect(debitOfMaterial(19,body,audit)).rejects.toThrow('lot bloqué');expect(m.consume).not.toHaveBeenCalled();
   });
   it('refuse les opérations non démarrées sans créer de pointage',async()=>{
-    m.readiness.mockResolvedValue({operations:[{id:'cut',status:'READY',canStart:true,availableQuantity:60}]});
+    m.readiness.mockResolvedValue({operations:[{id:'cut',status:'READY',canStart:true,availableQuantity:60,declarableQuantity:60,maximumActualRemaining:66}]});
     await expect(debitOfMaterial(19,body,audit)).rejects.toMatchObject({code:'MATERIAL_DEBIT_OPERATION_NOT_STARTED'});expect(m.consume).not.toHaveBeenCalled();
   });
   it('ne crée pas de transfert quand les bruts sont conservés au poste',async()=>{

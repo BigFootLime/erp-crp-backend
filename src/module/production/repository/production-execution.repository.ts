@@ -20,6 +20,7 @@ import pool from "../../../config/database";
 import {assertMaintenanceMachineUnblockedTx} from "./operator-maintenance-read.repository";
 import {PLANNED_OPERATION_DURATION_MINUTES_SQL} from '../domain/planned-operation-duration';
 import {assertMaterialOperationStartTx,usesOperationReadiness,lockMaterialExecutionTx,assertMaterialQuantityTx,syncMaterialOfQuantitiesTx} from "./operation-readiness.repository";
+import {workshopQuantityTolerance} from '../domain/operation-readiness';
 import {readWipOpeningCheckpointForOperationTx} from "../wip-opening/wip-opening-read.repository";
 import { HttpError } from "../../../utils/httpError";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
@@ -1849,8 +1850,13 @@ async function buildFinishPreview(
   if (declared.qty_pending_control > 0) {
     warnings.push("Les quantités en attente de contrôle ne sont pas disponibles en stock.");
   }
-  if (remainingAfter < 0) {
-    warnings.push("Cette déclaration dépasse le restant de l'ordre de fabrication.");
+  if (remainingAfter < 0 && Object.values(declared).some(value => value > 0)) {
+    assertWithinRemaining({
+      declared:remainingBefore-remainingAfter, alreadyDeclared:Number(of.quantite_lancee)-remainingBefore,
+      quantityTarget:Number(of.quantite_lancee), overproductionTolerance:workshopQuantityTolerance(Number(of.quantite_lancee)),
+      reason: "Tolérance atelier de 10 %",
+    });
+    warnings.push(`La production dépasse la quantité lancée de ${-remainingAfter} pièce(s), dans la tolérance atelier de 10 %.`);
   }
   warnings.push(
     "Aucune entrée en stock n'est créée : la mise en stock passe par la réception de production."
@@ -2000,13 +2006,13 @@ export async function repoFinishOperation(params: {
       );
     }
 
-    // Surproduction : interdite sauf tolérance explicite ET motif.
-    assertWithinRemaining({
+    // A finish with no new output is valid even for a historical overrun.
+    if (delta.qty_good + delta.qty_scrap > 0) assertWithinRemaining({
       declared: delta.qty_good + delta.qty_scrap,
       alreadyDeclared: preview.already_declared.qty_good + preview.already_declared.qty_scrap,
       quantityTarget: preview.of.quantite_lancee,
-      overproductionTolerance: 0,
-      reason: params.body.overproduction_reason ?? null,
+      overproductionTolerance: workshopQuantityTolerance(preview.of.quantite_lancee),
+      reason: params.body.overproduction_reason ?? "Tolérance atelier de 10 %",
     });
 
     // 1) Arrêt du segment actif, dans la même transaction.
@@ -2137,6 +2143,7 @@ export async function repoFinishOperation(params: {
         declaration_id: declarationId,
         ...delta,
         completed: params.body.complete_operation ?? false,
+        ...(preview.remaining_after < 0 && declarationId ? {overrun: -preview.remaining_after, planned:preview.of.quantite_lancee} : {}),
         note: params.body.note ?? null,
         requires_quality_decision: preview.requires_quality_decision,
         // Traçabilité explicite de ce qui N'A PAS été fait : aucune entrée en
@@ -2353,8 +2360,8 @@ export async function repoDeclareQuantity(params: {
       declared,
       alreadyDeclared,
       quantityTarget,
-      overproductionTolerance: trackedBarSurplus?Math.max(0,alreadyDeclared+declared-quantityTarget):0,
-      reason: trackedBarSurplus?'Débit physique de barres tracé':params.body.overproduction_reason??null,
+      overproductionTolerance: trackedBarSurplus ? Math.max(0,alreadyDeclared+declared-quantityTarget) : workshopQuantityTolerance(quantityTarget),
+      reason: trackedBarSurplus?'Débit physique de barres tracé':params.body.overproduction_reason??'Tolérance atelier de 10 %',
     });
 
     const ins = await client.query<{ id: string }>(
@@ -2405,6 +2412,7 @@ export async function repoDeclareQuantity(params: {
       entity_type: "production_quantity_declarations",
       entity_id: id,
       details: { of_id: params.body.of_id, operation_id: operationId, ...delta, no_stock_movement: true,
+        ...(alreadyDeclared + declared > quantityTarget ? {overrun:alreadyDeclared+declared-quantityTarget, planned:quantityTarget} : {}),
         ...(trackedBarSurplus?{material_bar_surplus_debit_id:params.trackedBarDebitId}:{}) },
     });
 

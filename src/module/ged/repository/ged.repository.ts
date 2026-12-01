@@ -655,11 +655,18 @@ export async function repoAddLink(
   tx: Pick<PoolClient, "query">,
   input: { document_id: string; entity_type: string; entity_id: string; link_role: string | null; created_by: number | null }
 ): Promise<boolean> {
+  // The closed GED registry calls this parent OF. Keep the parent locked through
+  // insertion also on installations with the historical long-name trigger.
+  const isOf = input.entity_type === "ORDRE_FABRICATION" || input.entity_type === "OF";
+  if (isOf) {
+    const parent = await tx.query("SELECT id FROM public.ordres_fabrication WHERE id = $1::bigint FOR KEY SHARE", [input.entity_id]);
+    if (!parent.rowCount) throw new HttpError(404, "GED_VERSION_NOT_FOUND", "Version introuvable.");
+  }
   const result = await tx.query(
     `INSERT INTO public.ged_document_links (document_id, entity_type, entity_id, link_role, created_by)
      VALUES ($1::uuid, $2, $3, $4, $5)
      ON CONFLICT (document_id, entity_type, entity_id, link_role) DO NOTHING RETURNING id`,
-    [input.document_id, input.entity_type, input.entity_id, input.link_role, input.created_by]
+    [input.document_id, isOf ? "OF" : input.entity_type, input.entity_id, input.link_role, input.created_by]
   );
   return (result.rowCount ?? 0) > 0;
 }
@@ -1061,7 +1068,12 @@ export async function repoListDocuments(filters: GedListFilters): Promise<GedLis
     )`);
   }
   const linkWhere: string[] = [];
-  if (filters.entity_type) linkWhere.push(`l.entity_type = ${push(filters.entity_type)}`);
+  if (filters.entity_type) {
+    const ofTypes = ["OF", "ORDRE_FABRICATION", "ORDRE-FABRICATION"];
+    linkWhere.push(ofTypes.includes(filters.entity_type.toUpperCase())
+      ? `l.entity_type = ANY(${push(ofTypes)}::text[])`
+      : `l.entity_type = ${push(filters.entity_type)}`);
+  }
   if (filters.entity_id) linkWhere.push(`l.entity_id = ${push(filters.entity_id)}`);
   if (filters.link_role) linkWhere.push(`l.link_role = ${push(filters.link_role)}`);
   if (linkWhere.length) {

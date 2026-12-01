@@ -30,7 +30,7 @@ async function readWorkshopPaperScans(tx: Db, ofId: number, versionId: string | 
     "AND s.size_bytes=b.size_bytes AND s.mime_type=b.mime_type AND b.mime_type='application/pdf' AND b.size_bytes BETWEEN 1 AND $4 " +
     "AND NOT EXISTS (SELECT 1 FROM public.ged_document_links restricted WHERE restricted.document_id=d.id AND restricted.entity_type='CUTOVER_ROW') " +
     "AND ($2::uuid IS NULL OR v.id=$2) AND ($3::boolean OR EXISTS (SELECT 1 FROM public.ged_document_links l " +
-    "WHERE l.document_id=d.id AND l.entity_type='ORDRE_FABRICATION' AND l.entity_id=$1::bigint::text AND l.link_role='RELEVE_CONTROLE_REALISE')) " +
+    "WHERE l.document_id=d.id AND l.entity_type IN ('OF','ORDRE_FABRICATION','ORDRE-FABRICATION') AND l.entity_id=$1::bigint::text AND l.link_role='RELEVE_CONTROLE_REALISE')) " +
     "ORDER BY v.created_at DESC,v.id DESC LIMIT 100" + (lock ? " FOR SHARE OF d,v" : ""),
     [ofId, versionId, historical, MAX_SCAN_BYTES],
   )).rows;

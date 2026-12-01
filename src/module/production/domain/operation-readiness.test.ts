@@ -2,6 +2,18 @@ import {describe,it,expect} from "vitest";
 import {assertOperationQuantityCeiling,evaluateOperationReadiness,type OperationReadinessFacts} from "./operation-readiness";
 const base:OperationReadinessFacts={id:"cut",label:"Découpe",phase:10,status:"TODO",targetQuantity:100,processedQuantity:0,dossierComplete:true,executionStatus:"BROUILLON",planned:true,machineBlocked:false,preparationMissing:false,programRequired:false,programReady:false,qualityBlocked:false,componentsMissing:false,materials:[{label:"Bruts",availableBlanks:60,allowPartial:true,blockers:[]}],predecessors:[]};
 describe("autorisation par opération et quantité",()=>{
+  it('conserve la cible de 50 et limite le cumul réel à 55 pièces physiquement disponibles',()=>{
+    const running={...base,status:'RUNNING',executionStatus:'EN_COURS',targetQuantity:50,materials:[]};
+    expect(evaluateOperationReadiness(running)).toMatchObject({remainingQuantity:50,availableQuantity:50,declarableQuantity:55});
+    const afterOne={...running,processedQuantity:1};
+    expect(evaluateOperationReadiness(afterOne).declarableQuantity).toBe(54);
+    expect(evaluateOperationReadiness({...running,processedQuantity:50})).toMatchObject({remainingQuantity:0,declarableQuantity:5,canStart:true});
+    expect(evaluateOperationReadiness({...running,processedQuantity:55})).toMatchObject({declarableQuantity:0,canStart:false});
+    expect(evaluateOperationReadiness({...running,targetQuantity:5}).declarableQuantity).toBe(5);
+    expect(evaluateOperationReadiness({...running,materials:[{...base.materials[0],availableBlanks:51}]}).declarableQuantity).toBe(51);
+    expect(evaluateOperationReadiness({...running,componentCeiling:50}).declarableQuantity).toBe(50);
+    expect(evaluateOperationReadiness({...running,predecessors:[{id:'p',label:'Découpe',done:false,good:1,transferred:0,partial:true,minimum:1}]}).declarableQuantity).toBe(1);
+  });
   it('attend la confirmation du planning sans lever le manque matière après validation',()=>{
     const pending=evaluateOperationReadiness({...base,planningConfirmationRequired:true});
     expect(pending).toMatchObject({canStart:false,blockers:[expect.objectContaining({code:'PLANNING_CONFIRMATION_REQUIRED'})]});

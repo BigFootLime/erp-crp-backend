@@ -118,6 +118,9 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       planned:op.planned||['RUNNING','DONE'].includes(op.status),machineBlocked:row?.machine_unavailable===true||statuses.includes(row?.machine_status??''),
       preparationMissing:coverage.needs.some(n=>!n.id||!n.operationId||!n.reviewed)||coverage.previousNeeds.length>0,
        programRequired:!noProgramming&&row?.program_required===true,programReady:noProgramming||row?.program_ready===true,qualityBlocked:!row||row.quality_blocked,inspectionMissing:row?.inspection_missing===true,
+      componentCeiling:row?.kind==='ASSEMBLAGE' && componentCoverage?.items.length
+        ? Math.min(...componentCoverage.items.map(item => Number(item.quantityPerParent)>0
+          ? Math.floor((item.consumedQuantity+item.usable)/Number(item.quantityPerParent)+1e-9) : 0)) : undefined,
       componentsMissing:row?.kind==='ASSEMBLAGE'&&componentMissing,materials:materialFacts.get(op.id)??[],
       wholeOfMaterialBlockers:[...missingMaterial.map(n=>`${n.designation} : ${n.missing} ${n.unit??''} à couvrir physiquement.${n.blockers.length?' '+n.blockers.join(' '):''}`),...(originBlock?[originBlock]:[])],
       predecessors:dependencies.filter(d=>d.successor===op.id).map(d=>{
@@ -219,7 +222,9 @@ export async function assertMaterialQuantityTx(tx:DossierDb,ofId:number,operatio
   }))):null;
   const state=(await tx.query<{status:string}>('SELECT statut::text AS status FROM public.ordres_fabrication WHERE id=$1',[ofId])).rows[0];
   assertOperationQuantityCeiling({executionStatus:state?.status??'',operationStatus:operation.status,
-    available:trackedBarSurplus?delta.qty_good+delta.qty_scrap:operation.availableQuantity,consumedAvailable,
+    available:trackedBarSurplus
+      ? (operation.quantityKind==='POTENTIAL' ? delta.qty_good+delta.qty_scrap : operation.maximumActualRemaining)
+      : operation.declarableQuantity,consumedAvailable,
     good:delta.qty_good,scrap:delta.qty_scrap,pending:delta.qty_pending_control,rework:delta.qty_rework});
   return {operation,version:current.version};
 }
