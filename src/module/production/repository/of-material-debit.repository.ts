@@ -61,7 +61,11 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
     if(!operation||operation.status!=='RUNNING'||(!operation.canStart&&!canRecordBarSurplus(operation)))
       throw new HttpError(409,'MATERIAL_DEBIT_OPERATION_NOT_STARTED','Démarrez cette opération et vérifiez ses prérequis avant de débiter.',{operation});
     const measured=needs.some(n=>n.debitRule?.form!=='UNIT');
-    const limit=measured?operation.remainingQuantity:operation.availableQuantity;
+    const trackedBars = canRecordBarSurplus(operation) && sources.every(s => s.source.bars?.length);
+    const capacity = measured ? operation.maximumActualRemaining : operation.declarableQuantity;
+    if (body.good + body.scrap > capacity && !(trackedBars && operation.quantityKind === 'POTENTIAL'))
+      throw new HttpError(409,'MATERIAL_DEBIT_QUANTITY_EXCEEDED','La quantité dépasse le plafond autorisé pour cet OF.',{available:capacity});
+    const limit = trackedBars ? operation.remainingQuantity : capacity;
     const surplus=Math.max(0,body.good+body.scrap-Math.floor(limit));
     if(surplus&&(!canRecordBarSurplus(operation)||body.scrap>Math.floor(limit)||sources.some(s=>!s.source.bars?.length)))
       throw new HttpError(409,'MATERIAL_DEBIT_QUANTITY_EXCEEDED','Les bruts déclarés dépassent la quantité utilisable.',{available:operation.availableQuantity});

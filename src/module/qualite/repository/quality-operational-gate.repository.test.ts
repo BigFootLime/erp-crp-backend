@@ -12,6 +12,9 @@ const LOT_ID = "00000000-0000-4000-8000-000000000616";
 function queryClient(input: {
   status?: "LIBERE" | "EN_ATTENTE" | "QUARANTAINE" | "BLOQUE";
   released?: number;
+  historicalMaterial?: boolean;
+  historicalOpening?: { physical: number; reserved: number };
+  withoutControl?: boolean;
   consumed?: number;
   pending?: boolean;
   openNc?: number;
@@ -24,12 +27,16 @@ function queryClient(input: {
 }) {
   const query = vi.fn(async (sql: string) => {
     if (sql.includes('FROM public.reception_stock_portions') || sql.includes('FROM public.stock_lot_genealogy_edges edge')) return { rows: [] };
-    if (sql.includes("FROM public.lots")) return { rows: [{ lot_code: "LOT-616", lot_status: input.status ?? "LIBERE", article_unit: input.articleUnit ?? "PCS", expiry_at: input.expiryAt ?? null }] };
+    if (sql.includes("FROM public.lots")) return { rows: [{ lot_code: "LOT-616", lot_status: input.status ?? "LIBERE", article_unit: input.articleUnit ?? "PCS", expiry_at: input.expiryAt ?? null, historical_material: input.historicalMaterial ?? false }] };
     if (sql.includes("FROM public.quality_control qc")) {
       return {
-        rows: [{ id: "00000000-0000-4000-8000-000000000001", qty_released: String(input.released ?? 10), qty_held: "0", qty_consumed: String(input.consumed ?? 0), unite: input.controlUnit ?? "PCS", pending: input.pending ?? false,trigger_type:input.receiptLineId?"RECEPTION":"RECHECK",reception_ligne_id:input.receiptLineId??null }],
+        rows: input.withoutControl ? [] : [{ id: "00000000-0000-4000-8000-000000000001", qty_released: String(input.released ?? 10), qty_held: "0", qty_consumed: String(input.consumed ?? 0), unite: input.controlUnit ?? "PCS", pending: input.pending ?? false,trigger_type:input.receiptLineId?"RECEPTION":"RECHECK",reception_ligne_id:input.receiptLineId??null }],
       };
     }
+    if (sql.includes("FROM public.stock_movements opening")) {
+      return { rows: input.historicalOpening ? [{ movement_id: LOT_ID, ...input.historicalOpening }] : [] };
+    }
+    if (sql.includes("FROM public.consumable_receipt_admissions")) return { rows: [] };
     if (sql.includes("FROM public.stock_reservations")) return input.committed ? { rows: [{ qty: String(input.committed) }] } : { rows: [] };
     if (sql.includes("FROM public.non_conformity nc")) return { rows: [{ total: input.openNc ?? 0 }] };
     if (sql.includes("FROM public.quality_release_decision")) {
@@ -48,6 +55,40 @@ describe("operational Quality 360 gate", () => {
       .rejects.toMatchObject({ code: "QUALITY_NOT_ELIGIBLE", details: { blocks: expect.arrayContaining([expect.objectContaining({ code: "LOT_EXPIRED" })]) } });
     const preview = await readOperationalLotQualityEligibility({ client: client as never, lotId: LOT_ID, qty: 1, purpose: "RESERVE" });
     expect(preview.available).toBe(0);
+  });
+  it("uses the posted OLD opening and the current physical balance without double-counting prior consumption", async () => {
+    const client = queryClient({
+      historicalMaterial: true,
+      withoutControl: true,
+      historicalOpening: { physical: 100, reserved: 25 },
+      committed: 65,
+    });
+    const check = { client: client as never, lotId: LOT_ID, purpose: "RESERVE" as const };
+    const preview = await readOperationalLotQualityEligibility({ ...check, qty: 100 });
+    expect(preview.available).toBe(75);
+    expect(preview.evidence.historical_opening_movement_id).toBe(LOT_ID);
+    const decision = await assertOperationalLotQualityEligibility({ ...check, qty: 75 });
+    expect(decision.already_committed_qty).toBe(25);
+    await expect(recordDirectLotQualityConsumption({ client: check.client, decision, qty: 75 })).resolves.toBeUndefined();
+    await expect(assertOperationalLotQualityEligibility({ ...check, qty: 76 })).rejects.toMatchObject({ code: "QUALITY_NOT_ELIGIBLE" });
+  });
+
+  it.each([
+    { status: "EN_ATTENTE" as const },
+    { openNc: 1 },
+    { expiryAt: "2000-01-01" },
+    { historicalMaterial: false },
+    { historicalOpening: undefined },
+    { withoutControl: false, released: 0 },
+  ])("conserves the quality gate for %o", async override => {
+    const client = queryClient({
+      historicalMaterial: true,
+      withoutControl: true,
+      historicalOpening: { physical: 100, reserved: 0 },
+      ...override,
+    });
+    const check = { client: client as never, lotId: LOT_ID, qty: 1, purpose: "RESERVE" as const };
+    await expect(assertOperationalLotQualityEligibility(check)).rejects.toMatchObject({ code: "QUALITY_NOT_ELIGIBLE" });
   });
   it("uses the receipt release once, without counting reservations of earlier entries a second time",async()=>{
     const client=queryClient({receiptLineId:"line",released:60,committed:40,consumed:5});
