@@ -11,6 +11,7 @@ vi.mock('../shared/realtime/realtime-outbox.service', () => ({ enqueueAuditNew: 
 vi.mock('../module/receptions/repository/receipt-processing-guard', () => ({ assertReceiptProcessingClosed: vi.fn() }));
 vi.mock('../module/subcontract/subcontract-flow.repository', () => ({
   subcontractFlowInstalled: async () => false, readSubcontractFlows: f.flows,
+  assertSubcontractOriginQuality: f.quality,
 }));
 vi.mock('../module/qualite/repository/quality-operational-gate.repository', () => ({ assertReceiptLotQualityEligibility: f.quality }));
 // Exercise the transfer callback without replaying the separately covered planning command ledger.
