@@ -18,6 +18,7 @@ import {emptyPlanningCoverage} from '../domain/planning-material-coverage';
 import {hydrateExternalPlanning} from './planning-external.repository';
 import {earliestReplenishmentTarget,readReplenishmentPlanningTargets} from './planning-replenishment-targets.repository';
 import { readPlanningEligibleOfIds } from './planning-of-eligibility.repository';
+import { readScheduleConfirmationStates } from './planning-confirmation.repository';
 import { readWorkstationDefaults } from '../../production/repository/workstation-defaults.repository';
 import { WORKSTATION_TYPES, WORKSTATION_LABELS, resolveDefaultPoste, isWorkstationType } from '../../production/domain/workstation-defaults';
 
@@ -359,6 +360,11 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
   const dependencies = (await readCentralDependencies(tx)).filter(d=>taskIds.has(d.predecessorId)||taskIds.has(d.successorId));
   await hydrateExternalPlanning(tx,tasks,resources,dependencies,query.from,query.to);
   const ofIds = [...new Set(tasks.flatMap(task => task.ofId !== null && task.source === 'OPERATION' ? [task.ofId] : []))];
+  if (query.placement === "placed") {
+    const placed = tasks.filter(task => task.source === "OPERATION" && task.committed && task.ofId !== null);
+    const confirmations = await readScheduleConfirmationStates(tx, [...new Set(placed.map(task => task.ofId!))]);
+    for (const task of placed) task.requiresPlanningConfirmation = confirmations.get(task.ofId!)?.required ?? false;
+  }
   attachCuttingSurplus(tasks, await readCuttingSurplusProofs(tx, ofIds));
   await hydratePlanningSupply(tx,tasks);
   // Historical transfers covered the previous cycle. A restarted successor

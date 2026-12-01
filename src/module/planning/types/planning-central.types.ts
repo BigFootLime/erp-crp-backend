@@ -28,6 +28,7 @@ export type Estimate = {
   excluded: Array<{ id: string; reason: string }>;
 };
 export type CentralTask = {
+  requiresPlanningConfirmation?: boolean;
   resourceIssues?: Array<{code:string;message:string;actionPath:string}>;
   progressPercent?: number;
   external?: { packages: import('../../subcontract/subcontract-flow.types').SubcontractFlow[];
