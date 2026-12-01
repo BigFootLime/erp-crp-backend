@@ -7,12 +7,51 @@ import { observabilityRoute } from "./requestLogger";
 
 // Message générique renvoyé au client pour toute erreur serveur (5xx) ou inconnue.
 // CA-SEC-04 : ne jamais fuiter d'internes (message d'exception brut, nom de colonne/table,
-// stack) au client. Le message réel + la stack restent dans les logs serveur. Le client
+// stack) au client. Les logs conservent les codes sûrs et une empreinte de l’erreur. Le client
 // peut corréler via l'en-tête X-Request-Id (posé par requestIdMiddleware sur chaque réponse).
 // Volontairement indépendant de NODE_ENV : en prod le backend tourne avec NODE_ENV=development
-// (cf. /environment.appEnv), donc un gate sur NODE_ENV ne se déclencherait pas. On masque
-// dans tous les environnements — le dev garde le détail complet dans les logs serveur.
+// (cf. /environment.appEnv), donc un gate sur NODE_ENV ne se déclencherait pas.
 const GENERIC_SERVER_ERROR_MESSAGE = "Erreur serveur.";
+
+const OF_CONSTRAINT_ERRORS = new Map([
+  [
+    "OF_PREPARATION_REQUIRED: terminer et valider le dossier de préparation",
+    new HttpError(409, "OF_PREPARATION_REQUIRED", "Vérifiez la préparation de l’OF et sa fiche d’autocontrôle, puis validez le dossier."),
+  ],
+  [
+    "OF_DOSSIER_REQUIRED: valider le dossier complet avant planning",
+    new HttpError(409, "OF_DOSSIER_REQUIRED", "Validez le dossier complet de l’OF avant de poursuivre."),
+  ],
+  [
+    "OF_PROGRAMMING_REQUIRED: terminer la programmation avant démarrage",
+    new HttpError(409, "OF_PROGRAMMING_REQUIRED", "Terminez la programmation de l’opération avant de démarrer."),
+  ],
+  [
+    "OF_COVERED_BY_CONSOLIDATION: utiliser l'OF producteur",
+    new HttpError(409, "OF_COVERED_BY_CONSOLIDATION", "Cet OF est couvert par un regroupement. Ouvrez l’OF producteur pour poursuivre."),
+  ],
+]);
+
+function mapOfConstraintError(error: unknown): HttpError | undefined {
+  if (!error || typeof error !== "object" || !("code" in error) || error.code !== "23514"
+    || !("message" in error) || typeof error.message !== "string") {
+    return undefined;
+  }
+  return OF_CONSTRAINT_ERRORS.get(error.message);
+}
+
+function mapRequestBodyError(error: unknown): HttpError | undefined {
+  if (!error || typeof error !== "object" || !("type" in error) || !("status" in error)) {
+    return undefined;
+  }
+  if (error.type === "entity.parse.failed" && error.status === 400) {
+    return new HttpError(400, "INVALID_JSON", "Le contenu envoyé n’est pas un JSON valide. Corrigez la saisie ou rechargez le formulaire.");
+  }
+  if (error.type === "entity.too.large" && error.status === 413) {
+    return new HttpError(413, "REQUEST_BODY_TOO_LARGE", "Le contenu envoyé est trop volumineux. Réduisez sa taille puis réessayez.");
+  }
+  return undefined;
+}
 
 const REFERENCE_DATA_SQLSTATE = "P2606";
 const REFERENCE_DATA_FIELDS = [
@@ -54,8 +93,8 @@ function mapReferenceDataError(error: unknown): HttpError | null {
   );
 }
 
-// Closed allowlist for operational upload/commit failures where a generic 5xx
-// would hide safety-critical retry guidance. Values are public constants: the
+// Closed allowlist for operational failures where a generic 5xx would obscure
+// the issue or what to do next. Values are public constants: the
 // exception's own message, details, path, and stack are never reused here.
 const PUBLIC_OPERATIONAL_5XX_MESSAGES = new Map<string, string>([
   ["UPLOAD_SCAN_UNAVAILABLE",
@@ -130,6 +169,33 @@ const PUBLIC_OPERATIONAL_5XX_MESSAGES = new Map<string, string>([
   ["DEVIS_IDEMPOTENCY_NOT_READY",
     "La création de devis est temporairement indisponible : le registre d’idempotence doit être mis à niveau. Contactez l’administrateur avant de réessayer.",
   ],
+  ["ACCESS_CONTROL_UNAVAILABLE",
+    "La vérification de vos droits est temporairement indisponible. Réessayez dans quelques instants.",
+  ],
+  ["STATION_DEVICE_UNAVAILABLE",
+    "Le registre des tablettes est temporairement indisponible. Réessayez dans quelques instants.",
+  ],
+  ["PRODUCTION_EXECUTION_READ_BACK_FAILED",
+    "Le résultat du pointage n’a pas pu être affiché. Actualisez le dossier pour vérifier son état avant de recommencer.",
+  ],
+  ["STOCK_SCHEMA_UPGRADE_REQUIRED",
+    "Cette opération de stock nécessite une mise à niveau ou un paramétrage. Contactez l’administrateur.",
+  ],
+  ["OFFICIAL_DOCUMENT_UNAVAILABLE",
+    "Le document officiel est temporairement indisponible. Actualisez sa fiche dans quelques instants.",
+  ],
+  ["OFFICIAL_DOCUMENT_COMMIT_UNCERTAIN",
+    "L’enregistrement du document n’a pas pu être confirmé. Actualisez sa fiche pour vérifier son état avant de recommencer.",
+  ],
+  ["SUPPLIER_EMAIL_PROVIDER_UNAVAILABLE",
+    "Le service d’envoi des bons de commande fournisseur est indisponible. Contactez l’administrateur.",
+  ],
+  ["SUPPLIER_EMAIL_SEND_FAILED",
+    "L’envoi du bon de commande fournisseur n’a pas été confirmé. Vérifiez son statut avant de relancer l’envoi.",
+  ],
+  ["GED_VAULT_FULL",
+    "Le coffre documentaire est plein. Contactez l’administrateur avant de déposer un nouveau fichier.",
+  ],
 ]);
 
 const PUBLIC_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -157,7 +223,8 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
   const physicalQualityConflict = err && typeof err === 'object' && 'code' in err && err.code === '23514'
     && 'constraint' in err && ['stock_material_quality_complete_1246', 'stock_material_bar_quality_length_1246'].includes(String(err.constraint))
     ? new HttpError(409, 'MATERIAL_BAR_QUALITY_INCOMPLETE', 'L’opération a été annulée : vérifiez les barres dépréciées et les réservations concernées avant de recommencer.') : null;
-  const handledError = mappedReferenceDataError ?? sealedCall ?? maintenanceSeal ?? physicalStockConflict ?? physicalQualityConflict ?? err;
+  const handledError = mappedReferenceDataError ?? sealedCall ?? maintenanceSeal ?? physicalStockConflict
+    ?? physicalQualityConflict ?? mapOfConstraintError(err) ?? mapRequestBodyError(err) ?? err;
   const isKnown = handledError instanceof HttpError || handledError instanceof ApiError;
   const status = isKnown ? handledError.status : 500;
   const code = isKnown ? handledError.code : "INTERNAL_ERROR";
@@ -187,12 +254,13 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     message,
     code,
     path: safePath,
+    ...(operationalMessage === undefined ? {} : { public_message: true }),
     ...(typeof publicDetails !== "undefined"
       ? { details: publicDetails }
       : {}),
   };
 
-  // logs détaillés côté serveur (JAMAIS renvoyés au client) — inclut le message réel + la stack.
+  // Les éléments de diagnostic sont corrélés à la requête côté serveur.
   logger.error("http_request_failed", {
     http_status: status,
     error_code: code,
