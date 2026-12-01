@@ -441,12 +441,25 @@ describe("#274 intégrité des quantités", () => {
     expect(inserts()).toBe(0);
   });
 
-  it("refuse la surproduction après relecture du cumul sous verrou", async () => {
+  it.each([
+    { added: 2, status: 201, inserted: 1 },
+    { added: 3, status: 422, inserted: 0 },
+  ])("pour 10 prévues et 9 bonnes, ajouter $added donne $status après relecture sous verrou", async ({ added, status, inserted }) => {
     const inserts = mockQuantityQueries({ alreadyGood: 9 });
-    const res = await quantityRequest({ of_id: 10, qty_good: 2 });
-    expect(res.status).toBe(422);
-    expect(res.body.code ?? res.body.error?.code).toBe("PRODUCTION_QUANTITY_EXCEEDS_REMAINING");
-    expect(inserts()).toBe(0);
+    const res = await quantityRequest({ of_id: 10, qty_good: added });
+    expect(res.status).toBe(status);
+    if (!inserted) {
+      expect(res.body.code ?? res.body.error?.code).toBe("PRODUCTION_QUANTITY_EXCEEDS_REMAINING");
+    }
+    const calls = mocks.clientQuery.mock.calls.map(([sql]) => String(sql));
+    const lock = calls.findIndex(sql => sql.includes("FROM public.ordres_fabrication") && sql.includes("FOR UPDATE"));
+    const total = calls.findIndex(sql => sql.includes("FROM public.production_quantity_declarations"));
+    expect(lock).toBeGreaterThanOrEqual(0);
+    expect(total).toBeGreaterThan(lock);
+    if (inserted) {
+      expect(calls.findIndex(sql => sql.includes("INSERT INTO public.production_quantity_declarations"))).toBeGreaterThan(total);
+    }
+    expect(inserts()).toBe(inserted);
   });
 
   it("refuse un pointage appartenant à un autre opérateur", async () => {
