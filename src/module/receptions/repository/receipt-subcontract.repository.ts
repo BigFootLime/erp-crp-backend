@@ -70,15 +70,17 @@ export async function assertReceiptSubcontractLinked(
     );
   if (context) await assertSubcontractReturnVerified(tx, lineId);
 }
-export async function bindReceiptSubcontract(
-  receptionId: string,
-  lineId: string,
-  body: {
+type SubcontractBinding = {
     idempotencyKey: string;
     expectedVersion: number;
     returnEventId?: string;
     origins: Array<{ issueEventId: string; quantity: number }>;
-  },
+};
+
+export async function bindReceiptSubcontract(
+  receptionId: string,
+  lineId: string,
+  body: SubcontractBinding,
   audit: AuditContext,
 ) {
   const payload = { ...body, receptionId, lineId };
@@ -87,7 +89,11 @@ export async function bindReceiptSubcontract(
     "RECEIPT_SUBCONTRACT_RETURN",
     payload,
     audit,
-    async (tx) => {
+    tx => bindReceiptSubcontractTx(tx, receptionId, lineId, body, audit),
+  );
+}
+
+export async function bindReceiptSubcontractTx(tx: PoolClient, receptionId: string, lineId: string, body: SubcontractBinding, audit: AuditContext) {
       await tx.query("SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE");
       const line = (
         await tx.query<{
@@ -240,6 +246,4 @@ export async function bindReceiptSubcontract(
         origins: body.origins,
       });
       return readReceiptSubcontract(tx, lineId);
-    },
-  );
 }

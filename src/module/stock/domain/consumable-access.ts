@@ -33,6 +33,7 @@ export async function consumableAccountRights(req:Request){
     deplete:allowed('stock',legacy.deplete),
     receive:quality&&allowed('stock',legacy.deplete),
     documents:quality,
+    treatmentReturn:allowed('stock',legacy.deplete),
     overReceipt:quality&&allowed('commandes-fournisseurs',legacy.overReceipt),
   };
 }

@@ -1634,7 +1634,22 @@ export async function repoTransitionSegment(params: {
 
       const nextOperator = body.operator_user_id ?? current.operator_user_id;
       const nextMachine = body.machine_id === undefined ? current.machine_id : body.machine_id;
-      await assertMachineAvailable(client, nextMachine);
+      if (params.kind === "INCIDENT" && body.stops_machine) {
+        if (!nextMachine) throw new HttpError(422, "PRODUCTION_INCIDENT_MACHINE_REQUIRED", "Ce pointage doit être associé à la machine arrêtée.");
+        // Le statut du parc s'applique à l'atelier et à la capacité du planning.
+        // Une remise en service relève de la commande de modification du parc.
+        const changed = await client.query(
+          `UPDATE public.machines SET status='OUT_OF_SERVICE',updated_at=now(),updated_by=$2
+           WHERE id=$1::uuid AND status='ACTIVE' AND archived_at IS NULL RETURNING id`,
+          [nextMachine, params.audit.user_id]
+        );
+        if (changed.rowCount) await insertAuditLog(client, params.audit, {
+          action: "production.machines.breakdown", entity_type: "machines", entity_id: nextMachine,
+          details: { pointage_id: params.id, of_id: current.of_id, reason: body.reason, status: "OUT_OF_SERVICE" },
+        });
+      } else {
+        await assertMachineAvailable(client, nextMachine);
+      }
 
       // Verrou sur le nouvel opérateur/nouvelle machine avant insertion.
       await client.query(
@@ -1698,8 +1713,6 @@ export async function repoTransitionSegment(params: {
       }
     }
 
-    // 3) Un aléa qui arrête la machine la signale, sans jamais contourner une
-    // maintenance ni écrire dans le parc machine.
     await insertAuditLog(client, params.audit, {
       action: `production.execution.${params.kind.toLowerCase()}`,
       entity_type: "production_pointages",

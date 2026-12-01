@@ -5,9 +5,9 @@ import { withPlanningCommand } from "../planning/repository/planning-command.rep
 import { buildAuditContext } from "../planning/controllers/planning.controller";
 import {
   readSubcontractFlows,
+  assertSubcontractOriginQuality,
   subcontractFlowInstalled,
 } from "./subcontract-flow.repository";
-import { assertReceiptLotQualityEligibility } from "../qualite/repository/quality-operational-gate.repository";
 import type { SubcontractTransferInput } from "./subcontract-flow.validators";
 import { appendSubcontractAudit } from './subcontract-audit.repository';
 import { assertSubcontractReturnVerified } from "./subcontract-return-proof.repository";
@@ -204,13 +204,8 @@ export async function transferSubcontractReturn(
             "La quantité dépasse le retour conforme encore disponible.",
           );
         // Lock and re-evaluate the actual receipt decision; a newer quarantine cannot race this transfer.
-        await assertReceiptLotQualityEligibility({
-          client: tx,
-          lotId: source.lot_id,
-          receiptLineId: source.receipt_line_id,
-          qty: returned.transferred + input.quantity,
-          unit: p.unit,
-        });
+        await assertSubcontractOriginQuality(tx, {originId: input.return_id, lotId: source.lot_id,
+          receiptLineId: source.receipt_line_id, quantity: returned.transferred + input.quantity, unit: p.unit});
         // A threshold gates downstream execution, not the accumulation of lots.
         // Several individually smaller returns may together reach that threshold.
         await tx.query(

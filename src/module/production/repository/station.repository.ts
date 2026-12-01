@@ -1117,6 +1117,7 @@ export type WorklistRow = {
   quantite_bonne: number;
   quantite_rebut: number;
   qty_pending_control: number;
+  operation_remaining: number;
   piece_code: string | null;
   piece_designation: string | null;
   affaire_id: number | null;
@@ -1156,6 +1157,11 @@ export async function repoWorklist(params: {
   includeBlocked: boolean;
   limit: number;
 }): Promise<WorklistRow[]> {
+  const openingInstalled = (await pool.query("SELECT to_regclass('public.data_cutover_wip_operation_checkpoints') IS NOT NULL AS installed")).rows[0]?.installed;
+  const openingProcessed = openingInstalled
+    ? `COALESCE((SELECT SUM(cp.quantity_good + cp.quantity_scrap + cp.quantity_pending_control)
+         FROM public.data_cutover_wip_operation_checkpoints cp WHERE cp.of_operation_id=c.operation_id),0)`
+    : "0";
   const { rows } = await pool.query(
     `
     WITH candidate_ops AS (
@@ -1234,8 +1240,10 @@ export async function repoWorklist(params: {
            pt.designation AS piece_designation,
            a.reference AS affaire_reference,
            m.code AS machine_code, m.name AS machine_name,
-           COALESCE(m.is_available, true) AS machine_is_available,
-           COALESCE(qc.qty_pending_control, 0) AS qty_pending_control,
+           (m.id IS NULL OR (m.is_available IS NOT FALSE AND m.status='ACTIVE')) AS machine_is_available,
+           COALESCE(qc.pending, 0) AS qty_pending_control,
+           GREATEST(0,c.quantite_lancee - COALESCE(qc.good,0) - COALESCE(qc.scrap,0) -
+             COALESCE(qc.rework,0) - COALESCE(qc.pending,0) - ${openingProcessed}) AS operation_remaining,
            EXISTS (
              SELECT 1 FROM public.of_operations prev
               WHERE prev.of_id = c.of_id
@@ -1282,11 +1290,7 @@ export async function repoWorklist(params: {
       LEFT JOIN public.pieces_techniques pt ON pt.id = c.piece_technique_id
       LEFT JOIN public.affaire a ON a.id = c.affaire_id
       LEFT JOIN public.machines m ON m.id = c.machine_id
-      LEFT JOIN LATERAL (
-        SELECT SUM(d.qty_pending_control) AS qty_pending_control
-          FROM public.production_quantity_declarations d
-         WHERE d.operation_id = c.operation_id
-      ) qc ON true
+      LEFT JOIN public.production_operation_quantities qc ON qc.operation_id=c.operation_id
      ORDER BY c.date_fin_prevue NULLS LAST, c.phase, c.operation_id
     `,
     [
@@ -1330,6 +1334,7 @@ export async function repoWorklist(params: {
     quantite_bonne: num(r.quantite_bonne),
     quantite_rebut: num(r.quantite_rebut),
     qty_pending_control: num(r.qty_pending_control),
+    operation_remaining: num(r.operation_remaining),
     piece_code: (r.piece_code as string | null) ?? null,
     piece_designation: (r.piece_designation as string | null) ?? null,
     affaire_id: r.affaire_id === null || r.affaire_id === undefined ? null : num(r.affaire_id),

@@ -23,6 +23,13 @@ describe('canonical external completion proof',()=>{
   it('does not turn a completed partial batch into an entire operation',()=>{
     expect(completedSubcontractEvidence(20,[flow(18,'a')])).toBeNull();
   });
+  it('uses the posted stock output of a terminal operation as its single completion evidence',()=>{
+    const a=flow(45,'a'),b=flow(55,'b');
+    a.transferred=0; a.returns[0]={...a.returns[0],transferred:0,stockedAsOutput:45};
+    expect(completedSubcontractEvidence(100,[a,b])).toBeNull();
+    b.transferred=0; b.returns[0]={...b.returns[0],transferred:0,stockedAsOutput:55};
+    expect(completedSubcontractEvidence(100,[a,b])?.returns.map(source=>source.stockedAsOutput)).toEqual([45,55]);
+  });
   it.each(['issued','returned','released','transferred','custody'] as const)('checks%s independently',key=>{
     const b={...flow(2,'b'),[key]:key==='custody'?1:1};
     expect(completedSubcontractEvidence(20,[flow(18,'a'),b])).toBeNull();

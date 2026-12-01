@@ -16,6 +16,7 @@ import { executionPreviewSchema } from "../validators/quality-360.validators";
 import { isOfQualitySource, readFrozenQualityPlanId, readQualityOfIdentity, qualityOfPopulationCeiling, resolveQualityOfContext } from "./quality-of-context";
 import {applyMaterialLotDecision} from "./quality-material-lot-decision";
 import { lockReceiptReleaseScope, assertReceiptReleaseAvailable } from "../../receptions/repository/receipt-quality-release.repository";
+import { releaseCustomerAcceptedSubcontractReturn, routeQualityReleasedSubcontractReturn } from "../../receptions/repository/receipt-subcontract-destination.repository";
 
 import pool from "../../../config/database";
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
@@ -1010,6 +1011,14 @@ async function resolveApplicablePlan(
 
 export async function lockReceiptPlanQualification(q: DbQueryer) {
   await q.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["quality:receipt-plan-publication"]);
+}
+
+export async function resolveReceiptCheckPlan(q: DbQueryer, context: Omit<PlanApplicabilityQueryDTO, "trigger">) {
+  try { return await resolveApplicablePlan(q, { ...context, trigger: "RECEPTION" }); }
+  catch (error) {
+    if (error instanceof HttpError && error.code === "QUALITY_PLAN_NOT_APPLICABLE") return null;
+    throw error;
+  }
 }
 
 /** Anything except the selector's explicit no-plan decision remains formal. */
@@ -2431,6 +2440,9 @@ export async function repoDecideExecution(params: {
   return withTransaction(async (client) => {
     // Stock writes lock the lot before its control. Keep the same order here.
     const scope=await selectExecutionRow(client,params.id);
+    if (scope?.reception_ligne_id && (await client.query(
+      "SELECT 1 FROM public.reception_subcontract_origins WHERE receipt_line_id=$1::uuid LIMIT 1", [scope.reception_ligne_id])).rowCount)
+      await client.query("SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE");
     const receiptReleaseScope=await lockReceiptReleaseScope(client,scope?.reception_ligne_id ?? null);
     if(scope?.lot_id)await client.query("SELECT id FROM public.lots WHERE id=$1::uuid FOR UPDATE",[scope.lot_id]);
     const before = await selectExecutionRow(client, params.id, true);
@@ -2623,6 +2635,10 @@ export async function repoDecideExecution(params: {
     }
 
     if(before.lot_id)await reconcileReleasedConsolidationLot(client,before.lot_id,params.actor.user_id);
+    if (materialLotDecision?.after === "LIBERE" && before.lot_id && before.reception_ligne_id && requestedVerdict === "CONFORME") {
+      await routeQualityReleasedSubcontractReturn(client, { lineId: before.reception_ligne_id, lotId: before.lot_id,
+        quantity: outcome.ledger.released, unit: params.body.unite, actor: params.actor, idempotencyKey: decisionId });
+    }
 
     await insertQualityEvent(client, {
       entity_type: "RELEASE",
@@ -2689,6 +2705,9 @@ export async function repoDecideExecution(params: {
 type DerogationRow = DerogationState & {
   derogation_type: string;
   non_conformity_id: string | null;
+  client_id: string | null;
+  customer_agreement_reference: string | null;
+  treatment_return_release?: Awaited<ReturnType<typeof releaseCustomerAcceptedSubcontractReturn>>;
   requirement: string;
   deviation: string;
   risk_analysis: string | null;
@@ -2711,6 +2730,8 @@ async function loadDerogation(
     status: string;
     derogation_type: string;
     non_conformity_id: string | null;
+    client_id: string | null;
+    customer_agreement_reference: string | null;
     article_id: string | null;
     piece_technique_id: string | null;
     piece_version_id: string | null;
@@ -2734,7 +2755,7 @@ async function loadDerogation(
     updated_at: string;
   }>(
     `
-      SELECT id, code, status, derogation_type, non_conformity_id,
+      SELECT id, code, status, derogation_type, non_conformity_id, client_id, customer_agreement_reference,
              article_id, piece_technique_id, piece_version_id, lot_id,
              of_id::text AS of_id, commande_id, bon_livraison_id,
              requirement, deviation, risk_analysis, conditions,
@@ -2811,7 +2832,7 @@ export async function repoGetDerogation(id: string): Promise<{
 } | null> {
   const derogation = await loadDerogation(pool, id);
   if (!derogation) return null;
-  const consumptions = await pool.query(
+  const consumptions = await pool.query<{ context?: {source?: string; result?: DerogationRow["treatment_return_release"]} }>(
     `
       SELECT id, qty, unite, quality_control_id, release_decision_id, bon_livraison_id,
              actor_user_id, created_at, context
@@ -2821,7 +2842,8 @@ export async function repoGetDerogation(id: string): Promise<{
     `,
     [id]
   );
-  return { derogation, consumptions: consumptions.rows };
+  const release = consumptions.rows.find(row => row.context?.source === "subcontract_customer_acceptance")?.context?.result;
+  return { derogation: { ...derogation, ...(release ? { treatment_return_release: release } : {}) }, consumptions: consumptions.rows };
 }
 
 export async function repoCreateDerogation(params: {
@@ -2901,8 +2923,16 @@ export async function repoTransitionDerogation(params: {
   actor: QualityActor;
 }): Promise<DerogationRow | null> {
   return withTransaction(async (client) => {
+    if (params.body.target_status === "APPROVED")
+      await client.query("SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE");
     const before = await loadDerogation(client, params.id, true);
     if (!before) return null;
+    if (params.body.target_status === "APPROVED" && before.status === "CONSUMED" && before.approved_by === params.actor.user_id) {
+      const replay = (await client.query<{ result: DerogationRow["treatment_return_release"] }>(`
+        SELECT context->'result' AS result FROM public.quality_derogation_consumption
+        WHERE derogation_id=$1::uuid AND context->>'source'='subcontract_customer_acceptance'`, [params.id])).rows[0];
+      if (replay) return { ...before, treatment_return_release: replay.result };
+    }
 
     assertOptimisticVersion({
       expectedUpdatedAt: params.body.expected_updated_at,
@@ -2936,7 +2966,9 @@ export async function repoTransitionDerogation(params: {
         SET status = $2, ${setters[params.body.target_status as QualityDerogationStatus]}, updated_by = $3
         WHERE id = $1::uuid
       `,
-      [params.id, params.body.target_status, params.actor.user_id, params.body.reason ?? null]
+      params.body.target_status === "REJECTED" || params.body.target_status === "REVOKED"
+        ? [params.id, params.body.target_status, params.actor.user_id, params.body.reason ?? null]
+        : [params.id, params.body.target_status, params.actor.user_id]
     );
 
     await insertQualityEvent(client, {
@@ -2957,7 +2989,16 @@ export async function repoTransitionDerogation(params: {
       details: { from: before.status, to: params.body.target_status, reason: params.body.reason ?? null },
     });
 
-    return (await loadDerogation(client, params.id))!;
+    const accepted = params.body.target_status === "APPROVED"
+      ? await releaseCustomerAcceptedSubcontractReturn(client, before, params.actor) : undefined;
+    if (accepted) {
+      await consumeDerogationInternal(client, {
+        derogationId: before.id, qty: accepted.quantity, unite: accepted.unit, actor: params.actor,
+        releaseDecisionId: accepted.releaseDecisionId, qualityControlId: accepted.qualityControlId, idempotencyKey: before.id,
+        context: { source: "subcontract_customer_acceptance", result: accepted },
+      });
+    }
+    return { ...(await loadDerogation(client, params.id))!, ...(accepted ? { treatment_return_release: accepted } : {}) };
   });
 }
 

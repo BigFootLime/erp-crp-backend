@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { assertTreatmentReturnPlanEvidence } from "./treatment-return-plan";
+import type { QualityCharacteristicSpec } from "../../qualite/domain/quality-plan";
 import {
   assertPackingQuantity,
   assertStockingQuantity,
@@ -34,6 +36,35 @@ describe("receipt processing policy #1069", () => {
     expect(
       processingPolicy({ category: "achat", categories: [], toolId: 12 }),
     ).toBe("STANDARD");
+  });
+});
+
+describe("published treatment return evidence", () => {
+  const dimension: QualityCharacteristicSpec = {
+    key:"epaisseur",position:1,label:"Épaisseur",characteristic_type:"DIMENSIONAL",value_kind:"NUMERIC",
+    unit:"mm",nominal:15,tolerance_min:-0.1,tolerance_max:0.1,precision:null,expected_boolean:null,allowed_values:null,
+    criticality:"MAJOR",mandatory:true,requires_instrument:false,instrument_category:null,method:null,acceptance_rule:null,
+    sampling:{rule:"LOT",value:null,justification:null},trigger:"RECEPTION",
+  };
+  const source = { originId:"origine",issueId:"envoi",operationId:"traitement",ofId:42,quantity:10,unit:"u",lotCode:"A",
+    proofs:[{controlId:"controle",operationId:"usinage",ofId:42,lotId:"lot",mode:"DIGITAL" as const,confirmedAt:"2026-12-01",
+      contentSha256:"preuve",snapshotSha256:"plan",conformingQuantity:10,unit:"u",
+      measurements:[{characteristicKey:"epaisseur",sampleNo:1,label:"Épaisseur",valueMm:15,minMm:14.8,maxMm:15.2}]}] };
+  const withValue = (valueMm: number) => ({...source,recorded:{verdict:"CONFORME" as const,appearance:"OK" as const,
+    nonConformityId:null,measurements:[{characteristicKey:"epaisseur",sampleNo:1,valueMm}]}});
+  const plan = { code:"RETOUR-PIECE",characteristics:[dimension] };
+  it("uses a measured sample in bounds and accepts an empty compatible plan",()=>{
+    expect(()=>assertTreatmentReturnPlanEvidence(plan,[withValue(15.05)])).not.toThrow();
+    expect(()=>assertTreatmentReturnPlanEvidence({...plan,characteristics:[]},[source])).not.toThrow();
+  });
+  it("reports missing measures and a more restrictive return tolerance",()=>{
+    expect(()=>assertTreatmentReturnPlanEvidence(plan,[source])).toThrow(expect.objectContaining({
+      code:"SUBCONTRACT_RETURN_PLAN_EVIDENCE_REQUIRED", details:{planCode:plan.code,
+        action:expect.any(String),missing:[expect.objectContaining({characteristicKey:"epaisseur",writableInReturn:true})]},
+    }));
+    expect(()=>assertTreatmentReturnPlanEvidence(plan,[withValue(15.18)])).toThrow(expect.objectContaining({
+      code:"SUBCONTRACT_RETURN_PLAN_OUT_OF_TOLERANCE",
+    }));
   });
 });
 

@@ -9,11 +9,17 @@ import { expectedReceiptsQuerySchema,prepareGroupedReceiptSchema,confirmGroupedR
 import { getExpectedReceiptLines } from '../repository/expected-receipts.repository';
 import { prepareGroupedReceipt,confirmGroupedReceipt } from '../repository/grouped-receipts.repository';
 const permissions=consumableAccountRights;
-async function assertReceive(req:Request){if(!(await permissions(req)).receive)throw new HttpError(403,'RECEIPT_CONFIRMATION_FORBIDDEN','Les droits de r�ception et de stock sont n�cessaires.');}
+async function assertReceive(req:Request){
+  const access = await permissions(req);
+  if (!access.receive && !access.treatmentReturn) throw new HttpError(403,'RECEIPT_CONFIRMATION_FORBIDDEN','Les droits de réception sont nécessaires.');
+  return !access.receive;
+}
 export const expectedReceiptLines=asyncHandler(async(req,res)=>{
-  if(!roleHasStockCapability(req.user?.role,'read'))throw new HttpError(403,'RECEIPT_READ_FORBIDDEN','Les droits de consultation des réceptions sont nécessaires.');
-  const access=await permissions(req),result=await getExpectedReceiptLines(expectedReceiptsQuerySchema.parse(req.query));
-  res.json({...result,permissions:access,items:result.items.map(l=>({...l,price:access.prices?l.price:null}))});
+  const access=await permissions(req),treatmentsOnly=!access.documents;
+  if (!access.treatmentReturn && !roleHasStockCapability(req.user?.role,'read'))
+    throw new HttpError(403,'RECEIPT_READ_FORBIDDEN','Les droits de consultation des réceptions sont nécessaires.');
+  const result=await getExpectedReceiptLines(expectedReceiptsQuerySchema.parse(req.query),treatmentsOnly);
+  res.json({...result,permissions:{...access,treatmentsOnly,...(treatmentsOnly ? {receive:access.treatmentReturn,documents:access.treatmentReturn} : {})},items:result.items.map(l=>({...l,price:access.prices?l.price:null}))});
 });
-export const stageGroupedReceipt=asyncHandler(async(req,res)=>{await assertReceive(req);res.status(201).json(await prepareGroupedReceipt(prepareGroupedReceiptSchema.parse(req.body),buildAuditContext(req)));});
-export const validateGroupedReceipt=asyncHandler(async(req,res)=>{await assertReceive(req);res.json(await confirmGroupedReceipt(z.string().guid().parse(req.params.id),confirmGroupedReceiptSchema.parse(req.body),buildAuditContext(req)));});
+export const stageGroupedReceipt=asyncHandler(async(req,res)=>{const treatmentsOnly=await assertReceive(req);res.status(201).json(await prepareGroupedReceipt(prepareGroupedReceiptSchema.parse(req.body),buildAuditContext(req),treatmentsOnly));});
+export const validateGroupedReceipt=asyncHandler(async(req,res)=>{const treatmentsOnly=await assertReceive(req);res.json(await confirmGroupedReceipt(z.string().guid().parse(req.params.id),confirmGroupedReceiptSchema.parse(req.body),buildAuditContext(req),treatmentsOnly));});

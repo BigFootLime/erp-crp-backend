@@ -37,7 +37,9 @@ function withAuthenticatedMatiereReferentials(profile: ResolvedAccessProfile): R
   return {
     ...profile,
     modules: [
-      ...profile.modules.filter((module) => module.module_key !== AUTHENTICATED_MATIERE_REFERENTIAL_MODULE_KEY),
+      ...profile.modules.filter((module) => module.module_key !== AUTHENTICATED_MATIERE_REFERENTIAL_MODULE_KEY)
+        .map(module => module.module_key === "stock" && !module.nav_page_keys.includes("receptions")
+          ? { ...module, nav_page_keys: [...module.nav_page_keys, "receptions"] } : module),
       {
         module_key: AUTHENTICATED_MATIERE_REFERENTIAL_MODULE_KEY,
         label: "Référentiels matière",

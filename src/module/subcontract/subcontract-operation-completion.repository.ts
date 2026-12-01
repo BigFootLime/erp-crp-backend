@@ -1,10 +1,10 @@
 import type { PoolClient } from 'pg';
 import { repoInsertAuditLog } from '../audit-logs/repository/audit-logs.repository';
-import { readSubcontractFlows } from './subcontract-flow.repository';
+import { assertSubcontractOriginQuality, readSubcontractFlows } from './subcontract-flow.repository';
 import { completedSubcontractEvidence } from './subcontract-operation-completion';
-import { assertReceiptLotQualityEligibility } from '../qualite/repository/quality-operational-gate.repository';
 import {readSubcontractPredecessorsTx} from '../commande-fournisseur/repository/subcontract-purchase.repository';
 import {provisionalServiceQuantity} from '../planning/domain/procurement-forecast';
+import { enqueueProductionOfChanged, productionRealtimeActionFromAudit } from "../production/repository/production-realtime.repository";
 
 type Db = Pick<PoolClient, 'query'>;
 
@@ -12,8 +12,8 @@ type Db = Pick<PoolClient, 'query'>;
  * conforming, transferred population can finish automatically here. Local
  * declarations are never created, replaced, or silently counted twice. */
 export async function syncClosedSubcontractOperationTx(tx: Db, operationId: string, actor: number) {
-  const operation = (await tx.query<{status:string;active:boolean;kind:string|null;target:number}>(`
-    SELECT op.status::text AS status,o.quantite_lancee::float8 AS target,
+  const operation = (await tx.query<{status:string;active:boolean;kind:string|null;target:number;of_id:number}>(`
+    SELECT op.status::text AS status,o.quantite_lancee::float8 AS target,o.id::int AS of_id,
       (o.statut::text NOT IN('ANNULE','CLOTURE') AND
         (op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'))) AS active,
       frozen.value->>'type_operation' AS kind
@@ -36,8 +36,7 @@ export async function syncClosedSubcontractOperationTx(tx: Db, operationId: stri
   // Lock the current receipt decisions as well as the operation. A newer hold
   // must not race between the projection above and recording the proof.
   for (const returned of [...evidence.returns].sort((a,b)=>a.lotId.localeCompare(b.lotId))) {
-    await assertReceiptLotQualityEligibility({client:tx,lotId:returned.lotId,
-      receiptLineId:returned.receiptLineId!,qty:returned.quantity,unit:evidence.unit});
+    await assertSubcontractOriginQuality(tx,{...returned,receiptLineId:returned.receiptLineId!,unit:evidence.unit});
   }
   const end = (await tx.query<{at:string}>(`SELECT max(closed_at)::text AS at FROM public.subcontract_work_packages
     WHERE id=ANY($1::uuid[])`,[evidence.packageIds])).rows[0]?.at;
@@ -54,5 +53,21 @@ export async function syncClosedSubcontractOperationTx(tx: Db, operationId: stri
   await repoInsertAuditLog({tx,user_id:actor,ip:null,user_agent:null,device_type:null,os:null,browser:null,
     body:{event_type:'ACTION',action:'SUBCONTRACT_OPERATION_COMPLETED',page_key:'subcontract',
       entity_type:'OF_OPERATION',entity_id:operationId,details:evidence}});
+  if (evidence.returns.every(r => r.stockedAsOutput === r.quantity)) {
+    const finished = await tx.query(`UPDATE public.ordres_fabrication o SET statut='TERMINE',
+      date_fin_reelle=COALESCE(date_fin_reelle,$2::timestamptz::date),updated_at=now(),updated_by=$3
+      WHERE o.id=$1 AND o.statut IN('EN_COURS','EN_PAUSE') AND o.quantite_bonne=$4
+        AND NOT EXISTS(SELECT 1 FROM public.of_operations op WHERE op.of_id=o.id AND op.status::text NOT IN('DONE','CANCELLED')
+          AND (op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE')))
+        AND NOT EXISTS(SELECT 1 FROM public.subcontract_work_packages p JOIN public.of_operations op ON op.id=p.of_operation_id
+          WHERE op.of_id=o.id AND p.status IN('OPEN','SENT')) RETURNING o.id`, [operation.of_id,end,actor,evidence.quantity]);
+    if (finished.rowCount) {
+      const audit = await repoInsertAuditLog({tx,user_id:actor,ip:null,user_agent:null,device_type:null,os:null,browser:null,
+        body:{event_type:'ACTION',action:'production.of.update',page_key:'production',entity_type:'ordres_fabrication',
+          entity_id:String(operation.of_id),details:{statut:'TERMINE',operation_id:operationId}}});
+      if (audit) await enqueueProductionOfChanged(tx, { ofId: String(operation.of_id), auditId: audit.id,
+        action: productionRealtimeActionFromAudit("production.of.update"), occurredAt: audit.created_at });
+    }
+  }
   return true;
 }
