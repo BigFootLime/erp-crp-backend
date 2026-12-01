@@ -19,7 +19,11 @@ describe.skipIf(!enabled)('ressources de travail — PostgreSQL isolé, aucun en
    CREATE TABLE IF NOT EXISTS public.machines(id uuid PRIMARY KEY,code text,name text,machine_family_code text,status text,is_available boolean,scheduling_enabled boolean,archived_at timestamptz);
    CREATE TABLE IF NOT EXISTS public.production_maintenance_holds(machine_id uuid,resolved_at timestamptz);
    CREATE TABLE IF NOT EXISTS public.ordres_fabrication(id bigint PRIMARY KEY,piece_technique_id uuid,technical_snapshot jsonb);
+   ALTER TABLE public.ordres_fabrication ADD COLUMN IF NOT EXISTS technical_preparation jsonb;
+   ALTER TABLE public.ordres_fabrication ADD COLUMN IF NOT EXISTS piece_technique_version_id uuid;
    CREATE TABLE IF NOT EXISTS public.of_operations(id uuid PRIMARY KEY,of_id bigint,phase integer,poste_id uuid,machine_id uuid,machine_family_code text,source_piece_operation_id uuid,status text DEFAULT 'TODO');
+   CREATE TABLE IF NOT EXISTS public.of_revisions(id uuid PRIMARY KEY,statut text);
+   ALTER TABLE public.of_operations ADD COLUMN IF NOT EXISTS revision_id uuid;
    CREATE TABLE IF NOT EXISTS public.pieces_techniques_operations(id uuid PRIMARY KEY,type_operation text);
    CREATE TABLE IF NOT EXISTS public.erp_settings(key text PRIMARY KEY,value_json jsonb,updated_at timestamptz DEFAULT now());
    CREATE TABLE IF NOT EXISTS public.users(id integer PRIMARY KEY,name text,surname text,username text);

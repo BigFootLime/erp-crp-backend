@@ -9,6 +9,7 @@ import { convertedStockQuantity } from "../domain/receipt-unit-conversion";
 import { assertReceiptReleaseAvailable } from "./receipt-quality-release.repository";
 import { assertReceiptDocumentIntegrity } from "./receipt-delivery-note.repository";
 import { assertTreatmentReturnPlanEvidence } from "../domain/treatment-return-plan";
+import { assertSubcontractReceiptDocuments } from "./receipt-subcontract-documents";
 
 type Queryable = Pick<PoolClient, "query">;
 type Sources = Awaited<ReturnType<typeof readSubcontractReturnSources>>;
@@ -22,13 +23,15 @@ export async function readSubcontractOperatorReleaseContext(tx: Queryable, lineI
     lot_id: string; article_id: string; article_piece_id: string | null; article_family_id: string | null;
     of_piece_id: string; of_family_id: string | null; piece_version_id: string | null;
     supplier_id: string; phase: string; quantity: number; unit: string; receipt_unit: string; coefficient: number;
-    reception_id: string; document_codes: string[]; requirements: Array<{type?:string}>;
+    reception_id: string; document_codes: string[]; requirements: Array<{type?:string}>; crp_subcontract: boolean;
   }>(
     "SELECT lot.id::text AS lot_id,a.id::text AS article_id,a.piece_technique_id::text AS article_piece_id, " +
     "ap.famille_id::text AS article_family_id,o.piece_technique_id::text AS of_piece_id,pt.famille_id::text AS of_family_id, " +
     "o.piece_technique_version_id::text AS piece_version_id,r.fournisseur_id::text AS supplier_id, " +
     "op.phase::text,l.qty_received::float8 AS quantity,l.stock_unit AS unit,l.unite AS receipt_unit,l.stock_conversion_coef::float8 AS coefficient, " +
-    "r.id::text AS reception_id,cl.exigences_qualite AS requirements," +
+    "r.id::text AS reception_id,cl.exigences_qualite AS requirements, " +
+    "EXISTS(SELECT 1 FROM public.subcontract_purchase_origins origin WHERE origin.line_id=cl.id " +
+    "AND origin.preparation_snapshot->>'materialProvider'='CRP' AND origin.preparation_snapshot ? 'plan') AS crp_subcontract," +
     "ARRAY(SELECT DISTINCT upper(trim(doc.code)) FROM (" +
     " SELECT unnest(cl.documents_attendus) AS code UNION ALL " +
     " SELECT d.document_type_code FROM public.piece_version_document_requirements d WHERE d.piece_technique_version_id=o.piece_technique_version_id UNION ALL " +
@@ -68,7 +71,9 @@ export async function readSubcontractOperatorReleaseContext(tx: Queryable, lineI
       "Complétez les contrôles spécifiques de la commande de traitement avant de valider le retour.",
       { requirements: scope.requirements.map(requirement => requirement.type ?? "Exigence fournisseur") });
 
-  const documentCodes = measurementsOnly ? [] : scope.document_codes;
+  const modelDocuments = !measurementsOnly && scope.crp_subcontract
+    ? await assertSubcontractReceiptDocuments(tx, scope.reception_id, lineId, false) : [];
+  const documentCodes = measurementsOnly ? [] : scope.document_codes.filter(code => !modelDocuments.some(doc => doc.kind === code));
   const documents = documentCodes.length ? (await tx.query<{
     id: string; code: string; tag: string | null; storage_path: string; size_bytes: string; sha256: string | null;
   }>(`SELECT id::text,upper(trim(document_type)) AS code,upper(trim(label)) AS tag,storage_path,size_bytes::text,sha256
@@ -98,20 +103,24 @@ export async function readSubcontractOperatorReleaseContext(tx: Queryable, lineI
   }
   return { ...scope, ofId: first.ofId, operationId: first.operationId,
     plans:[...plans.values()].map(item=>({id:item.plan.id,code:item.plan.code,version:item.plan.version,characteristics:item.characteristics})),
-    documentIds:documents.map(doc=>doc.id) };
+    documentIds:[...new Set([...modelDocuments,...documents].map(doc => doc.id))] };
 }
 
 export async function releaseVerifiedSubcontractReturn(tx: PoolClient, input: {
-  lineId: string; idempotencyKey: string; scope: NonNullable<Awaited<ReturnType<typeof readSubcontractOperatorReleaseContext>>>;
+  lineId: string; idempotencyKey: string; scope: Pick<NonNullable<Awaited<ReturnType<typeof readSubcontractOperatorReleaseContext>>>,
+    "lot_id" | "ofId" | "operationId" | "quantity" | "unit" | "coefficient" | "plans" | "documentIds" | "of_piece_id" | "article_id" | "supplier_id">;
   sources: Sources; actor: QualityActor;
+  supplierMaterial?: { documents: Awaited<ReturnType<typeof assertSubcontractReceiptDocuments>>;
+    measurements: Array<{characteristicKey:string;label:string;sampleNo:number;value:number}> };
 }) {
   const { scope, lineId, sources, actor } = input;
-  if (sources.some(source => source.recorded?.verdict !== "CONFORME" || source.recorded.appearance !== "OK")) return null;
+  if ((!sources.length && !input.supplierMaterial) || sources.some(source => source.recorded?.verdict !== "CONFORME" || source.recorded.appearance !== "OK")) return null;
   const qty = convertedStockQuantity(scope.quantity, scope.coefficient);
   await assertReceiptReleaseAvailable(tx, { id: lineId, unit: scope.unit, quantity: qty }, qty, scope.unit);
   const evidence = { lineId, lotId: scope.lot_id, ofId: scope.ofId, operationId: scope.operationId, quantity: qty, unit: scope.unit,
     plans:scope.plans.map(({id,code,version})=>({id,code,version})), documentIds:scope.documentIds,
-    sources: sources.map(source => ({ issueId: source.issueId, quantity: source.quantity, proofIds: source.proofs.map(proof => proof.controlId ?? proof.documentId) })) };
+    sources: sources.map(source => ({ issueId: source.issueId, quantity: source.quantity, proofIds: source.proofs.map(proof => proof.controlId ?? proof.documentId) })),
+    ...(input.supplierMaterial ? { materialProvider: "SUPPLIER", ...input.supplierMaterial } : {}) };
   const proofSha256 = qualityRequestHash("receptions.subcontract-return-release", evidence);
   const reference = await generateTransactionalBusinessCode(tx, { prefix: "CQ" });
   const { id: controlId, correlation_id: correlationId } = (await tx.query<{ id: string; correlation_id: string }>(
@@ -127,6 +136,12 @@ export async function releaseVerifiedSubcontractReturn(tx: PoolClient, input: {
     "VALUES($1::uuid,'Aspect du retour de traitement','RETOUR-TRAITEMENT-ASPECT',1,true,'OK',now(),$2)",
     [controlId, actor.user_id],
   );
+  for (const point of input.supplierMaterial?.measurements ?? []) {
+    await tx.query(`INSERT INTO public.quality_control_points(quality_control_id,characteristic,characteristic_key,
+      sample_no,measured_value,unit,result,measured_at,recorded_by)
+      VALUES($1::uuid,$2,$3,$4,$5,'mm','OK',now(),$6)`,
+    [controlId,point.label,point.characteristicKey,point.sampleNo,point.value,actor.user_id]);
+  }
   const { id: decisionId } = (await tx.query<{ id: string }>(
     "INSERT INTO public.quality_release_decision(quality_control_id,decision,object_type,object_id,qty,unite,verdict," +
     "decided_by,executed_by,preview_sha256,idempotency_key,correlation_id) " +

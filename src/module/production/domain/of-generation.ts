@@ -259,6 +259,7 @@ export async function copyPieceOperationsToOf(tx: Queryable, params: {
   of_id: number;
   piece_technique_id: string;
   gamme_id: string | null;
+  excluded_operations?: readonly string[];
 }): Promise<number> {
   // RÉVISION R00 — créée AVANT les opérations (#370).
   //
@@ -349,9 +350,10 @@ export async function copyPieceOperationsToOf(tx: Queryable, params: {
       LEFT JOIN public.centres_frais cf ON cf.id = pto.cf_id
       WHERE pto.piece_technique_id = $2::uuid
         AND (pto.gamme_id = $3::uuid OR ($3::uuid IS NULL AND pto.gamme_id IS NULL))
+        AND NOT (pto.id = ANY($4::uuid[]))
       ORDER BY pto.phase ASC, pto.id ASC
     `,
-    [params.of_id, params.piece_technique_id, params.gamme_id]
+    [params.of_id, params.piece_technique_id, params.gamme_id, params.excluded_operations ?? []]
   );
 
   await assignGeneratedWorkstationDefaults(tx,params.of_id);
@@ -364,6 +366,7 @@ export type ApplicableTechnicalSnapshot = {
   version_interne: number | null;
   snapshot: unknown;
   sha256: string;
+  excluded_operations?: string[];
 };
 
 export type HistoricalTechnicalSnapshot = ApplicableTechnicalSnapshot & {
@@ -595,7 +598,7 @@ export async function loadApplicableTechnicalSnapshot(
           JOIN public.ged_document_versions dv ON dv.id=d.current_version_id AND dv.status='APPLICABLE'
           JOIN public.ged_blobs b ON b.id=dv.blob_id
           JOIN public.ged_upload_sessions us ON us.id=dv.upload_session_id AND us.scan_status='clean' AND us.quarantine_status='released'
-          WHERE l.entity_type='PIECE_TECHNIQUE_VERSION' AND l.entity_id=v.id::text
+          WHERE l.entity_type='PIECE_TECHNIQUE_VERSION' AND l.entity_id=v.id::text AND l.link_role IS DISTINCT FROM 'PLAN_SOUS_TRAITANCE'
         ),'[]'::jsonb),
         'preparation_decisions', COALESCE((SELECT decisions FROM public.piece_version_preparation WHERE piece_technique_version_id=v.id),'{}'::jsonb)
       ) AS snapshot
@@ -606,9 +609,17 @@ export async function loadApplicableTechnicalSnapshot(
     `,
     [pieceTechniqueId, version.version_id, version.gamme_id]
   );
-  const rawSnapshot = snapshotRes.rows[0]?.snapshot;
-  const snapshot = rawSnapshot && opts?.preparation_evidence
-    ? {...rawSnapshot as Record<string,unknown>, preparation_evidence:opts.preparation_evidence} : rawSnapshot;
+  const rawSnapshot = snapshotRes.rows[0]?.snapshot as (Record<string,unknown> & {
+    operations:Array<{id:string}>;achats:Array<{id:string}>;
+  }) | undefined;
+  const evidence = opts?.preparation_evidence as {supplier_manufacturing_exclusions?:{purchases:string[];operations:string[]}} | undefined;
+  const exclusions = evidence?.supplier_manufacturing_exclusions;
+  const projectedSnapshot = rawSnapshot && exclusions ? {
+    ...rawSnapshot,
+    operations: rawSnapshot.operations.filter((op: {id:string}) => !exclusions.operations.includes(op.id)),
+    achats: rawSnapshot.achats.filter((purchase: {id:string}) => !exclusions.purchases.includes(purchase.id)),
+  } : rawSnapshot;
+  const snapshot = projectedSnapshot && evidence ? { ...projectedSnapshot, preparation_evidence:evidence } : projectedSnapshot;
   if (!snapshot) {
     throw new HttpError(422, "TECHNICAL_DATA_INCOMPLETE", "Impossible de figer les données techniques de l'OF.");
   }
@@ -616,6 +627,7 @@ export async function loadApplicableTechnicalSnapshot(
     ...version,
     snapshot,
     sha256: crypto.createHash("sha256").update(JSON.stringify(snapshot)).digest("hex"),
+    ...(exclusions?.operations.length ? {excluded_operations: exclusions.operations} : {}),
   };
 }
 
@@ -1221,6 +1233,7 @@ export async function createRecursiveOrdresFabrication(tx: Queryable, params: {
       of_id: ofId,
       piece_technique_id: node.piece_technique_id,
       gamme_id: technical.gamme_id,
+      excluded_operations: technical.excluded_operations,
     });
     if (operationsCount === 0 && !deferPreparation) {
       // A legitimate article may not require workshop operations yet. Keep a

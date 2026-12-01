@@ -11,6 +11,8 @@ const DEFAULT_PATCH_DIR = path.join(ROOT_DIR, "db", "patches");
 const MIGRATION_TABLE = "public.cerp_schema_migrations";
 const LOCK_NAME = "cerp_schema_migrations";
 const IMMUTABLE_ONLY_PATCHES = Object.freeze({
+  "20261201_subcontract_supplier_receipts.sql": "e9f4e16860cf4cdaea3349c10ba54e5eb8dd360e1a1af1ee9cb2c3852d766a0f",
+  "20261201_subcontract_plan_identity.sql": "de1a5b95b7040c5118b8ce31f23781ebad1be50292210f882a37e5208e64ef14",
   "20261130_cut_plan_reservation_sources.sql": "a82f9c9211246aaaf97373a5d5d3eae609d53817e04dcbcefff33b79cfb63f3c",
   "20261130_material_purchasing.sql": "5cc776b100b4e7640c329a6d9e57bceb30122bba8cb3e99e523f1236c97702b6",
   "20261130_delivery_promise_history_guard.sql": "57024c9002f586b31ff1d1b56769ff32d59888f8fe049f4f8f631d0d63438d8e",

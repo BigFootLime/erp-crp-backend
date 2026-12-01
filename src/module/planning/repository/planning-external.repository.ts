@@ -11,10 +11,12 @@ import type {
   Resource,
 } from "../types/planning-central.types";
 import { expandCalendar } from "../domain/central-calendar";
-import { externalCompletion } from "../domain/external-schedule";
+import { externalCompletion, projectableExternalOrders } from "../domain/external-schedule";
 import { readExternalPreparationsTx } from '../../subcontract/subcontract-planning-preparation.repository';
 import {readSubcontractForecastPredecessorsTx} from '../../commande-fournisseur/repository/subcontract-purchase.repository';
 import {provisionalServiceQuantity} from '../domain/procurement-forecast';
+import { readSupplierMaterialOrdersTx } from "./planning-supplier-material.repository";
+import { readSupplierSubcontractAvailabilityTx } from "../../subcontract/subcontract-supplier-availability.repository";
 
 export async function hydrateExternalPlanning(
   tx: Pick<PoolClient, "query">,
@@ -37,8 +39,17 @@ export async function hydrateExternalPlanning(
     tx,
     external.map((t) => t.operationId!),
   );
-  const prepared = await readExternalPreparationsTx(tx,external.map(t=>t.operationId!));
-  const suppliers = [...new Set([...flows.map((p) => p.supplierId),
+  const operationIds = external.map(t=>t.operationId!);
+  const prepared = await readExternalPreparationsTx(tx,operationIds);
+  const sentOrders = await readSupplierMaterialOrdersTx(tx,operationIds);
+  const supplierAvailability = await readSupplierSubcontractAvailabilityTx(tx,operationIds);
+  const supplierOrders = sentOrders.map(order=>{
+    const lots = supplierAvailability.returns.filter(lot=>lot.operation_id===order.operationId && lot.order_line_id===order.orderLineId);
+    return {...order,returned:Math.min(order.planned,lots.reduce((sum,lot)=>sum+lot.quantity,0)),
+      released:Math.min(order.planned,lots.reduce((sum,lot)=>sum+lot.effective,0)),
+      lastReturnAt:lots.filter(lot=>lot.effective>0).map(lot=>new Date(lot.created_at).toISOString()).sort().at(-1) ?? null};
+  });
+  const suppliers = [...new Set([...flows.map((p) => p.supplierId),...supplierOrders.map(order=>order.supplierId),
     ...[...prepared.values()].flatMap(state=>state.preparations.map(p=>p.supplierId))])];
   const calendars = (
     await tx.query(
@@ -70,16 +81,16 @@ export async function hydrateExternalPlanning(
       startMinute: hours(row.day_start),
       endMinute: hours(row.day_end),
     }));
-    const departed = flows
-      .filter((p) => p.supplierId === supplierId && p.departedAt)
-      .map((p) => p.departedAt!)
-      .sort()[0];
+    const oldestCommitment = [
+      ...flows.filter(p=>p.supplierId===supplierId && p.departedAt).map(p=>p.departedAt!),
+      ...supplierOrders.filter(order=>order.supplierId===supplierId).map(order=>order.sentAt),
+    ].sort()[0];
     const start = new Date(
       Math.max(
         Date.parse(to) - 366 * 86400000,
         Math.min(
           Date.parse(from),
-          departed ? Date.parse(departed) : Date.parse(from),
+          oldestCommitment ? Date.parse(oldestCommitment) : Date.parse(from),
         ),
       ),
     ).toISOString();
@@ -98,24 +109,26 @@ export async function hydrateExternalPlanning(
         : [],
     });
   }
-  const transfers = await readExternalTransfers(tx, flows);
+  const transfers = [...await readExternalTransfers(tx,flows),...supplierAvailability.transfers];
   for (const task of external) {
     const progress=await readSubcontractForecastPredecessorsTx(tx,task.operationId!);
-    task.quantity=provisionalServiceQuantity(task.quantity,progress).quantity;
+    const orders = supplierOrders.filter(order=>order.operationId===task.operationId);
+    if (!orders.length) task.quantity=provisionalServiceQuantity(task.quantity,progress).quantity;
     const packages = flows.filter((p) => p.operationId === task.operationId);
+    const projectionOrders = projectableExternalOrders({packages,supplierMaterialOrders:orders});
     const savedPreparation = prepared.get(task.operationId!);
     // Purchasing keeps its original forecast evidence. Planning projects the
     // current conforming population without rewriting that evidence or any PO.
     const preparation = savedPreparation && {...savedPreparation,
       preparations:savedPreparation.preparations.map(p=>({...p,quantity:task.quantity}))};
     task.resourceIds = [
-      ...new Set([...packages.map((p) => "supplier:" + p.supplierId),
-        ...(preparation?.preparations??[]).filter(p=>packages.filter(work=>p.orderLineIds.includes(work.orderLineId))
+      ...new Set([...projectionOrders.map((p) => "supplier:" + p.supplierId),
+        ...(preparation?.preparations??[]).filter(p=>projectionOrders.filter(work=>p.orderLineIds.includes(work.orderLineId))
           .reduce((sum,work)=>sum+work.planned,0)<task.quantity).map(p=>'supplier:'+p.supplierId)]),
     ];
     task.eligibleResourceIds = task.resourceIds;
     const projection = externalCompletion(
-      packages,
+      projectionOrders,
       task.quantity,
       task.committed?.start ?? from,
       resources,
@@ -132,12 +145,13 @@ export async function hydrateExternalPlanning(
       .sort()[0];
     task.external = {
       packages,
+      ...(orders.length ? {supplierMaterialOrders:orders} : {}),
       preparations:preparation?.preparations,
       preparationIssues:preparation?.issues,
       ...projection,
       firstBatchReadyAt: firstTransfer ?? null,
     };
-    task.good = packages.reduce((n, p) => n + p.released, 0);
+    task.good = projectionOrders.reduce((n, p) => n + p.released, 0);
     task.released = ready;
     const departed = packages
       .flatMap((p) => (p.departedAt && (!task.cycleStartedAt || Date.parse(p.departedAt)>=Date.parse(task.cycleStartedAt)) ? [p.departedAt] : []))
@@ -147,7 +161,7 @@ export async function hydrateExternalPlanning(
       if (task.commitment !== "DONE") task.commitment = "STARTED";
     }
     task.version = createHash("sha256")
-      .update(task.version + JSON.stringify([packages,preparation,progress]))
+      .update(task.version + JSON.stringify([packages,preparation,progress,...(orders.length ? [orders,ready] : [])]))
       .digest("hex");
     for (const edge of dependencies.filter((d) => d.predecessorId === task.id))
       edge.releasedQuantity = transfers

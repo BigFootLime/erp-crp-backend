@@ -121,7 +121,8 @@ function allowsPlanDuplicate(
   parent: { entityType: string } | null
 ): boolean {
   if (!parent || !["PIECE_TECHNIQUE", "PIECE_TECHNIQUE_VERSION"].includes(parent.entityType)) return false;
-  return (classKey === "PLAN_CLIENT" && link?.link_role === "PLAN_CLIENT")
+  return (classKey === "PLAN_CLIENT" && (link?.link_role === "PLAN_CLIENT"
+      || (parent.entityType === "PIECE_TECHNIQUE_VERSION" && link?.link_role === "PLAN_SOUS_TRAITANCE")))
     || (classKey === "GAMME_DOC" && link?.link_role === "PLAN_FABRICATION");
 }
 

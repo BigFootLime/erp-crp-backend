@@ -11,6 +11,7 @@ import { repoCreateStockReceipt } from "../repository/receptions.repository";
 import { stockToolReceipt } from "../repository/receipt-tool-stock.repository";
 import { bindReceiptSubcontract } from "../repository/receipt-subcontract.repository";
 import { recordReceiptOperatorControl } from "../repository/receipt-operator-control.repository";
+import { recordSupplierSubcontractControl } from "../repository/receipt-subcontract-supplier.repository";
 import { readReceiptReturnControl, readReceiptReturnDocument, recordReceiptReturnControl } from "../repository/receipt-return-control.repository";
 
 export async function requireReceiptProcessingAccess(
@@ -44,6 +45,8 @@ function processingResponseLine(req: Request, line: repo.ProcessingLine, canRece
 }
 function treatmentResponseLine(req: Request, line: repo.ProcessingLine, permissions: Awaited<ReturnType<typeof consumableAccountRights>>) {
   const result = processingResponseLine(req, line, permissions.receive);
+  if (!permissions.receive && permissions.treatmentReturn && line.subcontract?.supplierMaterial && !line.subcontract.linked)
+    return { ...result, allowedActions: ["subcontract-supplier-control"] };
   if (!permissions.receive && permissions.treatmentReturn && line.receiptStatus === "OPEN" && line.subcontract?.options.length && !line.subcontract.linked)
     return { ...result, allowedActions: ["subcontract-origins"] };
   return result;
@@ -63,7 +66,7 @@ export const listProcessing = asyncHandler(async (req, res) => {
 export const getProcessing = asyncHandler(async (req, res) => {
   const permissions = await requireTreatmentReturnAccess(req);
   const line = await repo.getProcessingLine(...ids(req));
-  if (!permissions.documents && !line.subcontract?.linked && !line.subcontract?.options.length)
+  if (!permissions.documents && !line.subcontract?.linked && !line.subcontract?.options.length && !line.subcontract?.supplierMaterial)
     throw new HttpError(404, "RECEIPT_LINE_NOT_FOUND", "Ligne de retour de traitement introuvable.");
   res.json({
     ...treatmentResponseLine(req, line, permissions),
@@ -93,12 +96,18 @@ export const getReturnControl = asyncHandler(async (req, res) => {
 export const postReturnControl = asyncHandler(async (req, res) => {
   const scope = returnControlIds(req);
   await requireTreatmentReturnAccess(req, true);
+  const audit = buildAuditContext(req);
+  const actor = {...audit,role:audit.user_role??null,request_id:req.header("x-request-id")??null};
+  if (req.body?.materialProvider==="SUPPLIER") {
+    const body = schema.supplierSubcontractReturnControlSchema.safeParse(req.body);
+    if (!body.success) throw new HttpError(422,"SUBCONTRACT_RETURN_INPUT_INVALID",
+      "Confirmez l’aspect, la quantité reçue, les justificatifs et les mesures demandées.");
+    res.json(await recordSupplierSubcontractControl(...scope,body.data,actor));
+    return;
+  }
   const body = schema.subcontractReturnControlSchema.safeParse(req.body);
   if (!body.success) throw new HttpError(422, "SUBCONTRACT_RETURN_INPUT_INVALID", "Vérifiez l’aspect et les mesures renseignées.");
-  const audit = buildAuditContext(req);
-  res.json(await recordReceiptReturnControl(...scope, body.data, {
-    ...audit, role: audit.user_role ?? null, request_id: req.header("x-request-id") ?? null,
-  }));
+  res.json(await recordReceiptReturnControl(...scope,body.data,actor));
 });
 export const downloadReturnControlDocument = asyncHandler(async (req, res) => {
   const scope = returnControlIds(req);

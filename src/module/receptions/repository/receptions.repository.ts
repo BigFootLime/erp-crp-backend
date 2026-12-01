@@ -53,7 +53,7 @@ import {readProcessingLine} from './receipt-processing.repository'
 import { assertReceiptProcessingClosed } from './receipt-processing-guard'
 import { offStockServiceEligibilitySql } from './receipt-article-context'
 import { fullyStockedMaterialSql } from './fully-stocked-material.sql'
-import { assertTreatmentReceiptDraft, treatmentReceiptDocumentSql, treatmentReceiptDraftSql, treatmentReceiptLineSql } from './treatment-receipt-access'
+import { assertTreatmentReceiptDraft, supplierSubcontractOrderLineSql, treatmentReceiptDocumentSql, treatmentReceiptDraftSql, treatmentReceiptLineSql } from './treatment-receipt-access'
 
 export type AuditContext = {
   user_id: number
@@ -1219,7 +1219,9 @@ export async function repoAttachDocuments(
           || (body.document_type === 'AUTRE' && !!body.label && /^[A-Z0-9_-]+$/i.test(body.label));
         if (!labeledCertificate || !body.reception_line_id || !(await tx.query(
           `SELECT 1 FROM public.reception_fournisseur_lignes l WHERE l.id=$1::uuid AND l.reception_id=$2::uuid
-            AND EXISTS(SELECT 1 FROM public.reception_subcontract_origins o WHERE o.receipt_line_id=l.id)`, [body.reception_line_id,receptionId])).rowCount)
+            AND (EXISTS(SELECT 1 FROM public.reception_subcontract_origins o WHERE o.receipt_line_id=l.id)
+              OR EXISTS(SELECT 1 FROM public.commande_fournisseur_ligne purchase
+                WHERE purchase.id=l.commande_fournisseur_ligne_id AND ${supplierSubcontractOrderLineSql("purchase")}))`, [body.reception_line_id,receptionId])).rowCount)
           throw new HttpError(403,"TREATMENT_RECEIPT_DOCUMENT_FORBIDDEN","Joignez le document requis à la ligne du retour de traitement.");
       }
     }

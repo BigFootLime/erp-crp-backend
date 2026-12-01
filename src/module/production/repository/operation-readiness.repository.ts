@@ -10,6 +10,7 @@ import {assertOperationQuantityCeiling,canRecordBarSurplus,evaluateOperationRead
 import {assertOperationalLotQualityEligibility} from "../../qualite/repository/quality-operational-gate.repository";
 import {readOfComponentCoverageTx} from './of-component-coverage.repository';
 import {readSubcontractFlows,readExternalTransfers,subcontractFlowInstalled} from '../../subcontract/subcontract-flow.repository';
+import {readSupplierSubcontractAvailabilityTx,supplierSubcontractAvailabilityInstalled} from '../../subcontract/subcontract-supplier-availability.repository';
 import {assertMaterialOriginLimit,missingPhysicalMaterial} from '../domain/of-material-policy';
 import {assertUrgencyRecoveryStartTx} from './urgency-recovery-gate.repository';
 import {readWipOpeningCheckpointsTx} from '../wip-opening/wip-opening-read.repository';
@@ -87,8 +88,10 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       COALESCE((SELECT sum(b.released_quantity) FROM public.production_transfer_batches b WHERE b.operation_id=p.id AND b.successor_operation_id=e.successor),0)::float8 AS transferred,
       e.minimum::float8,(e.minimum IS NOT NULL OR EXISTS(SELECT 1 FROM public.of_material_needs n WHERE n.operation_id=p.id AND n.allow_partial AND n.superseded_at IS NULL)) AS partial
     FROM edges e JOIN public.of_operations p ON p.id=e.predecessor ORDER BY e.successor,p.phase,p.id`,[dossier.operations.map(o=>o.id)])).rows;
-  const external=await readSubcontractFlows(tx,[...new Set(dependencies.map(d=>d.predecessor))]);
+  const predecessorIds=[...new Set(dependencies.map(d=>d.predecessor))];
+  const external=await readSubcontractFlows(tx,predecessorIds);
   const externalTransfers=await readExternalTransfers(tx,external);
+  const supplier=await readSupplierSubcontractAvailabilityTx(tx,predecessorIds);
   const materialFacts=new Map<string,OperationReadinessFacts['materials']>();
   const componentCoverage=operations.some(op=>op.kind==='ASSEMBLAGE')?await readOfComponentCoverageTx(tx,ofId,true):null;
   const componentMissing=componentCoverage!==null&&!componentCoverage.ready;
@@ -127,12 +130,15 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
         const openingPredecessor=openingByOperation.get(d.predecessor);
         const openingGood=openingPredecessor?.quantityGood??0;
         const packages=external.filter(p=>p.operationId===d.predecessor);
-        if(operations.some(source=>source.id===d.predecessor&&source.kind==='SOUS_TRAITANCE')){
-          const good=packages.reduce((n,p)=>n+p.released,0)+openingGood;
+        const supplierReturns=supplier.returns.filter(r=>r.operation_id===d.predecessor);
+        if(supplierReturns.length||operations.some(source=>source.id===d.predecessor&&source.kind==='SOUS_TRAITANCE')){
+          const good=packages.reduce((n,p)=>n+p.released,0)+supplierReturns.reduce((n,r)=>n+r.effective,0)+openingGood;
           // A completed cutover checkpoint is the evidenced arrival of this
           // physical cohort at the next phase. It is displayed as available
           // transfer only; no historical transfer batch is manufactured.
-          const transferred=externalTransfers.filter(b=>b.operation_id===d.predecessor&&b.successor_operation_id===op.id).reduce((n,b)=>n+b.effective,0)+openingGood;
+          const transferred=[...externalTransfers,...supplier.transfers]
+            .filter(b=>b.operation_id===d.predecessor&&b.successor_operation_id===op.id)
+            .reduce((n,b)=>n+b.effective,0)+openingGood;
           return {id:d.predecessor,label:d.label,done:good>=dossier.quantity,good,
             transferred,
             partial:d.minimum!==null,minimum:d.minimum??1,requireTransfer:true,origin:openingPredecessor?'CUTOVER_OPENING' as const:undefined};
@@ -151,7 +157,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       ...(opening?{openingCheckpoint:{...opening}}:{}),
       successors:dependencies.filter(d=>d.predecessor===op.id).flatMap(d=>{const next=dossier.operations.find(o=>o.id===d.successor);return next?[{id:next.id,label:next.label,minimum:d.minimum??1}]:[]})};
   });
-  return {enabled:true as const,ofId,number:dossier.number,missingMaterial,originPolicy:coverage.originPolicy,version:materialPropertiesFingerprint({coverage:coverage.version,operations,dependencies,external,componentCoverageVersion:componentCoverage?.version??null,materialAvailability:[...availableReservations].map(([key,a])=>[key,a.usable,a.blockers]),results}),operations:results};
+  return {enabled:true as const,ofId,number:dossier.number,missingMaterial,originPolicy:coverage.originPolicy,version:materialPropertiesFingerprint({coverage:coverage.version,operations,dependencies,external,...(supplier.returns.length?{supplier}:{}),componentCoverageVersion:componentCoverage?.version??null,materialAvailability:[...availableReservations].map(([key,a])=>[key,a.usable,a.blockers]),results}),operations:results};
 }
 
 export async function getOperationReadiness(ofId:number){
@@ -179,12 +185,20 @@ export async function assertMaterialOperationStartTx(tx:PoolClient,ofId:number,o
         JOIN public.ordres_fabrication o ON o.id=op.of_id CROSS JOIN LATERAL jsonb_array_elements(o.technical_snapshot->'operations') f
         WHERE op.id=$2::uuid AND f->>'phase'=op.phase::text AND f->>'type_operation'='ASSEMBLAGE'))) ORDER BY 1`,[ofId,operationId])).rows;
   for(const r of reservations)await assertOperationalLotQualityEligibility({client:tx,lotId:r.lot_id,qty:0,purpose:'RESERVE'});
+  const externalLots=new Set<string>();
   if(await subcontractFlowInstalled(tx)){
-    const externalLots=(await tx.query<{id:string}>(`SELECT DISTINCT e.lot_id::text AS id
+    const rows=(await tx.query<{id:string}>(`SELECT DISTINCT e.lot_id::text AS id
       FROM public.subcontract_work_package_ledger e JOIN public.subcontract_work_packages p ON p.id=e.package_id
       JOIN public.of_operations op ON op.id=p.of_operation_id WHERE op.of_id=$1 AND e.event_type='RETURN' ORDER BY 1`,[ofId])).rows;
-    for(const lot of externalLots)await tx.query('SELECT id FROM public.lots WHERE id=$1::uuid FOR UPDATE',[lot.id]);
+    for(const lot of rows)externalLots.add(lot.id);
   }
+  if(await supplierSubcontractAvailabilityInstalled(tx)){
+    const rows=(await tx.query<{id:string}>(`SELECT DISTINCT p.lot_id::text AS id
+      FROM public.subcontract_supplier_receipt_proofs p JOIN public.of_operations op ON op.id=p.operation_id
+      WHERE op.of_id=$1`,[ofId])).rows;
+    for(const lot of rows)externalLots.add(lot.id);
+  }
+  for(const id of [...externalLots].sort())await tx.query('SELECT id FROM public.lots WHERE id=$1::uuid FOR UPDATE',[id]);
   const current=await readOperationReadinessTx(tx,ofId);
   if(expectedVersion&&expectedVersion!==current.version)throw new HttpError(409,'OPERATION_READINESS_CHANGED','La matière, le programme ou le planning a changé. Relisez les disponibilités avant de démarrer.');
   const operation=current.operations.find(o=>o.id===operationId);

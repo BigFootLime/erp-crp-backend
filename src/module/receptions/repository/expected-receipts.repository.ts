@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { offStockServiceEligibilitySql, receiptArticleContextSql } from './receipt-article-context';
+import { supplierSubcontractOrderLineSql } from './treatment-receipt-access';
 import pool from '../../../config/database';
 import { coverageFingerprint,quantity } from '../../production/domain/of-material';
 import type { ExpectedReceiptsQuery } from '../validators/grouped-receipts.validators';
@@ -14,13 +15,13 @@ export type ExpectedReceiptLine=GroupedMaterialLine&{materialBarProposal?:Return
   treatmentReturn?: true;
   treatmentCustody?: number | null;
   ofs:Array<{id:number;number:string}>;version:string;orderVersion:string;articleVersion:string;status:string;total:number};
-export const expectedTreatmentReturnSql = `l.type='SOUS_TRAITANCE' AND l.article_id IS NOT NULL AND EXISTS (
+export const expectedTreatmentReturnSql = `l.type='SOUS_TRAITANCE' AND l.article_id IS NOT NULL AND (EXISTS (
     SELECT 1 FROM public.subcontract_work_packages p JOIN public.of_operations op ON op.id=p.of_operation_id
     WHERE p.supplier_order_line_id=l.id AND p.status='SENT' AND op.status::text NOT IN('CANCELLED','BLOCKED')
       AND (op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE'))
       AND (SELECT COALESCE(sum(CASE ledger.event_type WHEN 'ISSUE' THEN ledger.qty WHEN 'RETURN' THEN -ledger.qty ELSE 0 END),0)
         FROM public.subcontract_work_package_ledger ledger WHERE ledger.package_id=p.id)>0
-  )`;
+  ) OR ${supplierSubcontractOrderLineSql('l')})`;
 
 export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,filters:ExpectedReceiptsQuery,lineIds?:string[],treatmentsOnly=false){
   const values:unknown[]=[],conditions=["l.statut_ligne='ACTIVE'","c.statut IN('ENVOYEE','ACCUSE_RECU','PARTIELLEMENT_RECUE','RECUE')"];

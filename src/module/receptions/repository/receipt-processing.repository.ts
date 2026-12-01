@@ -332,6 +332,7 @@ export function receiptAllowedActions(
   const pieces = line.policy === "PIECES_CONTROLE_EMBALLAGE";
   const actions: string[] = [];
   if (line.operatorControl && !line.operatorControl.reopenRequired) actions.push("operator-control");
+  if (line.subcontract?.supplierMaterial) return line.subcontract.linked ? [] : ["subcontract-supplier-control"];
   if (line.subcontract) return line.subcontract.linked ? [] : ["subcontract-origins"];
   if (pieces) actions.push("stock-article");
   if (line.reconciliationRequired)

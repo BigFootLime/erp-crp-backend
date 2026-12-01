@@ -3720,6 +3720,7 @@ export async function repoCreateOrdreFabricationTx(
       of_id: ofId,
       piece_technique_id: b.piece_technique_id,
       gamme_id: technical.gamme_id,
+      excluded_operations: technical.excluded_operations,
     });
     // An empty gamme is non-blocking: the OF and immutable technical evidence
     // still exist, while callers can explicitly skip an inapplicable planning
@@ -4952,6 +4953,7 @@ export async function repoValidateOfTechnicalPreparation(params: {
       of_id: params.id,
       piece_technique_id: row.piece_technique_id,
       gamme_id: technical.gamme_id,
+      excluded_operations: technical.excluded_operations,
     });
     await tx.query(
       `UPDATE public.ordres_fabrication

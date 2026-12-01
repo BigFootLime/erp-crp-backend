@@ -15,6 +15,7 @@ import { readSubcontractOperatorReleaseContext, releaseVerifiedSubcontractReturn
 import { quarantineSubcontractReturn, routeConformingSubcontractReturn } from "./receipt-subcontract-destination.repository";
 import { SUBCONTRACT_CUSTOMER_RELEASE, SUBCONTRACT_FINISHED_STOCK, SUBCONTRACT_QUARANTINE_STOCK, SUBCONTRACT_WIP_RELEASED } from "./receipt-subcontract-stock-evidence";
 import { treatmentReceiptLineSql } from "./treatment-receipt-access";
+import { readSupplierSubcontractControl } from "./receipt-subcontract-supplier.repository";
 import { validateStandalonePlanMeasurements } from "../domain/treatment-return-plan";
 
 const commandType = "RECEIPT_SUBCONTRACT_RETURN_CONTROL";
@@ -33,6 +34,8 @@ async function readReturnLine(tx: Queryable, receptionId: string, lineId: string
 
 export async function readReceiptReturnControl(receptionId: string, lineId: string, mayReceive: boolean, treatmentsOnly = false) {
   const line = await readReturnLine(pool, receptionId, lineId);
+  const supplierControl = await readSupplierSubcontractControl(receptionId,lineId,mayReceive);
+  if (supplierControl) return supplierControl;
   const details = await readSubcontractReturnSources(pool, lineId);
   if (treatmentsOnly && !details.length && !(await pool.query(`SELECT 1 FROM public.reception_fournisseur_lignes l
     WHERE l.id=$1::uuid AND ${treatmentReceiptLineSql("l")}`, [lineId])).rowCount)

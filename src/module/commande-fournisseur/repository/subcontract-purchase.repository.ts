@@ -61,6 +61,7 @@ export async function assertSubcontractPurchaseReadyTx(tx: Db, orderId: string) 
         active: boolean;
         operation_id: string | null;
         material_origin_id: string | null;
+        supplier_material: boolean;
         quantity: number;
         due: string | null;
         delay: number | null;
@@ -69,6 +70,7 @@ export async function assertSubcontractPurchaseReadyTx(tx: Db, orderId: string) 
     }>(`
     SELECT l.id::text,l.of_id::int,p.operation_id::text,p.material_origin_id::text,l.quantite::float8 AS quantity,
       p.preparation_snapshot->'purchase'->>'id' AS purchase_id,
+      p.preparation_snapshot->>'materialProvider' IS NOT DISTINCT FROM 'SUPPLIER' AS supplier_material,
       COALESCE(l.date_besoin,l.date_promesse,c.date_besoin,c.date_promesse)::text AS due,l.delai_jours AS delay,o.status::text,o.of_id::int AS operation_of_id,
       (o.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=o.revision_id AND r.statut='ACTIVE')) AS active,
       fab.quantite_lancee::float8 AS of_quantity,l.unite AS unit
@@ -83,7 +85,9 @@ export async function assertSubcontractPurchaseReadyTx(tx: Db, orderId: string) 
             throw new HttpError(422, 'SUBCONTRACT_PIECE_QUANTITY_REQUIRED', 'Chaque origine doit porter un nombre entier de pièces.', { lineId: line.id });
         assertSubcontractPieceUnit(line.unit);
         const policy = await readMaterialOriginPolicyTx(tx, [line.of_id]);
-        if (policy.usedOrigins.length ? !line.material_origin_id || !policy.usedOrigins.includes(line.material_origin_id) : line.material_origin_id !== null)
+        if (!line.supplier_material && policy.usedOrigins.length
+            ? !line.material_origin_id || !policy.usedOrigins.includes(line.material_origin_id)
+            : line.material_origin_id !== null)
             throw new HttpError(409, 'SUBCONTRACT_ORIGIN_CHANGED', 'Les origines matière ne correspondent plus à la ligne préparée.', { lineId: line.id });
         const predecessors = await readSubcontractPredecessorsTx(tx, line.operation_id);
         const total = Number((await tx.query(`SELECT COALESCE(sum(l.quantite),0)::float8 AS quantity FROM public.subcontract_purchase_origins p

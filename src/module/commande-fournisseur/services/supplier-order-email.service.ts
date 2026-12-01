@@ -11,6 +11,7 @@ import { readArchivedGeneralTerms } from "../../../shared/commercial-terms/comme
 import { readCommercialEmailSetting } from "../../../shared/email/commercial-email-settings.repository";
 import { sendTransactionalEmail } from "../../../shared/email/resend.service";
 import { HttpError } from "../../../utils/httpError";
+import { readSubcontractAttachments } from "../../subcontract/subcontract-purchase-evidence.repository";
 import { roleHasCommandeFournisseurCapability } from "../domain/commande-fournisseur-rbac";
 import { canResumeSupplierOrderTestPdf, readCurrentSupplierTestArchive } from "./supplier-order-test-pdf.service";
 import { repoTransitionCommandeFournisseur, type AuditContext } from "../repository/commande-fournisseur.repository";
@@ -160,6 +161,9 @@ export async function sendSupplierOrderEmail(id: string, input: SupplierOrderEma
       beforeSend: async tx => {
         const current = (await prepare(tx, id, audit.user_id)).preview;
         verifyIntent(current, input);
+        const orderArchive = await repoGetAuthoritativePdf(tx, scope, id, input.archive_id, documentKind);
+        if (!orderArchive) throw new HttpError(409, "SUPPLIER_EMAIL_PREPARATION_CHANGED", "Le bon figé n’est plus disponible.");
+        const plans = await readSubcontractAttachments(tx, orderArchive.sourceSnapshot.subcontract_services);
         const to = input.expected_recipient;
         transportStarted = true;
         const delivery = await sendTransactionalEmail({
@@ -173,6 +177,7 @@ export async function sendSupplierOrderEmail(id: string, input: SupplierOrderEma
           attachments: [
             { filename: pdf.filename, content: pdf.bytes, contentType: "application/pdf" },
             ...(terms ? [{ filename: terms.filename, content: terms.bytes, contentType: "application/pdf" }] : []),
+            ...plans,
           ],
         });
         if (!delivery.ok && "skipped" in delivery) {

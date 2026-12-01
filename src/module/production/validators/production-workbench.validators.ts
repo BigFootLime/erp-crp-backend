@@ -1,5 +1,9 @@
 import { z } from "zod";
 const uuid = z.string().guid();
+export const manualPosteSchema = z.object({
+  expected_updated_at: z.string().min(1), operation_id: uuid, version_id: uuid,
+  poste_id: uuid,
+}).strict();
 const reason = z.string().trim().min(3).max(2000);
 export const operationProgrammingSchema = z.object({
   expected_updated_at: z.string().min(1), operation_id: uuid,

@@ -220,6 +220,21 @@ describe("planning central — contraintes et engagement", () => {
   });
 });
 describe("planning central — ready upstream and pending downstream", () => {
+  it("uses the actual supplier material return when scheduling the downstream phase",()=>{
+    const returned="2026-09-07T07:15:00.000Z";
+    const external=task("external",{view:"external",quantity:10,commitment:"DONE",resourceIds:[],
+      external:{packages:[],supplierMaterialOrders:[{operationId:"external",orderId:"order",orderCode:"BCF-1",
+        orderLineId:"line",supplierId:"supplier",supplierName:"Fournisseur",planned:10,returned:10,released:10,
+        sentAt:"2026-09-04T10:00:00.000Z",promisedDate:null,leadDays:2,lastReturnAt:returned}],
+        fullReadyAt:returned,firstBatchReadyAt:returned,issues:[]}});
+    const downstream=task("control",{quantity:10});
+    const result=schedule({tasks:[external,downstream],resources:[resource],from,
+      dependencies:[{predecessorId:external.id,successorId:downstream.id,transferQuantity:null,releasedQuantity:10,lagMinutes:0}],
+      requested:[{taskId:downstream.id,earliestStart:from}]});
+    expect(result.feasible).toBe(true);
+    expect(result.forecasts.control.start).toBe(returned);
+    expect(external.actual).toBeNull();
+  });
   const dependencies = ["cut", "turn", "external", "control", "pack"].slice(1).map((id, i) => ({
     predecessorId: ["cut", "turn", "external", "control"][i], successorId: id,
     transferQuantity: null, releasedQuantity: 0, lagMinutes: 0,

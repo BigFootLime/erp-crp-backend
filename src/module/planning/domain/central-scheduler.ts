@@ -1,5 +1,5 @@
 import type { CentralTask, Dependency, Interval, Resource, ScheduleResult } from "../types/planning-central.types";
-import {externalCompletion} from './external-schedule';
+import {externalCompletion,projectableExternalOrders} from './external-schedule';
 import { dependencyClosure, dependencyIndex } from './central-dependencies';
 const ms = (v: string) => Date.parse(v);
 const iso = (v: number) => new Date(v).toISOString();
@@ -122,7 +122,7 @@ export function schedule(input: {
     if (!parent) return null;
     if (parent.external) {
       if (affected.has(parent.id)) return result.forecasts[parent.id];
-      const projected=externalCompletion(parent.external.packages,parent.quantity,parent.committed?.start??input.from,input.resources,input.from,
+      const projected=externalCompletion(projectableExternalOrders(parent.external),parent.quantity,parent.committed?.start??input.from,input.resources,input.from,
         parent.external.preparations,parent.external.preparationIssues);
       return projected.fullReadyAt ? {start:parent.actual?.start??parent.committed?.start??input.from,end:projected.fullReadyAt} : null;
     }
@@ -161,9 +161,10 @@ export function schedule(input: {
         }
         if(unavailable)continue;
         const requested=requests.get(t.id),actual=t.external.packages.flatMap(p=>p.departedAt&&(!t.cycleStartedAt||ms(p.departedAt)>=ms(t.cycleStartedAt))?[p.departedAt]:[]).sort()[0];
-        let projection=externalCompletion(t.external.packages,t.quantity,iso(earliest),input.resources,input.from,t.external.preparations,t.external.preparationIssues);
+        let projection=externalCompletion(projectableExternalOrders(t.external),t.quantity,iso(earliest),input.resources,input.from,t.external.preparations,t.external.preparationIssues);
         const assumption=t.external.plannedReturnAt??(t.external.forecastLeadDays!==undefined?iso(earliest+t.external.forecastLeadDays*86400000):undefined);
-        if(!projection.fullReadyAt&&assumption&&!t.external.packages.some(p=>p.departedAt||p.issued>0||p.returned>0||p.released>0)){
+        if(!projection.fullReadyAt&&assumption&&!t.external.supplierMaterialOrders?.length
+          &&!t.external.packages.some(p=>p.departedAt||p.issued>0||p.returned>0||p.released>0)){
           if(ms(assumption)<=earliest){conflict(t.id,'SUPPLIER_FORECAST_TOO_EARLY','Le retour prévu doit être postérieur à la fin des opérations précédentes.');continue;}
           projection={...projection,fullReadyAt:assumption,issues:[]};
           for(const message of t.procurementWarnings??[])result.conflicts.push({taskId:t.id,code:'PROCUREMENT_FORECAST',message,blocking:false});
