@@ -185,6 +185,7 @@ describe("CA-SEC-04 — errorHandler ne fuite pas d'internes sur 5xx", () => {
       message: "Le verdict antivirus n'a pas pu être obtenu. Le fichier reste isolé en quarantaine ; contactez l'administrateur.",
       code: "GED_SCAN_FAILED",
       path: "/api/v1/ged/documents",
+      public_message: true,
       details: { quarantine_id: quarantineId, state: "quarantined" },
     });
     expect(JSON.stringify(json.mock.calls[0][0])).not.toContain("tenant-42");
@@ -223,6 +224,15 @@ describe("CA-SEC-04 — errorHandler ne fuite pas d'internes sur 5xx", () => {
     ["OF_DOCUMENT_COMMIT_UNCERTAIN", "Le résultat de l’émission du document OF doit être vérifié. Ne relancez pas l’émission avant actualisation."],
     ["OF_ROLLBACK_UNCERTAIN", "L’annulation de l’opération OF n’a pas pu être confirmée. Les fichiers sont préservés ; contactez l’administrateur."],
     ["OF_DOCUMENT_COMMIT_NOT_APPLIED", "L’émission du document OF n’a pas été appliquée. Vous pouvez réessayer."],
+    ["ACCESS_CONTROL_UNAVAILABLE", "La vérification de vos droits est temporairement indisponible. Réessayez dans quelques instants."],
+    ["STATION_DEVICE_UNAVAILABLE", "Le registre des tablettes est temporairement indisponible. Réessayez dans quelques instants."],
+    ["PRODUCTION_EXECUTION_READ_BACK_FAILED", "Le résultat du pointage n’a pas pu être affiché. Actualisez le dossier pour vérifier son état avant de recommencer."],
+    ["STOCK_SCHEMA_UPGRADE_REQUIRED", "Cette opération de stock nécessite une mise à niveau ou un paramétrage. Contactez l’administrateur."],
+    ["OFFICIAL_DOCUMENT_UNAVAILABLE", "Le document officiel est temporairement indisponible. Actualisez sa fiche dans quelques instants."],
+    ["OFFICIAL_DOCUMENT_COMMIT_UNCERTAIN", "L’enregistrement du document n’a pas pu être confirmé. Actualisez sa fiche pour vérifier son état avant de recommencer."],
+    ["SUPPLIER_EMAIL_PROVIDER_UNAVAILABLE", "Le service d’envoi des bons de commande fournisseur est indisponible. Contactez l’administrateur."],
+    ["SUPPLIER_EMAIL_SEND_FAILED", "L’envoi du bon de commande fournisseur n’a pas été confirmé. Vérifiez son statut avant de relancer l’envoi."],
+    ["GED_VAULT_FULL", "Le coffre documentaire est plein. Contactez l’administrateur avant de déposer un nouveau fichier."],
   ])("publie un conseil constant et sans fuite pour la 503 opérationnelle %s", (code, expectedMessage) => {
     const { req, res, json } = mockReqRes("/api/v1/ged?title=secret-client");
     const privateMessage = "EACCES C:\\private\\tenant-42\\document.pdf";
@@ -236,6 +246,7 @@ describe("CA-SEC-04 — errorHandler ne fuite pas d'internes sur 5xx", () => {
       message: expectedMessage,
       code,
       path: "/api/v1/ged",
+      public_message: true,
     });
     expect(JSON.stringify(payload)).not.toContain("tenant-42");
     expect(JSON.stringify(payload)).not.toContain("absolutePath");
@@ -257,5 +268,6 @@ describe("CA-SEC-04 — errorHandler ne fuite pas d'internes sur 5xx", () => {
     );
 
     expect(json.mock.calls[0][0].message).toBe("Erreur serveur.");
+    expect(json.mock.calls[0][0]).not.toHaveProperty("public_message");
   });
 });
