@@ -1,5 +1,7 @@
 # Changelog
 
+- UNRELEASED — La validation du planning mémorise les créneaux et affectations confirmés d’un OF. L’aperçu du plan de coupe distingue le stock réservé, la matière consommée, les quantités attendues et les réceptions en attente de libération.
+
 - Commandes clients : le filtre multistatuts est appliqué avant le total et la pagination. Le filtre historique à un seul statut reste disponible.
 
 - UNRELEASED — La liste des pièces techniques accepte les fiches historiques dont le champ « En fabrication » est vide. L’API renvoie `false` dans ce cas, comme sur la fiche individuelle.
