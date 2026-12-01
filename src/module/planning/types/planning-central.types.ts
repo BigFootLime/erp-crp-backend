@@ -27,12 +27,19 @@ export type Estimate = {
   observations: number; dispersionMinutes: number | null; provisional: boolean;
   excluded: Array<{ id: string; reason: string }>;
 };
+export type SupplierMaterialOrder = {
+  operationId: string; orderId: string; orderCode: string; orderLineId: string;
+  supplierId: string; supplierName: string; planned: number; sentAt: string; promisedDate: string | null; leadDays: number | null;
+  returned: number; released: number; lastReturnAt: string | null;
+};
+
 export type CentralTask = {
   requiresPlanningConfirmation?: boolean;
   resourceIssues?: Array<{code:string;message:string;actionPath:string}>;
   progressPercent?: number;
   external?: { packages: import('../../subcontract/subcontract-flow.types').SubcontractFlow[];
     preparations?: import('../../subcontract/subcontract-flow.types').ExternalServicePreparation[];
+    supplierMaterialOrders?: SupplierMaterialOrder[];
     preparationIssues?: string[];
     fullReadyAt:string|null; firstBatchReadyAt:string|null; issues:string[];plannedReturnAt?:string;forecastLeadDays?:number };
   procurementWarnings?:string[];
