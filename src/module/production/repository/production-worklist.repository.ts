@@ -123,7 +123,9 @@ export async function repoProductionWorklist(input: WorklistQuery) {
       OR ($4='MATERIAL_TO_SUPPLY' AND technical_readiness='VALIDATED' AND queue NOT IN ('COVERED','RUNNING') AND material_state='TO_SUPPLY')
       OR ($4='MATERIAL_WAITING' AND technical_readiness='VALIDATED' AND queue NOT IN ('COVERED','RUNNING') AND material_state='WAITING')
       OR ($4='RUNNING' AND queue='PLANNED' AND material_state='AVAILABLE')),
-    page AS (SELECT * FROM filtered ORDER BY overdue DESC,CASE priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,planning_wait_started_at ASC NULLS LAST,date_fin_prevue ASC NULLS LAST,id LIMIT $5 OFFSET $6)
+    page AS (SELECT filtered.*,
+      (SELECT owner.technical_readiness='VALIDATED' FROM base owner WHERE owner.id=filtered.covered_by_of_id)
+        AS covered_by_validated FROM filtered ORDER BY overdue DESC,CASE priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,planning_wait_started_at ASC NULLS LAST,date_fin_prevue ASC NULLS LAST,id LIMIT $5 OFFSET $6)
     SELECT jsonb_build_object('items',COALESCE((SELECT jsonb_agg(to_jsonb(p)) FROM page p),'[]'::jsonb),
       'total',(SELECT count(*) FROM filtered),'server_time',clock.now,
       'clients',(SELECT COALESCE(jsonb_agg(jsonb_build_object('value',c.client_id,'label',c.company_name)

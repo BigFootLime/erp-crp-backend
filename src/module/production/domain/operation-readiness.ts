@@ -4,6 +4,7 @@ import {HttpError} from "../../../utils/httpError";
 export type OperationBlocker = {code: string; message: string; action: string; target: "dossier" | "matiere" | "operations" | "qualite" | "programmation" | "planning"};
 export type OperationReadinessFacts = {
   id: string; label: string; phase: number; status: string; targetQuantity: number; processedQuantity: number;
+  componentCeiling?: number;
   dossierComplete: boolean; executionStatus: string; planned: boolean; machineBlocked: boolean;
   planningConfirmationRequired?: boolean;
   preparationMissing: boolean; programRequired: boolean; programReady: boolean; qualityBlocked: boolean;
@@ -12,12 +13,18 @@ export type OperationReadinessFacts = {
   predecessors: Array<{id: string; label: string; done: boolean; good: number; transferred: number; partial: boolean; minimum: number; requireTransfer?:boolean}>;
 };
 
+/** Only whole extra pieces may be declared. The customer and planning target stay nominal. */
+export function workshopQuantityTolerance(planned: number) {
+  return Math.floor(Math.max(0, planned) / 10);
+}
+
 export function evaluateOperationReadiness(f: OperationReadinessFacts) {
   const blockers: OperationBlocker[] = [];
   const warnings: OperationBlocker[] = [];
   const block = (code: string, message: string, action: string, target: OperationBlocker["target"]) => blockers.push({code,message,action,target});
   const remaining = Math.max(0, f.targetQuantity - f.processedQuantity);
-  let ceiling = f.targetQuantity;
+  const maximumActualRemaining = Math.max(0, f.targetQuantity + workshopQuantityTolerance(f.targetQuantity) - f.processedQuantity);
+  let ceiling = Math.min(f.targetQuantity + workshopQuantityTolerance(f.targetQuantity), f.componentCeiling ?? Infinity);
   if (!["BROUILLON", "PLANIFIE", "EN_COURS", "EN_PAUSE"].includes(f.executionStatus)) block("OF_CLOSED", "Cet OF est clôturé ou annulé.", "Consulter son historique", "dossier");
   if (!f.dossierComplete) block("DOSSIER_INCOMPLETE", "Le dossier doit être Complet avant le démarrage.", "Compléter ou revalider le dossier", "dossier");
   if (!f.planned) block("OPERATION_NOT_PLANNED", "Cette opération ne possède pas de créneau engagé.", "Planifier cette opération", "planning");
@@ -50,11 +57,13 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
     if (p.requireTransfer && available <= 0) block('EXTERNAL_TRANSFER_REQUIRED',
       `${p.label} : aucune pièce retournée et libérée par la qualité n’est encore transférée.`, 'Vérifier le retour de sous-traitance', 'qualite');
   }
-  const availableQuantity = Math.max(0, Math.min(remaining, Math.floor(ceiling - f.processedQuantity)));
-  if (!remaining) block("QUANTITY_COMPLETE", "Toute la quantité de cette opération est déjà déclarée.", "Vérifier puis terminer l’opération", "operations");
-  else if (!availableQuantity && !blockers.length && !f.predecessors.length) block("QUANTITY_UNAVAILABLE", "Aucune quantité supplémentaire n’est encore utilisable sur cette opération.", "Vérifier la matière et les étapes précédentes", "matiere");
+  const declarableQuantity = Math.max(0, Math.floor(ceiling - f.processedQuantity));
+  const availableQuantity = Math.min(remaining, declarableQuantity);
+  const canContinue = remaining > 0 || (f.status === "RUNNING" && declarableQuantity > 0);
+  if (!canContinue) block("QUANTITY_COMPLETE", "Toute la quantité de cette opération est déjà déclarée.", "Vérifier puis terminer l’opération", "operations");
+  else if (!declarableQuantity && !blockers.length && !f.predecessors.length) block("QUANTITY_UNAVAILABLE", "Aucune quantité supplémentaire n’est encore utilisable sur cette opération.", "Vérifier la matière et les étapes précédentes", "matiere");
   return {id:f.id,label:f.label,phase:f.phase,status:f.status,targetQuantity:f.targetQuantity,processedQuantity:f.processedQuantity,
-    remainingQuantity:remaining,availableQuantity,canStart:remaining>0&&!blockers.length,partial:availableQuantity<remaining,blockers,warnings};
+    remainingQuantity:remaining,availableQuantity,declarableQuantity,maximumActualRemaining,canStart:canContinue&&!blockers.length,partial:availableQuantity<remaining,blockers,warnings};
 }
 
 export function canRecordBarSurplus(operation: {
