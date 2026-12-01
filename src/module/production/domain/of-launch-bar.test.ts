@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { describeCutLots } from './of-cut-plan';
+import type { MaterialLot } from './of-material';
 import { chooseLaunchBar, estimateLaunchBars } from './of-launch-bar';
 
 const proposeLaunchBar = (...args: [Parameters<typeof estimateLaunchBars>[0], number, (id: string) => boolean]) =>
@@ -35,4 +37,22 @@ describe('proposition de quantité par barre disponible', () => {
     const insufficient = { ...need, candidates: [{ ...need.candidates[0], available: 2700 }] };
     expect(proposeLaunchBar({ ...insufficient, barInventories: available }, 12, () => true)).toBeNull();
   });
+});
+
+it('affiche la longueur réservée pour ce besoin en séparant les autres attributions', () => {
+  const available = inventory(3020);
+  const lot = {
+    ...need.candidates[0].lot, articleId: 'article', unit: 'mm', quality: 'LIBERE', available: 520,
+    receivedAt: '2026-12-01', grade: null, condition: null, ownerClientId: null,
+    dimensions: {}, certificates: [], manualVerified: false,
+  } satisfies MaterialLot;
+  const [cutLot] = describeCutLots({
+    candidates: [{ lot, available: 520, reasons: [] }],
+    reservations: [{ id: 'ce-besoin', status: 'ACTIVE', unexpired: true }],
+    barInventories: { b: { ...available.b, holds: [
+      { barId: 'bar', remainingMm: 2000, reservationId: 'ce-besoin' },
+      { barId: 'bar', remainingMm: 500, reservationId: 'autre-besoin' },
+    ] } },
+  }, () => true);
+  expect(cutLot).toMatchObject({ barInventoryStatus: 'CONFIRMED', bars: [{ id: 'bar', reservedForNeedMm: 2000, freeMm: 520 }] });
 });

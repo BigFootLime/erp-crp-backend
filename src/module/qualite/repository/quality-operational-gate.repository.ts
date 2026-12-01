@@ -36,6 +36,7 @@ export type OperationalQualityDecision = {
     receipt_admission_ids?: string[];
     receipt_portion_ids?: string[];
     subcontract_return_line_ids?: string[];
+    historical_opening_movement_id?: string;
   };
 };
 
@@ -46,8 +47,8 @@ const numeric = (value: unknown): number => {
 
 /**
  * Evaluates a physical lot under the lock held by the business command. A
- * missing control/release quantity remains a zero quantity and is therefore
- * rejected by `assertQualityEligibility`; it is never converted into a pass.
+ * missing control/release quantity remains a zero quantity except for the
+ * documented stock sources whose posted quantities are authoritative.
  */
 async function inspectOperationalLotQualityEligibility(params: {
   client: Queryable;
@@ -64,9 +65,11 @@ async function inspectOperationalLotQualityEligibility(params: {
     lot_status: EligibilityTarget["lot_status"];
     article_unit: string | null;
     expiry_at: string | null;
+    historical_material: boolean;
   }>(
     `
-      SELECT lot.lot_code, lot.lot_status::text AS lot_status, article.unite AS article_unit, lot.expiry_at::text
+      SELECT lot.lot_code, lot.lot_status::text AS lot_status, article.unite AS article_unit, lot.expiry_at::text,
+        (lot.origin_stock_scope='OLD' AND article.article_category='matiere') AS historical_material
       FROM public.lots lot
       JOIN public.articles article ON article.id = lot.article_id
       WHERE lot.id = $1::uuid
@@ -177,9 +180,34 @@ async function inspectOperationalLotQualityEligibility(params: {
     `,
     [params.lotId]
   );
+  // A released OLD material opening can have no Quality 360 control. Its
+  // posted opening and current lot balances supply the quantity.
+  // Any later control or receipt continues to use its own quality evidence.
+  const historicalOpening = lot.historical_material && lot.lot_status === "LIBERE" &&
+    params.purpose === "RESERVE" && !params.receiptLineId && !portion && !finishedReturn &&
+    !admission && !controls.rows.length
+    ? (await params.client.query<{ movement_id: string; physical: number; reserved: number }>(`
+        SELECT opening.id::text AS movement_id, stock.physical, stock.reserved
+        FROM public.stock_movements opening
+        JOIN public.stock_batches initial_batch ON initial_batch.id = opening.stock_batch_id
+        CROSS JOIN LATERAL (
+          SELECT COALESCE(sum(GREATEST(0, b.qty_total-b.qty_depreciated)),0)::float8 AS physical,
+                 COALESCE(sum(b.qty_reserved),0)::float8 AS reserved
+          FROM public.stock_batches b WHERE b.lot_id = $1::uuid
+        ) stock
+        WHERE initial_batch.lot_id = $1::uuid AND opening.movement_type='IN' AND opening.status='POSTED'
+          AND opening.source_document_type='CERP_HISTORICAL_OPENING'
+          AND opening.reason_code='HISTORICAL_OPENING' AND opening.qty>0
+          AND EXISTS (SELECT 1 FROM public.stock_movement_lines line
+            WHERE line.movement_id=opening.id AND line.lot_id=$1::uuid AND line.qty>0)
+          AND NOT EXISTS (SELECT 1 FROM public.reception_fournisseur_lignes line WHERE line.lot_id=$1::uuid)
+        ORDER BY opening.effective_at,opening.id LIMIT 1
+      `, [params.lotId])).rows[0]
+    : undefined;
   // Receipt entry measures admitted physical quantity. Reservations and issues
   // concern that same stock and must not be charged a second time here.
-  const alreadyCommittedQty = params.receiptLineId?0:commitments.rows.reduce((sum, row) => sum + numeric(row.qty), 0);
+  const alreadyCommittedQty = params.receiptLineId ? 0
+    : historicalOpening?.reserved ?? commitments.rows.reduce((sum, row) => sum + numeric(row.qty), 0);
   const nc = await params.client.query<{ total: number }>(
     `
       SELECT COUNT(*)::int AS total
@@ -225,7 +253,7 @@ async function inspectOperationalLotQualityEligibility(params: {
           return Math.min(sourceDecision?.eligibility.allowed ? admitted : 0,
             controls.rows.length ? numeric(controls.rows[0].qty_released) : admitted);
         })()
-      : admission ? admission.quantity : controls.rows.reduce((sum, row) => sum + numeric(row.qty_released), 0),
+      : admission?.quantity ?? historicalOpening?.physical ?? controls.rows.reduce((sum, row) => sum + numeric(row.qty_released), 0),
     qty_held: controls.rows.reduce((sum, row) => sum + numeric(row.qty_held), 0),
     qty_consumed: params.receiptLineId ? 0
       : portion?.direct_consumed ?? finishedReturn?.direct_consumed ?? admission?.direct_consumed
@@ -259,6 +287,7 @@ async function inspectOperationalLotQualityEligibility(params: {
       derogation_ids: [...new Set([...concessions.rows.map((row) => row.derogation_id).filter((id): id is string => id !== null), ...(sourceDecision?.evidence.derogation_ids ?? [])])],
       receipt_admission_ids:admission?[admission.id]:[],
       receipt_portion_ids:portion?[portion.id]:[],
+      ...(historicalOpening ? { historical_opening_movement_id: historicalOpening.movement_id } : {}),
       ...(finishedReturn ? { subcontract_return_line_ids: [finishedReturn.receipt_line_id] } : {}),
     },
   };
@@ -302,9 +331,9 @@ export async function recordDirectLotQualityConsumption(params: {
   // admissions. Incrementing the parent QC would charge the receipt twice.
   if (params.decision.evidence.receipt_portion_ids?.length || params.decision.evidence.subcontract_return_line_ids?.length) return;
   if (!controlId) {
-    // The posted OUT is the consumption ledger for a dispensed receipt. The
-    // gate already bounded it under the lot lock; never create a fake QC row.
-    if(params.decision.evidence.receipt_admission_ids?.length)return;
+    // The gate already bounded direct OUTs under the lot lock for these sources.
+    // The posted physical movement tracks their consumption.
+    if (params.decision.evidence.receipt_admission_ids?.length || params.decision.evidence.historical_opening_movement_id) return;
     // The assertion cannot normally succeed without a current control, but do
     // not silently turn an unexpected data shape into an unbounded release.
     throw new HttpError(409, "QUALITY_CONTROL_MISSING", "Aucun contrôle Qualité ne peut enregistrer cette consommation.");
