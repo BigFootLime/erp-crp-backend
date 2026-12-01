@@ -347,15 +347,21 @@ async function insertMovementEvent(client: Pick<PoolClient, "query">, args: {
   );
 }
 
-export async function repoCreateOfReceipt(params: {
+type CreateOfReceipt = {
   of_id: number;
   body: OfReceiptBodyDTO;
   idempotency_key: string;
   audit: AuditContext;
-}): Promise<OfReceiptResult> {
+  treatmentReturn?: true;
+};
+
+export async function repoCreateOfReceipt(params: CreateOfReceipt): Promise<OfReceiptResult> {
   const client = await pool.connect();
+  return withRealtimeOutboxTransaction(client, tx => createOfReceiptTx(tx, params));
+}
+
+export async function createOfReceiptTx(client: PoolClient, params: CreateOfReceipt): Promise<OfReceiptResult> {
   const requestHash = receiptRequestHash(params.of_id, params.body);
-  return withRealtimeOutboxTransaction(client, async (client) => {
     await lockStockLaneTopology(client);
     await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
       `of-receipt:${params.audit.user_id}:${params.idempotency_key}`,
@@ -483,7 +489,7 @@ export async function repoCreateOfReceipt(params: {
 
     const unit = await resolveUnitIdForArticle(client, article.id, params.body.unite ?? null);
     const isInternalOrder = ofRow.order_type === "INTERNE";
-    const map = isInternalOrder
+    const map = isInternalOrder && !params.treatmentReturn
       ? await ensureInternalOrderReceiptDestination(client, {
           client_code: ofRow.client_code ?? "",
           actor_user_id: params.audit.user_id,
@@ -938,5 +944,4 @@ export async function repoCreateOfReceipt(params: {
     });
 
     return receiptResult;
-  });
 }

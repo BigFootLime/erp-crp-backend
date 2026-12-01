@@ -223,6 +223,7 @@ export const MODULE_CATALOG: readonly ModuleCatalogEntry[] = [
     api_prefixes: ["/stock"],
     nav_page_keys: [
       "stock-dashboard",
+      "receptions",
       "stock-articles",
       "stock-mouvements",
       "stock-base-old",
@@ -399,6 +400,9 @@ const SHARED_COMMERCIAL_REFERENCE_READS: Readonly<Record<string, readonly string
   "/compte-vente": ["clients", "devis"],
 };
 
+const RECEPTION_READ_PATH = /^\/receptions(?:\/(?:processing|kpis|expected-lines|[^/]+(?:\/lines\/[^/]+\/(?:processing|operator-control\/return(?:\/[^/]+\/documents\/[^/]+)?)|\/documents\/[^/]+\/download)?))?$/;
+const RECEPTION_TREATMENT_WRITE_PATH = /^\/receptions\/(?:grouped|[^/]+\/(?:confirm|documents|lines\/[^/]+\/(?:operator-control\/return|subcontract-origins)))$/;
+
 /**
  * Resolves the only two commercial reference readers shared by Clients and
  * Devis. This is exact-path GET handling: nested paths, mutations and every
@@ -411,6 +415,10 @@ export function resolveModuleAccessKeysForRequest(
   if (typeof path !== "string" || path.length === 0) return null;
 
   const normalized = normalizePath(path);
+  if ((method?.toUpperCase() === "GET" && RECEPTION_READ_PATH.test(normalized)) ||
+      (method?.toUpperCase() === "POST" && RECEPTION_TREATMENT_WRITE_PATH.test(normalized))) {
+    return ["qualite", "stock"];
+  }
   if (method?.toUpperCase() === "GET") {
     const shared = SHARED_COMMERCIAL_REFERENCE_READS[normalized];
     if (shared) return shared;

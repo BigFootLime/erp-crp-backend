@@ -2920,7 +2920,7 @@ async function resolveStockSourceForLot(tx: DbQueryer, lotId: string, qtyRequire
   return only;
 }
 
-async function createPostedStockMovementForDisposition(tx: DbQueryer, args: {
+export async function createPostedStockMovementForDisposition(tx: DbQueryer, args: {
   material_bars?: MaterialBarMovementCommand;
   movement_type: "OUT" | "SCRAP";
   lot_id: string;

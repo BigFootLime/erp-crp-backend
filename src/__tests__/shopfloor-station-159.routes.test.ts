@@ -718,6 +718,7 @@ describe("#159 — file de travail", () => {
       quantite_bonne: 0,
       quantite_rebut: 0,
       qty_pending_control: 0,
+      operation_remaining: 10,
       piece_code: "P-001",
       piece_designation: "Axe",
       affaire_id: 5,

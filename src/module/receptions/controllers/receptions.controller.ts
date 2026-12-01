@@ -1,4 +1,5 @@
 import type { Request, RequestHandler, Response } from "express"
+import { requireTreatmentReturnAccess } from "./receipt-processing.controller"
 
 import { getDocumentStoragePath, resolveCerpStoragePath } from "../../../utils/cerpStorage"
 import { HttpError } from "../../../utils/httpError"
@@ -112,16 +113,18 @@ export const listReceptions: RequestHandler = async (req, res, next) => {
       res.status(400).json({ error: parsed.error.issues?.[0]?.message ?? "Invalid query" })
       return
     }
-    const out = await listReceptionsSVC(parsed.data)
+    const rights = await requireTreatmentReturnAccess(req)
+    const out = await listReceptionsSVC(parsed.data, rights.documents ? undefined : req.user!.id)
     res.json(out)
   } catch (err) {
     next(err)
   }
 }
 
-export const getReceptionsKpis: RequestHandler = async (_req, res, next) => {
+export const getReceptionsKpis: RequestHandler = async (req, res, next) => {
   try {
-    const out = await getReceptionsKpisSVC()
+    const rights = await requireTreatmentReturnAccess(req)
+    const out = await getReceptionsKpisSVC(!rights.documents)
     res.json(out)
   } catch (err) {
     next(err)
@@ -143,7 +146,8 @@ export const createReception: RequestHandler = async (req, res, next) => {
 export const getReception: RequestHandler = async (req, res, next) => {
   try {
     const { id } = receptionIdParamSchema.parse({ params: req.params }).params
-    const out = await getReceptionSVC(id)
+    const rights = await requireTreatmentReturnAccess(req)
+    const out = await getReceptionSVC(id, rights.documents ? undefined : req.user!.id)
     if (!out) {
       res.status(404).json({ error: "Not found" })
       return
@@ -217,7 +221,8 @@ export const attachReceptionDocuments: RequestHandler = async (req, res, next) =
     const { id } = receptionIdParamSchema.parse({ params: req.params }).params
     const body = attachDocumentsBodySchema.parse(req.body)
     const files = getMulterFiles(req)
-    const out = await attachReceptionDocumentsSVC(id, body, files, audit)
+    const rights = await requireTreatmentReturnAccess(req)
+    const out = await attachReceptionDocumentsSVC(id, body, files, audit, !rights.documents)
     if (!out) {
       res.status(404).json({ error: "Not found" })
       return
@@ -249,7 +254,8 @@ export const downloadReceptionDocument: RequestHandler = async (req, res, next) 
   try {
     const audit = buildAuditContext(req)
     const { id, docId } = docIdParamSchema.parse({ params: req.params }).params
-    const doc = await downloadReceptionDocumentSVC(id, docId, audit)
+    const rights = await requireTreatmentReturnAccess(req)
+    const doc = await downloadReceptionDocumentSVC(id, docId, audit, !rights.documents)
     if (!doc) {
       res.status(404).json({ error: "Not found" })
       return

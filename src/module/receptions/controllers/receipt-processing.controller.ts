@@ -26,6 +26,13 @@ export async function requireReceiptProcessingAccess(
     );
   return rights;
 }
+export async function requireTreatmentReturnAccess(req: Request, write = false) {
+  const rights = await consumableAccountRights(req);
+  if (!rights.treatmentReturn && (write || !rights.documents))
+    throw new HttpError(403, "RECEIPT_PROCESSING_FORBIDDEN", "Les droits de réception sont nécessaires pour ce retour de traitement.");
+  return rights;
+}
+
 const receiptLineParams = z.object({ id: z.string().guid(), lineId: z.string().guid() });
 function ids(req: Request) {
   const { id, lineId } = receiptLineParams.parse(req.params);
@@ -35,22 +42,31 @@ function processingResponseLine(req: Request, line: repo.ProcessingLine, canRece
   const visibleLine = req.terminal ? { ...line, operatorControl: undefined } : line;
   return { ...visibleLine, allowedActions: repo.receiptAllowedActions(visibleLine, canReceive) };
 }
+function treatmentResponseLine(req: Request, line: repo.ProcessingLine, permissions: Awaited<ReturnType<typeof consumableAccountRights>>) {
+  const result = processingResponseLine(req, line, permissions.receive);
+  if (!permissions.receive && permissions.treatmentReturn && line.receiptStatus === "OPEN" && line.subcontract?.options.length && !line.subcontract.linked)
+    return { ...result, allowedActions: ["subcontract-origins"] };
+  return result;
+}
 export const listProcessing = asyncHandler(async (req, res) => {
-  const permissions = await requireReceiptProcessingAccess(req);
+  const permissions = await requireTreatmentReturnAccess(req);
   const result = await repo.listProcessingLines(
     schema.processingQuerySchema.parse(req.query),
+    !permissions.documents,
   );
   res.json({
     ...result,
-    items: result.items.map(line => processingResponseLine(req, line, permissions.receive)),
+    items: result.items.map(line => treatmentResponseLine(req, line, permissions)),
     permissions,
   });
 });
 export const getProcessing = asyncHandler(async (req, res) => {
-  const permissions = await requireReceiptProcessingAccess(req);
+  const permissions = await requireTreatmentReturnAccess(req);
   const line = await repo.getProcessingLine(...ids(req));
+  if (!permissions.documents && !line.subcontract?.linked && !line.subcontract?.options.length)
+    throw new HttpError(404, "RECEIPT_LINE_NOT_FOUND", "Ligne de retour de traitement introuvable.");
   res.json({
-    ...processingResponseLine(req, line, permissions.receive),
+    ...treatmentResponseLine(req, line, permissions),
     permissions,
   });
 });
@@ -71,12 +87,12 @@ function returnControlIds(req: Request) {
 }
 export const getReturnControl = asyncHandler(async (req, res) => {
   const scope = returnControlIds(req);
-  const rights = await requireReceiptProcessingAccess(req);
-  res.json(await readReceiptReturnControl(...scope, rights.receive));
+  const rights = await requireTreatmentReturnAccess(req);
+  res.json(await readReceiptReturnControl(...scope, rights.treatmentReturn, !rights.documents));
 });
 export const postReturnControl = asyncHandler(async (req, res) => {
   const scope = returnControlIds(req);
-  await requireReceiptProcessingAccess(req, true);
+  await requireTreatmentReturnAccess(req, true);
   const body = schema.subcontractReturnControlSchema.safeParse(req.body);
   if (!body.success) throw new HttpError(422, "SUBCONTRACT_RETURN_INPUT_INVALID", "Vérifiez l’aspect et les mesures renseignées.");
   const audit = buildAuditContext(req);
@@ -86,7 +102,7 @@ export const postReturnControl = asyncHandler(async (req, res) => {
 });
 export const downloadReturnControlDocument = asyncHandler(async (req, res) => {
   const scope = returnControlIds(req);
-  await requireReceiptProcessingAccess(req);
+  await requireTreatmentReturnAccess(req);
   const params = z.object({ issueId: z.string().guid(), documentId: z.string().guid() }).safeParse(req.params);
   if (!params.success) throw new HttpError(400, "SUBCONTRACT_RETURN_SCAN_INVALID", "La fiche demandée est invalide.");
   const doc = await readReceiptReturnDocument(...scope, params.data.issueId, params.data.documentId);
@@ -137,7 +153,7 @@ export const toolStockProcessing = asyncHandler(async (req, res) => {
   );
 });
 export const subcontractProcessing = asyncHandler(async (req, res) => {
-  await requireReceiptProcessingAccess(req, true);
+  await requireTreatmentReturnAccess(req, true);
   await bindReceiptSubcontract(
     ...ids(req),
     schema.subcontractProcessingSchema.parse(req.body),

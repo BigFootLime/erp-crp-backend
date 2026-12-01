@@ -53,6 +53,7 @@ import {readProcessingLine} from './receipt-processing.repository'
 import { assertReceiptProcessingClosed } from './receipt-processing-guard'
 import { offStockServiceEligibilitySql } from './receipt-article-context'
 import { fullyStockedMaterialSql } from './fully-stocked-material.sql'
+import { assertTreatmentReceiptDraft, treatmentReceiptDocumentSql, treatmentReceiptDraftSql, treatmentReceiptLineSql } from './treatment-receipt-access'
 
 export type AuditContext = {
   user_id: number
@@ -182,6 +183,7 @@ type ReceptionRow = {
   id: string
   reception_no: string
   fournisseur_id: string|null
+  fournisseur_nom?: string | null
   origin_type?:string
   client_proprietaire_id?:string|null
   client_name?:string|null
@@ -201,6 +203,7 @@ function mapReceptionRow(r: ReceptionRow): ReceptionFournisseur {
     id: r.id,
     reception_no: r.reception_no,
     fournisseur_id: r.fournisseur_id,
+    fournisseur_nom: r.fournisseur_nom,
     origin_type:r.origin_type,client_proprietaire_id:r.client_proprietaire_id,client_name:r.client_name,
     status: r.status,
     reception_date: r.reception_date,
@@ -409,13 +412,17 @@ async function selectLineDetail(tx: DbQueryer, lineId: string): Promise<Receptio
   return row ? mapLineRow(row) : null
 }
 
-export async function repoListReceptions(filters: ListReceptionsQueryDTO): Promise<Paginated<ReceptionFournisseurListItem>> {
+const treatmentLinePredicate = treatmentReceiptLineSql("l")
+const treatmentReceiptPredicate = `EXISTS(SELECT 1 FROM public.reception_fournisseur_lignes l WHERE l.reception_id=r.id AND ${treatmentLinePredicate})`
+
+export async function repoListReceptions(filters: ListReceptionsQueryDTO, treatmentActor?: number): Promise<Paginated<ReceptionFournisseurListItem>> {
   const where: string[] = []
   const values: unknown[] = []
   const push = (v: unknown) => {
     values.push(v)
     return `$${values.length}`
   }
+  if (treatmentActor) where.push(`(${treatmentReceiptPredicate} OR (${treatmentReceiptDraftSql("r", push(treatmentActor))}))`)
 
   if (filters.q && filters.q.trim()) {
     const q = normalizeLikeQuery(filters.q)
@@ -471,6 +478,7 @@ export async function repoListReceptions(filters: ListReceptionsQueryDTO): Promi
         SUM(CASE WHEN COALESCE(lot.lot_status, 'LIBERE') = 'BLOQUE' THEN 1 ELSE 0 END)::int AS blocked_lines_count
       FROM public.reception_fournisseur_lignes l
       LEFT JOIN public.lots lot ON lot.id = l.lot_id
+      ${treatmentActor ? `WHERE ${treatmentLinePredicate}` : ""}
       GROUP BY l.reception_id
     ) agg ON agg.reception_id = r.id
     ${whereSql}
@@ -483,7 +491,7 @@ export async function repoListReceptions(filters: ListReceptionsQueryDTO): Promi
   return { items: rows.rows.map(mapReceptionListRow), total }
 }
 
-export async function repoGetReceptionsKpis(): Promise<{ kpis: ReceptionKpis }> {
+export async function repoGetReceptionsKpis(treatmentsOnly = false): Promise<{ kpis: ReceptionKpis }> {
   const res = await db.query<{
     total: number
     open: number
@@ -492,19 +500,21 @@ export async function repoGetReceptionsKpis(): Promise<{ kpis: ReceptionKpis }> 
   }>(
     `
       SELECT
-        (SELECT COUNT(*)::int FROM public.receptions_fournisseurs) AS total,
-        (SELECT COUNT(*)::int FROM public.receptions_fournisseurs WHERE status = 'OPEN') AS open,
+        (SELECT COUNT(*)::int FROM public.receptions_fournisseurs r WHERE ${treatmentsOnly ? treatmentReceiptPredicate : "TRUE"}) AS total,
+        (SELECT COUNT(*)::int FROM public.receptions_fournisseurs r WHERE status = 'OPEN' AND ${treatmentsOnly ? treatmentReceiptPredicate : "TRUE"}) AS open,
         (
           SELECT COUNT(*)::int
           FROM public.reception_fournisseur_lignes l
           LEFT JOIN public.lots lot ON lot.id = l.lot_id
       WHERE COALESCE(lot.lot_status, 'LIBERE') IN ('EN_ATTENTE','QUARANTAINE')
+          ${treatmentsOnly ? `AND ${treatmentLinePredicate}` : ""}
         ) AS pending_inspection,
         (
           SELECT COUNT(*)::int
           FROM public.reception_fournisseur_lignes l
           LEFT JOIN public.lots lot ON lot.id = l.lot_id
           WHERE COALESCE(lot.lot_status, 'LIBERE') = 'BLOQUE'
+          ${treatmentsOnly ? `AND ${treatmentLinePredicate}` : ""}
         ) AS blocked_lots
     `
   )
@@ -520,13 +530,14 @@ export async function repoGetReceptionsKpis(): Promise<{ kpis: ReceptionKpis }> 
   }
 }
 
-export async function repoGetReception(id: string): Promise<ReceptionFournisseurDetail | null> {
+export async function repoGetReception(id: string, treatmentActor?: number): Promise<ReceptionFournisseurDetail | null> {
   const receptionRes = await db.query<ReceptionRow>(
     `
       SELECT
         id::text AS id,
         reception_no,
         fournisseur_id::text AS fournisseur_id,origin_type,client_proprietaire_id,(SELECT company_name FROM public.clients WHERE client_id=receptions_fournisseurs.client_proprietaire_id) AS client_name,
+        (SELECT COALESCE(f.nom,f.raison_sociale) FROM public.fournisseurs f WHERE f.id=receptions_fournisseurs.fournisseur_id) AS fournisseur_nom,
         status,
         reception_date::text AS reception_date,confirmation_state,
         supplier_reference,
@@ -573,10 +584,15 @@ export async function repoGetReception(id: string): Promise<ReceptionFournisseur
       LEFT JOIN public.lots lot ON lot.id = l.lot_id
       LEFT JOIN public.reception_incoming_inspections i ON i.reception_line_id = l.id
       WHERE l.reception_id = $1::uuid
+      ${treatmentActor ? `AND ${treatmentLinePredicate}` : ""}
       ORDER BY l.line_no ASC, l.id ASC
     `,
     [id]
   )
+
+  const ownDraft = treatmentActor && r.confirmation_state === 'DRAFT' && (await db.query(
+    `SELECT 1 FROM public.receptions_fournisseurs r WHERE r.id=$1::uuid AND ${treatmentReceiptDraftSql("r", "$2")}`, [id, treatmentActor])).rowCount
+  if (treatmentActor && !lines.rows.length && !ownDraft) return null
 
   const docs = await db.query<DocumentRow>(
     `
@@ -600,15 +616,16 @@ export async function repoGetReception(id: string): Promise<ReceptionFournisseur
         updated_at::text AS updated_at,
         created_by,
         updated_by
-      FROM public.reception_fournisseur_documents
+      FROM public.reception_fournisseur_documents doc
       WHERE reception_id = $1::uuid
         AND removed_at IS NULL
+        ${treatmentActor ? `AND ${treatmentReceiptDocumentSql("doc", "$2")}` : ""}
       ORDER BY created_at DESC, id DESC
     `,
-    [id]
+    treatmentActor ? [id,treatmentActor] : [id]
   )
 
-  const inspections = await db.query<InspectionRow>(
+  const inspections = !treatmentActor ? await db.query<InspectionRow>(
     `
       SELECT
         id::text AS id,
@@ -630,7 +647,7 @@ export async function repoGetReception(id: string): Promise<ReceptionFournisseur
       ORDER BY started_at DESC, id DESC
     `,
     [id]
-  )
+  ) : { rows: [] }
 
   const inspectionIds = inspections.rows.map((x) => x.id)
   const measurementsByInspection = new Map<string, ReceptionIncomingMeasurement[]>()
@@ -667,7 +684,7 @@ export async function repoGetReception(id: string): Promise<ReceptionFournisseur
     }
   }
 
-  const receipts = await db.query<ReceiptRow>(
+  const receipts = !treatmentActor ? await db.query<ReceiptRow>(
     `
       SELECT
         id::text AS id,
@@ -682,7 +699,7 @@ export async function repoGetReception(id: string): Promise<ReceptionFournisseur
       ORDER BY created_at DESC, id DESC
     `,
     [id]
-  )
+  ) : { rows: [] }
 
   const enrichedLines:ReceptionFournisseurLine[]=[]
   const offStockSurplus=await readOffStockSurplusTx(db,lines.rows.filter(line=>line.article_id && line.stock_managed===false).map(line=>line.id))
@@ -1181,7 +1198,8 @@ export async function repoAttachDocuments(
   receptionId: string,
   body: AttachDocumentsBodyDTO,
   documents: UploadedDocument[],
-  audit: AuditContext
+  audit: AuditContext,
+  treatmentsOnly = false,
 ): Promise<ReceptionFournisseurDocument[] | null> {
   const docsDirRel = ensureDocumentStoragePath("receptions")
   const docsDirAbs = path.resolve(docsDirRel)
@@ -1193,6 +1211,18 @@ export async function repoAttachDocuments(
     context: "receptions.documents.attach",
     work: async () => {
     const tx = client
+    if (treatmentsOnly) {
+      if (body.document_type === "BON_LIVRAISON" && !body.reception_line_id) {
+        await assertTreatmentReceiptDraft(tx, receptionId, audit.user_id);
+      } else {
+        const labeledCertificate = body.document_type === 'CERTIFICAT_MATIERE'
+          || (body.document_type === 'AUTRE' && !!body.label && /^[A-Z0-9_-]+$/i.test(body.label));
+        if (!labeledCertificate || !body.reception_line_id || !(await tx.query(
+          `SELECT 1 FROM public.reception_fournisseur_lignes l WHERE l.id=$1::uuid AND l.reception_id=$2::uuid
+            AND EXISTS(SELECT 1 FROM public.reception_subcontract_origins o WHERE o.receipt_line_id=l.id)`, [body.reception_line_id,receptionId])).rowCount)
+          throw new HttpError(403,"TREATMENT_RECEIPT_DOCUMENT_FORBIDDEN","Joignez le document requis à la ligne du retour de traitement.");
+      }
+    }
     const exists = await ensureReceptionExists(client, receptionId)
     if (!exists) {
       return null
@@ -1372,7 +1402,8 @@ export async function repoRemoveDocument(receptionId: string, documentId: string
 export async function repoGetDocumentForDownload(
   receptionId: string,
   documentId: string,
-  audit: AuditContext
+  audit: AuditContext,
+  treatmentsOnly = false,
 ): Promise<ReceptionFournisseurDocument | null> {
   const client = await db.connect()
   return withRealtimeOutboxTransaction(client, async (tx) => {
@@ -1401,13 +1432,14 @@ export async function repoGetDocumentForDownload(
           updated_at::text AS updated_at,
           created_by,
           updated_by
-        FROM public.reception_fournisseur_documents
+        FROM public.reception_fournisseur_documents doc
         WHERE id = $1::uuid
           AND reception_id = $2::uuid
           AND removed_at IS NULL
+          ${treatmentsOnly ? `AND ${treatmentReceiptDocumentSql("doc", "$3")}` : ""}
         LIMIT 1
       `,
-      [documentId, receptionId]
+      treatmentsOnly ? [documentId,receptionId,audit.user_id] : [documentId,receptionId]
     )
     const row = res.rows[0] ?? null
     if (!row) return null

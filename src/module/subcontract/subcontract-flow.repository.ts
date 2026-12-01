@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../utils/httpError";
-import { readReceiptLotQualityEligibility } from "../qualite/repository/quality-operational-gate.repository";
+import { assertOperationalLotQualityEligibility, assertReceiptLotQualityEligibility,
+  readOperationalLotQualityEligibility, readReceiptLotQualityEligibility } from "../qualite/repository/quality-operational-gate.repository";
 import { readSubcontractReturnSources } from "./subcontract-return-proof.repository";
+import { SUBCONTRACT_CUSTOMER_RELEASE, SUBCONTRACT_FINISHED_STOCK } from "../receptions/repository/receipt-subcontract-stock-evidence";
 import type {
   SubcontractFlow,
   SubcontractReturn,
@@ -20,6 +22,7 @@ type ReturnRow = {
   unit: string;
   returned_at: string;
   transferred: number;
+  stocked_as_output: number;
 };
 
 export async function subcontractFlowInstalled(tx: Db) {
@@ -63,23 +66,39 @@ export async function readSubcontractFlows(
       `SELECT origin.id::text,origin.package_id::text,p.of_operation_id::text,origin.receipt_line_id::text,
     r.reception_no AS receipt_number,rl.lot_id::text,lot.lot_code,origin.quantity::float8 AS qty,rl.unite AS unit,
     r.reception_date::timestamptz::text AS returned_at,
-    COALESCE((SELECT sum(b.released_quantity) FROM public.production_transfer_batches b WHERE b.subcontract_origin_id=origin.id),0)::float8 AS transferred
+    COALESCE((SELECT sum(b.released_quantity) FROM public.production_transfer_batches b WHERE b.subcontract_origin_id=origin.id),0)::float8 AS transferred,
+    COALESCE((SELECT sum(COALESCE((e.details->'originQuantities'->>origin.id::text)::numeric,origin.quantity)) FROM public.reception_processing_events e
+        JOIN public.of_receipts receipt ON receipt.id=(e.details->>'productionReceiptId')::uuid
+        JOIN public.stock_movements m ON m.id=receipt.stock_movement_id AND m.status='POSTED'
+        WHERE e.receipt_line_id=rl.id AND e.event_type=$2 AND (e.details->'originIds') ? origin.id::text),0)::float8 AS stocked_as_output
     FROM public.reception_subcontract_origins origin JOIN public.subcontract_work_packages p ON p.id=origin.package_id
     JOIN public.reception_fournisseur_lignes rl ON rl.id=origin.receipt_line_id
     JOIN public.lots lot ON lot.id=rl.lot_id JOIN public.receptions_fournisseurs r ON r.id=rl.reception_id
     WHERE origin.receipt_line_id IN(SELECT x.receipt_line_id FROM public.reception_subcontract_origins x
       JOIN public.subcontract_work_packages xp ON xp.id=x.package_id WHERE xp.of_operation_id=ANY($1::uuid[]))
     ORDER BY origin.created_at,origin.id`,
-      [operationIds],
+      [operationIds, SUBCONTRACT_FINISHED_STOCK],
     )
   ).rows;
   const budget = new Map<string, number>(),
     reasons = new Map<string, string[]>();
   const uncheckedOrigins = new Set<string>();
+  const nonconformingOrigins = new Set<string>();
+  const conceded = new Map<string, number>();
   for (const row of rows) {
     if (!row.receipt_line_id || budget.has(row.receipt_line_id)) continue;
     for (const source of await readSubcontractReturnSources(tx, row.receipt_line_id)) {
       if (!source.recorded) uncheckedOrigins.add(source.originId);
+      if (source.recorded?.verdict === "NON_CONFORME") {
+        nonconformingOrigins.add(source.originId);
+        const approvals = await approvedCustomerSubcontractOrigins(tx, row.receipt_line_id, source.originId);
+        let accepted = 0;
+        for (const approval of approvals) {
+          const gate = await readOperationalLotQualityEligibility({client:tx,lotId:approval.lotId,qty:0,unit:approval.unit,purpose:"RESERVE"});
+          if (gate.eligibility.allowed) accepted += Math.min(gate.target.qty_released, approval.quantity);
+        }
+        conceded.set(source.originId, accepted);
+      }
     }
     try {
       const q = await readReceiptLotQualityEligibility({
@@ -116,10 +135,10 @@ export async function readSubcontractFlows(
   }
   const returns: SubcontractReturn[] = rows.map((row) => {
     const unchecked = uncheckedOrigins.has(row.id);
-    const released = row.receipt_line_id && !unchecked
-      ? Math.min(row.qty, budget.get(row.receipt_line_id) ?? 0)
-      : 0;
-    if (row.receipt_line_id)
+    const nonconforming = nonconformingOrigins.has(row.id);
+    const released = nonconforming ? Math.min(row.qty, conceded.get(row.id) ?? 0)
+      : row.receipt_line_id && !unchecked ? Math.min(row.qty, budget.get(row.receipt_line_id) ?? 0) : 0;
+    if (row.receipt_line_id && !nonconforming)
       budget.set(
         row.receipt_line_id,
         Math.max(0, (budget.get(row.receipt_line_id) ?? 0) - released),
@@ -136,14 +155,16 @@ export async function readSubcontractFlows(
       returnedAt: new Date(row.returned_at).toISOString(),
       released,
       transferred: Number(row.transferred),
-      transferable: Math.max(0, released - row.transferred),
+      ...(row.stocked_as_output > 0 ? { stockedAsOutput: row.stocked_as_output } : {}),
+      transferable: Math.max(0, released - row.transferred - row.stocked_as_output),
       blockers: !row.receipt_line_id
         ? [
             "Rattacher ce retour historique à sa réception avant tout transfert.",
           ]
         : [
-            ...(reasons.get(row.receipt_line_id) ?? []),
+            ...(!nonconforming ? reasons.get(row.receipt_line_id) ?? [] : []),
             ...(unchecked ? ["Vérifiez l’aspect du retour de traitement avant de continuer."] : []),
+            ...(nonconforming && released <= 0 ? ["Le retour non conforme reste soumis à sa disposition Qualité."] : []),
             ...(row.transferred > released
               ? [
                   "La qualité ne couvre plus les quantités transférées : vérifier les opérations suivantes.",
@@ -184,6 +205,34 @@ export async function readSubcontractFlows(
       version: createHash("sha256").update(JSON.stringify(flow)).digest("hex"),
     };
   });
+}
+
+async function approvedCustomerSubcontractOrigins(tx: Db, lineId: string, originId: string) {
+  return (await tx.query<{lotId: string; quantity: number; unit: string}>(`SELECT
+    e.details->>'stockLotId' AS "lotId",(e.details->>'quantity')::float8 AS quantity,e.details->>'unit' AS unit
+    FROM public.reception_processing_events e JOIN public.stock_movements m
+      ON m.id=(e.details->>'quarantineOutboundMovementId')::uuid AND m.status='POSTED'
+    WHERE e.receipt_line_id=$1::uuid AND e.event_type=$2 AND e.details->>'originId'=$3
+    ORDER BY e.details->>'stockLotId'`, [lineId,SUBCONTRACT_CUSTOMER_RELEASE,originId])).rows;
+}
+
+export async function assertSubcontractOriginQuality(tx: Db, origin: {originId: string; receiptLineId: string; lotId: string; quantity: number; unit: string}) {
+  const approvals = await approvedCustomerSubcontractOrigins(tx, origin.receiptLineId, origin.originId);
+  if (!approvals.length) {
+    await assertReceiptLotQualityEligibility({client:tx,lotId:origin.lotId,receiptLineId:origin.receiptLineId,qty:origin.quantity,unit:origin.unit});
+    return;
+  }
+  let allowed = 0;
+  for (const lot of approvals) {
+    try {
+      const gate = await assertOperationalLotQualityEligibility({client:tx,lotId:lot.lotId,qty:0,unit:lot.unit,purpose:"RESERVE"});
+      allowed += Math.min(lot.quantity, gate.target.qty_released);
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.code !== "QUALITY_NOT_ELIGIBLE") throw error;
+    }
+  }
+  if (allowed + 1e-9 < origin.quantity)
+    throw new HttpError(409,"SUBCONTRACT_CONCESSION_QUANTITY_NOT_RELEASED","La dérogation ne couvre pas toute la quantité demandée.");
 }
 
 /** Effective release for one edge, capped again after any newer Quality decision. */

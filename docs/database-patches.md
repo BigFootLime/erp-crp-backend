@@ -3,6 +3,20 @@
 CERP stores SQL patch files in `db/patches/`. The local-first production
 database is PostgreSQL on HYPERBOX2, database `cerp_prod`.
 
+## Retour de la dernière phase de traitement
+
+`20261201_subcontract_terminal_receipt.sql` conserve le contrôle de fin des
+phases intermédiaires et ajoute une preuve de fin de gamme fondée sur une
+réception OF et sa répartition physique. Le contrôle exige un mouvement posté
+sur l’article fabriqué et la concordance des quantités avec les origines.
+L’installation remplace deux fonctions de contrôle et ne modifie aucun lot,
+aucun mouvement et aucune réception historique.
+
+Installer avant la nouvelle API et vérifier les deux fonctions avec les scripts
+du dossier `support`. Préserver le schéma lors d’un retour applicatif après
+le premier retour terminal enregistré. Le rollback SQL est réservé à une
+recette sur `cerp_test` sans retour terminal enregistré.
+
 
 ## Réservation des barres avant validation technique de l’OF
 

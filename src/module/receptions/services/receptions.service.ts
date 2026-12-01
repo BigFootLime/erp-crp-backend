@@ -14,11 +14,11 @@ import * as repo from "../repository/receptions.repository"
 
 type UploadedDocument = Express.Multer.File
 
-export const listReceptionsSVC = (filters: ListReceptionsQueryDTO) => repo.repoListReceptions(filters)
+export const listReceptionsSVC = (filters: ListReceptionsQueryDTO, treatmentActor?: number) => repo.repoListReceptions(filters, treatmentActor)
 
-export const getReceptionsKpisSVC = () => repo.repoGetReceptionsKpis()
+export const getReceptionsKpisSVC = (treatmentsOnly?: boolean) => repo.repoGetReceptionsKpis(treatmentsOnly)
 
-export const getReceptionSVC = (id: string) => repo.repoGetReception(id)
+export const getReceptionSVC = (id: string, treatmentActor?: number) => repo.repoGetReception(id, treatmentActor)
 
 export const createReceptionSVC = (body: CreateReceptionBodyDTO, audit: AuditContext) => repo.repoCreateReception(body, audit)
 
@@ -30,14 +30,14 @@ export const createReceptionLineSVC = (receptionId: string, body: CreateLineBody
 export const createLotForLineSVC = (receptionId: string, lineId: string, body: CreateLotForLineBodyDTO, audit: AuditContext) =>
   repo.repoCreateLotForLine(receptionId, lineId, body, audit)
 
-export const attachReceptionDocumentsSVC = (receptionId: string, body: AttachDocumentsBodyDTO, docs: UploadedDocument[], audit: AuditContext) =>
-  repo.repoAttachDocuments(receptionId, body, docs, audit)
+export const attachReceptionDocumentsSVC = (receptionId: string, body: AttachDocumentsBodyDTO, docs: UploadedDocument[], audit: AuditContext, treatmentsOnly?: boolean) =>
+  repo.repoAttachDocuments(receptionId, body, docs, audit, treatmentsOnly)
 
 export const removeReceptionDocumentSVC = (receptionId: string, docId: string, audit: AuditContext) =>
   repo.repoRemoveDocument(receptionId, docId, audit)
 
-export const downloadReceptionDocumentSVC = (receptionId: string, docId: string, audit: AuditContext) =>
-  repo.repoGetDocumentForDownload(receptionId, docId, audit)
+export const downloadReceptionDocumentSVC = (receptionId: string, docId: string, audit: AuditContext, treatmentsOnly?: boolean) =>
+  repo.repoGetDocumentForDownload(receptionId, docId, audit, treatmentsOnly)
 
 export const startIncomingInspectionSVC = (receptionId: string, lineId: string, audit: AuditContext) =>
   repo.repoStartInspection(receptionId, lineId, audit)

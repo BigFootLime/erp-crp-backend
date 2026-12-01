@@ -102,6 +102,7 @@ import {
   MODULE_CATALOG,
   PROTECTED_MODULE_KEYS,
   isAuthenticatedMatiereReferentialRequest,
+  resolveModuleAccessKeysForRequest,
   resolveModuleKeyForPath,
 } from "../module/access-control/domain/module-catalog";
 import * as service from "../module/access-control/services/access-control.service";
@@ -221,6 +222,15 @@ describe("Catalogue de modules #326", () => {
     expect(isAuthenticatedMatiereReferentialRequest("/stock/matiere-sous-etats/5", "PATCH")).toBe(true);
     expect(isAuthenticatedMatiereReferentialRequest("/stock/articles", "GET")).toBe(false);
     expect(isAuthenticatedMatiereReferentialRequest("/stock/matiere-nuances/5/other", "PATCH")).toBe(false);
+  });
+
+  it("partage uniquement les points d’entrée de retour de traitement avec Stock", () => {
+    expect(resolveModuleAccessKeysForRequest("/api/v1/receptions/expected-lines", "GET")).toEqual(["qualite", "stock"]);
+    expect(resolveModuleAccessKeysForRequest("/api/v1/receptions/lot/confirm", "POST")).toEqual(["qualite", "stock"]);
+    expect(resolveModuleAccessKeysForRequest("/receptions/lot/lines/line/operator-control/return", "POST")).toEqual(["qualite", "stock"]);
+    expect(resolveModuleAccessKeysForRequest("/receptions/lot/lines/line/inspection/decide", "POST")).toEqual(["qualite"]);
+    expect(resolveModuleAccessKeysForRequest("/receptions/lot/lines/line/stock", "POST")).toEqual(["qualite"]);
+    expect(resolveModuleAccessKeysForRequest("/qualite/v2/derogations/d/transitions", "POST")).toEqual(["qualite"]);
   });
 
   it("rend les nouveaux espaces sélectionnables séparément dans la tour d'accès", () => {

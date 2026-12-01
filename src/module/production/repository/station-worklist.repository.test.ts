@@ -26,7 +26,7 @@ describe("repoWorklist", () => {
       limit: 50,
     });
 
-    const [sql, values] = mocks.query.mock.calls[0] as [string, unknown[]];
+    const [sql, values] = mocks.query.mock.calls.at(-1)! as [string, unknown[]];
     expect(values).toEqual([null, null, null, false, false]);
     expect(sql).toContain("$1::uuid");
     expect(sql).toContain("$2::text");
@@ -37,7 +37,7 @@ describe("repoWorklist", () => {
   });
   it('applies the prepared material operation filter before the candidate limit',async()=>{
     await repoWorklist({machineId:null,workshopZone:null,q:null,machineOnly:false,includeBlocked:true,materialOnly:true,limit:30});
-    const [sql,values]=mocks.query.mock.calls[0] as [string,unknown[]];
+    const [sql,values]=mocks.query.mock.calls.at(-1)! as [string,unknown[]];
     expect(values[4]).toBe(true);
     expect(sql.indexOf("mn.technical_version_id=o.piece_technique_version_id")).toBeLessThan(sql.indexOf('LIMIT 500'));
   });
@@ -75,8 +75,9 @@ describe("repoWorklist", () => {
     expect(rows.map(({of_id, prepared_prelaunch}) => [of_id, prepared_prelaunch])).toEqual([
       [7,true],[8,true],[9,false],
     ]);
-    expect(mocks.query).toHaveBeenCalledTimes(1);
-    const [sql] = mocks.query.mock.calls[0] as [string, unknown[]];
+    expect(mocks.query.mock.calls[0][0]).toContain("to_regclass('public.data_cutover_wip_operation_checkpoints')");
+    expect(mocks.query).toHaveBeenCalledTimes(2);
+    const [sql] = mocks.query.mock.calls.at(-1)! as [string, unknown[]];
     expect(sql).toContain("ORDER BY v.decided_at DESC,v.id DESC");
     expect(sql).toContain("validation.invalidated_at IS NULL");
     expect(sql).toContain("slot.archived_at IS NULL");
@@ -93,6 +94,6 @@ describe("repoWorklist", () => {
     const rows = await repoWorklist({ machineId:null, workshopZone:null, q:null,
       machineOnly:false, materialOnly:true, includeBlocked:true, limit:50 });
     expect(rows[0].date_fin_prevue).toBe(expected);
-    expect(mocks.query.mock.calls[0][0]).toContain("to_char(o.date_fin_prevue, 'YYYY-MM-DD')");
+    expect(mocks.query.mock.calls.at(-1)![0]).toContain("to_char(o.date_fin_prevue, 'YYYY-MM-DD')");
   });
 });

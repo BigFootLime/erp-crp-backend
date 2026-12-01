@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { assertDeliveryNoteTx } from "./receipt-delivery-note.repository";
 import type { PoolClient } from 'pg';
 import { HttpError } from '../../../utils/httpError';
@@ -5,26 +6,32 @@ import { consumableCommand } from '../../production/repository/consumable-comman
 import { lockFutureMaterialSupplyTx } from '../../production/repository/material-future-supply.repository';
 import { lockMaterialReceiptRecipientsTx } from '../../production/repository/of-material-receipts.repository';
 import { closeFullyStockedMaterialReceipt,repoCreateReception,repoCreateLine,repoCreateLotForLine,repoCreateStockReceiptLocked,type AuditContext } from './receptions.repository';
-import { readExpectedReceiptLinesTx } from './expected-receipts.repository';
+import { expectedTreatmentReturnSql, readExpectedReceiptLinesTx } from './expected-receipts.repository';
 import { readOffStockSurplusTx } from './off-stock-surplus.repository';
 import {postToolReceiptTx} from './receipt-tool-stock.repository';
 import type { PrepareGroupedReceipt,ConfirmGroupedReceipt } from '../validators/grouped-receipts.validators';
 import { roleHasCommandeFournisseurCapability } from '../../commande-fournisseur/domain/commande-fournisseur-rbac';
 import { groupedMaterialBarPortions } from '../domain/grouped-material-bars';
+import { bindReceiptSubcontractTx, readReceiptSubcontract } from "./receipt-subcontract.repository";
+import { assertTreatmentReceiptDraft, TREATMENT_RECEIPT_PREPARE } from "./treatment-receipt-access";
 
-export async function prepareGroupedReceipt(body:PrepareGroupedReceipt,audit:AuditContext){
-  return consumableCommand({},'RECEIPT_PREPARE',body,audit,async tx=>{
+export async function prepareGroupedReceipt(body:PrepareGroupedReceipt,audit:AuditContext,treatmentsOnly=false){
+  return consumableCommand({},treatmentsOnly ? TREATMENT_RECEIPT_PREPARE : 'RECEIPT_PREPARE',body,audit,async tx=>{
     const supplier=(await tx.query('SELECT id FROM public.fournisseurs WHERE id=$1::uuid',[body.supplierId])).rows[0];
     if(!supplier)throw new HttpError(422,'RECEIPT_SUPPLIER_REQUIRED','Fournisseur introuvable.');
+    if (treatmentsOnly && !(await tx.query(`SELECT 1 FROM public.commande_fournisseur_ligne l
+      JOIN public.commande_fournisseur c ON c.id=l.commande_id WHERE c.fournisseur_id=$1::uuid AND l.statut_ligne='ACTIVE'
+        AND c.statut IN('ENVOYEE','ACCUSE_RECU','PARTIELLEMENT_RECUE','RECUE') AND ${expectedTreatmentReturnSql} LIMIT 1`, [body.supplierId])).rowCount)
+      throw new HttpError(403,'TREATMENT_RECEIPT_NOT_EXPECTED','Aucun retour expédié de ce fournisseur n’est attendu.');
     const receipt=await repoCreateReception({fournisseur_id:body.supplierId,supplier_reference:body.reference,reception_date:body.date},audit,tx);
     await tx.query("UPDATE public.receptions_fournisseurs SET confirmation_state='DRAFT' WHERE id=$1::uuid",[receipt.id]);
     return {id:receipt.id,number:receipt.reception_no,state:'DRAFT' as const};
   });
 }
 
-export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGroupedReceipt,audit:AuditContext){
+export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGroupedReceipt,audit:AuditContext,treatmentsOnly=false){
   const actionBody={...body,receiptId};
-  return consumableCommand({},'RECEIPT_CONFIRM',actionBody,audit,async tx=>{
+  return consumableCommand({},treatmentsOnly ? 'RECEIPT_CONFIRM_TREATMENT' : 'RECEIPT_CONFIRM',actionBody,audit,async tx=>{
     const lineIds=body.lines.map(l=>l.lineId);
     // Line creation and stock posting share this lock. Take it before any OF,
     // order or receipt locks, including when the final posting closes the order.
@@ -33,11 +40,12 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
     await lockFutureMaterialSupplyTx(tx,lineIds);
     const receipt=(await tx.query<{id:string;number:string;supplierId:string;state:string|null;status:string}>(`SELECT id::text,reception_no AS number,fournisseur_id::text AS "supplierId",confirmation_state AS state,status FROM public.receptions_fournisseurs WHERE id=$1::uuid FOR UPDATE`,[receiptId])).rows[0];
     if(!receipt)throw new HttpError(404,'RECEIPT_NOT_FOUND','Réception introuvable.');
+    if(treatmentsOnly) await assertTreatmentReceiptDraft(tx,receiptId,audit.user_id);
     if(receipt.state!=='DRAFT'||receipt.status!=='OPEN')throw new HttpError(409,'RECEIPT_ALREADY_CONFIRMED','Cette réception est déjà validée ou annulée. Relisez son résultat avant de saisir une nouvelle livraison.');
     if((await tx.query('SELECT 1 FROM public.reception_fournisseur_lignes WHERE reception_id=$1::uuid LIMIT 1',[receiptId])).rows.length)
       throw new HttpError(409,'RECEIPT_DRAFT_HAS_LINES','Ce brouillon contient déjà des lignes officielles. Faites vérifier la réception.');
     const documentIds=await assertDeliveryNoteTx(tx,receiptId);
-    const current=await readExpectedReceiptLinesTx(tx,{page:1,pageSize:100},lineIds);
+    const current=await readExpectedReceiptLinesTx(tx,{page:1,pageSize:100},lineIds,treatmentsOnly);
     const actor=(await tx.query<{role:string}>('SELECT role FROM public.users WHERE id=$1',[audit.user_id])).rows[0];
     for(const choice of body.lines){
       const line=current.items.find(i=>i.id===choice.lineId);
@@ -48,7 +56,9 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
         throw new HttpError(422,'RECEIPT_SERVICE_OFF_STOCK','Une prestation hors stock ne comporte ni lot, ni barres, ni destination de stock.');
       if(choice.quantity>line.remaining+0.000001&&(!roleHasCommandeFournisseurCapability(actor?.role,'over_receipt')||!choice.overReceiptReason||choice.overReceiptReason.length<3))
         throw new HttpError(403,'RECEIPT_OVER_DELIVERY_FORBIDDEN','Une sur-réception exige l’autorisation dédiée et une justification.');
-      if(line.stockManaged&&!choice.destination)throw new HttpError(422,'RECEIPT_DESTINATION_REQUIRED','Confirmez le magasin et l’emplacement de réception.');
+      if(line.treatmentCustody != null && choice.quantity>line.treatmentCustody+0.000001)
+        throw new HttpError(409,'SUBCONTRACT_OVER_RETURN','Le retour dépasse le solde de l’envoi en traitement.');
+      if(line.stockManaged&&!line.treatmentReturn&&!choice.destination)throw new HttpError(422,'RECEIPT_DESTINATION_REQUIRED','Confirmez le magasin et l’emplacement de réception.');
       if(line.consumptionMode==='GLOBAL_PACK'&&!choice.packs.length)throw new HttpError(422,'RECEIPT_PACKS_REQUIRED','Identifiez séparément chaque palette ou conditionnement reçu.');
       groupedMaterialBarPortions(line,choice);
       if(choice.destination){
@@ -92,6 +102,16 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
       }
     }
     await tx.query("UPDATE public.receptions_fournisseurs SET confirmation_state='CONFIRMED',confirmation_key=$2::uuid,confirmed_at=now(),confirmed_by=$3,updated_at=now(),updated_by=$3 WHERE id=$1::uuid",[receiptId,body.idempotencyKey,audit.user_id]);
+    for (const result of results) {
+      if (!current.items.find(item => item.id === result.orderLineId)?.treatmentReturn) continue;
+      const context = await readReceiptSubcontract(tx, result.receiptLineId);
+      const candidates = context?.options.filter(origin => origin.available > 0) ?? [];
+      if (candidates.length !== 1 || candidates[0].available < result.quantity || candidates[0].outstanding < result.quantity) continue;
+      const version = (await tx.query<{ processing_version: number }>(
+        "SELECT processing_version FROM public.reception_fournisseur_lignes WHERE id=$1::uuid", [result.receiptLineId])).rows[0].processing_version;
+      await bindReceiptSubcontractTx(tx, receiptId, result.receiptLineId, { idempotencyKey: randomUUID(), expectedVersion: version,
+        origins: [{ issueEventId: candidates[0].issue_event_id, quantity: result.quantity }] }, audit);
+    }
     await closeFullyStockedMaterialReceipt(tx, receiptId, audit);
     const surplus=await readOffStockSurplusTx(tx,results.filter(r=>{const l=current.items.find(l=>l.id===r.orderLineId)!;return !l.stockManaged&&!l.toolId&&!l.offStockService;}).map(r=>r.receiptLineId));
     return {id:receiptId,number:receipt.number,state:'CONFIRMED' as const,documentIds,lines:results.map(r=>({...r,unallocatedOffStock:surplus.get(r.receiptLineId)??null}))};

@@ -1,4 +1,6 @@
 import { assertDeliveryNoteTx } from "./receipt-delivery-note.repository";
+import { acceptedSubcontractQuarantineSql, disposedSubcontractQuarantineSql, finishedSubcontractQuantitySql } from "./receipt-subcontract-stock-evidence";
+import { treatmentReceiptLineSql } from "./treatment-receipt-access";
 import { receiptArticleContextSql, receiptOperatorKindSql } from './receipt-article-context';
 import { applyOperatorRequirements, operatorMaterialDimensions, requiredOperatorState, type MaterialControlDefinition, type OperatorDimension } from '../domain/operator-control-dimensions';
 import { proposeReceivedMaterialBars } from '../../stock/domain/material-bar-receipt';
@@ -33,6 +35,8 @@ export type ProcessingLine = {
   flowContext?: { material?: MaterialControlDefinition | null };
   materialBarProposal?: ReturnType<typeof proposeReceivedMaterialBars>;
   transferred?: number;
+  treatmentReturn?: true;
+  treatmentFinished?: number;
   id: string;
   receptionId: string;
   receptionNumber: string;
@@ -140,7 +144,7 @@ export async function readProcessingLine(
         | "blocking"
         | "accepted"
         | "controlId"
-      > & { operatorKind: "MP" | null; operatorRequirements?: unknown }
+      > & { operatorKind: "MP" | null; operatorRequirements?: unknown; acceptedConcession: number }
     >(
       `
     SELECT l.id::text,l.reception_id::text AS "receptionId",r.reception_no AS "receptionNumber",r.status AS "receiptStatus",
@@ -148,13 +152,15 @@ export async function readProcessingLine(
       l.receipt_tool_id AS "toolId",l.stock_managed AS "stockManaged",l.receipt_quality_required AS "qualityRequired",
       ${receiptOperatorKindSql} AS "operatorKind",
       coalesce(cl.exigences_qualite,'[]'::jsonb) AS "operatorRequirements",
-      COALESCE(d.disposed,0)::float8 AS disposed,COALESCE(d.open_nc,0)::integer AS "openNc",
+      (COALESCE(d.disposed,0)+${disposedSubcontractQuarantineSql("l.id")})::float8 AS disposed,COALESCE(d.open_nc,0)::integer AS "openNc",
        l.article_id::text AS "articleId",a.code AS "articleCode",COALESCE(l.designation,a.designation) AS designation,
        ${receiptArticleContextSql('a','lot.client_proprietaire_id')} AS "flowContext",
       l.stock_article_id::text AS "stockArticleId",mp.code AS "stockArticleCode",COALESCE(f.nom,f.raison_sociale,'') AS "supplierName",c.code AS "orderCode",
       l.lot_id::text AS "lotId",lot.lot_code AS "lotCode",lot.lot_status AS "lotStatus",l.unite AS unit,l.stock_unit AS "stockUnit",
       COALESCE(l.stock_conversion_coef,1)::float8 AS coefficient,l.destination_magasin_id::text AS "destinationMagasinId",l.destination_emplacement_id AS "destinationEmplacementId",
       l.qty_received::float8 AS received,COALESCE((SELECT sum(quantity) FROM public.reception_packaging p WHERE p.receipt_line_id=l.id AND p.voided_at IS NULL),0)::float8 AS packed,
+      ${finishedSubcontractQuantitySql("l.id")}::float8 AS "treatmentFinished",
+      ${acceptedSubcontractQuarantineSql("l.id")}::float8 AS "acceptedConcession",
       (COALESCE((SELECT sum(s.qty) FROM public.reception_fournisseur_stock_receipts s JOIN public.stock_movements m ON m.id=s.stock_movement_id WHERE s.reception_line_id=l.id AND m.status='POSTED'),0)
        +COALESCE((SELECT sum(s.quantity) FROM public.reception_tool_stock_receipts s WHERE s.receipt_line_id=l.id),0))::float8 AS stocked
     FROM public.reception_fournisseur_lignes l JOIN public.receptions_fournisseurs r ON r.id=l.reception_id
@@ -212,6 +218,7 @@ export async function readProcessingLine(
     blocking.push(
       "Rattachez le retour aux lots expédiés du dossier de sous-traitance.",
     );
+  if (subcontract && row.openNc > 0) blocking.unshift("La non-conformité du retour doit être traitée par Qualité.");
   if (row.receiptStatus === "CANCELLED") blocking.push("Réception annulée.");
   if (row.packed > accepted + 0.000001)
     blocking.push(
@@ -230,15 +237,17 @@ export async function readProcessingLine(
     )
   ).rows;
   const transferred=await receiptTransferred(tx,lineId);
-  const { operatorKind, operatorRequirements, ...line } = row;
+  const finished = row.treatmentFinished ?? 0;
+  const { operatorKind, operatorRequirements, acceptedConcession, ...line } = row;
+  accepted = Math.min(row.received, Math.max(accepted, acceptedConcession));
   const material = row.flowContext?.material;
   const grade = material?.grade?.trim() || null;
   const materialState = requiredOperatorState(material?.state?.trim() || null, operatorRequirements);
   const dimensions = operatorKind ? applyOperatorRequirements(operatorMaterialDimensions(material), grade, operatorRequirements, materialState) : null;
   const operatorEligible = operatorKind && dimensions && !row.reconciliationRequired && !subcontract && !row.stocked && !row.packed && !row.disposed && !transferred;
-  if (formalQualityMessage && !operatorEligible) blocking.unshift(formalQualityMessage);
+  if (formalQualityMessage && !operatorEligible && !subcontract) blocking.unshift(formalQualityMessage);
   const progress = receiptProcessingState(
-    { ...row, accepted,packed:row.packed+transferred,stocked:row.stocked+transferred },
+    { ...row, accepted,packed:row.packed+transferred+finished,stocked:row.stocked+transferred+finished },
     blocking.length > 0,
   );
   if (row.policy === "STANDARD") {
@@ -263,9 +272,14 @@ export async function readProcessingLine(
       !row.reconciliationRequired &&
       row.receiptStatus !== "CANCELLED" &&
       row.openNc === 0 &&
-      Math.abs(row.stocked + transferred + row.disposed - row.received) < 0.000001
+      Math.abs(row.stocked + transferred + row.disposed + finished - row.received) < 0.000001
     )
       progress.stage = "DONE";
+    if (subcontract) {
+      progress.queues.TO_PACK = 0;
+      progress.queues.TO_STOCK = 0;
+      if (progress.stage === "TO_PACK" || progress.stage === "TO_STOCK") progress.stage = "TO_CONTROL";
+    }
   }
   return {
     ...line,
@@ -289,6 +303,7 @@ export async function readProcessingLine(
       quantity: progress.queues.TO_STOCK, sourceLengthMm: row.flowContext?.material?.sourceLengthMm,
     }),
     transferred,
+    ...(subcontract ? { treatmentReturn: true as const, stocked: row.stocked + finished } : {}),
     accepted,
     controlId,
     blocking,
@@ -317,8 +332,7 @@ export function receiptAllowedActions(
   const pieces = line.policy === "PIECES_CONTROLE_EMBALLAGE";
   const actions: string[] = [];
   if (line.operatorControl && !line.operatorControl.reopenRequired) actions.push("operator-control");
-  if (line.subcontract && !line.subcontract.linked)
-    actions.push("subcontract-origins");
+  if (line.subcontract) return line.subcontract.linked ? [] : ["subcontract-origins"];
   if (pieces) actions.push("stock-article");
   if (line.reconciliationRequired)
     return [
@@ -372,6 +386,11 @@ export function assertProcessingWritable(
     );
 }
 
+export function assertNotSubcontractMaterialStock(line: Pick<ProcessingLine, "subcontract">) {
+  if (line.subcontract)
+    throw new HttpError(409, "SUBCONTRACT_MATERIAL_STOCK_FORBIDDEN", "Traitez les pièces de sous-traitance depuis le contrôle du retour, vers la gamme ou le stock de l’article fabriqué.");
+}
+
 export async function packReceipt(
   receptionId: string,
   lineId: string,
@@ -388,6 +407,7 @@ export async function packReceipt(
       const line = await readProcessingLine(tx, lineId, receptionId, true);
       assertProcessingWritable(line, body.expectedVersion);
       await assertReceiptSubcontractLinked(tx, lineId);
+      assertNotSubcontractMaterialStock(line);
       if (!line.lotId || !line.controlId)
         throw new HttpError(
           409,
@@ -448,6 +468,7 @@ export async function configureStockArticle(
     async (tx) => {
       const line = await readProcessingLine(tx, lineId, receptionId, true);
       assertProcessingWritable(line, body.expectedVersion, true);
+      assertNotSubcontractMaterialStock(line);
       const target = (
         await tx.query<{ unite: string }>(
           `SELECT unite FROM public.articles a WHERE a.id=$1::uuid AND a.article_category='matiere' AND a.stock_managed AND a.is_active
@@ -571,7 +592,7 @@ export async function voidPackaging(
   );
 }
 
-export async function listProcessingLines(filters: ProcessingQuery) {
+export async function listProcessingLines(filters: ProcessingQuery, treatmentsOnly = false) {
   let search = filters.q ?? "",
     entityFilter = "",
     entityId: string | null = null;
@@ -607,19 +628,26 @@ export async function listProcessingLines(filters: ProcessingQuery) {
   try {
     await tx.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const wip=await receiptTransferInstalled(tx)?'public.subcontract_receipt_transferred_968(v.id)':'0';
+    const accounted = `(${wip}+${finishedSubcontractQuantitySql("v.id")})`;
+    const disposed = `(COALESCE(d.disposed,0)+${disposedSubcontractQuarantineSql("v.id")})`;
+    const treatment = "EXISTS(SELECT 1 FROM public.reception_fournisseur_lignes l JOIN public.commande_fournisseur_ligne cl ON cl.id=l.commande_fournisseur_ligne_id WHERE l.id=v.id AND cl.type='SOUS_TRAITANCE')";
     const stagePredicate: Record<string, string> = {
-      TO_CONTROL: "v.received > v.accepted+COALESCE(d.disposed,0)",
-      TO_PACK: `v.policy='PIECES_CONTROLE_EMBALLAGE' AND v.accepted > v.packed+${wip}`,
+      TO_CONTROL: `CASE WHEN ${treatment} THEN NOT v.reconciliation_required AND COALESCE(d.open_nc,0)=0
+        AND v.lot_status IS DISTINCT FROM 'BLOQUE' AND v.received>v.stocked+${accounted}+${disposed}
+        AND EXISTS(SELECT 1 FROM public.reception_subcontract_origins b WHERE b.receipt_line_id=v.id)
+        ELSE v.received > v.accepted+${disposed} END`,
+      TO_PACK: `NOT ${treatment} AND v.policy='PIECES_CONTROLE_EMBALLAGE' AND v.accepted > v.packed+${accounted}`,
       TO_STOCK:
-        `LEAST(v.accepted,CASE WHEN v.policy='PIECES_CONTROLE_EMBALLAGE' THEN v.packed+${wip} ELSE v.accepted END) > v.stocked+${wip} AND (v.stock_managed OR v.receipt_tool_id IS NOT NULL)`,
-      DONE: `NOT v.reconciliation_required AND ((v.stocked+${wip}+COALESCE(d.disposed,0) >= v.received AND COALESCE(d.open_nc,0)=0) OR (NOT v.stock_managed AND v.receipt_tool_id IS NULL AND v.accepted>=v.received))`,
+        `NOT ${treatment} AND LEAST(v.accepted,CASE WHEN v.policy='PIECES_CONTROLE_EMBALLAGE' THEN v.packed+${accounted} ELSE v.accepted END) > v.stocked+${accounted} AND (v.stock_managed OR v.receipt_tool_id IS NOT NULL)`,
+      DONE: `NOT v.reconciliation_required AND ((v.stocked+${accounted}+${disposed} >= v.received AND COALESCE(d.open_nc,0)=0) OR (NOT v.stock_managed AND v.receipt_tool_id IS NULL AND v.accepted>=v.received))`,
       BLOCKED: `v.reconciliation_required OR COALESCE(d.open_nc,0)>0 OR v.lot_status='BLOQUE' OR v.packed>v.accepted
         OR EXISTS(SELECT 1 FROM public.reception_fournisseur_lignes r LEFT JOIN public.commande_fournisseur_ligne cl ON cl.id=r.commande_fournisseur_ligne_id WHERE r.id=v.id
-          AND ((r.receipt_quality_required AND (r.lot_id IS NULL OR v.lot_status IN('EN_ATTENTE','QUARANTAINE') OR NOT EXISTS(SELECT 1 FROM public.quality_control q WHERE q.lot_id=r.lot_id AND q.reception_ligne_id=r.id AND q.trigger_type='RECEPTION')))
+          AND ((cl.type IS DISTINCT FROM 'SOUS_TRAITANCE' AND r.receipt_quality_required AND (r.lot_id IS NULL OR v.lot_status IN('EN_ATTENTE','QUARANTAINE') OR NOT EXISTS(SELECT 1 FROM public.quality_control q WHERE q.lot_id=r.lot_id AND q.reception_ligne_id=r.id AND q.trigger_type='RECEPTION')))
             OR (cl.type='SOUS_TRAITANCE' AND NOT EXISTS(SELECT 1 FROM public.reception_subcontract_origins b WHERE b.receipt_line_id=r.id))))`,
     };
     const where = `v.receipt_status<>'CANCELLED' AND ($1='' OR concat_ws(' ',v.reception_number,v.article_code,v.designation,v.supplier_name,v.order_code,v.lot_code) ILIKE $1) AND ($2::text IS NULL OR true) ${entityFilter}
-      ${filters.stage ? `AND (${stagePredicate[filters.stage]})` : ""}`;
+      ${filters.stage ? `AND (${stagePredicate[filters.stage]})` : ""}
+      ${treatmentsOnly ? `AND EXISTS(SELECT 1 FROM public.reception_fournisseur_lignes l WHERE l.id=v.id AND ${treatmentReceiptLineSql("l")})` : ""}`;
     const params = [search ? `%${search}%` : "", entityId];
     const total = Number(
       (

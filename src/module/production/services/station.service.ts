@@ -712,7 +712,7 @@ export async function svcWorklist(params: {
       has_plan_document: row.has_plan_document,
       first_article_pending: row.first_article_required && !row.first_article_passed,
       qty_pending_control: row.qty_pending_control,
-      remaining_quantity: remaining,
+      remaining_quantity: row.operation_remaining,
     });
 
     return stripCostFields(
@@ -721,6 +721,7 @@ export async function svcWorklist(params: {
         phase: row.phase,
         designation: row.designation,
         operation_status: row.operation_status,
+        operation_remaining: row.operation_remaining,
         of: {
           id: row.of_id,
           numero: row.of_numero,

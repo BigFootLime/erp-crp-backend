@@ -9,6 +9,8 @@ type RecordedReturn = {
   verdict: "CONFORME" | "NON_CONFORME";
   appearance: "OK" | "NOK";
   nonConformityId: string | null;
+  measurements?: Array<{ characteristicKey: string; sampleNo: number; valueMm: number }>;
+  planMeasurements?: Array<{ characteristicKey: string; sampleNo: number; value: number }>;
 };
 
 type ReturnSource = {

@@ -416,6 +416,11 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       "UPDATE public.magasins m SET warehouse_id=w.id FROM public.warehouses w WHERE m.id=$1::uuid AND w.code=m.code",
       [warehouse],
     );
+    if (returnControlEnabled && !(await pool.query("SELECT 1 FROM public.emplacements WHERE location_type='QUARANTINE' AND is_active LIMIT 1")).rowCount) {
+      await repoCreateEmplacement(warehouse, createEmplacementSchema.parse({
+        body: { code: "PRISON-1069", location_type: "QUARANTINE" },
+      }).body, audit());
+    }
   });
   afterAll(async () => {
     await pool.end();
@@ -1036,7 +1041,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       .rejects.toMatchObject({ code: "SUBCONTRACT_RETURN_NONCONFORMITY_EVIDENCE_REQUIRED" });
     const refusal = { ...input, verdict: "NON_CONFORME" as const, appearance: "NOK" as const, measurements: [], comment: "Aspect rayé au retour." };
     const recorded = await recordReceiptReturnControl(f.receipt, f.line, refusal, actor);
-    expect(recorded).toMatchObject({ verdict: "NON_CONFORME", nonConformityId: expect.any(String) });
+    expect(recorded).toMatchObject({ verdict: "NON_CONFORME", destination: "QUARANTINE", nonConformityId: expect.any(String) });
     expect(await recordReceiptReturnControl(f.receipt, f.line, refusal, actor)).toEqual(recorded);
     await expect(assertSubcontractReturnVerified(pool, f.line)).resolves.toBeUndefined();
     expect(await readReceiptReturnControl(f.receipt, f.line, true)).toMatchObject({ canRecord: false,
@@ -1079,7 +1084,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     await expect(repoRemoveDocument({ entity_type: "CONTROL", entity_id: control, doc_id: pinnedDocument, audit: actor }))
       .rejects.toMatchObject({ code: "AUTOCONTROL_SCAN_IN_USE" });
   });
-  it.skipIf(!returnControlEnabled).each(["operator release", "formal quality", "nonconformity"] as const)(
+  it.skipIf(!returnControlEnabled).each(["operator release", "published empty plan", "formal quality", "nonconformity", "nonconformity with plan"] as const)(
     "keeps the pinned GED evidence and handles the handwritten return with %s", async (outcome) => {
     const f = await subcontractFixture(false, undefined, 0);
     const actor = { ...audit(), role: "Directeur", request_id: null };
@@ -1173,15 +1178,30 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     await pool.query("DELETE FROM public.ged_document_links WHERE id=$1", [cutoverLink]);
     await expect(readReceiptReturnDocument(f.receipt, f.line, f.issueEventId, randomUUID())).rejects.toMatchObject({ code: "SUBCONTRACT_RETURN_SCAN_NOT_FOUND" });
     await expect(assertSubcontractReturnVerified(pool, f.line)).rejects.toMatchObject({ code: "SUBCONTRACT_RETURN_CONTROL_REQUIRED" });
-    if (outcome === "formal quality") {
+    const withRequiredPlan = outcome === "formal quality" || outcome === "nonconformity with plan";
+    if (withRequiredPlan || outcome === "published empty plan") {
       const formalPlan = randomUUID();
       await pool.query("INSERT INTO public.quality_control_plan(id,code,label,status,trigger_type,article_id,sampling_rule,published_at,published_by,created_by,updated_by) " +
-        "VALUES($1,$2,'Exigence de retour fixture','PUBLISHED','RECEPTION',$3,'LOT',now(),$4,$4,$4)", [formalPlan, "RET-" + formalPlan, f.id, user]);
+        "VALUES($1,$2,'Exigence de retour fixture',$5,'RECEPTION',$3,'LOT',CASE WHEN $5='PUBLISHED' THEN now() END,CASE WHEN $5='PUBLISHED' THEN $4::int END,$4,$4)",
+      [formalPlan,"RET-"+formalPlan,f.id,user,withRequiredPlan?"DRAFT":"PUBLISHED"]);
+      if (withRequiredPlan) {
+        await pool.query(`INSERT INTO public.quality_control_plan_characteristic(
+          plan_id,characteristic_key,position,label,characteristic_type,value_kind,unit,nominal,tolerance_min,tolerance_max,
+          criticality,mandatory,sampling_rule,trigger_type)
+          VALUES($1,'epaisseur-retour',1,'Épaisseur au retour','DIMENSIONAL','NUMERIC','mm',15,-0.1,0.1,'MAJOR',true,'LOT','RECEPTION')`, [formalPlan]);
+        await pool.query("UPDATE public.quality_control_plan SET status='PUBLISHED',published_at=now(),published_by=$2 WHERE id=$1",[formalPlan,user]);
+      }
     }
-    if (outcome !== "nonconformity") {
+    if (outcome !== "nonconformity" && outcome !== "nonconformity with plan") {
       const formal = outcome === "formal quality";
+      const next = randomUUID();
+      await pool.query("INSERT INTO public.of_operations(id,of_id,revision_id,phase,designation) " +
+        "SELECT $1,of_id,revision_id,20,'Reprise après traitement' FROM public.of_operations WHERE id=$2",
+        [next, f.operationId]);
       const returnState = await readReceiptReturnControl(f.receipt, f.line, true);
-      expect(returnState.formalQualityRequired).toBe(formal);
+      expect(returnState.formalQualityRequired).toBe(false);
+      if (formal) expect(returnState.validationBlock).toMatchObject({code:"SUBCONTRACT_RETURN_PLAN_EVIDENCE_REQUIRED",
+        details:{missing:[{characteristicKey:"epaisseur-retour",requiredSamples:1,writableInReturn:true,standaloneSampleNumbers:[1]}]}});
       const conforming = { idempotencyKey: randomUUID(), expectedVersion: returnState.version, sourceIssueId: f.issueEventId,
         appearance: "OK" as const, verdict: "CONFORME" as const, measurements: [] };
       const existingLotDecision = await pool.connect();
@@ -1205,49 +1225,64 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
         await existingLotDecision.query("ROLLBACK");
         existingLotDecision.release();
       }
+      if (formal) {
+        await expect(recording).rejects.toMatchObject({status:409,code:"SUBCONTRACT_RETURN_PLAN_EVIDENCE_REQUIRED"});
+        expect(await readReceiptReturnControl(f.receipt,f.line,true)).toMatchObject({canRecord:true});
+        expect((await readReceiptReturnControl(f.receipt,f.line,true)).sources[0].recorded).toBeUndefined();
+        expect((await pool.query("SELECT lot_status FROM public.lots WHERE id=$1",[f.lot])).rows[0].lot_status).toBe("QUARANTAINE");
+        expect((await pool.query("SELECT 1 FROM public.quality_control WHERE reception_ligne_id=$1", [f.line])).rowCount).toBe(0);
+        const command = (value: number) => ({...conforming,planMeasurements:[{characteristicKey:"epaisseur-retour",sampleNo:1,value}]});
+        await expect(recordReceiptReturnControl(f.receipt,f.line,command(14.8),actor)).rejects.toMatchObject({
+          status:409,code:"SUBCONTRACT_RETURN_PLAN_OUT_OF_TOLERANCE",
+        });
+        const released = await recordReceiptReturnControl(f.receipt,f.line,command(15.05),actor);
+        expect(released).toMatchObject({destination:"NEXT_OPERATION",releasedQuantity:100});
+        await expect(recordReceiptReturnControl(f.receipt,f.line,command(15.05),actor)).resolves.toEqual(released);
+        expect((await readReceiptReturnControl(f.receipt,f.line,true)).sources[0].recorded?.planMeasurements)
+          .toMatchObject([{characteristicKey:"epaisseur-retour",sampleNo:1,value:15.05}]);
+        return;
+      }
       const result = await recording;
-      expect(result).toMatchObject({ verdict: "CONFORME", formalQualityRequired: formal, releasedQuantity: formal ? 0 : 100 });
+      expect(result).toMatchObject({ verdict: "CONFORME", formalQualityRequired: false, releasedQuantity: 100 });
       expect(await recordReceiptReturnControl(f.receipt, f.line, conforming, actor)).toEqual(result);
       expect(await readReceiptReturnControl(f.receipt, f.line, true)).toMatchObject({
-        canRecord: false, formalQualityRequired: formal, sources: [{ recorded: { verdict: "CONFORME" } }],
+        canRecord: false, formalQualityRequired: false, sources: [{ recorded: { verdict: "CONFORME" } }],
       });
       const status = (await pool.query("SELECT lot_status FROM public.lots WHERE id=$1", [f.lot])).rows[0].lot_status;
-      expect(status).toBe(formal ? "QUARANTAINE" : "LIBERE");
-      const next = randomUUID();
-      await pool.query("INSERT INTO public.of_operations(id,of_id,revision_id,phase,designation) " +
-        "SELECT $1,of_id,revision_id,20,'Reprise après traitement' FROM public.of_operations WHERE id=$2",
-        [next, f.operationId]);
+      expect(status).toBe("LIBERE");
       const flow = (await getSubcontractFlow(f.packageId)).flow!;
       const transfer = transferSubcontractReturn(f.packageId, {
         return_id: flow.returns[0].id, successor_operation_id: next, quantity: 10, expected_version: flow.version,
         action: "RELEASE", reason: "Reprise des pièces validées au retour",
       }, actor, randomUUID());
-      if (formal) {
-        await expect(transfer).rejects.toMatchObject({ code: "SUBCONTRACT_TRANSFER_QUANTITY_EXCEEDED" });
-        expect((await pool.query("SELECT 1 FROM public.quality_control WHERE reception_ligne_id=$1", [f.line])).rowCount).toBe(0);
-      } else {
         await expect(transfer).resolves.toMatchObject({ quantity: 10 });
         expect((await getSubcontractFlow(f.packageId)).flow!.transferred).toBe(10);
         const control = (await pool.query("SELECT of_id,operation_id,source_type,trigger_type,qty_released::int AS released " +
           "FROM public.quality_control WHERE reception_ligne_id=$1", [f.line])).rows[0];
         expect(control).toMatchObject({ of_id: String(f.ofId), operation_id: f.operationId, source_type: "LOT", trigger_type: "RECEPTION", released: 100 });
         const line = await readProcessingLine(pool, f.line);
-        await packReceipt(f.receipt, f.line, { idempotencyKey: randomUUID(), expectedVersion: line.version,
-          quantity: 20, packaging: "Bac", packageCount: 1 }, actor);
-        await repoCreateStockReceipt(f.receipt, f.line, body(20), actor, randomUUID());
-        expect(await readProcessingLine(pool, f.line)).toMatchObject({ accepted: 100, transferred: 10, stocked: 20 });
-        expect((await getSubcontractFlow(f.packageId)).flow!.returns[0].transferable).toBe(70);
-      }
+        await expect(packReceipt(f.receipt, f.line, { idempotencyKey: randomUUID(), expectedVersion: line.version,
+          quantity: 20, packaging: "Bac", packageCount: 1 }, actor)).rejects.toMatchObject({ code: "SUBCONTRACT_MATERIAL_STOCK_FORBIDDEN" });
+        await expect(repoCreateStockReceipt(f.receipt, f.line, body(20), actor, randomUUID()))
+          .rejects.toMatchObject({ code: "SUBCONTRACT_MATERIAL_STOCK_FORBIDDEN" });
+        expect(await readProcessingLine(pool, f.line)).toMatchObject({ accepted: 100, transferred: 10, stocked: 0 });
+        expect((await getSubcontractFlow(f.packageId)).flow!.returns[0].transferable).toBe(90);
       return;
     }
     const input = { idempotencyKey: randomUUID(), expectedVersion: state.version, sourceIssueId: f.issueEventId, appearance: "NOK" as const,
       verdict: "NON_CONFORME" as const, comment: "Trace dans la zone tolérancée.", measurements: [] };
     await expect(recordReceiptReturnControl(f.receipt, f.line, input, actor)).rejects.toMatchObject({ code: "SUBCONTRACT_RETURN_NONCONFORMITY_EVIDENCE_REQUIRED" });
-    const result = await recordReceiptReturnControl(f.receipt, f.line, { ...input, paperMeasurement: { label: "Épaisseur", valueMm: 14.8 } }, actor);
-    expect(result).toMatchObject({ verdict: "NON_CONFORME", nonConformityId: expect.any(String) });
-    const nc = (await pool.query("SELECT description FROM public.non_conformity WHERE id=$1", [result.nonConformityId])).rows[0];
+    const result = await recordReceiptReturnControl(f.receipt, f.line, withRequiredPlan
+      ? { ...input, planMeasurements:[{characteristicKey:"epaisseur-retour",sampleNo:1,value:14.8}] }
+      : { ...input, paperMeasurement: { label: "Épaisseur", valueMm: 14.8 } }, actor);
+    expect(result).toMatchObject({ verdict: "NON_CONFORME", destination: "QUARANTINE", nonConformityId: expect.any(String) });
+    const nc = (await pool.query("SELECT description,lot_id FROM public.non_conformity WHERE id=$1", [result.nonConformityId])).rows[0];
     expect(nc.description).toContain(input.comment);
-    expect(nc.description).toContain("Épaisseur : 14.8 mm");
+    expect(nc.description).toContain(withRequiredPlan ? "Épaisseur au retour, échantillon 1 : 14.8 mm" : "Épaisseur : 14.8 mm");
+    const prison = (await pool.query(`SELECT e.location_type,b.qty_total::int AS quantity,b.qty_reserved::int AS reserved
+      FROM public.stock_batches b JOIN public.stock_levels s ON s.id=b.stock_level_id JOIN public.emplacements e ON e.location_id=s.location_id
+      WHERE b.lot_id=$1 AND b.qty_total>0`, [nc.lot_id])).rows[0];
+    expect(prison).toEqual({ location_type: "QUARANTINE", quantity: 100, reserved: 0 });
     expect((await pool.query("SELECT 1 FROM public.quality_control WHERE of_id=$1 AND operation_id=$2", [f.ofId, machining])).rowCount).toBe(0);
     expect((await readProcessingLine(pool, f.line)).stocked).toBe(0);
   });

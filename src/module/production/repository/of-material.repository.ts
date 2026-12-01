@@ -26,6 +26,7 @@ import {proposeMaterialConfiguration} from '../domain/material-configuration-pro
 import {readMaterialConfigurationDefaults} from './material-configuration-defaults.repository';
 import {readWipMaterialOpeningProjectionTx} from '../wip-material-opening/wip-material-opening.repository';
 import {effectivePreparationVersionSql} from './effective-preparation-version.sql';
+import {applyReceiptMaterialObservationsTx} from './receipt-material-observations.repository';
 
 const emptyRequirements=():MaterialRequirements=>({grade:null,condition:null,ownerClientId:null,dimensions:{},certificates:[],manualChecks:[]});
 type Purchase={id:string;article_id:string|null;nom?:string;designation?:string;quantite:number;unite_prix:string|null;fournisseur_id:string|null;pu_achat?:number|null;type_achat:string;gamme_operation_id?:string|null;phase?:number|null;longueur_mm?:number|null;quantite_brut_mm?:number|null;quantite_pieces?:number|null};
@@ -126,6 +127,7 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     const decision=qualityByLot.get(lot.id)!;
     lot.qualityAvailable=decision.available;lot.qualityBlocks=decision.blocks;lot.qualityExplanation=decision.explanation;lot.qualityControlId=decision.controlId;
   }
+  await applyReceiptMaterialObservationsTx(tx, lots);
   const documents=(await tx.query(`WITH RECURSIVE ancestry(lot_id,ancestor_id) AS(
     SELECT id,id FROM public.lots WHERE id=ANY($1::uuid[])
     UNION SELECT a.lot_id,e.parent_lot_id FROM ancestry a JOIN public.stock_lot_genealogy_edges e ON e.child_lot_id=a.ancestor_id

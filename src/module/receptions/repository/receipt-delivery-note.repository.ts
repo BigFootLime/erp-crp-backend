@@ -27,6 +27,16 @@ export async function assertDeliveryNoteTx(tx: PoolClient, receiptId: string) {
       "Ajoutez au moins une photo ou un document BL avant de valider la réception.",
     );
   for (const doc of docs) {
+    await assertReceiptDocumentIntegrity(doc, "BL", "RECEIPT_DELIVERY_NOTE");
+  }
+  return docs.map((d) => d.id);
+}
+
+export async function assertReceiptDocumentIntegrity(
+  doc: { storage_path: string; sha256: string | null; size_bytes: number | string },
+  label: string,
+  errorPrefix: string,
+) {
     const file = resolveCerpStoragePath(
       doc.storage_path,
       getDocumentStoragePath("receptions"),
@@ -37,8 +47,8 @@ export async function assertDeliveryNoteTx(tx: PoolClient, receiptId: string) {
     } catch {
       throw new HttpError(
         409,
-        "RECEIPT_DELIVERY_NOTE_UNAVAILABLE",
-        "Le BL n’est pas enregistré correctement. Importez-le à nouveau avant validation.",
+        `${errorPrefix}_UNAVAILABLE`,
+        `Le document ${label} n’est pas enregistré correctement. Importez-le à nouveau avant validation.`,
       );
     }
     if (
@@ -48,9 +58,7 @@ export async function assertDeliveryNoteTx(tx: PoolClient, receiptId: string) {
     )
       throw new HttpError(
         409,
-        "RECEIPT_DELIVERY_NOTE_CHANGED",
-        "L’intégrité du BL ne peut pas être confirmée. Importez-le à nouveau.",
+        `${errorPrefix}_CHANGED`,
+        `L’intégrité du document ${label} ne peut pas être confirmée. Importez-le à nouveau.`,
       );
-  }
-  return docs.map((d) => d.id);
 }

@@ -16,6 +16,7 @@ export type ReceptionFournisseur = {
   id: string
   reception_no: string
   fournisseur_id: string|null
+  fournisseur_nom?: string | null
   origin_type?:string
   client_proprietaire_id?:string|null
   client_name?:string|null

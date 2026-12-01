@@ -30,7 +30,7 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
     expect((await owner.query(identity)).rows).toEqual([{db:dbName,actor:"cerp_station_fixture_owner",cluster:dbName}]);
     expect((await pool.query(identity)).rows).toEqual([{db:dbName,actor:"cerp_app",cluster:dbName}]);
     await owner.query(`
-      CREATE TABLE machines(id uuid PRIMARY KEY, code text, name text, is_available boolean, workshop_zone text);
+      CREATE TABLE machines(id uuid PRIMARY KEY, code text, name text, is_available boolean, workshop_zone text,status text DEFAULT 'ACTIVE');
       CREATE TABLE pieces_techniques(id uuid PRIMARY KEY, code_piece text, designation text);
       CREATE TABLE affaire(id bigint PRIMARY KEY, reference text);
       CREATE TABLE ordres_fabrication(
@@ -53,7 +53,7 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
         end_ts timestamptz, machine_id uuid, poste_id uuid);
       CREATE TABLE of_material_needs(of_id bigint, operation_id uuid, need_kind text, superseded_at timestamptz, technical_version_id uuid);
       CREATE TABLE production_pointages(operation_id uuid, operator_user_id integer, status text, start_ts timestamptz);
-      CREATE TABLE production_quantity_declarations(operation_id uuid, qty_pending_control numeric);
+      CREATE TABLE production_operation_quantities(operation_id uuid PRIMARY KEY, good numeric, scrap numeric, rework numeric, pending numeric);
       CREATE TABLE quality_control_plan(status text, trigger_type text, piece_version_id uuid, piece_technique_id uuid);
       CREATE TABLE quality_control(of_id bigint, trigger_type text, verdict text, verdict_computed text);
       CREATE TABLE ged_documents(id uuid PRIMARY KEY, title text);
@@ -65,7 +65,7 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
       GRANT USAGE ON SCHEMA public TO cerp_app;
       GRANT SELECT ON ALL TABLES IN SCHEMA public TO cerp_app;
     `);
-    await owner.query(`INSERT INTO machines VALUES
+    await owner.query(`INSERT INTO machines(id,code,name,is_available,workshop_zone) VALUES
       ($1,'POSTE-A','Tour A',true,'USINAGE'),($2,'POSTE-B','Fraiseuse B',true,'USINAGE'),
       ($3,'POSTE-C','Tour C',true,'AUTRE')`, [machine, otherMachine, remoteMachine]);
     await owner.query("INSERT INTO of_revisions VALUES ($1,'ACTIVE'),($2,'OBSOLETE')", [activeRevision, priorRevision]);
@@ -138,7 +138,11 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
     expect(workshop.filter(row => row.of_id===1)).toMatchObject([{phase:10, of_statut:"BROUILLON", prepared_prelaunch:true}]);
     expect(workshop.find(row => row.of_id===10)).toMatchObject({of_statut:"EN_COURS",prepared_prelaunch:false});
     expect(workshop.find(row => row.of_id===15)).toMatchObject({of_statut:"PLANIFIE",prepared_prelaunch:false});
+    const workshopOp = workshop.find(row => row.of_id === 1)!;
+    await owner.query("INSERT INTO production_operation_quantities VALUES($1,3,1,1,1)",[workshopOp.operation_id]);
+    await owner.query("UPDATE machines SET status='OUT_OF_SERVICE' WHERE id=$1",[machine]);
     const cutting = await repoWorklist({...filters,machineId:null,machineOnly:false,materialOnly:true});
+    expect(cutting.find(row => row.of_id === 1)).toMatchObject({operation_remaining:4,machine_is_available:false});
     expect(cutting.map(row => row.of_id).sort((a,b)=>a-b)).toEqual([1,11,13]);
     expect((await repoWorklist({...filters,q:"OF-STATION-5",limit:1}))).toEqual([]);
     expect((await owner.query("SELECT statut FROM ordres_fabrication WHERE id=1")).rows).toEqual([{statut:"BROUILLON"}]);
