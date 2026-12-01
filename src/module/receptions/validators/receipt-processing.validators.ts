@@ -118,6 +118,11 @@ export const subcontractReturnControlSchema = z.object({
     sampleNo: z.number().int().min(1),
     valueMm: z.number().finite().min(0).max(1_000_000),
   }).strict()).max(100),
+  planMeasurements: z.array(z.object({
+    characteristicKey: z.string().trim().min(1).max(40),
+    sampleNo: z.number().int().min(1),
+    value: z.number().finite().min(0).max(1_000_000),
+  }).strict()).max(100).optional(),
   paperMeasurement: z.object({
     label: z.string().trim().min(1).max(100),
     valueMm: z.number().finite().min(0).max(1_000_000),

@@ -16,6 +16,12 @@ function parseBoolean(value: unknown): boolean | undefined {
 export const machineTypeSchema = z.enum(["MILLING", "TURNING", "EDM", "GRINDING", "OTHER"]);
 export type MachineTypeDTO = z.infer<typeof machineTypeSchema>;
 
+// Les fiches existantes exposent la version PostgreSQL avec ses microsecondes.
+const machineVersionSchema = z.string().refine(value =>
+  z.iso.datetime({ offset: true }).safeParse(value.replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00")).success,
+  { message: "Version de la machine invalide." }
+);
+
 export const machineStatusSchema = z.enum(["ACTIVE", "IN_MAINTENANCE", "OUT_OF_SERVICE"]);
 export type MachineStatusDTO = z.infer<typeof machineStatusSchema>;
 
@@ -164,7 +170,7 @@ export type CreateMachineOnboardingBodyDTO = z.infer<typeof createMachineOnboard
 export const updateMachineOnboardingSchema = z.object({
   body: createMachineOnboardingSchema.shape.body.extend({
     machine: createMachineSchema.shape.body.extend({
-      expected_updated_at: z.string().datetime({ offset: true }),
+      expected_updated_at: machineVersionSchema,
     }).strict(),
   }).strict(),
 });
@@ -194,7 +200,7 @@ export const updateMachineSchema = z.object({
     location: z.string().trim().min(1).max(200).optional().nullable(),
     workshop_zone: z.string().trim().min(1).max(200).optional().nullable(),
     notes: z.string().trim().min(1).optional().nullable(),
-    expected_updated_at: z.string().datetime({ offset: true }),
+    expected_updated_at: machineVersionSchema,
   }).strict(),
 });
 

@@ -5,11 +5,13 @@ import { withRealtimeOutboxTransaction } from '../../../shared/realtime/realtime
 import { coverageFingerprint } from '../domain/of-material';
 import type { AuditContext } from './production.repository';
 import { preparationAudit } from './production-preparation.repository';
+import { lockStockLaneTopology } from '../../stock/repository/stock-lane-routing.repository';
 
 /** All procurement writers take planning before OF, purchase, lot and stock locks.
  * The response is recorded in the same transaction as the canonical movements. */
-export async function consumableCommand<T>(identity:{ofId?:number;articleId?:string},type:string,body:{idempotencyKey:string},audit:AuditContext,action:(tx:PoolClient)=>Promise<T>):Promise<T>{
+export async function consumableCommand<T>(identity:{ofId?:number;articleId?:string},type:string,body:{idempotencyKey:string},audit:AuditContext,action:(tx:PoolClient)=>Promise<T>,options?:{stockLaneTopology?:true}):Promise<T>{
   return withRealtimeOutboxTransaction(await pool.connect(),async tx=>{
+    if(options?.stockLaneTopology)await lockStockLaneTopology(tx);
     await tx.query('SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE');
     if(identity.ofId)await tx.query('SELECT id FROM public.ordres_fabrication WHERE id=$1 FOR UPDATE',[identity.ofId]);
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[body.idempotencyKey]);

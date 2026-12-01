@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import {receiptTransferInstalled} from '../../subcontract/subcontract-receipt-allocation.repository';
 import { HttpError } from "../../../utils/httpError";
+import { disposedSubcontractQuarantineSql, finishedSubcontractQuantitySql } from "./receipt-subcontract-stock-evidence";
 
 /** Shared entry boundary, including manually created and compensating movements. */
 export async function assertPieceReceiptMovement(
@@ -91,7 +92,8 @@ export async function assertReceiptProcessingClosed(
     WHERE ($1::uuid IS NULL OR l.reception_id=$1::uuid) AND ($2::uuid IS NULL OR cl.commande_id=$2::uuid)
       AND ($3::uuid IS NULL OR cl.id=$3::uuid)
       AND ((l.processing_policy='PIECES_CONTROLE_EMBALLAGE' AND
-          (l.processing_reconciliation_required OR COALESCE(d.open_nc,0)>0 OR l.qty_received > COALESCE(d.disposed,0)+${transferredSql}+stock.qty))
+          (l.processing_reconciliation_required OR COALESCE(d.open_nc,0)>0 OR l.qty_received > COALESCE(d.disposed,0)+${transferredSql}
+            +stock.qty+${finishedSubcontractQuantitySql("l.id")}+${disposedSubcontractQuarantineSql("l.id")}))
         OR (l.processing_policy='STANDARD' AND l.stock_managed AND a.article_category='matiere' AND r.origin_type='SUPPLIER'
           AND r.status <> 'CANCELLED' AND r.confirmation_state IS DISTINCT FROM 'DRAFT'
           AND (l.processing_reconciliation_required OR COALESCE(d.open_nc,0)>0 OR l.qty_received > COALESCE(d.disposed,0)+stock.qty)))

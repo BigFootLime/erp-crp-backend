@@ -20,6 +20,7 @@ import type { AuditContext } from "./receptions.repository";
 import {
   readProcessingLine,
   assertProcessingWritable,
+  assertNotSubcontractMaterialStock,
   processingEvent,
 } from "./receipt-processing.repository";
 import { assertReceiptSubcontractLinked } from "./receipt-subcontract.repository";
@@ -38,6 +39,7 @@ export async function postPieceReceiptStockTx(
     body.expected_processing_version ?? line.version,
   );
   await assertReceiptSubcontractLinked(tx, lineId);
+  assertNotSubcontractMaterialStock(line);
   assertStockingQuantity(line, body.qty);
   await assertDeliveryNoteTx(tx, receptionId);
   if (!line.stockArticleId || !line.lotId)

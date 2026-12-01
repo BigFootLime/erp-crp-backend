@@ -1656,6 +1656,7 @@ export async function repoUpdateMachineOnboarding(params: {
       workshop_zone: string | null;
       image_path: string | null;
       archived_at: string | null;
+      version_matches: boolean;
       updated_at: string;
     }>(
       `
@@ -1672,12 +1673,12 @@ export async function repoUpdateMachineOnboarding(params: {
           workshop_zone,
           image_path,
           archived_at::text AS archived_at,
-          updated_at::text AS updated_at
+          updated_at::text AS updated_at, updated_at = $2::timestamptz AS version_matches
         FROM machines
         WHERE id = $1::uuid
         FOR UPDATE
       `,
-      [params.id]
+      [params.id, params.body.machine.expected_updated_at]
     );
     const existing = existingMachine.rows[0] ?? null;
     if (!existing) {
@@ -1686,7 +1687,7 @@ export async function repoUpdateMachineOnboarding(params: {
     if (existing.archived_at) {
       throw new HttpError(409, "MACHINE_ARCHIVED", "Archived machine cannot be edited");
     }
-    if (existing.updated_at !== params.body.machine.expected_updated_at) {
+    if (!existing.version_matches) {
       throw new HttpError(409, "CONCURRENT_MODIFICATION", "Machine has been modified by another user.");
     }
 
@@ -1916,7 +1917,7 @@ export async function repoUpdateMachineOnboarding(params: {
         UPDATE machines
         SET ${sets.join(", ")}
         WHERE id = ${push(params.id)}::uuid
-          AND updated_at::text = ${push(machine.expected_updated_at)}
+          AND updated_at = ${push(machine.expected_updated_at)}::timestamptz
         RETURNING
           id::text AS id,
           code,
@@ -2027,9 +2028,9 @@ export async function repoUpdateMachine(params: {
       context: "production.machines.update",
       work: async () => {
 
-    const before = await client.query<{ id: string; image_path: string | null; archived_at: string | null; updated_at: string }>(
-      `SELECT id::text AS id, image_path, archived_at::text AS archived_at, updated_at::text AS updated_at FROM machines WHERE id = $1::uuid FOR UPDATE`,
-      [params.id]
+    const before = await client.query<{ id: string; image_path: string | null; archived_at: string | null; updated_at: string; version_matches: boolean }>(
+      `SELECT id::text AS id, image_path, archived_at::text AS archived_at, updated_at::text AS updated_at, updated_at = $2::timestamptz AS version_matches FROM machines WHERE id = $1::uuid FOR UPDATE`,
+      [params.id, params.patch.expected_updated_at]
     );
     const existing = before.rows[0];
     if (!existing) {
@@ -2038,7 +2039,7 @@ export async function repoUpdateMachine(params: {
     if (existing.archived_at) {
       throw new HttpError(409, "MACHINE_ARCHIVED", "Archived machine cannot be edited");
     }
-    if (existing.updated_at !== params.patch.expected_updated_at) {
+    if (!existing.version_matches) {
       throw new HttpError(409, "CONCURRENT_MODIFICATION", "Machine has been modified by another user.");
     }
 
@@ -2129,7 +2130,7 @@ export async function repoUpdateMachine(params: {
         UPDATE machines
         SET ${sets.join(", ")}
         WHERE id = ${push(params.id)}::uuid
-          AND updated_at::text = ${push(p.expected_updated_at)}
+          AND updated_at = ${push(p.expected_updated_at)}::timestamptz
         RETURNING
           id::text AS id,
           code,

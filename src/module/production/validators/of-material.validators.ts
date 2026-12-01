@@ -34,6 +34,7 @@ const materialBarCut=z.object({barId:z.string().guid(),expectedVersion:z.number(
 }).strict();
 export const materialDebitSchema=materialCommandSchema.extend({
   operationId:z.string().guid(),
+  pointageId:z.string().guid().optional(),
   good:z.number().int().nonnegative().max(1e9),
   scrap:z.number().int().nonnegative().max(1e9),
   scrapReason:z.string().trim().min(1).max(100).nullable(),

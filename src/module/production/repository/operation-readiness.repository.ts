@@ -14,6 +14,7 @@ import {assertMaterialOriginLimit,missingPhysicalMaterial} from '../domain/of-ma
 import {assertUrgencyRecoveryStartTx} from './urgency-recovery-gate.repository';
 import {readWipOpeningCheckpointsTx} from '../wip-opening/wip-opening-read.repository';
 import { IMPORTED_INSPECTION_EVIDENCE_SQL } from './imported-inspection.sql';
+import { SUBCONTRACT_FINISHED_STOCK } from "../../receptions/repository/receipt-subcontract-stock-evidence";
 
 type OperationRow = {source_operation:object|null;version_id:string|null;programming_preparation?:ProgrammingPreparation;id:string;kind:string|null;machine_id:string|null;machine_status:string|null;machine_unavailable:boolean;good:number;scrap:number;pending:number;rework:number;updated_at:string;program_required:boolean;program_ready:boolean;quality_blocked:boolean;inspection_missing:boolean};
 type DependencyRow = {successor:string;predecessor:string;label:string;status:string;good:number;transferred:number;minimum:number|null;partial:boolean};
@@ -226,9 +227,13 @@ export async function assertMaterialQuantityTx(tx:DossierDb,ofId:number,operatio
 /** OF output is the final routing operation. Intermediate pieces stay WIP. */
 export async function syncMaterialOfQuantitiesTx(tx:DossierDb,ofId:number,actorId:number){
   await tx.query(`WITH active AS(SELECT op.id,op.phase FROM public.of_operations op WHERE op.of_id=$1 AND
+      op.status::text<>'CANCELLED' AND
       (op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'))),
     final AS(SELECT id FROM active ORDER BY phase DESC,id DESC LIMIT 1),
-    totals AS(SELECT COALESCE(sum(d.qty_good) FILTER(WHERE d.operation_id=(SELECT id FROM final)),0) AS good,
+    totals AS(SELECT COALESCE((SELECT q.good FROM public.production_operation_quantities q JOIN final f ON f.id=q.operation_id),
+        (SELECT sum(r.qty_ok) FROM public.of_receipts r JOIN public.stock_movements m ON m.id=r.stock_movement_id AND m.status='POSTED'
+         WHERE r.of_id=$1 AND EXISTS(SELECT 1 FROM public.reception_processing_events e JOIN final f ON f.id::text=e.details->>'operationId'
+           WHERE e.event_type=$3 AND e.details->>'productionReceiptId'=r.id::text)),0) AS good,
       COALESCE(sum(d.qty_scrap),0) AS scrap FROM public.production_quantity_declarations d JOIN active a ON a.id=d.operation_id)
-    UPDATE public.ordres_fabrication o SET quantite_bonne=totals.good,quantite_rebut=totals.scrap,updated_at=now(),updated_by=$2 FROM totals WHERE o.id=$1`,[ofId,actorId]);
+    UPDATE public.ordres_fabrication o SET quantite_bonne=totals.good,quantite_rebut=totals.scrap,updated_at=now(),updated_by=$2 FROM totals WHERE o.id=$1`,[ofId,actorId,SUBCONTRACT_FINISHED_STOCK]);
 }

@@ -6,6 +6,7 @@
 // stale quality decision.
 
 import type { PoolClient } from "pg";
+import { readSubcontractFinishedLotEvidence } from "../../receptions/repository/receipt-subcontract-stock-evidence";
 
 import { HttpError } from "../../../utils/httpError";
 import {
@@ -34,6 +35,7 @@ export type OperationalQualityDecision = {
     derogation_ids: string[];
     receipt_admission_ids?: string[];
     receipt_portion_ids?: string[];
+    subcontract_return_line_ids?: string[];
   };
 };
 
@@ -119,8 +121,13 @@ async function inspectOperationalLotQualityEligibility(params: {
     FROM public.reception_stock_portions p JOIN public.stock_movements m ON m.id=p.stock_movement_id
     JOIN public.reception_fournisseur_lignes l ON l.id=p.receipt_line_id JOIN public.reception_packaging k ON k.id=p.packaging_id
     WHERE p.stock_lot_id=$1::uuid AND m.status='POSTED' AND k.voided_at IS NULL`, [params.lotId])).rows[0] : null;
+  const finishedReturn = !params.receiptLineId && !portion
+    ? await readSubcontractFinishedLotEvidence(params.client, params.lotId) : null;
   const sourceDecision = portion ? await inspectOperationalLotQualityEligibility({
     ...params, lotId: portion.source_lot_id, receiptLineId: portion.receipt_line_id, qty: portion.admitted_quantity, unit: portion.unit,
+  }) : finishedReturn ? await inspectOperationalLotQualityEligibility({
+    ...params, lotId: finishedReturn.source_lot_id, receiptLineId: finishedReturn.receipt_line_id,
+    qty: finishedReturn.quantity, unit: finishedReturn.unit,
   }) : null;
   const admission=!controls.rows.length?(await params.client.query<{id:string;quantity:number;unit:string;receipt_line_id:string;direct_consumed:number}>(`
     SELECT d.id::text,d.quantity::float8,d.unit,d.receipt_line_id::text,
@@ -212,10 +219,17 @@ async function inspectOperationalLotQualityEligibility(params: {
     qty_requested: params.qty,
     lot_status: lot.lot_status,
     expiry_at: lot.expiry_at,
-    qty_released: portion ? Math.min(portion.stock_quantity, sourceDecision?.eligibility.allowed ? portion.stock_quantity : 0,
-      controls.rows.length ? numeric(controls.rows[0].qty_released) : portion.stock_quantity) : admission?admission.quantity:controls.rows.reduce((sum, row) => sum + numeric(row.qty_released), 0),
+    qty_released: portion || finishedReturn
+      ? (() => {
+          const admitted = portion?.stock_quantity ?? finishedReturn!.quantity;
+          return Math.min(sourceDecision?.eligibility.allowed ? admitted : 0,
+            controls.rows.length ? numeric(controls.rows[0].qty_released) : admitted);
+        })()
+      : admission ? admission.quantity : controls.rows.reduce((sum, row) => sum + numeric(row.qty_released), 0),
     qty_held: controls.rows.reduce((sum, row) => sum + numeric(row.qty_held), 0),
-    qty_consumed: params.receiptLineId?0:portion?portion.direct_consumed:admission?admission.direct_consumed:controls.rows.reduce((sum, row) => sum + numeric(row.qty_consumed), 0),
+    qty_consumed: params.receiptLineId ? 0
+      : portion?.direct_consumed ?? finishedReturn?.direct_consumed ?? admission?.direct_consumed
+      ?? controls.rows.reduce((sum, row) => sum + numeric(row.qty_consumed), 0),
     open_nc_without_disposition: Number(nc.rows[0]?.total ?? 0),
     pending_mandatory_controls: controls.rows.filter((row) => row.pending).length,
     derogation: derogation.rows[0] ?? null,
@@ -245,6 +259,7 @@ async function inspectOperationalLotQualityEligibility(params: {
       derogation_ids: [...new Set([...concessions.rows.map((row) => row.derogation_id).filter((id): id is string => id !== null), ...(sourceDecision?.evidence.derogation_ids ?? [])])],
       receipt_admission_ids:admission?[admission.id]:[],
       receipt_portion_ids:portion?[portion.id]:[],
+      ...(finishedReturn ? { subcontract_return_line_ids: [finishedReturn.receipt_line_id] } : {}),
     },
   };
 }
@@ -285,7 +300,7 @@ export async function recordDirectLotQualityConsumption(params: {
   const controlId = params.decision.evidence.control_ids[0] ?? null;
   // A portion's posted OUT ledger is authoritative, just as for direct
   // admissions. Incrementing the parent QC would charge the receipt twice.
-  if (params.decision.evidence.receipt_portion_ids?.length) return;
+  if (params.decision.evidence.receipt_portion_ids?.length || params.decision.evidence.subcontract_return_line_ids?.length) return;
   if (!controlId) {
     // The posted OUT is the consumption ledger for a dispensed receipt. The
     // gate already bounded it under the lot lock; never create a fake QC row.

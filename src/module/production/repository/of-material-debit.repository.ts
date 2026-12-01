@@ -24,7 +24,18 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
   resolvePointage:(tx:PoolClient)=>Promise<string>;
 }){
   return materialCommand(ofId,'DEBIT',body,audit,async(tx,current)=>{
-    const pointageId=await station?.resolvePointage(tx);
+    let pointageId=await station?.resolvePointage(tx);
+    if (body.pointageId && !station) {
+      const active = await tx.query<{ id: string }>(
+        `SELECT p.id::text FROM public.production_pointages p
+         JOIN public.of_operations op ON op.id=p.operation_id AND op.of_id=p.of_id
+         WHERE p.id=$1::uuid AND p.of_id=$2 AND p.operation_id=$3::uuid AND p.operator_user_id=$4
+           AND p.status='RUNNING' AND p.activity_code='PRODUCTION' AND (op.machine_id IS NULL OR op.machine_id=p.machine_id)
+         FOR SHARE OF p`, [body.pointageId, ofId, body.operationId, audit.user_id]);
+      pointageId = active.rows[0]?.id;
+    }
+    if (body.pointageId && body.pointageId !== pointageId)
+      throw new HttpError(409, 'MATERIAL_DEBIT_POINTAGE_CHANGED', 'Le pointage de découpe a changé. Actualisez le poste avant de confirmer.');
     const needs=current.needs.filter(n=>n.operationId===body.operationId);
     if(!current.technicalVersion||!needs.length||needs.some(n=>!n.id||!n.debitRule||n.blockers.length))
       throw new HttpError(409,'MATERIAL_DEBIT_PREPARATION_REQUIRED','Complétez les matières et les règles de débit de cette opération.');

@@ -10,6 +10,7 @@ export type SubcontractReturn = {
   returnedAt: string;
   released: number;
   transferred: number;
+  stockedAsOutput?: number;
   transferable: number;
   blockers: string[];
 };

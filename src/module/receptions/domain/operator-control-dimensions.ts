@@ -48,6 +48,11 @@ const dimensionLabels = new Map([
   ["epaisseur_mm", "Épaisseur"], ["diametre_mm", "Diamètre"], ["largeur_plat_mm", "Largeur sur plats"],
 ]);
 
+export function operatorDimensionKey(label: string): string | undefined {
+  for (const [key, name] of dimensionLabels) if (name === label) return key;
+  return undefined;
+}
+
 export function normalizeOperatorGrade(grade: string) {
   return grade.trim().normalize("NFKC").toUpperCase();
 }
