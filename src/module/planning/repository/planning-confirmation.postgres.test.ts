@@ -30,18 +30,21 @@ describe.skipIf(!isolated)('confirmation du planning sous le rôle applicatif', 
     const identity = (await owner.query(`SELECT current_database() AS db,current_user AS role,current_setting('cluster_name') AS cluster`)).rows[0];
     expect(identity).toEqual({db: name, role: 'cerp_planning_confirmation_owner', cluster: name});
     await owner.query(`
-      CREATE TABLE ordres_fabrication(id bigint PRIMARY KEY,statut text,technical_readiness text,technical_snapshot_sha256 text,
+      CREATE TYPE of_status AS ENUM ('BROUILLON','PLANIFIE','EN_COURS','EN_PAUSE','TERMINE','CLOTURE','ANNULE');
+      CREATE TYPE of_operation_status AS ENUM ('TODO','READY','RUNNING','DONE','BLOCKED');
+      CREATE TYPE planning_event_status AS ENUM ('PLANNED','IN_PROGRESS','DONE','CANCELLED','BLOCKED');
+      CREATE TABLE ordres_fabrication(id bigint PRIMARY KEY,statut of_status,technical_readiness text,technical_snapshot_sha256 text,
         piece_technique_version_id uuid,quantite_lancee numeric,updated_at timestamptz DEFAULT now(),updated_by integer,numero text,
         commande_id bigint,commande_ligne_id bigint,date_lancement_reelle date,date_fin_reelle date,preparation_rules_version int,technical_snapshot jsonb);
       CREATE TABLE commande_client(id bigint PRIMARY KEY,order_type text,numero text,client_id text,
         planning_validated_at timestamptz,ar_sent_at timestamptz);
       CREATE TABLE commande_ligne(id bigint PRIMARY KEY,delai_client date,delai_interne date,commande_id bigint);
       CREATE TABLE of_revisions(id uuid PRIMARY KEY,statut text);
-      CREATE TABLE of_operations(id uuid PRIMARY KEY,of_id bigint,phase integer,designation text,status text,
+      CREATE TABLE of_operations(id uuid PRIMARY KEY,of_id bigint,phase integer,designation text,status of_operation_status,
         revision_id uuid,tp numeric,tf_unit numeric,qte numeric,coef numeric);
       CREATE TABLE machines(id uuid PRIMARY KEY,name text);
       CREATE TABLE postes(id uuid PRIMARY KEY,label text);
-      CREATE TABLE planning_events(of_operation_id uuid,archived_at timestamptz,status text,start_ts timestamptz,end_ts timestamptz,
+      CREATE TABLE planning_events(of_operation_id uuid,archived_at timestamptz,status planning_event_status,start_ts timestamptz,end_ts timestamptz,
         machine_id uuid,poste_id uuid,operator_id int,updated_at timestamptz DEFAULT now());
       CREATE TABLE planning_tasks(operation_id uuid,committed_start timestamptz,committed_end timestamptz,
         forecast_end timestamptz,forecast_issues jsonb,id text);

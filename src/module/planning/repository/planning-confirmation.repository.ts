@@ -44,7 +44,7 @@ export async function readScheduleConfirmationStates(tx: Pick<PoolClient, "query
       SELECT s.id,op.id AS operation_id,op.phase,events.committed,events.changed_at,
              ext.id AS external_task_id,ext.committed_start AS external_start,ext.committed_end AS external_end
       FROM selected s
-      JOIN public.of_operations op ON op.of_id=s.id AND op.status<>'CANCELLED'
+      JOIN public.of_operations op ON op.of_id=s.id AND op.status::text<>'CANCELLED'
         AND (op.revision_id IS NULL OR EXISTS(
           SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'
         ))
