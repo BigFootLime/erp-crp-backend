@@ -38,6 +38,7 @@ export type OfflineSyncResult = {
   code?: string;
   message?: string;
   server_entity_id?: string;
+  quantity_unchanged?: true;
   replayed: boolean;
 };
 
@@ -167,14 +168,16 @@ async function referencedPointage(
   return dependency.server_entity_id;
 }
 
+type CanonicalReceipt = { id: string; quantity_unchanged?: true };
+
 async function applyCanonicalEvent(params: {
   event: OfflineStationEventDTO;
   station: StationContext;
   audit: AuditContext;
   batchId: string;
   executionSessionId: string | null;
-  transactionHooks: ProductionExecutionTransactionHooks<{ id: string }>;
-}): Promise<string> {
+  transactionHooks: ProductionExecutionTransactionHooks<CanonicalReceipt>;
+}): Promise<CanonicalReceipt> {
   const actor = { id: params.station.user.id, role: params.station.user.role };
   const { event } = params;
   if (event.type === "POINTAGE_START") {
@@ -193,7 +196,7 @@ async function applyCanonicalEvent(params: {
         retroactive_reason: OFFLINE_REASON,
       },
     });
-    return result.id;
+    return { id: result.id };
   }
   if (event.type === "POINTAGE_STOP") {
     const pointageId = await referencedPointage(
@@ -216,7 +219,7 @@ async function applyCanonicalEvent(params: {
         retroactive_reason: OFFLINE_REASON,
       },
     });
-    return result.id;
+    return { id: result.id };
   }
 
   const pointageId = await referencedPointage(
@@ -234,6 +237,9 @@ async function applyCanonicalEvent(params: {
     );
   }
   const { start_event_id: _dependencyId, ...quantityBody } = event.payload;
+  const receipt = (id: string | null): CanonicalReceipt => id === null
+    ? { id: pointageId, quantity_unchanged: true }
+    : { id };
   const result = await svcDeclareQuantity({
     actor,
     idempotencyKey: event.idempotency_key,
@@ -243,10 +249,15 @@ async function applyCanonicalEvent(params: {
       machineId: event.machine_id,
       executionSessionId: params.executionSessionId,
     },
-    transactionHooks: params.transactionHooks,
+    transactionHooks: {
+      beforeEffect: params.transactionHooks.beforeEffect,
+      // The offline receipt schema always needs an entity even when an
+      // equal total creates no declaration. Reference the verified pointage.
+      beforeCommit: (tx, current) => params.transactionHooks.beforeCommit(tx, receipt(current.id)),
+    },
     body: { ...quantityBody, pointage_id: pointageId },
   });
-  return result.id;
+  return receipt(result.id);
 }
 
 async function processEvent(params: {
@@ -304,6 +315,7 @@ async function processEvent(params: {
       event_id: params.event.event_id,
       status: "SYNCED",
       server_entity_id: reservation.outcome.server_entity_id ?? undefined,
+      ...(reservation.outcome.result_payload?.quantity_unchanged === true ? { quantity_unchanged: true as const } : {}),
       replayed: true,
     };
   }
@@ -335,7 +347,7 @@ async function processEvent(params: {
     return rejection(params.event.event_id, error.code, message);
   }
 
-  const transactionHooks: ProductionExecutionTransactionHooks<{ id: string }> = {
+  const transactionHooks: ProductionExecutionTransactionHooks<CanonicalReceipt> = {
     beforeEffect: (tx) => repoAssertOfflineEventClaim(tx, {
       eventId: params.event.event_id,
       requestHash,
@@ -350,13 +362,14 @@ async function processEvent(params: {
       resultPayload: {
         server_entity_id: result.id,
         execution_session_id: stableExecutionSessionId,
+        ...(result.quantity_unchanged ? { quantity_unchanged: true } : {}),
       },
     }, tx),
   };
 
   try {
     const canonicalReplay = await repoCanonicalIdempotencyExists(params.event.idempotency_key);
-    const entityId = await applyCanonicalEvent({
+    const receipt = await applyCanonicalEvent({
       ...params,
       executionSessionId: stableExecutionSessionId,
       transactionHooks,
@@ -372,7 +385,8 @@ async function processEvent(params: {
     return {
       event_id: params.event.event_id,
       status: "SYNCED",
-      server_entity_id: entityId,
+      server_entity_id: receipt.id,
+      ...(receipt.quantity_unchanged ? { quantity_unchanged: true as const } : {}),
       replayed: reservation.existing || canonicalReplay,
     };
   } catch (error) {

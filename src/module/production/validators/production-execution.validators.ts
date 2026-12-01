@@ -217,8 +217,12 @@ const quantityDelta = z.object({
   overproduction_reason: reason.optional(),
 });
 
+// PostgreSQL stores quantity declarations as numeric(14, 4).
+export const goodQuantityTotal = z.number().finite().min(0).max(9_999_999_999.9999).multipleOf(0.0001);
+const quantityCommand = quantityDelta.extend({ qty_good_total: goodQuantityTotal.optional() });
+
 export const declareQuantitySchema = z.object({
-  body: quantityDelta.extend({
+  body: quantityCommand.extend({
     of_id: z.coerce.number().int().positive(),
     operation_id: uuid.nullable().optional(),
     pointage_id: uuid.nullable().optional(),
@@ -233,7 +237,7 @@ export type DeclareQuantityBodyDTO = z.infer<typeof declareQuantitySchema>["body
  * d'appliquer un effet calculé sur des données périmées.
  */
 export const finishOperationPreviewSchema = z.object({
-  body: quantityDelta.extend({
+  body: quantityCommand.extend({
     of_id: z.coerce.number().int().positive(),
     operation_id: uuid,
     stop_active_segment: z.boolean().optional().default(true),
@@ -243,7 +247,7 @@ export const finishOperationPreviewSchema = z.object({
 export type FinishOperationPreviewBodyDTO = z.infer<typeof finishOperationPreviewSchema>["body"];
 
 export const finishOperationSchema = z.object({
-  body: quantityDelta.extend({
+  body: quantityCommand.extend({
     of_id: z.coerce.number().int().positive(),
     operation_id: uuid,
     stop_active_segment: z.boolean().optional().default(true),

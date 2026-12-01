@@ -217,7 +217,7 @@ export const declareQuantity = asyncHandler(async (req, res) => {
     idempotencyKey: idempotencyKey(req),
     audit: buildAuditContext(req),
   });
-  res.status(201).json(created);
+  res.status(created.id === null ? 200 : 201).json(created);
 });
 
 export const previewFinishOperation = asyncHandler(async (req, res) => {
