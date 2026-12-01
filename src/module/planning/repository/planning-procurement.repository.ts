@@ -9,7 +9,7 @@ import { HttpError } from '../../../utils/httpError';
 import { coverageFingerprint,materialPurchaseQuantity,quantity as materialQuantity } from '../../production/domain/of-material';
 import { consumableCommand } from '../../production/repository/consumable-command.repository';
 import { readMaterialTx } from '../../production/repository/of-material.repository';
-import { readSubcontractProcurementTx } from '../../subcontract/subcontract-procurement.repository';
+import { readSubcontractMaterialPolicy, readSubcontractProcurementTx } from '../../subcontract/subcontract-procurement.repository';
 import { isSubcontractPieceUnit } from '../../subcontract/subcontract-procurement.domain';
 import { createMaterialDraftsTx,type MaterialDraftLine } from '../../commande-fournisseur/repository/commande-fournisseur.repository';
 import { materialPurchaseSection,readActiveMaterialPurchaseNeedsTx,saveMaterialPurchaseNeedTx } from '../../commande-fournisseur/repository/material-purchasing.repository';
@@ -171,9 +171,14 @@ export async function savePlanningProcurementTx(tx:PoolClient,ofId:number,body:z
       materialNeedIds.push(id);
       actions.push(entry.materialNeed?.status==='RFQ'?'Appel d’offres matière en cours.':'Besoin enregistré dans Commerce fournisseur → Besoins matière.');
      }else{
+      const purchase = current.service.purchases.find(candidate => candidate.id === entry.sourceRef);
+      if (!purchase) throw new HttpError(409, "SUBCONTRACT_PROCUREMENT_CHANGED", "La prestation a changé. Relisez la préparation.");
+      const policy = await readSubcontractMaterialPolicy(tx, purchase, current.service.of.technicalVersion);
+      const origins = purchase.materialProvider === "SUPPLIER" ? [] : current.service.origins;
       const created=await createMaterialDraftsTx(tx,[{...line,supplierId:input.supplierId!,type:'SOUS_TRAITANCE',
-       subcontract:{operationId:entry.operationId!,materialOriginId:current.service.origins.length===1?current.service.origins[0].id:null,
-        snapshot:{purchase:current.service.purchases.find(p=>p.id===entry.sourceRef),planningForecast:true,unit:unit!,quantity:entry.missing,technicalHash:current.material.technicalHash}}} satisfies MaterialDraftLine],audit);
+       documentRequirements:policy.documents,
+       subcontract:{operationId:entry.operationId!,materialOriginId:origins.length===1?origins[0].id:null,
+        snapshot:{purchase,planningForecast:true,unit:unit!,...policy.snapshot,quantity:entry.missing,technicalHash:current.material.technicalHash}}} satisfies MaterialDraftLine],audit);
       orders.push(...created);createdOrders.push(...created);actions.push('Commande fournisseur en brouillon : prix, exigences et origines à confirmer avant validation.');
      }
     }

@@ -7,7 +7,7 @@ import pool from "../../../config/database";
 import {HttpError} from "../../../utils/httpError";
 import {withRealtimeOutboxTransaction} from "../../../shared/realtime/realtime-outbox-transaction";
 import {materialWorkflowEnabled,readOfDossierTx,type DossierDb} from "./of-dossier.repository";
-import {preparationAudit} from "./production-preparation.repository";
+import {evaluateOfPreparation,preparationAudit} from "./production-preparation.repository";
 import type {AuditContext} from "./production.repository";
 import {materialPropertiesFingerprint,coverageFingerprint,materialRequirementForPieces,proposeMaterialCoverage,planMaterialPurchase,quantity,type MaterialNeed,type MaterialLot,type MaterialRequirements,type DebitRule} from "../domain/of-material";
 import {physicalMaterialInventoryBlockers} from '../domain/of-material-bars';
@@ -44,11 +44,22 @@ const cuttingForPurchase=(purchase:Purchase,finishedPieces:number)=>{
 export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfiguration: boolean | 'launch-quantity' = false){
   const dossier=await readOfDossierTx(tx,ofId);
   const of=(await tx.query(`SELECT ${effectivePreparationVersionSql("o")}::text AS revision,o.technical_snapshot_sha256 AS hash,o.client_id,o.technical_preparation,
+    NOT (o.technical_snapshot_sha256 IS NOT NULL) AND EXISTS(
+      SELECT 1 FROM public.pieces_techniques_achats purchase
+      JOIN public.article_subcontract_definition outsourced ON outsourced.article_id=purchase.article_id
+      JOIN public.articles article ON article.id=outsourced.article_id
+      WHERE purchase.piece_technique_version_id=${effectivePreparationVersionSql("o")} AND purchase.type_achat IN ('SOUS_TRAITANCE','TRAITEMENT')
+        AND outsourced.piece_technique_id=o.piece_technique_id AND outsourced.material_provider='SUPPLIER' AND article.code LIKE 'ST-%'
+    ) AS supplier_draft,
     COALESCE(o.technical_snapshot->'preparation_evidence'->'purchases',
       (SELECT jsonb_agg(to_jsonb(p)) FROM public.pieces_techniques_achats p WHERE p.piece_technique_id=o.piece_technique_id AND p.piece_technique_version_id=${effectivePreparationVersionSql("o")}),'[]'::jsonb) AS purchases
     FROM public.ordres_fabrication o WHERE o.id=$1`,[ofId])).rows[0];
   const cutPurchases=previewConfiguration==='launch-quantity' ? await readActiveMaterialPurchaseNeedsTx(tx,ofId) : [];
-  const purchases=(of.purchases as Purchase[]).filter(p=>p.type_achat==="MATIERE");
+  // Only new supplier-owned subcontract definitions can change a draft's needs.
+  // Frozen OFs continue to use their signed technical preparation evidence.
+  const exclusions = of.supplier_draft
+    ? (await evaluateOfPreparation(tx,ofId)).sources.supplier_manufacturing_exclusions : undefined;
+  const purchases=(of.purchases as Purchase[]).filter(p=>p.type_achat==="MATIERE" && !exclusions?.purchases.includes(p.id));
   const saved=(await tx.query<NeedRow>("SELECT * FROM public.of_material_needs WHERE of_id=$1 AND need_kind='MATIERE' ORDER BY created_at,id",[ofId])).rows;
   const destinations=(await tx.query<{source_need_id:string;target_need_id:string}>("SELECT source_need_id::text,target_need_id::text FROM public.v_of_material_need_destinations WHERE of_id=$1",[ofId])).rows;
   const reconciliations=(await tx.query<{id:string;previous_need_id:string;target_need_id:string|null;disposition:'CARRY'|'KEEP_SEPARATE';reason:string;created_at:string;actor:string;reviewed_snapshot:Record<string,unknown>}>(`SELECT r.*,r.created_at::text,u.username AS actor FROM public.of_material_revision_resolutions r JOIN public.users u ON u.id=r.created_by WHERE r.of_id=$1 ORDER BY r.created_at,r.id`,[ofId])).rows;
@@ -101,7 +112,7 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
      FROM public.pieces_techniques_operations p WHERE p.gamme_id=(
        SELECT id FROM public.gammes WHERE piece_technique_version_id=$1::uuid AND (id=$2::uuid OR is_current)
        ORDER BY (id=$2::uuid) DESC NULLS LAST,created_at DESC,id LIMIT 1
-     ) ORDER BY p.phase,p.id`,[of.revision,of.technical_preparation?.selected_gamme_id ?? null])).rows:[];
+     ) AND NOT (p.id=ANY($3::uuid[])) ORDER BY p.phase,p.id`,[of.revision,of.technical_preparation?.selected_gamme_id ?? null,exclusions?.operations ?? []])).rows:[];
   const articles=defaults.articles;
   const lots=(await tx.query<Candidate>(`SELECT l.id::text,b.id::text AS "batchId",l.article_id::text AS "articleId",l.lot_code AS code,a.unite AS unit,l.lot_status AS quality,
     GREATEST(0,LEAST(b.qty_total-b.qty_reserved-b.qty_depreciated,s.qty_total-s.qty_reserved-s.qty_depreciated))::float8 AS available,s.id::text AS "stockLevelId",GREATEST(0,s.qty_total-s.qty_reserved-s.qty_depreciated)::float8 AS "levelAvailable",

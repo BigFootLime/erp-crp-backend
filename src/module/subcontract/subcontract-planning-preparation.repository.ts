@@ -11,6 +11,16 @@ type Row = {
 };
 export type ExternalPreparationState = { preparations: ExternalServicePreparation[]; issues: string[] };
 
+const supplierMaterialCoverage = (purchaseId: string) => `COALESCE((
+  SELECT sum(GREATEST(0,line.quantite-COALESCE(line.qty_annulee,0)))
+  FROM public.subcontract_purchase_origins origin
+  JOIN public.commande_fournisseur_ligne line ON line.id=origin.line_id
+  JOIN public.commande_fournisseur purchase_order ON purchase_order.id=line.commande_id
+  WHERE origin.operation_id=op.id AND origin.preparation_snapshot->'purchase'->>'id'=${purchaseId}
+    AND origin.preparation_snapshot->>'materialProvider'='SUPPLIER'
+    AND line.statut_ligne='ACTIVE' AND purchase_order.statut<>'ANNULEE' AND purchase_order.date_envoi IS NOT NULL
+),0)`;
+
 /** One batch for the visible operations. Canonical purchase selections stay authoritative;
  * inactive offers and stale quantities cannot silently become a new supplier promise. */
 export async function readExternalPreparationsTx(tx: Pick<PoolClient,'query'>, operationIds: string[], additionalQuantity = 0) {
@@ -24,10 +34,11 @@ export async function readExternalPreparationsTx(tx: Pick<PoolClient,'query'>, o
       fab.quantite_lancee::float8 AS quantity,prep.snapshot,
       cat.id::text AS catalogue_id,COALESCE(f.id,prep.supplier_id)::text AS supplier_id,COALESCE(f.nom,f.raison_sociale) AS supplier_name,
       cat.unite AS unit,cat.delai_jours AS delay,prep.updated_at::text,(f.id IS NOT NULL) AS supplier_active,
-      COALESCE((SELECT sum(work.qty_planned) FROM public.subcontract_work_packages work
+      (COALESCE((SELECT sum(work.qty_planned) FROM public.subcontract_work_packages work
         JOIN public.subcontract_purchase_origins origin ON origin.line_id=work.supplier_order_line_id
         WHERE work.of_operation_id=op.id AND work.status<>'CANCELLED'
-          AND origin.preparation_snapshot->'purchase'->>'id'=prep.source_ref::text),0)::float8 AS packaged_quantity,
+          AND origin.preparation_snapshot->'purchase'->>'id'=prep.source_ref::text),0)
+        + ${supplierMaterialCoverage("prep.source_ref::text")})::float8 AS packaged_quantity,
       COALESCE((SELECT jsonb_agg(origin.line_id::text ORDER BY origin.line_id)
         FROM public.subcontract_purchase_origins origin
         JOIN public.commande_fournisseur_ligne line ON line.id=origin.line_id
@@ -53,7 +64,8 @@ export async function readExternalPreparationsTx(tx: Pick<PoolClient,'query'>, o
       COALESCE((SELECT sum(work.qty_planned) FROM public.subcontract_work_packages work
         JOIN public.subcontract_purchase_origins origin ON origin.line_id=work.supplier_order_line_id
         WHERE work.of_operation_id=op.id AND work.status<>'CANCELLED'
-          AND origin.preparation_snapshot->'purchase'->>'id'=purchase->>'id'),0)>=fab.quantite_lancee+$2::numeric AS covered
+          AND origin.preparation_snapshot->'purchase'->>'id'=purchase->>'id'),0)
+          + ${supplierMaterialCoverage("purchase->>'id'")}>=fab.quantite_lancee+$2::numeric AS covered
     FROM public.of_operations op JOIN public.ordres_fabrication fab ON fab.id=op.of_id,
       LATERAL jsonb_array_elements(COALESCE(fab.technical_snapshot->'preparation_evidence'->'purchases','[]'::jsonb)) purchase
     WHERE op.id=ANY($1::uuid[]) AND purchase->>'type_achat' IN('SOUS_TRAITANCE','TRAITEMENT')

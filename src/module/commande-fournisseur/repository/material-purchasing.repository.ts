@@ -213,6 +213,38 @@ export function materialNeedToOrderLine(
   };
 }
 
+async function priceDirectCutPlanLineTx(
+  tx: PoolClient, need: MaterialPurchaseNeedInput, line: MaterialDraftLine,
+): Promise<MaterialDraftLine> {
+  const length = need.sourceBarLengthMm;
+  if (need.selectionSource !== "CUT_PLAN" || line.price !== null ||
+      !/^barres?$/i.test(line.unit.trim()) || line.stockUnit !== "mm" ||
+      !length || !Number.isFinite(length) || length <= 0 || line.coefficient !== length ||
+      !Number.isInteger(line.quantity) || line.quantity <= 0) {
+    return line;
+  }
+
+  const { rows: [offer] } = await tx.query<{
+    id: string; unit: string; currency: string; reference: string | null; delay: number | null;
+  }>(
+    `SELECT id::text,unite AS unit,devise AS currency,reference_fournisseur AS reference,delai_jours AS delay
+      FROM public.fournisseur_catalogue
+      WHERE fournisseur_id=$1::uuid AND article_id=$2::uuid AND type='MATIERE' AND actif
+        AND lower(btrim(unite)) IN ('barre','barres') AND unite_stock='mm' AND coef_conversion=$3
+        AND prix_unitaire IS NOT NULL AND COALESCE(prix_multiple,1)=1 AND COALESCE(pricing_basis,'NONE')='NONE'
+        AND (valid_from IS NULL OR valid_from<=CURRENT_DATE) AND (valid_to IS NULL OR valid_to>=CURRENT_DATE)
+      ORDER BY updated_at DESC,id LIMIT 1 FOR SHARE`,
+    [line.supplierId, line.articleId, length],
+  );
+  if (!offer) return line;
+
+  // Prepare the same price snapshot as a catalogue line added manually to the draft.
+  return {
+    ...line, catalogueId: offer.id, unit: offer.unit, currency: offer.currency,
+    supplierReference: offer.reference, delay: offer.delay, applyCataloguePricing: true,
+  };
+}
+
 export async function orderMaterialPurchaseNeeds(ids: string[], supplierId: string, audit: AuditContext) {
   return withRealtimeOutboxTransaction(await pool.connect(), async tx => {
     await lockMaterialPurchaseNeedOfsTx(tx, ids);
@@ -226,7 +258,12 @@ export async function orderMaterialPurchaseNeeds(ids: string[], supplierId: stri
       if (order) return { commands: [order] };
     }
     await assertPurchaseNeedsCurrent(tx, needs, "OPEN");
-    const lines = needs.map(need => materialNeedToOrderLine({ ...need.snapshot, needId: need.effectiveNeedId }, supplierId));
+    const lines: MaterialDraftLine[] = [];
+    for (const need of needs) {
+      const snapshot = { ...need.snapshot, needId: need.effectiveNeedId };
+      const line = materialNeedToOrderLine(snapshot, supplierId);
+      lines.push(await priceDirectCutPlanLineTx(tx, snapshot, line));
+    }
     if (new Set(lines.map(line => line.currency)).size > 1) {
       throw new HttpError(422, "MATERIAL_NEED_CURRENCIES_MIXED", "Traitez les besoins dans des commandes séparées par devise.");
     }

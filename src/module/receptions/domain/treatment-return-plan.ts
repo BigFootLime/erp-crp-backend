@@ -2,7 +2,7 @@ import { HttpError } from "../../../utils/httpError";
 import { requiredSampleCount, resolveCharacteristicBounds, type QualityCharacteristicSpec } from "../../qualite/domain/quality-plan";
 import type { readSubcontractReturnSources } from "../../subcontract/subcontract-return-proof.repository";
 
-type Sources = Awaited<ReturnType<typeof readSubcontractReturnSources>>;
+export type ReturnPlanSource = Pick<Awaited<ReturnType<typeof readSubcontractReturnSources>>[number], "issueId" | "quantity" | "proofs" | "recorded">;
 type Plan = { code: string; characteristics: QualityCharacteristicSpec[] };
 type Measurement = { characteristicKey: string; sampleNo: number; value: number };
 
@@ -11,7 +11,7 @@ function isDirectPlanDimension(spec: QualityCharacteristicSpec) {
     && spec.value_kind === "NUMERIC" && spec.unit?.trim().toLowerCase() === "mm";
 }
 
-export function validateStandalonePlanMeasurements(plans: Plan[], source: Sources[number], measurements: Measurement[]) {
+export function validateStandalonePlanMeasurements(plans: Plan[], source: ReturnPlanSource, measurements: Measurement[]) {
   const seen = new Set<string>();
   const original = new Set(source.proofs.flatMap(proof => proof.measurements).map(point => `${point.characteristicKey}:${point.sampleNo}`));
   return measurements.map(point => {
@@ -27,7 +27,7 @@ export function validateStandalonePlanMeasurements(plans: Plan[], source: Source
   });
 }
 
-export function assertTreatmentReturnPlanEvidence(plan: Plan, sources: Sources) {
+export function assertTreatmentReturnPlanEvidence(plan: Plan, sources: ReturnPlanSource[]) {
   const missing: Array<{ issueId: string; characteristicKey: string; label: string; unit: string | null;
     requiredSamples: number; capturedSamples: number; instrumentCategory: string | null; writableInReturn: boolean;
     standaloneSampleNumbers: number[]; min: number | null; max: number | null }> = [];

@@ -130,6 +130,21 @@ export const subcontractReturnControlSchema = z.object({
   comment: z.string().trim().min(1).max(1000).optional(),
 }).strict();
 
+export const supplierSubcontractReturnControlSchema = z.object({
+  idempotencyKey:z.string().uuid(),
+  expectedVersion:z.number().int().min(1),
+  materialProvider:z.literal("SUPPLIER"),
+  quantity:z.number().int().positive(),
+  appearance:z.literal("OK"),
+  documentsVerified:z.literal(true),
+  successorId:z.string().uuid().optional(),
+  planMeasurements:z.array(z.object({
+    characteristicKey:z.string().trim().min(1).max(40),
+    sampleNo:z.number().int().min(1),
+    value:z.number().finite().min(0).max(1_000_000),
+  }).strict()).max(100).optional(),
+}).strict();
+export type SupplierSubcontractReturnControlBody = z.infer<typeof supplierSubcontractReturnControlSchema>;
 export type SubcontractReturnControlBody = z.infer<typeof subcontractReturnControlSchema>;
 export type PackReceiptBody = z.infer<typeof packReceiptSchema>;
 export type ProcessingQuery = z.infer<typeof processingQuerySchema>;

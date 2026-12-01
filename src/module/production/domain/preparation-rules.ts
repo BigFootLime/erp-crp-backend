@@ -52,6 +52,8 @@ export function programmingDecisionDefined(decision: PreparationDecisions["progr
     && Number(decision.estimated_hours) > 0;
 }
 export type PurchaseEvidence = {
+  supplier_material?: boolean;
+  gamme_operation_id?: string | null;
   article_policy?: {stock_managed:boolean;consumption_mode:"UNIT"|"GLOBAL_PACK";receipt_quality_required:boolean;unit:string|null;consumable:boolean}|null;
   id: string;
   type_achat: string;

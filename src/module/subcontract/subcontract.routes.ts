@@ -85,6 +85,11 @@ router.post("/", access(true), async (req: any, res, next) => { try {
       await c.query("COMMIT");
       return res.status(200).json(prior);
     }
+    if ((await c.query(`SELECT 1 FROM public.subcontract_purchase_origins WHERE line_id=$1::uuid
+      AND preparation_snapshot->>'materialProvider'='SUPPLIER'`,[line])).rowCount) {
+      throw new HttpError(409,"SUBCONTRACT_SUPPLIER_DISPATCH_NOT_REQUIRED",
+        "Le sous-traitant fournit la matière. Réceptionnez les pièces et leurs justificatifs sans créer de départ CRP.");
+    }
     const r = await c.query<any>(`INSERT INTO public.subcontract_work_packages(supplier_order_line_id,of_operation_id,status,unit,qty_planned,ged_evidence_document_id,created_by)
       SELECT l.id,o.id,'SENT',$3,$4,d.id,$6 FROM public.commande_fournisseur_ligne l JOIN public.commande_fournisseur cf ON cf.id=l.commande_id JOIN public.of_operations o ON o.id=$2::uuid AND o.of_id=l.of_id JOIN public.pieces_techniques_operations source ON source.id=o.source_piece_operation_id AND source.type_operation='SOUS_TRAITANCE' JOIN public.ged_documents d ON d.id=$5::uuid AND d.archived_at IS NULL WHERE l.id=$1::uuid AND l.type='SOUS_TRAITANCE' AND l.statut_ligne='ACTIVE' AND cf.statut=ANY($7::text[])
        AND $4<=l.quantite-l.qty_annulee AND upper(trim(l.unite))=$3

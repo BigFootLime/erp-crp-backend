@@ -369,6 +369,7 @@ export async function repoCreateConsolidation(
       of_id: producerId,
       piece_technique_id: first.piece_technique_id,
       gamme_id: snapshot.gamme.id,
+      excluded_operations: currentTechnical.excluded_operations,
     });
     if (!operationCount)
       throw new HttpError(

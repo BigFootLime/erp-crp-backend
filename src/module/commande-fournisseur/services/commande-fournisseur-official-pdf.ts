@@ -5,6 +5,7 @@ import { issuerIdentityLine, issuerLegalMentions, type LegalParty } from "../../
 import type { AuthoritativePdfArchiveRecord } from "../../../shared/authoritative-documents/authoritative-document.types";
 import { generalTermsReference, type GeneralTermsSnapshot } from "../../../shared/commercial-terms/commercial-terms.domain";
 import type { PurchaseQualification } from "../../fournisseurs/domain/purchase-qualification";
+import type { SubcontractServiceProof } from "../../subcontract/subcontract-purchase-evidence.repository";
 import { computeLigneTotaux, roundMoney } from '../domain/commande-fournisseur-totaux';
 
 export type SupplierPurchaseOrderSnapshot = {
@@ -32,6 +33,7 @@ export type SupplierPurchaseOrderSnapshot = {
   issuer: LegalParty;
   general_terms?: GeneralTermsSnapshot | null;
   supplier_qualification?: PurchaseQualification;
+  subcontract_services?: SubcontractServiceProof[];
   supplier_open_contract?: {reference:string;revision:number;call_id:string;documents:Array<{title:string;original_name:string;sha256:string}>;technical_sources:Array<{plan_reference:string|null;external_index:string|null;internal_version:number|null;piece_code:string|null;required_documents:Array<{label:string}>}>}|null;
 };
 
@@ -145,6 +147,15 @@ export async function renderSupplierPurchaseOrderOfficialPdf(input: { archive: A
       const dossiers=[...new Set(contract.technical_sources.map(piece=>`${piece.piece_code??'Pièce'} · plan ${piece.plan_reference??'à compléter'} · indice ${piece.external_index??'à compléter'} · version ${piece.internal_version??'à compléter'}${piece.required_documents.length?'\nDocuments exigés : '+piece.required_documents.map(doc=>doc.label).join(', '):''}`))];
       if(dossiers.length)ctx.notesSection("Dossiers techniques de l’appel",dossiers.join('\n'));
       if(contract.documents?.length)ctx.notesSection("Documents de référence de l’appel",contract.documents.map(doc=>`${doc.title} · ${doc.original_name}`).join('\n'));
+    }
+    if (source.subcontract_services?.length) {
+      const instructions = source.subcontract_services.map(service => {
+        const proofs = service.materialProvider === "SUPPLIER"
+          ? "BL, certificat de conformité des pièces et certificat de la matière utilisée"
+          : "BL et certificat de conformité des pièces";
+        return ["Ligne " + service.position, "Plan joint : " + service.plan.filename, "À fournir : " + proofs].join(" · ");
+      });
+      ctx.notesSection("Dossier de sous-traitance", instructions.join("\n"));
     }
     const terms = generalTermsReference(source.general_terms);
     if (terms) ctx.notesSection("Conditions générales d’achat jointes", terms);

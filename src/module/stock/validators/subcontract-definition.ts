@@ -5,6 +5,7 @@ export const subcontractDefinitionSchema=z.object({
   family_label:z.string().trim().min(1).max(200),
   description:z.string().trim().min(1).max(4000),
   material_provider:z.enum(["CRP","SUPPLIER"]),
+  plan_document_version_id:z.string().guid().optional(),
   plan_reference:z.string().trim().min(1).max(200),
   comment:z.string().trim().max(4000).nullable().optional(),
 }).strict();

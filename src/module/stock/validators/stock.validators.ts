@@ -438,7 +438,9 @@ export const createArticleSchema = z.object({
     })
     .strict()
     .superRefine((body, ctx) => {
-      if (body.article_category !== "matiere" && body.article_category !== "fabrique" && !body.designation) {
+      if (body.article_category !== "matiere" && body.article_category !== "fabrique"
+        && !(body.article_category === "achat" && body.article_categories?.includes("sous_traitance") && body.subcontract_definition)
+        && !body.designation) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: "La désignation de l'article est obligatoire.",

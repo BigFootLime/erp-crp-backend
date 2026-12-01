@@ -48,13 +48,15 @@ describe.skipIf(!isolated)("Achats matière sur PostgreSQL jetable", () => {
         VALUES($1::uuid,$2,$3,$3,$4,true,'actif')`, [id,
         `RFQTEST-${suffix}-${index}`, `Fournisseur test ${index}`, `rfq-${suffix}-${index}@example.local`]);
     }
-    const sourceRefs = [randomUUID(), randomUUID(), randomUUID()];
+    const sourceRefs = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const needs = await withRealtimeOutboxTransaction(await pool.connect(), tx => saveMaterialPurchaseNeedsTx(tx,
       sourceRefs.map((sourceRef, index) => ({ needId: null, ofId: of.id, sourceRef,
         articleId: articles[index % 2].id, designation: `Barre synthétique ${index + 1}`, supplierId: null,
-        ofQuantityAtSelection: 50, technicalVersion: of.version, selectionSource: "CUT_PLAN", sourceBarLengthMm: 3020, section: `Ø ${25 + index} mm`,
-        currency: "EUR", destinationId: null, unit: "barre", stockUnit: "mm", coefficient: 3020, usablePerBar: 3000, quantity: 2,
-        assigned: 5500, price: null, due: "2027-01-12", requirements: ["Certificat 3.1"], operation: "Découpe",
+        ofQuantityAtSelection: 50, technicalVersion: of.version, selectionSource: "CUT_PLAN",
+        sourceBarLengthMm: index < 2 ? 3020 : 3000, section: `Ø ${25 + index} mm`,
+        currency: "EUR", destinationId: null, unit: "barre", stockUnit: "mm",
+        coefficient: index < 2 ? 3020 : 3000, usablePerBar: 3000, quantity: index < 2 ? 2 : 1,
+        assigned: index < 2 ? 5500 : 500, price: null, due: "2027-01-12", requirements: ["Certificat 3.1"], operation: "Découpe",
       })), { user_id: actor.id }));
     const app = express();
     app.use(express.json());
@@ -156,10 +158,33 @@ describe.skipIf(!isolated)("Achats matière sur PostgreSQL jetable", () => {
     expect(afterAward.body.needs).toContainEqual(expect.objectContaining({ ofId: of.id, status: "OPEN",
       designation: "Barre synthétique 1", assigned: 2500, quantity: 1 }));
 
+    const rightTariff = randomUUID();
+    await pool.query(
+      `INSERT INTO public.fournisseur_catalogue
+      (id,fournisseur_id,article_id,designation,type,unite,unite_stock,coef_conversion,prix_unitaire,devise,reference_fournisseur,actif)
+      VALUES ($1::uuid,$2::uuid,$3::uuid,'Barre 3 m','MATIERE','barre','mm',3000,35,'EUR','BARRE-3000',true),
+        ($4::uuid,$2::uuid,$3::uuid,'Autre longueur','MATIERE','barre','mm',3020,14,'EUR','BARRE-3020',true),
+        ($5::uuid,$6::uuid,$3::uuid,'Autre fournisseur','MATIERE','barre','mm',3000,12,'USD','AUTRE-FOURNISSEUR',true)`,
+      [rightTariff, suppliers[2], articles[0].id, randomUUID(), randomUUID(), suppliers[0]],
+    );
+
     const direct = { needIds: [needs[2]], supplierId: suppliers[2] };
     const ordered = await api.post(`${base}/needs/order`).send(direct).expect(200);
     const orderedAgain = await api.post(`${base}/needs/order`).send(direct).expect(200);
     expect(ordered.body.commands).toHaveLength(1);
     expect(orderedAgain.body).toEqual(ordered.body);
+    const priced = await api.get("/commandes-fournisseurs/" + ordered.body.commands[0].id).expect(200);
+    expect(priced.body.lignes).toEqual([expect.objectContaining({
+      article_id: articles[0].id, catalogue_id: rightTariff, unite: "barre", unite_stock: "mm",
+      coef_conversion: 3000, quantite: 1, prix_unitaire_ht: 35, net_ht: 35,
+    })]);
+    expect(priced.body.devise).toBe("EUR");
+
+    const withoutPrice = await api.post(`${base}/needs/order`).send({ needIds: [needs[3]], supplierId: suppliers[1] }).expect(200);
+    const manual = await api.get("/commandes-fournisseurs/" + withoutPrice.body.commands[0].id).expect(200);
+    expect(manual.body.lignes).toEqual([expect.objectContaining({
+      catalogue_id: null, unite: "barre", unite_stock: "mm", coef_conversion: 3000,
+      quantite: 1, prix_unitaire_ht: null,
+    })]);
   }, 30_000);
 });

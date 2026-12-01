@@ -1,5 +1,14 @@
-import type { Resource } from "../types/planning-central.types";
+import type { CentralTask, Resource } from "../types/planning-central.types";
 import type { ExternalServicePreparation, SubcontractFlow } from "../../subcontract/subcontract-flow.types";
+
+type ProjectionOrder = Pick<SubcontractFlow,"orderLineId"|"supplierId"|"supplierName"|"planned"|"returned"|"released"|"lastReturnAt"|"promisedDate"|"departedAt">
+  & { availabilityStartAt?: string; leadDays?: number | null };
+
+export function projectableExternalOrders(external: Pick<NonNullable<CentralTask["external"]>,"packages"|"supplierMaterialOrders">): ProjectionOrder[] {
+  return [...external.packages,...(external.supplierMaterialOrders??[]).map(order=>({
+    ...order,departedAt:null,availabilityStartAt:order.sentAt,
+  }))];
+}
 
 function civilDate(instant: string, timezone: string) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -37,7 +46,7 @@ export function promiseEnd(date: string, timezone: string) {
   return new Date(guess).toISOString();
 }
 export function externalCompletion(
-  packages: SubcontractFlow[],
+  packages: ProjectionOrder[],
   quantity: number,
   earliest: string,
   resources: Resource[],
@@ -67,19 +76,21 @@ export function externalCompletion(
       issues.push(`${p.supplierName} : calendrier à définir.`);
       continue;
     }
-    const start = p.departedAt ?? earliest;
+    const start = p.departedAt ?? p.availabilityStartAt ?? earliest;
     let end: string | null = null;
     if (p.promisedDate) end = promiseEnd(p.promisedDate, calendar.timezone);
     else {
       const first = civilDate(start, calendar.timezone);
+      const lead = p.leadDays ?? 5;
       const days = [
         ...new Set(
           calendar.availability
-            .filter((i) => civilDate(i.start, calendar.timezone) > first)
+            .filter((i) => lead === 0 ? Date.parse(i.end)>Date.parse(start) && civilDate(i.start,calendar.timezone)>=first
+              : civilDate(i.start, calendar.timezone) > first)
             .map((i) => civilDate(i.start, calendar.timezone)),
         ),
       ].sort();
-      const day = days[4];
+      const day = days[Math.max(0,lead-1)];
       if (day)
         end = calendar.availability
           .filter((i) => civilDate(i.start, calendar.timezone) === day)
@@ -87,11 +98,13 @@ export function externalCompletion(
     }
     if (!end)
       issues.push(
-        `${p.supplierName} : cinq jours ouvrés ne sont pas disponibles dans le calendrier.`,
+        p.availabilityStartAt
+          ? `${p.supplierName} : délai de retour introuvable dans le calendrier.`
+          : `${p.supplierName} : cinq jours ouvrés ne sont pas disponibles dans le calendrier.`,
       );
     else if (
       Date.parse(end) < Date.parse(now) ||
-      Date.parse(end) < Date.parse(p.departedAt ?? earliest)
+      Date.parse(end) < Date.parse(start)
     )
       issues.push(
         `${p.supplierName} : date de retour dépassée ou incompatible, nouvelle promesse nécessaire.`,
@@ -106,7 +119,7 @@ export function externalCompletion(
 
 /** A forecast uses the selected catalogue lead time, without creating a shipment,
  * returned quantity, supplier acknowledgement, or material-origin allocation. */
-function preparedCompletion(packages:SubcontractFlow[],quantity:number,earliest:string,resources:Resource[],now:string,
+function preparedCompletion(packages:ProjectionOrder[],quantity:number,earliest:string,resources:Resource[],now:string,
   preparations:ExternalServicePreparation[],preparationIssues:string[]) {
   const issues=[...preparationIssues],dates:string[]=[];
   if(!Number.isFinite(quantity)||quantity<=0||!Number.isFinite(Date.parse(earliest))||!Number.isFinite(Date.parse(now)))

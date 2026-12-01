@@ -2,7 +2,8 @@ import { canValidateTechnicalDossier } from "../domain/technical-dossier-approva
 import type { Request } from "express";
 import { consumableRights } from "./consumable-procurement.controller";
 import { redactOfPreparationPrices } from "../domain/of-purchase-price-visibility";
-import { operationProgrammingSchema } from '../validators/production-workbench.validators';
+import { operationProgrammingSchema, manualPosteSchema } from '../validators/production-workbench.validators';
+import { svcAssignPreparationPoste } from '../services/production-workbench.service';
 import { svcPrepareOperationProgramming } from '../services/production-workbench.service';
 import { svcGenerateInspectionTemplate } from '../services/production-workbench.service';
 import { svcProductionWorkbenchConfig } from "../services/production-workbench.service";
@@ -69,6 +70,10 @@ export const synchronizePreparationChildren = asyncHandler(async (req, res) => {
       buildAuditContext(req),
     )),
   );
+});
+export const assignPreparationPoste = asyncHandler(async (req,res) => {
+  res.json(await presentPreparation(req, () => svcAssignPreparationPoste(ofIdParamSchema.parse({params:req.params}).params.id,
+    manualPosteSchema.parse(req.body),buildAuditContext(req))));
 });
 export const prepareOperationProgramming = asyncHandler(async (req,res) => {
   res.json(await presentPreparation(req, () => svcPrepareOperationProgramming(ofIdParamSchema.parse({params:req.params}).params.id,

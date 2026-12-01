@@ -2,9 +2,10 @@ import { randomInt, randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import pool from "../../../config/database";
 import { seedProductionWorkbenchFixture, seedWorkbenchStock } from "../../../__tests__/fixtures/production-workbench.fixture";
-import { loadApplicableTechnicalSnapshot } from "../domain/of-generation";
+import { copyPieceOperationsToOf, loadApplicableTechnicalSnapshot } from "../domain/of-generation";
+import { readMaterialTx } from "./of-material.repository";
 import { evaluateOfPreparation, repoReviewPreparationStock, repoSavePreparationDecisions } from "./production-preparation.repository";
-import { repoPrepareOperationProgramming } from "./preparation-actions.repository";
+import { repoAssignPreparationPoste, repoPrepareOperationProgramming } from "./preparation-actions.repository";
 import { repoSubmitOfTechnicalPreparation, repoValidateOfTechnicalPreparation } from "./production.repository";
 import { repoGenerateSelfInspection } from "./self-inspection.repository";
 import { repoCreateGammeRevision } from "../../gammes/repository/gammes.repository";
@@ -23,6 +24,68 @@ const managed = process.env.CERP_E2E_ISOLATED === "1" && process.env.CERP_E2E_MA
 
 describe.skipIf(!managed)("PT documents in a managed disposable workbench", () => {
   afterAll(() => pool.end());
+
+  it("affecte un poste Main-d’œuvre à une phase avant de générer les opérations de cet OF", async () => {
+    const f = await seedProductionWorkbenchFixture();
+    const [id, otherId] = f.ids;
+    const source = (await pool.query(`UPDATE public.pieces_techniques_operations SET type_operation='AUTRE',
+      machine_family_code=NULL,machine_id=NULL,poste_id=NULL WHERE gamme_id=$1 RETURNING id::text`,[f.gamme])).rows[0].id;
+    const poste = (await pool.query(`INSERT INTO public.postes(code,label,is_active)
+      VALUES('MAIN_OEUVRE','Main-d’œuvre',true) ON CONFLICT(code) DO UPDATE SET is_active=true
+      RETURNING id::text`)).rows[0].id;
+    await pool.query(`INSERT INTO public.erp_settings(key,value_json) VALUES('production.workstation_defaults',
+      '{"postes":{"AUTRE":null},"programmer_user_ids":[]}'::jsonb) ON CONFLICT(key) DO UPDATE SET value_json=
+      jsonb_set(public.erp_settings.value_json,'{postes,AUTRE}','null'::jsonb,true)`);
+    const draft = await evaluateOfPreparation(pool,id);
+    expect(draft.resource_preparation).toContainEqual(expect.objectContaining({operation_id:source,issue:expect.any(String),
+      manual_postes:expect.arrayContaining([{id:poste,label:"Main-d’œuvre"}])}));
+    expect((await pool.query("SELECT count(*)::int AS count FROM public.of_operations WHERE of_id=$1",[id])).rows[0].count).toBe(0);
+    const input={operation_id:source,version_id:f.version,expected_updated_at:draft.of.updated_at,poste_id:poste};
+    await expect(repoAssignPreparationPoste(id,{...input,poste_id:randomUUID()},f.audit)).rejects.toMatchObject({code:"POSTE_INCOMPATIBLE"});
+    const result=await repoAssignPreparationPoste(id,input,f.audit);
+    expect(result.resource_preparation).toContainEqual(expect.objectContaining({operation_id:source,resource:"Main-d’œuvre",issue:null}));
+    await expect(repoAssignPreparationPoste(id,input,f.audit)).rejects.toMatchObject({code:"CONCURRENT_MODIFICATION"});
+    const other=await evaluateOfPreparation(pool,otherId);
+    expect(other.resource_preparation).toContainEqual(expect.objectContaining({operation_id:source,issue:expect.any(String)}));
+    const tx=await pool.connect();
+    try {
+      await tx.query("BEGIN");
+      expect(await copyPieceOperationsToOf(tx,{of_id:id,piece_technique_id:f.piece,gamme_id:f.gamme})).toBeGreaterThan(0);
+      expect((await tx.query("SELECT poste_id::text FROM public.of_operations WHERE of_id=$1 AND source_piece_operation_id=$2",[id,source])).rows[0].poste_id).toBe(poste);
+      expect((await tx.query("SELECT poste_id::text FROM public.pieces_techniques_operations WHERE id=$1",[source])).rows[0].poste_id).toBeNull();
+    } finally { await tx.query("ROLLBACK"); tx.release(); }
+  });
+
+  it("retire les besoins de matière et la découpe du seul OF acheté avec matière fournisseur", async () => {
+    const f = await seedProductionWorkbenchFixture();
+    const id = f.ids[0];
+    const cut = (await pool.query(`UPDATE public.pieces_techniques_operations SET type_operation='DECOUPE',
+      machine_family_code=NULL,machine_id=NULL,designation='Débit initial' WHERE gamme_id=$1 RETURNING id::text`,[f.gamme])).rows[0].id;
+    const external = (await pool.query(`INSERT INTO public.pieces_techniques_operations(piece_technique_id,gamme_id,phase,ordre,designation,type_operation,cf_id,coef,tp,tf_unit,qte,taux_horaire,temps_fabrication,temps_total,cout_mo)
+      VALUES($1,$2,20,20,'Usinage externe avec matière','SOUS_TRAITANCE',$3,1,0,1,1,0,1,1,0) RETURNING id::text`,[f.piece,f.gamme,f.cf])).rows[0].id;
+    const article=randomUUID();
+    await pool.query(`INSERT INTO public.articles(id,code,designation,article_type,unite,lot_tracking,is_active,article_category,stock_managed,family_code,root_article_id,version_number,plan_index,status,is_sold,row_version)
+      VALUES($1,$2,'Achat de la pièce avec matière','PURCHASED','u',true,true,'achat',true,'PIECE_COMMERCE',$1,1,1,'VALIDE',false,1)`,[article,`ST-PIECE-COMMERCE-${f.code}-A`]);
+    await pool.query(`INSERT INTO public.article_subcontract_definition(article_id,piece_technique_id,piece_technique_version_id,family_label,description,material_provider,plan_reference)
+      VALUES($1,$2,$3,'Pièce commerce','Achat de la pièce avec matière','SUPPLIER','PLAN-ST-FIXTURE')`,[article,f.piece,f.version]);
+    await pool.query(`INSERT INTO public.pieces_techniques_achats(piece_technique_id,piece_technique_version_id,phase,nom,designation,type_achat,article_id,quantite,unite_prix)
+      VALUES($1,$2,20,'Usinage fournisseur','Usinage fournisseur','SOUS_TRAITANCE',$3,1,'u')`,[f.piece,f.version,article]);
+    const prep=await evaluateOfPreparation(pool,id);
+    expect(prep.sources.operations.map(op=>op.id)).toEqual([external]);
+    expect(prep.sources.purchases.map(p=>p.type_achat)).toEqual(["SOUS_TRAITANCE"]);
+    expect(prep.sources.supplier_manufacturing_exclusions?.operations).toEqual([cut]);
+    const material=await readMaterialTx(pool,id,"launch-quantity");
+    expect(material.needs).toHaveLength(0);
+    const technical=await loadApplicableTechnicalSnapshot(pool,f.piece,{pinned_version_id:f.version,pinned_gamme_id:f.gamme,preparation_evidence:prep.sources});
+    const tx=await pool.connect();
+    try {
+      await tx.query("BEGIN");
+      expect(await copyPieceOperationsToOf(tx,{of_id:id,piece_technique_id:f.piece,gamme_id:f.gamme,
+        excluded_operations:technical.excluded_operations})).toBe(1);
+      expect((await tx.query("SELECT source_piece_operation_id::text AS source FROM public.of_operations WHERE of_id=$1",[id])).rows).toEqual([{source:external}]);
+      expect((await tx.query("SELECT count(*)::int AS count FROM public.pieces_techniques_operations WHERE gamme_id=$1",[f.gamme])).rows[0].count).toBe(2);
+    } finally { await tx.query("ROLLBACK"); tx.release(); }
+  });
 
   it("reuses unchanged no-programming and no-stock decisions and preserves them through OF validation", async () => {
     const f = await seedProductionWorkbenchFixture();

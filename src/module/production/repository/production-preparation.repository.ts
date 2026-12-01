@@ -1,6 +1,7 @@
 import {readProcurementWarningsTx} from '../../planning/repository/planning-procurement-readiness';
 import { applicableBomScopeSql } from "../../pieces-techniques/repository/bom-version-scope.sql";
 import { prepareOperationResources } from './workstation-defaults.repository';
+import { projectSupplierManufacturingPreparation } from '../domain/supplier-manufacturing-preparation';
 import { readGammePublicationBlockersTx } from "../../gammes/repository/gamme-operations.repository";
 import { needsProgramming, programmingPreparationCurrent, type ProgrammingPreparation } from '../domain/operation-programming';
 import { effectivePreparationVersionSql } from "./effective-preparation-version.sql";
@@ -79,6 +80,7 @@ export type PreparationOrder = {
   version_selection_mode?: "AUTO" | "MANUAL";
   technical_preparation?: {
     selected_gamme_id?: string;
+    manual_postes?: import("./workstation-defaults.repository").PreparedManualPostes;
     operation_programming?: Record<string, ProgrammingPreparation>;
     version_selection_mode?: "AUTO" | "MANUAL";
     execution_programming?: NonNullable<PreparationDecisions['programming']>;
@@ -98,6 +100,7 @@ export const TECHNICAL_PURCHASE_SNAPSHOT_SQL = `
 `;
 
 type TechnicalSources = {
+  supplier_manufacturing_exclusions?: {purchases:string[];operations:string[]};
   improvement_returns?: number;
   version: {
     id: string;
@@ -296,7 +299,7 @@ export async function evaluateOfPreparation(tx: Db, id: number) {
       JOIN public.ged_document_versions dv ON dv.id=d.current_version_id AND dv.status='APPLICABLE'
       JOIN public.ged_blobs blob ON blob.id=dv.blob_id
       JOIN public.ged_upload_sessions us ON us.id=dv.upload_session_id AND us.scan_status='clean' AND us.quarantine_status='released'
-      WHERE (l.entity_type='PIECE_TECHNIQUE_VERSION' AND l.entity_id=$1::text)
+      WHERE (l.entity_type='PIECE_TECHNIQUE_VERSION' AND l.entity_id=$1::text AND l.link_role IS DISTINCT FROM 'PLAN_SOUS_TRAITANCE')
         OR (l.entity_type='PIECE_TECHNIQUE' AND l.entity_id=$2::text
           AND l.link_role='DOSSIER_TECHNIQUE' AND d.class_key='RELEVE_CONTROLE'
           AND lower(concat_ws(' ',d.title,dv.original_name)) ~ '(auto[ _-]?contr[oô]le|(^|[^a-z0-9])md[ _-]?07([^0-9]|$))'
@@ -312,6 +315,11 @@ export async function evaluateOfPreparation(tx: Db, id: number) {
         || CASE WHEN op.id IS NOT NULL AND op.id IS DISTINCT FROM p.gamme_operation_id
              THEN jsonb_build_object('gamme_operation_id',op.id,'phase',op.phase,'gamme_id',op.gamme_id)
              ELSE '{}'::jsonb END
+        || CASE WHEN p.type_achat IN ('SOUS_TRAITANCE','TRAITEMENT') AND EXISTS(
+          SELECT 1 FROM public.article_subcontract_definition d JOIN public.articles a ON a.id=d.article_id
+          WHERE d.article_id=p.article_id AND d.piece_technique_version_id=$1::uuid
+            AND d.piece_technique_id=$2::uuid AND d.material_provider='SUPPLIER' AND a.code LIKE 'ST-%'
+        ) THEN jsonb_build_object('supplier_material',true) ELSE '{}'::jsonb END
         || CASE WHEN p.type_achat='CONSOMMABLE' THEN
         jsonb_build_object('article_policy',(SELECT jsonb_build_object('stock_managed',a.stock_managed,'consumption_mode',a.consumption_mode,
           'receipt_quality_required',a.receipt_quality_required,'unit',a.unite,'consumable',
@@ -352,7 +360,7 @@ export async function evaluateOfPreparation(tx: Db, id: number) {
         quality_plan: rows[0].sources.quality_plan,
         characteristics: rows[0].sources.characteristics,
       })}
-    : frozenSources ?? rows[0].sources;
+    : frozenSources ?? projectSupplierManufacturingPreparation(rows[0].sources);
   const sharedHash = sourceHash({
     rules: rulesVersion,
     sources,
@@ -559,7 +567,7 @@ export async function evaluateOfPreparation(tx: Db, id: number) {
   const purchasing=sources.purchases.some(p=>['MATIERE','SOUS_TRAITANCE','TRAITEMENT'].includes(p.type_achat));
   if(purchasing){const messages=[...(await readProcurementWarningsTx(tx,id,of.version_id,of.quantite_lancee,sources.purchases)).values()].flat();
     items.push({key:'procurement',label:'Dates prévues et achats fournisseur',scope:'OF',required:false,status:messages.length?'MISSING':'READY',detail:[...new Set(messages)].join(' · ')||'Prévisions et brouillons préparés. Les réceptions réelles restent à confirmer avant fabrication.'});}
-  const resourcePreparation=await prepareOperationResources(tx,sources.operations,id, Boolean(of.technical_snapshot_sha256));
+  const resourcePreparation=await prepareOperationResources(tx,sources.operations,id, Boolean(of.technical_snapshot_sha256),of.technical_preparation?.manual_postes,of.version_id);
   const resourceIssues=resourcePreparation.filter(operation=>operation.issue);
   const improvementFlags = of.statut === 'BROUILLON' && !of.technical_snapshot_sha256 && sources.gamme
     ? (await tx.query<{id: string; phase: number | null; designation: string; note: string}>(`

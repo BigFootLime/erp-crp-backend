@@ -9,7 +9,7 @@ export type ServicePreparation = PurchasePreparation & {
 export type ServicePreparationSource = {
     of: { id: number; quantity: number; hash: string | null; technicalVersion: string | null; ofRevisionId: string | null };
     hasDirectMaterial: boolean;
-    purchases: Array<{ id: string; article_id: string | null; designation?: string | null; nom?: string | null; gamme_operation_id?: string | null }>;
+    purchases: Array<{ id: string; article_id: string | null; designation?: string | null; nom?: string | null; gamme_operation_id?: string | null; materialProvider?: "CRP" | "SUPPLIER" }>;
     operations: Array<{ id: string; sourceId: string | null; label: string; returnDue: string | null }>;
     origins: Array<{ id: string; label: string }>;
     offers: Array<{ id: string; articleId: string; supplierId: string; price: number | null; unit: string; delay: number | null }>;
@@ -27,7 +27,8 @@ export function servicePurchasePreparations(source: ServicePreparationSource, se
         const selection: SubcontractSelection = { purchaseId: purchase.id, operationId: saved?.operationId ?? operation?.id ?? null,
             catalogueId: saved?.catalogueId ?? null, destinationId: saved?.destinationId ?? null, due: saved?.due ?? operation?.returnDue ?? null };
         const predecessors = source.predecessorState.find(state => state.operationId === operation?.id)?.predecessors ?? [];
-        const realQuantity = predecessors.length && predecessors.every(predecessor => predecessor.status === 'DONE')
+        const supplierMaterial = purchase.materialProvider === "SUPPLIER";
+        const realQuantity = supplierMaterial && !predecessors.length ? source.of.quantity : predecessors.length && predecessors.every(predecessor => predecessor.status === 'DONE')
             ? Math.max(0, Math.min(source.of.quantity, ...predecessors.map(predecessor => predecessor.good))) : null;
         const unassigned = operation && source.drafts.some(draft => draft.operationId === operation.id && !draft.purchaseId);
         const existing = operation ? source.drafts.filter(draft => draft.operationId === operation.id && draft.purchaseId === purchase.id) : [];
@@ -43,9 +44,9 @@ export function servicePurchasePreparations(source: ServicePreparationSource, se
         if (offer && !isSubcontractPieceUnit(offer.unit))
             actions.push('Choisir des conditions en pièces pour la répartition par lot matière.');
         if (!selection.due && offer?.delay == null) actions.push('Confirmer une date de retour ou un délai fournisseur.');
-        if (source.hasDirectMaterial && !source.origins.length) actions.push('Réserver les origines matière ; le choix du fournisseur peut être enregistré dès maintenant.');
+        if (!supplierMaterial && source.hasDirectMaterial && !source.origins.length) actions.push('Réserver les origines matière ; le choix du fournisseur peut être enregistré dès maintenant.');
         if (realQuantity === null) actions.push('Confirmer les quantités réellement conformes après clôture des opérations précédentes.');
-        if (source.origins.length > 1) actions.push('Renseigner la répartition réelle des pièces par origine matière ; aucune répartition automatique.');
+        if (!supplierMaterial && source.origins.length > 1) actions.push('Renseigner la répartition réelle des pièces par origine matière ; aucune répartition automatique.');
         if (existing.length) actions.push(`Examiner les lignes existantes (${[...new Set(existing.map(draft => draft.code))].join(', ')}) avant un nouvel achat.`);
         return {
             scopeKey: purchaseScopeKey({ ofId: source.of.id, technicalVersion: source.of.technicalVersion, technicalHash: source.of.hash,

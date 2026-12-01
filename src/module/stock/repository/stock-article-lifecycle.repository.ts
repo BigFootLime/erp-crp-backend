@@ -1,6 +1,6 @@
 import { pieceClientCodeSql } from "./stock-article-projection";
 import { tableColumnExists } from "./stock-schema.repository";
-import { syncSubcontractDefinitionTx } from "./article-subcontract-definition.repository";
+import { resolveNewSubcontractIdentity, syncSubcontractDefinitionTx } from "./article-subcontract-definition.repository";
 import { syncArticleSupplierConditionsTx } from "./article-supplier-conditions.repository";
 import { syncConsumablePolicyTx, consumablePolicyPatch } from "./consumable-article.repository";
 import { syncArticleCommercialTx } from './article-commercial.repository';
@@ -9,6 +9,7 @@ import crypto from "node:crypto";
 
 import db from "../../../config/database";
 import { generateArticleBusinessCode } from "../../../shared/codes/code-generator.service";
+import { assertSubcontractPieceUnit } from "../../subcontract/subcontract-procurement.domain";
 import { queueCreationPdfArchive } from "../../../shared/authoritative-documents/authoritative-document.service";
 import { buildStockArticleCreationSnapshotInput } from "../../../shared/authoritative-documents/stock-article-creation-snapshot";
 import {
@@ -194,16 +195,17 @@ function articleDetailTable(category: ArticleCategory): string {
 async function ensureArticleFamilyEntry(
   client: Pick<PoolClient, "query">,
   category: ArticleCategory,
-  familyCode: string
+  familyCode: string,
+  familyLabel = familyCode,
 ) {
   const table = articleFamilyTable(category);
   await client.query(
     `
       INSERT INTO public.${table} (code, designation)
-      VALUES ($1, $1)
+      VALUES ($1, $2)
       ON CONFLICT (code) DO UPDATE SET updated_at = now()
     `,
-    [familyCode]
+    [familyCode, familyLabel]
   );
 }
 
@@ -216,9 +218,10 @@ export async function syncArticleSubtypeDetails(
     piece_technique_id: string | null;
     article_matiere?: CreateArticleBodyDTO["article_matiere"];
     fourniture_client?: CreateArticleBodyDTO["fourniture_client"] | UpdateArticleBodyDTO["fourniture_client"];
+    familyLabel?: string;
   }
 ) {
-  await ensureArticleFamilyEntry(client, args.category, args.family_code);
+  await ensureArticleFamilyEntry(client, args.category, args.family_code, args.familyLabel);
 
   const detailTables = [
     "articles_fabrique",
@@ -1267,7 +1270,8 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
 
   return {
     ...article,
-    subcontract_definition: (await db.query(`SELECT s.*,p.code_piece AS piece_reference,p.designation AS piece_designation,v.indice
+    subcontract_definition: (await db.query(`SELECT s.*,COALESCE(NULLIF(trim(v.code_metier),''),p.code_piece) AS piece_reference,p.designation AS piece_designation,
+      COALESCE(NULLIF(trim(v.indice_externe_original),''),v.indice) AS indice
       FROM public.article_subcontract_definition s JOIN public.pieces_techniques p ON p.id=s.piece_technique_id
       JOIN public.piece_technique_versions v ON v.id=s.piece_technique_version_id WHERE s.article_id=$1::uuid`,[id])).rows[0]??null,
     procurement: procurementRes.rows[0] ?? null,
@@ -1472,13 +1476,24 @@ async function inheritTechnicalPieceIdentity(client: PoolClient, body: CreateArt
  *
  * L'appelant reste responsable du BEGIN/COMMIT/ROLLBACK et de l'idempotence.
  */
+function requireSubcontractDefinition(body: CreateArticleBodyDTO) {
+  if (!body.subcontract_definition) {
+    throw new HttpError(422, "SUBCONTRACT_DEFINITION_REQUIRED", "Sélectionnez la pièce, son indice et le plan de sous-traitance.");
+  }
+  return body.subcontract_definition;
+}
+
 export async function repoCreateArticleTx(
   client: PoolClient,
   input: CreateArticleBodyDTO,
   audit: AuditContext,
   identity?: { specialProcessCode: string }
 ): Promise<CreatedArticleSummary> {
-  const body = await inheritTechnicalPieceIdentity(client, input);
+  const isSubcontract = input.article_category === "achat" && input.article_categories?.includes("sous_traitance");
+  const supplierMaterial = input.subcontract_definition?.material_provider === "SUPPLIER";
+  const body = await inheritTechnicalPieceIdentity(client, isSubcontract ? {
+    ...input, stock_managed: supplierMaterial, lot_tracking: supplierMaterial, receipt_quality_required: true,
+  } : input);
   if (
     identity
     && (body.article_category !== "traitement"
@@ -1538,13 +1553,17 @@ export async function repoCreateArticleTx(
       })()
     : null;
 
-  const generatedCode = identity?.specialProcessCode ?? (normalized.article_category === "fabrique"
+  if (isSubcontract) assertSubcontractPieceUnit(canonicalUnit ?? "");
+  const subcontract = isSubcontract
+    ? await resolveNewSubcontractIdentity(client, normalized.family_code, requireSubcontractDefinition(body))
+    : null;
+  const generatedCode = subcontract?.code ?? identity?.specialProcessCode ?? (normalized.article_category === "fabrique"
     ? normalized.code
     : material
       ? material.code
       : await generateArticleBusinessCode(client, normalized.family_code));
 
-  const designation = (body.designation ?? "").trim() || material?.designation || "";
+  const designation = subcontract?.designation ?? ((body.designation ?? "").trim() || material?.designation || "");
   if (!designation) {
     throw new HttpError(400, "INVALID_ARTICLE", "La désignation de l'article est obligatoire.");
   }
@@ -1612,6 +1631,7 @@ export async function repoCreateArticleTx(
     piece_technique_id: normalized.piece_technique_id,
       article_matiere: body.article_matiere,
       fourniture_client: body.fourniture_client,
+    familyLabel: subcontract?.familyLabel,
   });
   await syncArticleProcurementProfile(client, id, body.procurement, audit.user_id);
   await syncArticleSupplierConditionsTx(client, id, body.supplier_conditions, audit);
@@ -1904,6 +1924,21 @@ export async function repoUpdateArticle(
       );
     }
 
+    const canonicalSubcontract = current.code?.startsWith("ST-") && current.article_categories?.includes("sous_traitance");
+    const priorProvider = canonicalSubcontract
+      ? (await client.query<{ material_provider: "CRP" | "SUPPLIER" }>(
+        "SELECT material_provider FROM public.article_subcontract_definition WHERE article_id=$1::uuid FOR UPDATE", [id],
+      )).rows[0]?.material_provider : undefined;
+    const materialProvider = priorProvider && (patch.subcontract_definition?.material_provider ?? priorProvider);
+    if (priorProvider && materialProvider !== priorProvider) {
+      const used = (await client.query<{ used: boolean }>(
+        `SELECT EXISTS(SELECT 1 FROM public.commande_fournisseur_ligne WHERE article_id=$1::uuid)
+          OR EXISTS(SELECT 1 FROM public.pieces_techniques_achats WHERE article_id=$1::uuid)
+          OR EXISTS(SELECT 1 FROM public.lots WHERE article_id=$1::uuid) AS used`, [id],
+      )).rows[0]?.used;
+      if (used) throw new HttpError(409, "SUBCONTRACT_MATERIAL_PROVIDER_ALREADY_USED",
+        "Cette prestation est déjà utilisée dans un achat, une gamme ou un lot. Son fournisseur de matière doit rester traçable.");
+    }
     const normalized = await normalizeArticleState({
       article_type: patch.article_type ?? current.article_type,
       article_category: patch.article_category ?? current.article_category,
@@ -1914,8 +1949,8 @@ export async function repoUpdateArticle(
       status: patch.status ?? current.status,
       projet_id: patch.projet_id !== undefined ? patch.projet_id : current.projet_id,
       piece_technique_id: patch.piece_technique_id !== undefined ? patch.piece_technique_id : current.piece_technique_id,
-      stock_managed: patch.stock_managed ?? current.stock_managed,
-      lot_tracking: patch.lot_tracking ?? current.lot_tracking,
+      stock_managed: materialProvider ? materialProvider === "SUPPLIER" : patch.stock_managed ?? current.stock_managed,
+      lot_tracking: materialProvider ? materialProvider === "SUPPLIER" : patch.lot_tracking ?? current.lot_tracking,
       code: current.code ?? "",
       designation: patch.designation ?? current.designation,
       client,
@@ -1923,6 +1958,17 @@ export async function repoUpdateArticle(
       // not depend on the current state of the linked technical piece.
       preserve_existing_code: true,
     });
+
+    if (canonicalSubcontract &&
+      (normalized.article_category !== "achat" || !normalized.article_categories.includes("sous_traitance") ||
+        normalized.family_code !== current.family_code || !materialProvider ||
+        (patch.stock_managed !== undefined && patch.stock_managed !== normalized.stock_managed) ||
+        (patch.lot_tracking !== undefined && patch.lot_tracking !== normalized.lot_tracking) ||
+        patch.receipt_quality_required === false ||
+        (patch.designation !== undefined && patch.designation !== current.designation))) {
+      throw new HttpError(409, "SUBCONTRACT_ARTICLE_IDENTITY_FROZEN",
+        "La référence, la famille, la désignation et les règles de traçabilité de la prestation sont figées.");
+    }
 
     if (patch.article_matiere && normalized.article_category !== "matiere") {
       throw new HttpError(
@@ -1944,6 +1990,9 @@ export async function repoUpdateArticle(
       ? await assertCanonicalArticleUnit(client, patch.unite)
       : undefined;
 
+    if (current.code?.startsWith("ST-") && current.article_categories?.includes("sous_traitance") && canonicalUnit !== undefined) {
+      assertSubcontractPieceUnit(canonicalUnit ?? "");
+    }
     if (patch.designation !== undefined) sets.push(`designation = ${push(patch.designation)}`);
     if (patch.designation_secondary !== undefined) sets.push(`designation_secondary = ${push(patch.designation_secondary)}`);
     sets.push(`article_type = ${push(normalized.article_type)}`);
