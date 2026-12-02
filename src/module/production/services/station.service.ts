@@ -977,6 +977,8 @@ export async function svcDossier(params: {
     server_time: new Date().toISOString(),
     ...(deliveryAffairs ? { delivery_affairs: deliveryAffairs } : {}),
 
+    operation_progress: r.operation_progress ?? [],
+
     identity: stripCostFields(
       {
         of: {

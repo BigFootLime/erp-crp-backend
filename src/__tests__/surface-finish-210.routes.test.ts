@@ -535,7 +535,7 @@ describe("#210 aperçu", () => {
     expect(classification.article_category).toBe("traitement");
     expect(classification.article_categories).toEqual(["traitement_surface"]);
     expect(classification.stock_managed).toBe(false);
-    expect(classification.lot_tracking).toBe(false);
+    expect(classification.lot_tracking).toBe(true);
     expect(classification.code_hint).toBe("PS-<nom diminutif>-<référence plan>-<indice>");
   });
 

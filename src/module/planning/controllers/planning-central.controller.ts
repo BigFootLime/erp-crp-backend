@@ -2,7 +2,7 @@ import type { RequestHandler } from "express";
 import { z } from "zod";
 import { asyncHandler } from "../../../utils/asyncHandler";
 import { buildAuditContext } from "./planning.controller";
-import { readCentralSettings, readCentralSnapshot } from "../repository/planning-central.repository";
+import { readCentralResources, readCentralSettings, readCentralSnapshot } from "../repository/planning-central.repository";
 import { createCentralSimulation, getCentralSimulation, applyCentralSimulation, assertCentralActivation, unplanCentral } from "../services/planning-central.service";
 import { centralApplySchema, centralSimulationSchema, centralWindowSchema, centralUnplanSchema, centralObservationsSchema } from "../validators/planning-central.validators";
 import { requestHasElevatedAccountModuleAccess } from "../../access-control/context/account-module-access.context";
@@ -14,6 +14,9 @@ import { previewCentralWindow } from '../services/planning-central.service';
 import { centralPreviewSchema } from '../validators/planning-central.validators';
 import {readCentralPage} from '../services/central-snapshot-pages';
 import {readWorkshopCalendar,setWorkshopCalendar} from '../repository/workshop-calendar.repository';
+import { DEFAULT_MACHINE_CAPACITY } from "../domain/resource-working-hours";
+import { saveMachineHours } from "../repository/resource-working-hours.repository";
+import { changeWorkshopStaffing, declareWorkshopPresence, getWorkshopPresence } from "../repository/workshop-presence.repository";
 const key = (value: unknown) => typeof value === "string" ? value : "";
 export const centralWorkshopCalendar: RequestHandler = asyncHandler(async(_req,res)=>{
   res.setHeader('Cache-Control','no-store');res.json(await readWorkshopCalendar());
@@ -48,6 +51,30 @@ export const centralStatus: RequestHandler = asyncHandler(async (req,res)=>{
   res.setHeader("Cache-Control","no-store");res.json({apiVersion:2,...await readCentralSettings(),
     canManageSchedule:requestHasElevatedAccountModuleAccess(req) || roleHasPlanningCapability(req.user?.role,"manage_schedule"),
     canReadCapacity:requestHasElevatedAccountModuleAccess(req) || roleHasPlanningCapability(req.user?.role,'read_capacity')});
+});
+export const centralWorkshopPresence: RequestHandler = asyncHandler(async(req,res)=>{
+  const canSeeNames = requestHasElevatedAccountModuleAccess(req) || roleHasPlanningCapability(req.user?.role,"read_capacity");
+  res.setHeader("Cache-Control","no-store");
+  res.json(await getWorkshopPresence(req.user!.id,canSeeNames));
+});
+export const centralDeclarePresence: RequestHandler = asyncHandler(async(req,res)=>{
+  const input = z.object({ present: z.boolean() }).strict().parse(req.body);
+  res.json(await declareWorkshopPresence(req.user!.id,input.present,buildAuditContext(req),key(req.headers["idempotency-key"])));
+});
+export const centralSetMachineHours: RequestHandler = asyncHandler(async(req,res)=>{
+  const machineId = z.string().guid().parse(req.params.machineId);
+  const input = z.object({ dailyMinutes:z.number().int().min(1).max(DEFAULT_MACHINE_CAPACITY).nullable(), revision:z.string().regex(/^\d+$/) }).strict().parse(req.body);
+  res.json(await saveMachineHours({...input,machineId},buildAuditContext(req),key(req.headers["idempotency-key"])));
+});
+export const centralSetStaffing: RequestHandler = asyncHandler(async(req,res)=>{
+  const input = z.object({ expectedPeople:z.number().int().min(1).max(1000).nullable(), revision:z.string().regex(/^\d+$/) }).strict().parse(req.body);
+  res.json(await changeWorkshopStaffing(input.expectedPeople,input.revision,buildAuditContext(req),key(req.headers["idempotency-key"])));
+});
+export const centralResourceCalendar: RequestHandler = asyncHandler(async(req,res)=>{
+  const { from, to } = centralWindowSchema.parse(req.query);
+  assertCentralActivation((await readCentralSettings()).activation,"READ");
+  res.setHeader("Cache-Control","no-store");
+  res.json(await readCentralResources(pool,from,to));
 });
 export const centralSnapshot: RequestHandler = asyncHandler(async(req,res)=>{
   const query=centralWindowSchema.parse(req.query);

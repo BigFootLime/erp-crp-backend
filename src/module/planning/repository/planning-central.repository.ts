@@ -1,10 +1,11 @@
 import { attachCuttingSurplus, readCuttingSurplusProofs } from './cutting-surplus.repository';
 import { resolvePlanningClientColor } from "../domain/planning-client-color";
 import { readOperationQualifications } from "./planning-operation-resources.repository";
+import { readWorkshopPresence, WORKSHOP_STAFFING_KEY } from "./workshop-presence.repository";
 import { hydratePlanningSupply } from './planning-supply-state';
 import type { PoolClient } from "pg";
 import { createHash } from "node:crypto";
-import { RESOURCE_WORKING_HOURS_KEY, resourceWorkingHoursSchema } from "../domain/resource-working-hours";
+import { MACHINE_DISPLAY_WINDOW, machineProductionShifts, machineWorkingMinutes, RESOURCE_WORKING_HOURS_KEY, resourceWorkingHoursSchema } from "../domain/resource-working-hours";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { estimateDuration, type DurationObservation } from "../domain/central-estimation";
@@ -66,7 +67,8 @@ WITH operation_rows AS (
    CASE WHEN cc.order_type='INTERNE' THEN COALESCE(cl.delai_interne,cl.delai_client)::text ELSE cl.delai_client::text END AS due,
    CASE o.priority::text WHEN 'CRITICAL' THEN 3 WHEN 'HIGH' THEN 2 WHEN 'LOW' THEN 0 ELSE 1 END AS priority,
    op.created_at,op.updated_at,op.tp*60 AS setup_minutes,op.tf_unit*op.qte*op.coef*60 AS unit_minutes,
-   'OPERATION'::text AS source,${TASK_PIECE_IDENTITY}
+   'OPERATION'::text AS source,${TASK_PIECE_IDENTITY},
+   COALESCE(NULLIF(btrim(op.numero_programme),''), NULLIF(btrim(frozen.value->>'numero_programme'),'')) AS program_number
  FROM public.planning_tasks t
  JOIN public.of_operations op ON op.id=t.operation_id
  JOIN public.ordres_fabrication o ON o.id=op.of_id
@@ -91,7 +93,7 @@ WITH operation_rows AS (
    pr.date_commencement::timestamp AT TIME ZONE COALESCE(cal.timezone,'Europe/Paris'),
    (pr.date_fin+1)::timestamp AT TIME ZONE COALESCE(cal.timezone,'Europe/Paris'),
    NULL::timestamptz,NULL::timestamptz,'TODO'::text,'VALIDATED'::text,pr.date_fin::text,1::int,
-   pr.created_at,pr.updated_at,0::numeric,t.envelope_minutes,'PROGRAMMING'::text,${TASK_PIECE_IDENTITY}
+   pr.created_at,pr.updated_at,0::numeric,t.envelope_minutes,'PROGRAMMING'::text,${TASK_PIECE_IDENTITY},NULL::text
  FROM public.planning_tasks t JOIN public.programmations pr ON pr.id=t.programming_id
  JOIN public.pieces_techniques pt ON pt.id=pr.piece_technique_id
  LEFT JOIN public.of_operations op ON op.id=pr.of_operation_id
@@ -109,7 +111,7 @@ WITH operation_rows AS (
     COALESCE((to_jsonb(pr)->>'progress_percent')::numeric,CASE WHEN pr.status='DONE' THEN 100 ELSE 0 END)/100,
    0::numeric,0::numeric,0::numeric,'person:'||pr.assignee_id::text,t.committed_start,t.committed_end,
     NULL::timestamptz,pr.completed_at,CASE WHEN pr.status='DONE' THEN 'DONE' WHEN COALESCE((to_jsonb(pr)->>'progress_percent')::int,0)>0 THEN 'RUNNING' ELSE pr.status END,'VALIDATED'::text,NULL::text,1::int,
-   pr.updated_at,pr.updated_at,0::numeric,pr.estimated_hours*60,'PROGRAMMING'::text,${TASK_PIECE_IDENTITY}
+   pr.updated_at,pr.updated_at,0::numeric,pr.estimated_hours*60,'PROGRAMMING'::text,${TASK_PIECE_IDENTITY},NULL::text
  FROM public.planning_tasks t JOIN public.piece_version_programming_tasks pr ON pr.id=t.version_programming_id
  JOIN public.piece_technique_versions v ON v.id=pr.piece_technique_version_id
   JOIN public.pieces_techniques pt ON pt.id=v.piece_technique_id
@@ -121,6 +123,8 @@ WITH operation_rows AS (
 ), tasks AS (SELECT * FROM operation_rows UNION ALL
  SELECT * FROM legacy_program_rows UNION ALL SELECT * FROM version_program_rows), filtered AS (
 SELECT tasks.*,owner.client_id,customer.company_name AS client_name,
+  (to_jsonb(customer)->>'planning_dependency_current_pct')::float8 AS client_dependency_current_pct,
+  (to_jsonb(customer)->>'planning_dependency_target_pct')::float8 AS client_dependency_target_pct,
   (SELECT max(addition.created_at) FROM public.production_recovery_consolidation_additions addition
     WHERE addition.producer_of_id=tasks.of_id AND addition.evidence->'resumptions'
       @> jsonb_build_array(jsonb_build_object('operation_id',tasks.operation_id))) AS cycle_started_at,
@@ -167,6 +171,9 @@ export function taskFromRow(row: Row, observations: DurationObservation[] = []):
     clientName:str(row.client_name),clientColor:resolvePlanningClientColor(str(row.client_id),str(row.client_name),str(row.client_color)),cycleStartedAt:instant(row.cycle_started_at),
     ofNumber:str(row.of_number),reference:String(row.reference),revision:str(row.revision),label:String(row.label),
     planReference:str(plan_reference),pieceIndex:str(piece_index),pieceDesignation:str(piece_designation),
+    programNumber:str(row.program_number),
+    clientDependencyCurrentPct:row.client_dependency_current_pct == null ? null : num(row.client_dependency_current_pct),
+    clientDependencyTargetPct:row.client_dependency_target_pct == null ? null : num(row.client_dependency_target_pct),
     phase:row.source==="OPERATION" && row.phase != null ? num(row.phase) : null,
     view:row.view as CentralTask["view"],internal:row.internal===true,internalPurpose:str(row.internal_purpose),quantity,good,scrap,rework,
     released:num(row.released),resourceIds,eligibleResourceIds:resourceIds,
@@ -196,8 +203,9 @@ export async function readCentralResources(tx: CentralQuery, from: string, to: s
           OR EXISTS(SELECT 1 FROM public.erp_settings s WHERE s.key='production.workstation_defaults'
             AND s.value_json->'programmer_user_ids' @> jsonb_build_array(u.id))
     )
-    SELECT r.*,c.timezone,c.working_days,c.day_start::text,c.day_end::text,c.id IS NOT NULL AS calendar_configured,
+    SELECT r.*, m.code AS machine_code, to_jsonb(m)->>'type' AS machine_type, c.timezone,c.working_days,c.day_start::text,c.day_end::text,c.id IS NOT NULL AS calendar_configured,
       (SELECT s.value_json FROM public.erp_settings s WHERE s.key=$3) AS working_hours,
+      (SELECT (s.value_json->>'expectedPeople')::int FROM public.erp_settings s WHERE s.key=$4) AS expected_people,
       COALESCE(rc.version,mc.version,0)::text||':'||c.updated_at::text AS version,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('start',start_ts,'end',end_ts))
         FROM public.planning_resource_absences a JOIN resources ar ON ar.id=a.resource_id
@@ -216,12 +224,13 @@ export async function readCentralResources(tx: CentralQuery, from: string, to: s
            AND e.start_ts<$2::timestamptz AND e.end_ts>$1::timestamptz),'[]') AS unavailability,
        COALESCE((SELECT jsonb_agg(jsonb_build_object('start',start_date::text,'end',end_date::text))
         FROM public.programmation_calendar_closures cl WHERE cl.calendar_id=c.id),'[]') AS closures
-    FROM resources r LEFT JOIN public.planning_resource_calendars rc ON rc.resource_id=r.id
+    FROM resources r LEFT JOIN public.machines m ON m.id::text=split_part(r.capacity_id,':',2) AND r.capacity_id LIKE 'machine:%'
+    LEFT JOIN public.planning_resource_calendars rc ON rc.resource_id=r.id
     LEFT JOIN public.planning_resource_calendars mc ON mc.resource_id=r.capacity_id AND r.capacity_id<>r.id
     LEFT JOIN public.programmation_calendars c ON c.id=COALESCE(rc.calendar_id,mc.calendar_id,
       (SELECT workshop_calendar_id FROM public.planning_central_settings WHERE singleton),
       (SELECT id FROM public.programmation_calendars WHERE active AND (SELECT count(*) FROM public.programmation_calendars WHERE active)=1)) AND c.active
-    ORDER BY r.kind,r.label,r.id`,[from,to,RESOURCE_WORKING_HOURS_KEY]);
+    ORDER BY r.kind,r.label,r.id`,[from,to,RESOURCE_WORKING_HOURS_KEY,WORKSHOP_STAFFING_KEY]);
   const overrides = resourceWorkingHoursSchema.safeParse(rows[0]?.working_hours ?? {});
   if (!overrides.success) throw new HttpError(409, "PLANNING_RESOURCE_HOURS_INVALID", "Les horaires des ressources du planning sont invalides.");
   const posteIds = new Set<string>();
@@ -232,6 +241,14 @@ export async function readCentralResources(tx: CentralQuery, from: string, to: s
       if (poste) posteIds.add(`poste:${poste.id}`);
     }
   }
+  const now = new Date();
+  now.setUTCSeconds(0,0);
+  const expectedPeople = num(rows[0]?.expected_people);
+  const crew = expectedPeople > 0 && includeAvailability && Date.parse(to) > now.getTime() && Date.parse(from) < now.getTime() + 26 * 3600000
+    ? await readWorkshopPresence(tx) : null;
+  const staffing = crew?.known && crew.people.length < expectedPeople
+    ? { start: now.toISOString(), end: crew.validUntil, effectiveRate: crew.people.length / expectedPeople }
+    : undefined;
   const cache = new Map<string, Resource["availability"]>();
   return rows.map(row => {
     const hours = (s: unknown) => { const parts = String(s).split(":").map(Number); return parts[0]*60+parts[1]; };
@@ -239,20 +256,38 @@ export async function readCentralResources(tx: CentralQuery, from: string, to: s
     const override = String(row.capacity_id).startsWith("machine:")
       ? overrides.data.machines
       : posteIds.has(String(row.id)) ? overrides.data.postes?.hours : undefined;
+    const machineCode = str(row.machine_code)?.trim().toUpperCase();
+    const startMinute = hours(override?.start ?? row.day_start);
+    const normalEnd = hours(override?.end ?? row.day_end);
+    const dailyMinutes = machineCode ? machineWorkingMinutes(machineCode,String(row.machine_type),overrides.data.machineCapacity,str(row.label) ?? "") : undefined;
+    const shifts = dailyMinutes === undefined ? [{startMinute,endMinute:normalEnd}] : machineProductionShifts(dailyMinutes);
+    const machineGroup = row.machine_type === "MILLING" || row.machine_type === "TURNING" ? row.machine_type : "OTHER";
     const closures = Array.isArray(row.closures) ? row.closures as Array<{start:string;end:string}> : [];
     const closedDates: string[] = [];
     for (const closure of closures) for (let t=Date.parse(closure.start);t<=Date.parse(closure.end);t+=86400000)
       closedDates.push(new Date(t).toISOString().slice(0,10));
     const calendar: CalendarDefinition = {
       timezone:str(row.timezone) ?? "Europe/Paris",
-      shifts:Array.isArray(row.working_days) ? row.working_days.map(day => ({
-        weekday:Number(day)%7,startMinute:hours(override?.start ?? row.day_start),endMinute:hours(override?.end ?? row.day_end) })) : [],
+      shifts:Array.isArray(row.working_days) ? row.working_days.flatMap(day => shifts.map(shift => ({
+        weekday:Number(day)%7,...shift }))) : [],
       closures:Array.isArray(row.absences) ? row.absences as CalendarDefinition["closures"] : [],closedDates };
-    const key = JSON.stringify(calendar);
-    if (!cache.has(key)) cache.set(key,includeAvailability && calendar.shifts.length ? expandCalendar(calendar,from,to) : []);
+    const intervals = (source: CalendarDefinition) => {
+      const key = JSON.stringify(source);
+      if (!cache.has(key)) cache.set(key,includeAvailability && source.shifts.length ? expandCalendar(source,from,to) : []);
+      return cache.get(key)!;
+    };
+    const display = machineCode && Array.isArray(row.working_days) ? intervals({
+      ...calendar,
+      shifts: row.working_days.map(day => ({ weekday:Number(day)%7, ...MACHINE_DISPLAY_WINDOW })),
+      closures: [],
+    }) : undefined;
     return {id:String(row.id),kind:row.kind as Resource["kind"],label:String(row.label),timezone:calendar.timezone,
-       capacityId:String(row.capacity_id),calendarConfigured:row.calendar_configured===true,capacityEnabled:row.capacity_enabled===true,availability:cache.get(key)!,
-       version:String(row.version ?? "unconfigured") + (override ? `:${override.start}-${override.end}` : ""),
+       capacityId:String(row.capacity_id),calendarConfigured:row.calendar_configured===true,capacityEnabled:row.capacity_enabled===true,availability:intervals(calendar),
+       ...(machineCode && staffing ? { staffing } : {}),
+       ...(row.kind === "MACHINE" ? {
+         machineGroup, dailyWorkingMinutes: calendar.shifts.length ? dailyMinutes : undefined, displayAvailability: display,
+       } : {}),
+       version:String(row.version ?? "unconfigured") + (calendar.shifts.length ? `:${shifts.map(shift => shift.startMinute + "-" + shift.endMinute).join(",")}` : ""),
        unavailability:Array.isArray(row.unavailability)?row.unavailability as NonNullable<Resource['unavailability']>:[]};
   });
 }

@@ -1,10 +1,13 @@
 import type { PoolClient } from 'pg';
 import { HttpError } from '../../../utils/httpError';
-import { repoCreateStockReservation } from '../../stock/repository/stock-reservation.repository';
+import { repoCreateStockReservation, repoReleaseUnconsumedStockReservationTx } from '../../stock/repository/stock-reservation.repository';
 import {
   materialPurchaseSection,
   saveMaterialPurchaseNeedTx,
 } from '../../commande-fournisseur/repository/material-purchasing.repository';
+import { readMaterialBarCoverageTx } from './material-bar-coverage.repository';
+import { lockMaterialBarInventoryTx, writeMaterialBarInventoryTx } from '../../stock/repository/material-bar-inventory.repository';
+import { readMaterialReservationAvailabilityTx } from './material-reservation-availability.repository';
 import { describeCutLots, type CutPlan } from '../domain/of-cut-plan';
 import { cutReceiptEntitlements, readPostedCutReceipts } from './of-cut-plan-receipt.repository';
 import { transferMaterialReceiptTx } from './of-material-receipts.repository';
@@ -30,7 +33,7 @@ export async function saveCutPlanTx(
   audit: AuditContext,
 ) {
   if (!(await materialWorkflowEnabled(tx))) throw changed('Le parcours matière est désactivé.');
-  const current = await readMaterialTx(tx, ofId, 'launch-quantity');
+  let current = await readMaterialTx(tx, ofId, 'launch-quantity');
   if (current.version !== plan.version || !current.technicalVersion || current.previousNeeds.length)
     throw changed('La définition, les achats ou le stock ont changé. Relisez le plan de coupe.');
   if ((await readOfComponentCoverageTx(tx, ofId)).coveredByOfId)
@@ -39,6 +42,56 @@ export async function saveCutPlanTx(
   const seenNeeds = new Set<string>();
   const seenBars = new Set<string>();
   for (const line of plan.lines) {
+    if (line.replaceReservationId) {
+      const sourceNeed = current.needs.find(item => item.key === line.needKey);
+      const source = sourceNeed?.reservations.find(r => r.id === line.replaceReservationId);
+      const cutStep = sourceNeed && barBlankStep(sourceNeed);
+      if (!source?.replaceable || source.status !== 'ACTIVE' || !source.unexpired || !cutStep ||
+          line.purchaseBars || line.receiptLotId || !line.bars.length ||
+          line.bars.reduce((sum, bar) => sum + bar.blanks * cutStep, 0) !== Math.round(Number(source.qty_reserved) * 1000)) {
+        throw changed('Le remplacement doit couvrir toute la réservation de barres, avant préparation ou consommation.');
+      }
+      const batchId = String(source.stock_batch_id);
+      const geometry = sourceNeed?.barInventories?.[batchId];
+      const sameBatch = geometry && line.bars.every(item => geometry.bars.some(bar => bar.id === item.barId));
+      if (sameBatch) {
+        if (seenNeeds.has(line.needKey) || new Set(line.bars.map(item => item.barId)).size !== line.bars.length ||
+            line.bars.some(item => seenBars.has(item.barId))) throw changed('Une barre ou un besoin a été sélectionné deux fois.');
+        const inventory = await lockMaterialBarInventoryTx(tx, batchId);
+        const lockedGeometry = await readMaterialBarCoverageTx(tx, [batchId]);
+        if (inventory.status !== 'CONFIRMED' || lockedGeometry[batchId]?.version !== geometry.version)
+          throw changed('La réservation a changé. Relisez le plan de coupe.');
+        const available = await readMaterialReservationAvailabilityTx(tx, current);
+        const snapshot = await tx.query(`SELECT row_version FROM public.stock_reservations
+          WHERE id=$1 AND status='ACTIVE' AND COALESCE(qty_prepared,0)=0 AND COALESCE(qty_consumed,0)=0
+          AND (expires_at IS NULL OR expires_at>now())`, [source.id]);
+        if (snapshot.rows[0]?.row_version !== source.row_version ||
+            available.get(line.needKey)?.reservations.get(source.id) !== Number(source.qty_reserved))
+          throw changed('La réservation doit toujours être disponible et libérée pour ce besoin.');
+        const replacement = new Map(line.bars.map(item => [item.barId, (item.blanks * cutStep) / 1000]));
+        const bars = inventory.bars.map(bar => {
+          const allocations = inventory.holds.filter(h => h.barId === bar.id && h.reservationId !== source.id)
+            .map(h => ({reservationId: h.reservationId, quantityMm: h.remainingMm}));
+          const length = replacement.get(bar.id);
+          if (length) allocations.push({reservationId: source.id, quantityMm: length});
+          return {id: bar.id, lengthMm: bar.lengthMm, depreciatedMm: bar.depreciatedMm, allocations};
+        });
+        await writeMaterialBarInventoryTx(tx, inventory, {expectedVersion: inventory.version,
+          bars, reason: 'Changement de barre sur la réservation de découpe', idempotencyKey: plan.requestId},
+          audit.user_id, plan.requestId);
+        seenNeeds.add(line.needKey);
+        line.bars.forEach(item => seenBars.add(item.barId));
+        continue;
+      }
+      if (source.receipt_bound) throw changed('La barre de remplacement doit appartenir au lot de la réception affectée à cet OF.');
+      const released = await repoReleaseUnconsumedStockReservationTx(tx, source.id, {
+        expected_version: source.row_version, reason: 'Changement de barre pour le même besoin de découpe',
+      }, audit, `${plan.requestId}:replace:${source.id}`);
+      if (!released) throw changed('La réservation a changé. Relisez le plan de coupe.');
+      // The release and the new allocations share the OF transaction. A rejected
+      // replacement restores the original bar, quantities and stock history.
+      current = await readMaterialTx(tx, ofId, 'launch-quantity');
+    }
     const need = current.needs.find((item) => item.key === line.needKey);
     const rule = need?.debitRule;
     if (

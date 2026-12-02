@@ -117,7 +117,7 @@ export async function repoCompensateQuantity(params:{id:string;reason:string;ide
   }catch(error){await client.query('ROLLBACK');return translateConcurrencyError(error);}finally{client.release();}
 }
 
-export type ProductionExecutionTransactionHooks<T extends { id: string }> = {
+export type ProductionExecutionTransactionHooks<T extends { id: string | null }> = {
   beforeEffect: (tx: PoolClient) => Promise<void>;
   beforeCommit: (tx: PoolClient, result: T) => Promise<void>;
 };
@@ -1753,6 +1753,7 @@ export type FinishOperationPreview = {
   active_segment: { id: string; elapsed_minutes: number } | null;
   declared: { qty_good: number; qty_scrap: number; qty_rework: number; qty_pending_control: number };
   already_declared: { qty_good: number; qty_scrap: number; qty_rework: number; qty_pending_control: number };
+  qty_good_total?: number;
   remaining_before: number;
   remaining_after: number;
   will_stop_segment: boolean;
@@ -1763,6 +1764,39 @@ export type FinishOperationPreview = {
   /** Empreinte de l'aperçu : la confirmation doit la présenter à l'identique. */
   preview_hash: string;
 };
+
+function quantityAdded(body: { qty_good?: number; qty_good_total?: number }, alreadyGood: number): number {
+  if (body.qty_good_total === undefined) return body.qty_good ?? 0;
+  if (body.qty_good) {
+    throw new HttpError(422, "PRODUCTION_QUANTITY_TOTAL_CONFLICT", "Saisissez soit le total de pièces bonnes, soit une quantité à ajouter.");
+  }
+  // Compare integer ten-thousandths to match the ledger's decimal precision.
+  const added = Math.round(body.qty_good_total * 10_000) - Math.round(alreadyGood * 10_000);
+  if (added < 0) {
+    throw new HttpError(409, "PRODUCTION_QUANTITY_TOTAL_TOO_LOW",
+      `Le total saisi est inférieur aux ${alreadyGood} pièces bonnes déjà déclarées. Actualisez le pointage ou utilisez la correction d’avancement.`,
+      { current: alreadyGood, requested: body.qty_good_total });
+  }
+  return added / 10_000;
+}
+
+function assertOperationQuantityTotal(
+  body: { qty_good_total?: number },
+  operation: Awaited<ReturnType<typeof assertMaterialQuantityTx>>["operation"] | undefined,
+  hasQuantities: boolean
+) {
+  if (body.qty_good_total === undefined) return;
+  if (operation?.quantityKind === "POTENTIAL") {
+    throw new HttpError(409, "PRODUCTION_QUANTITY_TOTAL_PHYSICAL_DEBIT_REQUIRED",
+      "Déclarez les bruts de cette opération dans le débit matière pour conserver la traçabilité des barres.");
+  }
+  // On a READY operation, no segment has established that work could start.
+  // An operator may report already executed work during a later incident.
+  if (hasQuantities && operation?.status === "READY" && !operation.canStart) {
+    throw new HttpError(409, "OPERATION_NOT_READY",
+      "Cette opération n’est pas encore prête à recevoir des pièces. Vérifiez les blocages indiqués.", { operation });
+  }
+}
 
 async function buildFinishPreview(
   tx: DbQueryer,
@@ -1828,17 +1862,17 @@ async function buildFinishPreview(
     [params.body.operation_id]
   );
 
-  const declared = {
-    qty_good: params.body.qty_good ?? 0,
-    qty_scrap: params.body.qty_scrap ?? 0,
-    qty_rework: params.body.qty_rework ?? 0,
-    qty_pending_control: params.body.qty_pending_control ?? 0,
-  };
   const already = {
     qty_good: Number(declaredRes.rows[0]?.qty_good ?? 0),
     qty_scrap: Number(declaredRes.rows[0]?.qty_scrap ?? 0),
     qty_rework: Number(declaredRes.rows[0]?.qty_rework ?? 0),
     qty_pending_control: Number(declaredRes.rows[0]?.qty_pending_control ?? 0),
+  };
+  const declared = {
+    qty_good: quantityAdded(params.body, already.qty_good),
+    qty_scrap: params.body.qty_scrap ?? 0,
+    qty_rework: params.body.qty_rework ?? 0,
+    qty_pending_control: params.body.qty_pending_control ?? 0,
   };
 
   const guarded=await usesOperationReadiness(tx,params.body.of_id);
@@ -1847,6 +1881,7 @@ async function buildFinishPreview(
     assertOperationExecutable(operation);
   }
   const authorization=guarded?await assertMaterialQuantityTx(tx,params.body.of_id,params.body.operation_id,declared):null;
+  assertOperationQuantityTotal(params.body, authorization?.operation, Object.values(declared).some(quantity => quantity > 0));
   const remainingBefore = Number(of.quantite_lancee) - already.qty_good - already.qty_scrap-(guarded?already.qty_rework+already.qty_pending_control:0);
   const remainingAfter = remainingBefore - declared.qty_good - declared.qty_scrap-(guarded?declared.qty_rework+declared.qty_pending_control:0);
 
@@ -1892,6 +1927,7 @@ async function buildFinishPreview(
       : null,
     declared,
     already_declared: already,
+    ...(params.body.qty_good_total === undefined ? {} : { qty_good_total: params.body.qty_good_total }),
     remaining_before: remainingBefore,
     remaining_after: remainingAfter,
     will_stop_segment: Boolean(params.body.stop_active_segment) && Boolean(activeRes.rows[0]),
@@ -1908,6 +1944,7 @@ async function buildFinishPreview(
     operation: preview.operation,
     declared: preview.declared,
     already_declared: preview.already_declared,
+    ...(preview.qty_good_total === undefined ? {} : { qty_good_total: preview.qty_good_total }),
     active_segment_id: preview.active_segment?.id ?? null,
     will_complete_operation: preview.will_complete_operation,
     ...(preview.final_operation ? { final_operation: true } : {}),
@@ -2059,6 +2096,14 @@ export async function repoFinishOperation(params: {
     const hasQuantities =
       delta.qty_good > 0 || delta.qty_scrap > 0 || delta.qty_rework > 0 || delta.qty_pending_control > 0;
 
+    if (params.body.qty_good_total !== undefined && !hasQuantities
+        && !preview.will_stop_segment && !preview.will_complete_operation) {
+      const result = { preview, declaration_id: null, operation_status: preview.operation.status };
+      await storeIdempotentResponse(client, params.idempotencyKey, result);
+      await client.query("COMMIT");
+      return result;
+    }
+
     if (hasQuantities) {
       const ins = await client.query<{ id: string }>(
         `
@@ -2154,6 +2199,7 @@ export async function repoFinishOperation(params: {
         of_id: params.body.of_id,
         declaration_id: declarationId,
         ...delta,
+        ...(preview.qty_good_total === undefined ? {} : { qty_good_total: preview.qty_good_total }),
         completed: params.body.complete_operation ?? false,
         ...(preview.remaining_after < 0 && declarationId ? {overrun: -preview.remaining_after, planned:preview.of.quantite_lancee} : {}),
         note: params.body.note ?? null,
@@ -2183,19 +2229,27 @@ export async function repoFinishOperation(params: {
 /* Déclaration de quantité isolée                                             */
 /* -------------------------------------------------------------------------- */
 
-export async function repoDeclareQuantity(params: {
+type QuantityDeclarationResult = { id: string | null; qty_good_total?: number; qty_good_added?: number };
+
+type DeclareQuantityParams = {
   body: DeclareQuantityBodyDTO;
   idempotencyKey: string;
   audit: AuditContext;
   sourceContext?: ProductionQuantitySourceContext;
-  transactionHooks?: ProductionExecutionTransactionHooks<{ id: string }>;
+  transactionHooks?: ProductionExecutionTransactionHooks<{ id: string | null }>;
   /** Server-owned transaction for the material debit; never accepted over HTTP. */
   transactionClient?: PoolClient;
   /** Prelinked by the material debit proof in that same transaction. */
   declarationId?: string;
   /** Only set after the physical cut stock movements and immutable proof are posted in this transaction. */
   trackedBarDebitId?: string;
-}): Promise<{ id: string }> {
+};
+
+export function repoDeclareQuantity(
+  params: DeclareQuantityParams & { body: DeclareQuantityBodyDTO & { qty_good_total?: never } }
+): Promise<{ id: string }>;
+export function repoDeclareQuantity(params: DeclareQuantityParams): Promise<QuantityDeclarationResult>;
+export async function repoDeclareQuantity(params: DeclareQuantityParams): Promise<QuantityDeclarationResult> {
   if(params.declarationId&&!params.transactionClient)throw new HttpError(409,'MATERIAL_DECLARATION_TRANSACTION_REQUIRED','La preuve du débit et sa déclaration doivent partager la transaction.');
   if(params.trackedBarDebitId&&(!params.transactionClient||!params.declarationId))
     throw new HttpError(409,'MATERIAL_DECLARATION_TRANSACTION_REQUIRED','Le surplus exige le débit physique dans cette transaction.');
@@ -2205,7 +2259,7 @@ export async function repoDeclareQuantity(params: {
     if (ownsTransaction) await client.query("BEGIN");
     await params.transactionHooks?.beforeEffect(client);
 
-    const replay = await reserveIdempotencyKey<{ id: string }>(client, {
+    const replay = await reserveIdempotencyKey<QuantityDeclarationResult>(client, {
       key: params.idempotencyKey,
       scope: "production.execution.declare-quantity",
       payload: params.sourceContext
@@ -2318,13 +2372,30 @@ export async function repoDeclareQuantity(params: {
       }
     }
 
+    const total = params.body.qty_good_total;
+    if (total !== undefined && !operationId) {
+      throw new HttpError(422, "OPERATION_REQUIRED", "Choisissez l’opération dont vous déclarez le total.");
+    }
+
+    // Both total-based and additive declarations use the same locked ledger.
+    const declaredRes = await client.query<{ qty_good: number; qty_scrap: number }>(
+      `
+        SELECT COALESCE(SUM(qty_good), 0)::float8 AS qty_good,
+               COALESCE(SUM(qty_scrap), 0)::float8 AS qty_scrap
+          FROM public.production_quantity_declarations
+         WHERE of_id = $1::bigint
+           AND operation_id IS NOT DISTINCT FROM $2::uuid
+      `,
+      [params.body.of_id, operationId]
+    );
+    const alreadyGood = Number(declaredRes.rows[0]?.qty_good ?? 0);
     const delta = {
-      qty_good: params.body.qty_good ?? 0,
+      qty_good: quantityAdded(params.body, alreadyGood),
       qty_scrap: params.body.qty_scrap ?? 0,
       qty_rework: params.body.qty_rework ?? 0,
       qty_pending_control: params.body.qty_pending_control ?? 0,
     };
-    assertFiniteQuantities(delta);
+    assertFiniteQuantities(delta, { allowEmpty: total !== undefined });
     const trackedBarSurplus=Boolean(params.trackedBarDebitId);
     if(trackedBarSurplus){
       const proof=(await client.query<{verified:boolean}>(`SELECT EXISTS (
@@ -2343,7 +2414,19 @@ export async function repoDeclareQuantity(params: {
       if(!materialExecution||proof?.verified!==true)
         throw new HttpError(409,'MATERIAL_BAR_SURPLUS_PROOF_REQUIRED','Le surplus doit correspondre aux sorties physiques et au débit de cette opération.');
     }
-    if(materialExecution)await assertMaterialQuantityTx(client,params.body.of_id,operationId,delta,trackedBarSurplus);
+    const authorization = materialExecution
+      ? await assertMaterialQuantityTx(client, params.body.of_id, operationId, delta, trackedBarSurplus)
+      : null;
+    const hasQuantities = Object.values(delta).some(quantity => quantity > 0);
+    assertOperationQuantityTotal(params.body, authorization?.operation, hasQuantities);
+
+    if (total !== undefined && !hasQuantities) {
+      const result = { id: null, qty_good_total: total, qty_good_added: 0 };
+      await storeIdempotentResponse(client, params.idempotencyKey, result);
+      await params.transactionHooks?.beforeCommit(client, result);
+      if (ownsTransaction) await client.query("COMMIT");
+      return result;
+    }
 
     if (delta.qty_scrap > 0 && !params.body.scrap_reason_code) {
       throw new HttpError(422, "PRODUCTION_QUANTITY_SCRAP_REASON_REQUIRED", "Une cause de rebut est obligatoire.");
@@ -2352,20 +2435,7 @@ export async function repoDeclareQuantity(params: {
       throw new HttpError(422, "PRODUCTION_QUANTITY_REWORK_REASON_REQUIRED", "Une cause de reprise est obligatoire.");
     }
 
-    // L'OF est encore verrouillé : deux déclarations concurrentes relisent le
-    // cumul l'une après l'autre et ne peuvent pas dépasser ensemble le restant.
-    const declaredRes = await client.query<{ qty_good: number; qty_scrap: number }>(
-      `
-        SELECT COALESCE(SUM(qty_good), 0)::float8 AS qty_good,
-               COALESCE(SUM(qty_scrap), 0)::float8 AS qty_scrap
-          FROM public.production_quantity_declarations
-         WHERE of_id = $1::bigint
-           AND operation_id IS NOT DISTINCT FROM $2::uuid
-      `,
-      [params.body.of_id, operationId]
-    );
-    const alreadyDeclared = Number(declaredRes.rows[0]?.qty_good ?? 0)
-      + Number(declaredRes.rows[0]?.qty_scrap ?? 0);
+    const alreadyDeclared = alreadyGood + Number(declaredRes.rows[0]?.qty_scrap ?? 0);
     const declared=delta.qty_good+delta.qty_scrap;
     const quantityTarget=Number(of.quantite_lancee);
     assertWithinRemaining({
@@ -2425,14 +2495,16 @@ export async function repoDeclareQuantity(params: {
       entity_id: id,
       details: { of_id: params.body.of_id, operation_id: operationId, ...delta, no_stock_movement: true,
         ...(alreadyDeclared + declared > quantityTarget ? {overrun:alreadyDeclared+declared-quantityTarget, planned:quantityTarget} : {}),
+        ...(total === undefined ? {} : { qty_good_total: total }),
         ...(trackedBarSurplus?{material_bar_surplus_debit_id:params.trackedBarDebitId}:{}) },
     });
 
     await syncProvisionalSubcontractDraftsTx(client,params.body.of_id,params.audit);
-    await storeIdempotentResponse(client, params.idempotencyKey, { id });
-    await params.transactionHooks?.beforeCommit(client, { id });
+    const result = { id, ...(total === undefined ? {} : { qty_good_total: total, qty_good_added: delta.qty_good }) };
+    await storeIdempotentResponse(client, params.idempotencyKey, result);
+    await params.transactionHooks?.beforeCommit(client, result);
     if (ownsTransaction) await client.query("COMMIT");
-    return { id };
+    return result;
   } catch (err) {
     if (ownsTransaction) await client.query("ROLLBACK");
     return translateConcurrencyError(err);

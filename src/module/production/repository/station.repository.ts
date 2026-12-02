@@ -19,6 +19,7 @@ import type { PoolClient } from "pg";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { frozenStationPlansSql } from "./station-plan.sql";
+import { OPERATION_PROGRESS_SQL } from "./of-operation-progress.sql";
 import { dossierSourceHash, type DossierOperation } from "../domain/of-dossier";
 import { stationCalendarDate } from "../domain/station-calendar-date";
 
@@ -1427,6 +1428,7 @@ export async function repoDossier(params: {
     SELECT
       to_jsonb(b) - 'technical_snapshot' AS of_core,
       b.technical_snapshot AS technical_snapshot,
+      ${OPERATION_PROGRESS_SQL} AS operation_progress,
       to_jsonb(pt) AS piece,
       to_jsonb(ptv) AS piece_version,
       to_jsonb(a) AS affaire,

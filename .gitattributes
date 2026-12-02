@@ -1,6 +1,10 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 *.sh text eol=lf
+db/patches/20261202_of_preplan_dossier_revisions.sql text eol=lf
 docker/*.conf text eol=lf
+db/patches/20261201_execution_imported_inspection.sql text eol=lf
 db/patches/20261202_gamme_montage_operation_type.sql text eol=lf
 db/patches/20261202_production_shortfall_assignments.sql text eol=lf
+db/patches/20261202_planning_workshop_capacity.sql text eol=lf
+db/patches/20261202_treatment_article_lot_tracking.sql text eol=lf

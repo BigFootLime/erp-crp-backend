@@ -8,6 +8,7 @@ import {evaluateOfPreparation,preparationAudit} from "./production-preparation.r
 import type {AuditContext} from "./production.repository";
 import {readForecastState} from '../../planning/repository/planning-forecast.repository';
 import {earliestReplenishmentTarget,readReplenishmentPlanningTargets} from '../../planning/repository/planning-replenishment-targets.repository';
+import { COMMITTED_OPERATION_JOINS } from "./of-operation-progress.sql";
 
 export type DossierDb=Pick<PoolClient,"query">;
 export async function materialWorkflowEnabled(tx:DossierDb=pool) {
@@ -27,14 +28,7 @@ export async function readOfDossierTx(tx:DossierDb,id:number) {
     COALESCE(e.start_ts,ext.committed_start)::text AS start,COALESCE(e.end_ts,ext.committed_end)::text AS end,
     COALESCE(e.resource,CASE WHEN ext.committed_start IS NOT NULL THEN 'Sous-traitant' END) AS resource
     FROM public.of_operations p
-    LEFT JOIN public.planning_tasks ext ON ext.operation_id=p.id AND EXISTS(SELECT 1 FROM public.ordres_fabrication owner,
-      LATERAL jsonb_array_elements(COALESCE(owner.technical_snapshot->'operations','[]')) f
-      WHERE owner.id=p.of_id AND f->>'phase'=p.phase::text AND f->>'type_operation'='SOUS_TRAITANCE')
-    LEFT JOIN LATERAL(SELECT count(*) AS count,min(e.start_ts) AS start_ts,max(e.end_ts) AS end_ts,
-      string_agg(DISTINCT COALESCE(m.name,s.label),' · ') AS resource FROM public.planning_events e
-      LEFT JOIN public.machines m ON m.id=e.machine_id LEFT JOIN public.postes s ON s.id=e.poste_id
-      WHERE e.of_operation_id=p.id AND e.archived_at IS NULL AND e.status<>'CANCELLED' AND e.end_ts>e.start_ts
-      AND(e.machine_id IS NOT NULL OR e.poste_id IS NOT NULL)) e ON true
+    ${COMMITTED_OPERATION_JOINS}
     WHERE p.of_id=$1 AND(p.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=p.revision_id AND r.statut='ACTIVE'))
     ORDER BY p.phase,p.id`,[id])).rows;
   const validation=(await tx.query(`SELECT id::text,source_hash,decided_at::text,decided_by,invalidated_at::text,invalidation_reason

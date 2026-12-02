@@ -7,6 +7,10 @@ export type Resource = {
   id: string; kind: ResourceKind; label: string; timezone: string;
   /** A machine and its linked workstations share the same physical capacity. */
   capacityId?: string;
+  machineGroup?: "MILLING" | "TURNING" | "OTHER";
+  dailyWorkingMinutes?: number;
+  displayAvailability?: Interval[];
+  staffing?: Interval & { effectiveRate: number };
   /** Distinguishes a known closed calendar from an absent calendar. */
   calendarConfigured?: boolean;
   /** Current scheduling eligibility; open maintenance holds disable capacity. */
@@ -53,8 +57,11 @@ export type CentralTask = {
   /** Optional canonical client metadata for operation identification; no client-list permission required. */
   clientName?: string | null;
   clientColor?: string | null;
+  clientDependencyCurrentPct?: number | null;
+  clientDependencyTargetPct?: number | null;
   /** Canonical type from the frozen routing, never inferred from its label. */
   operationType?: string | null;
+  programNumber?: string | null;
   ofNumber: string | null; reference: string; revision: string | null; label: string;
   /** Display identity of the plan and its human-readable index, from the OF's technical dossier. */
   planReference?: string | null;

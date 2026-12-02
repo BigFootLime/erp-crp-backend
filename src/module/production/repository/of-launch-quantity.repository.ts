@@ -5,6 +5,7 @@ import { describeCutLots } from '../domain/of-cut-plan';
 import { cutReceiptEntitlements, readPostedCutReceipts } from './of-cut-plan-receipt.repository';
 import { chooseLaunchBar, estimateLaunchBars } from '../domain/of-launch-bar';
 import { materialWorkflowEnabled } from './of-dossier.repository';
+import { readMaterialReservationAvailabilityTx } from './material-reservation-availability.repository';
 import { readMaterialTx } from './of-material.repository';
 import { loadPreparationOrder } from './production-preparation.repository';
 
@@ -38,6 +39,8 @@ async function describeLaunchStock(tx: import("pg").PoolClient, material: Materi
   const scopes = new Map([...pendingIds.values()].flatMap(({ purchaseNeedIds, scope }) =>
     scope ? purchaseNeedIds.map(id => [id,scope] as const) : []));
   const pending = await readPostedCutReceipts(tx, [...new Set([...pendingIds.values()].flatMap(item => item.purchaseNeedIds))], scopes);
+  const availability = material.needs.some(need => need.reservations.some(r => r.replaceable))
+    ? await readMaterialReservationAvailabilityTx(tx, material) : null;
   const needs = material.needs.map(need => {
     const needPendingIds = new Set(pendingIds.get(need.key)?.purchaseNeedIds);
     const rule = need.debitRule;
@@ -52,6 +55,10 @@ async function describeLaunchStock(tx: import("pg").PoolClient, material: Materi
     return {
       key: need.key, articleCode: need.articleCode, articleId: need.articleId, designation: need.designation,
       form: rule?.form ?? (need.sourceBarLengthMm ? 'BAR' : null), grade, section,
+      replaceableReservations: need.reservations.filter(r => r.replaceable && r.status === 'ACTIVE' && r.unexpired).map(r => ({
+        id: r.id as string, batchId: r.stock_batch_id as string, quantityMm: Number(r.qty_reserved), lotCode: r.lot_code as string, sameBatchOnly: Boolean(r.receipt_bound),
+        sameBatchUsable: availability?.get(need.key)?.reservations.get(r.id) === Number(r.qty_reserved),
+      })),
       openPurchase:need.openPurchase,
       supplyMode: need.supplyMode,
       purchaseLengthMm: need.supplyMode==='PURCHASE' ? need.sourceBarLengthMm : null,

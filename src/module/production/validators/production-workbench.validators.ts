@@ -1,5 +1,11 @@
 import { z } from "zod";
 const uuid = z.string().guid();
+export const preplanCorrectionSchema = z.object({
+  expected_updated_at: z.string().min(1).refine(value => Number.isFinite(Date.parse(value)), 'Date de préparation invalide.'),
+  snapshot_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  version_id: uuid,
+  reason: z.string().trim().min(3).max(500),
+}).strict();
 export const manualPosteSchema = z.object({
   expected_updated_at: z.string().min(1), operation_id: uuid, version_id: uuid,
   poste_id: uuid,

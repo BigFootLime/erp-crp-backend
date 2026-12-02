@@ -1,6 +1,15 @@
 // Deployed filenames and checksums stay immutable. Dependencies take precedence
 // over their historical filename order in every migration entry point.
 const DEPENDENCIES = Object.freeze({
+  "20261201_execution_imported_inspection.sql": ["20261006_of_completion_before_planning.sql", "20260727_ged_core.sql"],
+  "20261202_of_preplan_dossier_revisions.sql": [
+    "20260723_stock_traceability_225.sql", "20260729_of_versioning_replanification_ar_370.sql",
+    "20260904_customer_order_assembly_planning.sql", "20260906_planning_central.sql", "20260907_of_material_coverage.sql",
+    "20260915_subcontract_operation_flow_968.sql", "20261006_of_completion_before_planning.sql",
+    "20261007_purchase_preparations_902.sql", "20261105_fixed_of_dossier_1833.sql",
+  ],
+  "20261202_treatment_article_lot_tracking.sql": ["20260313_stock_articles_categories.sql"],
+  "20261202_planning_workshop_capacity.sql": ["20260906_planning_central.sql", "20260709_hr_temps_deplacements.sql", "20260720_clients_360_hardening.sql"],
   "20261202_production_shortfall_assignments.sql": ["20260723_stock_traceability_225.sql", "20261009_production_receipt_lane_assignments_1029.sql", "20261127_consolidation_existing_surplus.sql"],
   "20261202_gamme_montage_operation_type.sql": ["20261011_gamme_assembly_operation_type_1146.sql"],
   "20261201_subcontract_supplier_receipts.sql": ["20261201_subcontract_plan_identity.sql", "20261201_subcontract_terminal_receipt.sql", "20260915_subcontract_operation_flow_968.sql"],

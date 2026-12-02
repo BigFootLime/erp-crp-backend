@@ -403,6 +403,8 @@ export function generateTexts(params: {
 /* -------------------------------------------------------------------------- */
 
 type ArticleMatchRow = {
+  stock_managed: boolean;
+  lot_tracking: boolean;
   article_id: string;
   code: string;
   designation: string;
@@ -420,6 +422,8 @@ const ARTICLE_MATCH_COLS = `
   a.code                           AS code,
   a.designation                    AS designation,
   a.is_active                      AS is_active,
+  a.stock_managed,
+  a.lot_tracking,
   a.status                         AS status,
   t.spec_fingerprint               AS spec_fingerprint,
   t.spec_canonical                 AS spec_canonical,
@@ -925,8 +929,8 @@ export async function repoConfirmStockFinishArticle(
         article_category: GENERATED_ARTICLE_TAXONOMY.article_category,
         article_categories: articleCategories,
         family_code: articleFamily,
-        stock_managed: GENERATED_ARTICLE_TAXONOMY.stock_managed,
-        lot_tracking: GENERATED_ARTICLE_TAXONOMY.lot_tracking,
+        stock_managed: result === "REUSED" && exactRow ? exactRow.stock_managed : GENERATED_ARTICLE_TAXONOMY.stock_managed,
+        lot_tracking: result === "REUSED" && exactRow ? exactRow.lot_tracking : GENERATED_ARTICLE_TAXONOMY.lot_tracking,
       },
       next_actions: [
         { key: "article", label: "Ouvrir le brouillon Article", href: `/stock/articles/${articleId}` },
@@ -1566,8 +1570,8 @@ export async function repoConfirmOperationFinish(
         article_category: GENERATED_ARTICLE_TAXONOMY.article_category,
         article_categories: articleCategories,
         family_code: articleFamily,
-        stock_managed: GENERATED_ARTICLE_TAXONOMY.stock_managed,
-        lot_tracking: GENERATED_ARTICLE_TAXONOMY.lot_tracking,
+        stock_managed: result === "REUSED" && exactRow ? exactRow.stock_managed : GENERATED_ARTICLE_TAXONOMY.stock_managed,
+        lot_tracking: result === "REUSED" && exactRow ? exactRow.lot_tracking : GENERATED_ARTICLE_TAXONOMY.lot_tracking,
       },
       requirement,
       purchase_line: {

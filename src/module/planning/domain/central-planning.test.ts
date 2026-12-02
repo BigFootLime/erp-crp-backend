@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { machineProductionShifts, machineWorkingMinutes } from "./resource-working-hours";
 import { estimateDuration } from "./central-estimation";
 import { outstanding, proposeCoverage, sourceAvailable } from "./central-coverage";
 import { addWorkingDays, expandCalendar } from "./central-calendar";
@@ -321,4 +322,66 @@ describe("planning central — temps civil", () => {
     expect(addWorkingDays("2026-12-28T08:00:00.000Z", 5, "Europe/Paris", ["2027-01-01"])).toBe("2027-01-05T08:00:00.000Z");
     expect(addWorkingDays("2026-10-23T06:00:00.000Z", 1, "Europe/Paris")).toBe("2026-10-26T07:00:00.000Z");
   });
+});
+
+it("pondère les minutes atelier du jour, conserve la cadence et reprend la cadence normale le lendemain", () => {
+  const availability = [
+    {start:"2026-09-07T07:00:00.000Z",end:"2026-09-07T13:00:00.000Z"},
+    {start:"2026-09-08T07:00:00.000Z",end:"2026-09-08T13:00:00.000Z"},
+  ];
+  const machine = {id:"machine:01",kind:"MACHINE" as const,label:"Tour",timezone:"Europe/Paris",version:"1",availability};
+  const staffed = {...machine,staffing:{...availability[0],effectiveRate:.5}};
+  expect(capacitySlot([staffed],new Map(),Date.parse(availability[0].start),240)).toEqual({
+    start:availability[0].start,end:"2026-09-08T08:00:00.000Z",
+  });
+  const closed = {...staffed,staffing:{...availability[0],effectiveRate:0}};
+  expect(capacitySlot([closed],new Map(),Date.parse(availability[0].start),60)).toEqual({
+    start:availability[1].start,end:"2026-09-08T08:00:00.000Z",
+  });
+});
+
+it("programme 9 h avec chauffe et pauses, et 6 h seulement pour les deux tours ciblés", () => {
+  const milling = machineProductionShifts(machineWorkingMinutes("MCH-000011","MILLING"));
+  expect(milling).toEqual([
+    {startMinute:480,endMinute:600}, {startMinute:615,endMinute:720},
+    {startMinute:810,endMinute:960}, {startMinute:975,endMinute:1140},
+  ]);
+  expect(machineWorkingMinutes("MCH-000011","TURNING",undefined,"Autre tour")).toBe(540);
+  expect(machineWorkingMinutes("MCH-000200","TURNING",undefined,"Hurco TM6 01")).toBe(360);
+  expect(machineWorkingMinutes("MCH-000199","TURNING",undefined,"Hurco TMX8i 01")).toBe(360);
+  expect(machineWorkingMinutes("MCH-000201","TURNING",undefined,"Hurco TM60 01")).toBe(540);
+  expect(machineWorkingMinutes("MCH-000200","TURNING",{dailyMinutes:540,byMachineCode:{"MCH-000200":300}},"Hurco TM6 01")).toBe(300);
+  const turning = machineProductionShifts(machineWorkingMinutes("MCH-000011","TURNING",undefined,"Hurco TM6"));
+  expect(turning.at(-1)?.endMinute).toBe(945);
+  expect(turning.reduce((minutes,shift)=>minutes+shift.endMinute-shift.startMinute,0)).toBe(360);
+  expect(machineWorkingMinutes("MCH-000012","TURNING",{dailyMinutes:540,byMachineCode:{"MCH-000012":300}})).toBe(300);
+});
+
+it("favorise un autre client à échéance égale et laisse le premier occuper la capacité restante", () => {
+  const a = task("a",{clientId:"A",clientDependencyCurrentPct:80,clientDependencyTargetPct:25});
+  const b = task("b",{clientId:"B",clientDependencyCurrentPct:10,clientDependencyTargetPct:40});
+  const high = task("high",{clientId:"A",priority:3,clientDependencyTargetPct:25});
+  const simulate = (tasks: CentralTask[]) => schedule({ tasks, resources:[resource],dependencies:[],from,
+    requested:tasks.map(t=>({taskId:t.id,earliestStart:from})) });
+  const result = simulate([a,b]);
+  expect(result.feasible).toBe(true);
+  expect(result.forecasts.b.start).toBe(from);
+  expect(result.forecasts.a.start).toBe(result.forecasts.b.end);
+  expect(simulate([b,high]).forecasts.high.start).toBe(from);
+  expect(simulate([a]).forecasts.a.start).toBe(from);
+});
+
+it("répartit deux échéances différentes si elles restent tenables et protège le délai d’une phase aval", () => {
+  const a = task("a",{clientId:"A",clientDependencyCurrentPct:80,clientDependencyTargetPct:25, due:"2026-09-07T10:00:00Z"});
+  const b = task("b",{clientId:"B",clientDependencyCurrentPct:10,clientDependencyTargetPct:40, due:"2026-09-08T10:00:00Z"});
+  const simulate = (tasks: CentralTask[], dependencies: Parameters<typeof schedule>[0]["dependencies"] = []) =>
+    schedule({tasks, resources:[resource], dependencies, from, requested:tasks.map(t=>({taskId:t.id,earliestStart:from}))});
+  expect(simulate([a,b]).forecasts.b.start).toBe(from);
+  expect(simulate([{...a,due:"2026-09-07T08:00:00Z"},b]).forecasts.a.start).toBe(from);
+  const child = task("packing",{view:"cutting",due:"2026-09-07T10:00:00Z"});
+  const edge = {predecessorId:"a",successorId:"packing",transferQuantity:null,releasedQuantity:0,lagMinutes:0};
+  const fixedResource = {...resource,id:"other",kind:"POSTE" as const};
+  const input = {tasks:[a,b,{...child,eligibleResourceIds:["other"],resourceIds:["other"]}], resources:[resource,fixedResource],
+    dependencies:[edge],from,requested:[a,b].map(t=>({taskId:t.id,earliestStart:from}))};
+  expect(schedule(input).forecasts.a.start).toBe(from);
 });

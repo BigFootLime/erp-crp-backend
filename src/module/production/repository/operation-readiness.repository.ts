@@ -16,6 +16,7 @@ import {assertUrgencyRecoveryStartTx} from './urgency-recovery-gate.repository';
 import {readWipOpeningCheckpointsTx} from '../wip-opening/wip-opening-read.repository';
 import { IMPORTED_INSPECTION_EVIDENCE_SQL } from './imported-inspection.sql';
 import { SUBCONTRACT_FINISHED_STOCK } from "../../receptions/repository/receipt-subcontract-stock-evidence";
+import { OPERATION_DEPENDENCY_EDGES, readOperationProgress } from "./of-operation-progress.sql";
 
 type OperationRow = {source_operation:object|null;version_id:string|null;programming_preparation?:ProgrammingPreparation;id:string;kind:string|null;machine_id:string|null;machine_status:string|null;machine_unavailable:boolean;good:number;scrap:number;pending:number;rework:number;updated_at:string;program_required:boolean;program_ready:boolean;quality_blocked:boolean;inspection_missing:boolean};
 type DependencyRow = {successor:string;predecessor:string;label:string;status:string;good:number;transferred:number;minimum:number|null;partial:boolean};
@@ -78,11 +79,8 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     LEFT JOIN public.production_operation_quantities q ON q.operation_id=op.id
     WHERE op.id=ANY($1::uuid[]) ORDER BY op.phase,op.id`,[dossier.operations.map(o=>o.id)])).rows;
   const dependencies=(await tx.query<DependencyRow>(`
-    WITH route AS(SELECT id,lag(id) OVER(ORDER BY phase,id) AS predecessor FROM public.of_operations WHERE id=ANY($1::uuid[])), edges AS(
-      SELECT r.id AS successor,substring(d.predecessor_id from 4)::uuid AS predecessor,d.transfer_quantity AS minimum
-      FROM route r JOIN public.planning_operation_dependencies d ON d.successor_id='op:'||r.id::text WHERE d.predecessor_id LIKE 'op:%'
-      UNION ALL SELECT r.id,r.predecessor,NULL::numeric FROM route r WHERE r.predecessor IS NOT NULL AND NOT EXISTS(
-        SELECT 1 FROM public.planning_operation_dependencies d WHERE d.successor_id='op:'||r.id::text AND d.predecessor_id LIKE 'op:%'))
+    WITH route AS(SELECT id,lag(id) OVER(ORDER BY phase,id) AS predecessor FROM public.of_operations WHERE id=ANY($1::uuid[])),
+    edges AS(${OPERATION_DEPENDENCY_EDGES})
     SELECT e.successor::text,e.predecessor::text,p.designation AS label,p.status::text,
       COALESCE((SELECT q.good FROM public.production_operation_quantities q WHERE q.operation_id=p.id),0)::float8 AS good,
       COALESCE((SELECT sum(b.released_quantity) FROM public.production_transfer_batches b WHERE b.operation_id=p.id AND b.successor_operation_id=e.successor),0)::float8 AS transferred,
@@ -162,7 +160,13 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
 
 export async function getOperationReadiness(ofId:number){
   const tx=await pool.connect();
-  try{await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const result=await usesOperationReadiness(tx,ofId)?await readOperationReadinessTx(tx,ofId):{enabled:false as const};await tx.query('COMMIT');return result;}
+  try{
+    await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const readiness=await usesOperationReadiness(tx,ofId)?await readOperationReadinessTx(tx,ofId):{enabled:false as const};
+    const operation_progress=await readOperationProgress(tx,ofId);
+    await tx.query('COMMIT');
+    return {...readiness,operation_progress};
+  }
   catch(error){await tx.query('ROLLBACK');throw error;}finally{tx.release();}
 }
 
