@@ -24,6 +24,8 @@ export type ClientCreateInput = {
   payment_mode_ids: string[];
   bank: BankInline;
   observations?: string;
+  planning_dependency_current_pct?: number | null;
+  planning_dependency_target_pct?: number | null;
   provided_documents_id?: string;
   bill_address: AddressInput;
   delivery_address: AddressInput;

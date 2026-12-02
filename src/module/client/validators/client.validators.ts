@@ -247,6 +247,8 @@ const clientCreateBaseSchema = z.object({
   ),
   payment_mode_ids: z.array(z.string().guid("Le mode de règlement est invalide")).default([]),
   bank: bankSchema.optional().transform((value) => value ?? undefined),
+  planning_dependency_current_pct: z.number().min(0).max(100).nullable().optional(),
+  planning_dependency_target_pct: z.number().min(0).max(100).nullable().optional(),
   observations: z.preprocess(emptyStringToUndefined, z.string().trim().optional()),
   provided_documents_id: z.preprocess(
     emptyStringToUndefined,

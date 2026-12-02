@@ -1,7 +1,7 @@
 import { getAssemblyPlanning, saveAssemblyPlanning } from "../controllers/assembly-planning.controller";
 import { Router } from "express";
 import industrialRouter from "./industrial-plan.routes";
-import { centralApply, centralGetSimulation, centralSimulate, centralSnapshot, centralStatus, centralUnplan, centralObservations, centralPreview, centralWorkshopCalendar,centralSetWorkshopCalendar,centralOfProcurement,centralSaveOfProcurement,centralAutoOf } from "../controllers/planning-central.controller";
+import { centralApply, centralGetSimulation, centralSimulate, centralSnapshot, centralStatus, centralUnplan, centralObservations, centralPreview, centralWorkshopCalendar,centralSetWorkshopCalendar,centralResourceCalendar,centralWorkshopPresence,centralDeclarePresence,centralSetStaffing,centralSetMachineHours,centralOfProcurement,centralSaveOfProcurement,centralAutoOf } from "../controllers/planning-central.controller";
 import { requirePlanningCapability } from "../middlewares/planning-authorization.middleware";
 import { masterPlan } from '../controllers/planning-master-plan.controller';
 import { approveRecovery, previewRecoveryApproval } from '../controllers/urgency-approval.controller';
@@ -26,6 +26,11 @@ router.patch('/ofs/:id/launch-quantity',requirePlanningCapability('manage_schedu
 router.get('/ofs/:id/cutting-surplus',requirePlanningCapability('manage_schedule'),getCuttingSurplus);
 router.post('/ofs/:id/cutting-surplus/preview',requirePlanningCapability('manage_schedule'),previewCuttingSurplus);
 router.get("/snapshot",requirePlanningCapability("read"),centralSnapshot);
+router.get("/resource-calendar",requirePlanningCapability("read"),centralResourceCalendar);
+router.get("/workshop-presence",requirePlanningCapability("read"),centralWorkshopPresence);
+router.put("/workshop-presence",requirePlanningCapability("read"),centralDeclarePresence);
+router.put("/workshop-staffing",requirePlanningCapability("manage_schedule"),centralSetStaffing);
+router.put("/machines/:machineId/hours",requirePlanningCapability("manage_schedule"),centralSetMachineHours);
 router.get("/operations/:operationId/observations",requirePlanningCapability("read"),centralObservations);
 router.post("/simulations",requirePlanningCapability("manage_schedule"),centralSimulate);
 router.post("/preview",requirePlanningCapability("manage_schedule"),centralPreview);

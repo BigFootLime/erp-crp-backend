@@ -645,6 +645,10 @@ export async function repoCreateClient(
 
     // (optionnel) verrou léger pour s'assurer de la visibilité dans la TX
     await db.query(`SELECT 1 FROM clients WHERE client_id = $1 FOR UPDATE`, [clientId]);
+    if (dto.planning_dependency_current_pct !== undefined || dto.planning_dependency_target_pct !== undefined) {
+      await db.query(`UPDATE public.clients SET planning_dependency_current_pct=$2, planning_dependency_target_pct=$3
+        WHERE client_id=$1`, [clientId, dto.planning_dependency_current_pct ?? null, dto.planning_dependency_target_pct ?? null]);
+    }
 
     let contactId: string | null = null;
     if (dto.primary_contact) {
@@ -831,6 +835,8 @@ export async function repoPatchClient(
     if (has("status")) put((p) => `status = ${p}`, patch.status);
     if (has("blocked")) put((p) => `blocked = ${p}`, patch.blocked);
     if (has("reason")) put((p) => `reason = NULLIF(${p}, '')`, patch.reason ?? "");
+    if (has("planning_dependency_current_pct")) put((p) => `planning_dependency_current_pct = ${p}`, patch.planning_dependency_current_pct ?? null);
+    if (has("planning_dependency_target_pct")) put((p) => `planning_dependency_target_pct = ${p}`, patch.planning_dependency_target_pct ?? null);
     if (has("observations")) put((p) => `observations = NULLIF(${p}, '')`, patch.observations ?? "");
     if (has("biller_id")) {
       const biller = typeof patch.biller_id === "string" && patch.biller_id.trim() !== "" ? patch.biller_id : null;
