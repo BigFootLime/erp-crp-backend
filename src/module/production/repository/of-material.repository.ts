@@ -318,10 +318,11 @@ export async function saveMaterialConfigurationTx(tx:PoolClient,ofId:number,tech
       AND to_jsonb(r)->>'cut_source_ref'=n.source_ref::text AND to_jsonb(r)->>'cut_version_id'=n.technical_version_id::text`,[ofId,need.key,technicalVersion]);
 }
 
-export async function linkUnassignedMaterialPurchasesTx(tx:PoolClient,ofId:number,sourceRef:string,technicalVersion:string,orderIds:string[],audit:AuditContext){
+export async function linkUnassignedMaterialPurchasesTx(tx:PoolClient,ofId:number,sourceRef:string,technicalVersion:string,orderIds:string[],audit:AuditContext,allocationIds?:string[]){
   const ids=[...new Set([...orderIds,...await readMaterialPurchaseOrderIdsTx(tx,ofId,sourceRef,technicalVersion)])];
   if(ids.length){
-      const linked=await tx.query<{id:string}>(`UPDATE public.commande_fournisseur_ligne_besoin b SET material_need_id=n.id FROM public.of_material_needs n,public.commande_fournisseur_ligne l WHERE n.of_id=$1 AND n.source_ref=$2 AND n.technical_version_id=$3::uuid AND n.superseded_at IS NULL AND b.besoin_of_id=n.of_id AND b.besoin_ref=n.source_ref AND b.besoin_type='OF_MATERIAL' AND b.material_need_id IS NULL AND NOT b.annule AND l.id=b.ligne_id AND l.commande_id=ANY($4::uuid[]) AND l.article_id=n.article_id AND COALESCE(l.unite_stock,l.unite)=n.unit RETURNING b.id::text`,[ofId,sourceRef,technicalVersion,ids]);
+      const linked=await tx.query<{id:string}>(`UPDATE public.commande_fournisseur_ligne_besoin b SET material_need_id=n.id FROM public.of_material_needs n,public.commande_fournisseur_ligne l WHERE n.of_id=$1 AND n.source_ref=$2 AND n.technical_version_id=$3::uuid AND n.superseded_at IS NULL AND b.besoin_of_id=n.of_id AND b.besoin_ref=n.source_ref AND b.besoin_type='OF_MATERIAL' AND b.material_need_id IS NULL AND NOT b.annule AND l.id=b.ligne_id AND l.commande_id=ANY($4::uuid[]) AND l.article_id=n.article_id AND upper(btrim(COALESCE(l.unite_stock,l.unite)))=upper(btrim(n.unit))
+        AND ($5::uuid[] IS NULL OR b.id=ANY($5)) RETURNING b.id::text`,[ofId,sourceRef,technicalVersion,ids,allocationIds??null]);
       if(linked.rowCount)await preparationAudit(tx,audit,ofId,'production.material.forecast-allocation.linked',{sourceRef,allocation_ids:linked.rows.map(r=>r.id)});
     }
 }

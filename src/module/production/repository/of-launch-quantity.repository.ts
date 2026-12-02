@@ -2,7 +2,7 @@ import pool from '../../../config/database';
 import { readFrozenOfProfitabilityTx, readGammeProfitabilityTx } from '../../gammes/repository/gamme-profitability.repository';
 import { isOfPrelaunch, type OfStatut } from '../domain/of-status';
 import { describeCutLots } from '../domain/of-cut-plan';
-import { readPostedCutReceipts } from './of-cut-plan-receipt.repository';
+import { cutReceiptEntitlements, readPostedCutReceipts } from './of-cut-plan-receipt.repository';
 import { chooseLaunchBar, estimateLaunchBars } from '../domain/of-launch-bar';
 import { materialWorkflowEnabled } from './of-dossier.repository';
 import { readMaterialTx } from './of-material.repository';
@@ -26,18 +26,20 @@ function planMaterialCapacity(material: Material, bars: Bar[]) {
   return total;
 }
 
-async function describeLaunchStock(tx: import("pg").PoolClient, material: Material, minimumQuantity: number) {
+async function describeLaunchStock(tx: import("pg").PoolClient, material: Material, minimumQuantity: number, ofId: number) {
   const { originsByLot, maximumLots, usedOrigins, unresolvedOpeningOrigins } = material.originPolicy;
   const originsUnresolved = !!unresolvedOpeningOrigins?.length;
   const acceptsLot = (id: string) => {
     const origins = originsByLot[id] ?? [];
     return !originsUnresolved && origins.length > 0 && new Set([...usedOrigins, ...origins]).size <= maximumLots;
   };
-  const pendingIds = (need: Material['needs'][number]) => need.promises
-    .filter(promise => promise.received > promise.transferred).map(promise => String(promise.id));
-  const pending = await readPostedCutReceipts(tx, [...new Set(material.needs.flatMap(pendingIds))]);
+  const pendingIds = new Map(material.needs.map(need => [need.key,
+    cutReceiptEntitlements(ofId,need,Boolean(material.technicalVersion && material.technicalHash && !material.previousNeeds.length))]));
+  const scopes = new Map([...pendingIds.values()].flatMap(({ purchaseNeedIds, scope }) =>
+    scope ? purchaseNeedIds.map(id => [id,scope] as const) : []));
+  const pending = await readPostedCutReceipts(tx, [...new Set([...pendingIds.values()].flatMap(item => item.purchaseNeedIds))], scopes);
   const needs = material.needs.map(need => {
-    const needPendingIds = new Set(pendingIds(need));
+    const needPendingIds = new Set(pendingIds.get(need.key)?.purchaseNeedIds);
     const rule = need.debitRule;
     const bars = estimateLaunchBars(need, acceptsLot);
     const quantitiesKnown = rule?.form === 'BAR' && rule.stockUnit.trim().toLowerCase() === 'mm' &&
@@ -125,7 +127,7 @@ export async function readOfLaunchQuantity(ofId: number, quantity?: number, summ
       ? await readFrozenOfProfitabilityTx(tx, ofId, target, economic)
       : gamme ? await readGammeProfitabilityTx(tx, gamme.id, target, economic) : null;
     const stock = !summaryOnly && quantity === undefined && !['ANNULE','CLOTURE','TERMINE'].includes(of.statut) && await materialWorkflowEnabled(tx)
-      ? await describeLaunchStock(tx, await readMaterialTx(tx, ofId, 'launch-quantity'), minimum)
+      ? await describeLaunchStock(tx, await readMaterialTx(tx, ofId, 'launch-quantity'), minimum, ofId)
       : null;
     await tx.query('COMMIT');
     const profit = estimate?.global.profit ?? null;
