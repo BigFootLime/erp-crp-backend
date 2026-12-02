@@ -1,6 +1,7 @@
 // Deployed filenames and checksums stay immutable. Dependencies take precedence
 // over their historical filename order in every migration entry point.
 const DEPENDENCIES = Object.freeze({
+  "20261202_production_shortfall_assignments.sql": ["20260723_stock_traceability_225.sql", "20261009_production_receipt_lane_assignments_1029.sql", "20261127_consolidation_existing_surplus.sql"],
   "20261202_gamme_montage_operation_type.sql": ["20261011_gamme_assembly_operation_type_1146.sql"],
   "20261201_subcontract_supplier_receipts.sql": ["20261201_subcontract_plan_identity.sql", "20261201_subcontract_terminal_receipt.sql", "20260915_subcontract_operation_flow_968.sql"],
   "20261201_subcontract_plan_identity.sql": ["20260921_articles_purchase_flow.sql", "20260727_ged_core.sql", "20261027_intercompany_commercial_catalogue_1454.sql"],

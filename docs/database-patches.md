@@ -3,6 +3,25 @@
 CERP stores SQL patch files in `db/patches/`. The local-first production
 database is PostgreSQL on HYPERBOX2, database `cerp_prod`.
 
+## Montage et reliquats de fin de production
+
+Les deux patchs du 2 décembre 2026 conservent les lignes existantes. Montage
+élargit le contrôle de type des gammes avec une validation de la contrainte.
+Le registre des reliquats crée deux tables vides. Une décision lie l’OF
+terminé, l’affaire et la ligne de livraison à l’OF de reprise. Chaque crédit
+relie ensuite une libération effective au mouvement, au lot et à la
+réservation de livraison. L’offset de libération identifie les crédits
+successifs d’une même réception.
+
+Vérifier sur une restauration les deux applications ciblées, l’absence
+d’altération des données et les droits SELECT/INSERT du rôle applicatif.
+Rejouer les décisions concurrentes et une libération partielle répétée. En
+repli, conserver les données et le schéma. Un lecteur antérieur omet les
+affectations encore ouvertes. Avant le repli de l’API, maintenir le lecteur
+de réception compatible ou mettre en pause les réceptions, libérations et
+clôtures des OF reliés jusqu’à reprise. Après création d’une gamme Montage,
+les lecteurs concernés doivent également connaître ce type.
+
 ## Retour de la dernière phase de traitement
 
 `20261201_subcontract_terminal_receipt.sql` conserve le contrôle de fin des

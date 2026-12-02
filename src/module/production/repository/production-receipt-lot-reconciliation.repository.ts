@@ -8,11 +8,13 @@ import { routeReceiptLaneDistributionTx } from "../../stock/repository/receipt-l
 import { allocateReceivedQuantity } from "../domain/consolidation-rules";
 import { reserveProducedDeliveryDemands } from "./receipt-delivery-reservations.repository";
 import { assertReceiptLaneAssignmentsInstalled, calculateReceiptLaneAssignment, recordReceiptLaneAssignment, snapshotReceiptReservations } from "./receipt-lane-assignments.repository";
+import { reserveReleasedShortfall } from "./production-shortfall-receipt.repository";
 import { reserveUrgencyRecoveryReceiptTx } from "./urgency-recovery-receipt.repository";
 import { enqueueProductionOfChanged, productionRealtimeActionFromAudit } from "./production-realtime.repository";
 
 type ReleasedReceiptOutput = {
   receipt_id: string;
+  release_offset?: string;
   of_id: number; article_id: string; location_id: string; stock_level_id: string;
   stock_batch_id: string; lot_id: string; movement_id: string; qty_ok: number;
   actor_user_id: number; quality_gate_already_held: boolean;
@@ -29,6 +31,8 @@ export async function reserveReleasedReceiptOutput(tx: Pick<PoolClient, "query">
   if (recovery) return recovery;
   const component = await reserveProducedComponentForParentOf(tx, { ...args, component_of_id: args.of_id });
   if (component.matched) return component;
+  const shortfall = await reserveReleasedShortfall(tx,args);
+  if (shortfall) return shortfall;
   if (args.order_type === "INTERNE")
     return args.internal_order_purpose === "CONTRACT" ? reserveInternalContractReceiptForCustomers(tx, args) : null;
   return args.commande_ligne_id !== null
@@ -46,10 +50,10 @@ export async function reconcileReleasedConsolidationLot(tx: Pick<PoolClient, "qu
     receipt_id: string; of_id: number; article_id: string; location_id: string; stock_level_id: string;
     stock_batch_id: string; movement_id: string; remaining: string; order_type: string | null;
     internal_order_purpose: string | null; commande_ligne_id: number | null; livraison_affaire_id: number | null;
-    of_status: string;
+    of_status: string; release_offset: string;
   }>(`SELECT r.id::text AS receipt_id,r.of_id::bigint::int,m.article_id::text,r.location_id::text,
     r.stock_level_id::text,r.stock_batch_id::text,r.stock_movement_id::text AS movement_id,
-    (r.qty_ok-COALESCE(done.quantity,0))::text AS remaining,c.order_type,c.internal_order_purpose,
+    (r.qty_ok-COALESCE(done.quantity,0))::text AS remaining,COALESCE(done.quantity,0)::text AS release_offset,c.order_type,c.internal_order_purpose,
     o.commande_ligne_id::bigint::int,o.affaire_id::bigint::int AS livraison_affaire_id,o.statut::text AS of_status
     FROM public.production_receipt_lane_intents intent JOIN public.of_receipts r ON r.id=intent.receipt_id
     JOIN public.stock_movements m ON m.id=r.stock_movement_id
