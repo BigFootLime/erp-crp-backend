@@ -53,7 +53,8 @@ import {readProcessingLine} from './receipt-processing.repository'
 import { assertReceiptProcessingClosed } from './receipt-processing-guard'
 import { offStockServiceEligibilitySql } from './receipt-article-context'
 import { fullyStockedMaterialSql } from './fully-stocked-material.sql'
-import { assertTreatmentReceiptDraft, supplierSubcontractOrderLineSql, treatmentReceiptDocumentSql, treatmentReceiptDraftSql, treatmentReceiptLineSql } from './treatment-receipt-access'
+import { assertMaterialReceiptDocuments } from './receipt-subcontract-documents'
+import { assertTreatmentReceiptDraft, subcontractDispatchRequiredSql, supplierSubcontractOrderLineSql, treatmentReceiptDocumentSql, treatmentReceiptDraftSql, treatmentReceiptLineSql } from './treatment-receipt-access'
 
 export type AuditContext = {
   user_id: number
@@ -941,10 +942,12 @@ export async function repoCreateLine(receptionId: string, body: ReceiptLineInput
         stock_unit:string|null
         coefficient:number|null
         off_stock_service: boolean
+        dispatch_required: boolean
       }>(
         `SELECT l.id::text AS ligne_id, l.commande_id::text AS commande_id, l.statut_ligne,
                 l.article_id::text AS ligne_article_id,l.unite AS purchase_unit,l.unite_stock AS stock_unit,l.coef_conversion::float8 AS coefficient,
                 (${offStockServiceEligibilitySql}) AS off_stock_service,
+                ${subcontractDispatchRequiredSql('l')} AS dispatch_required,
                 c.statut AS cf_statut, c.fournisseur_id::text AS cf_fournisseur_id, c.code AS cf_code,
                 r.fournisseur_id::text AS reception_fournisseur_id
            FROM public.commande_fournisseur_ligne l
@@ -973,6 +976,9 @@ export async function repoCreateLine(receptionId: string, body: ReceiptLineInput
       }
       if (offStockService && !link.off_stock_service) {
         throw new HttpError(422, 'RECEIPT_ARTICLE_REQUIRED', 'Complétez l’article de la ligne avant réception.')
+      }
+      if (link.dispatch_required) {
+        throw new HttpError(409, 'SUBCONTRACT_DISPATCH_REQUIRED', 'Enregistrez le départ réel des pièces vers le sous-traitant avant de valider cette réception.')
       }
       commandeIdToRefresh = link.commande_id
       purchaseConversion={unit:link.purchase_unit,stockUnit:link.stock_unit,coefficient:link.coefficient}
@@ -1211,17 +1217,40 @@ export async function repoAttachDocuments(
     context: "receptions.documents.attach",
     work: async () => {
     const tx = client
-    if (treatmentsOnly) {
+    const requestedCertificate = /^(CCPU|CERTIFICAT_TRAITEMENT):([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(body.label ?? '')
+    if (requestedCertificate) {
+      const [, certificate, orderLineId] = requestedCertificate
+      const isMaterial = certificate === 'CCPU'
+      if (body.reception_line_id || body.document_type !== (isMaterial ? 'CERTIFICAT_MATIERE' : 'AUTRE')
+          || (treatmentsOnly && isMaterial)) {
+        throw new HttpError(422, 'RECEIPT_CERTIFICATE_SCOPE', 'Joignez le justificatif à la ligne de commande de ce pointage.')
+      }
+      if (treatmentsOnly) await assertTreatmentReceiptDraft(tx, receptionId, audit.user_id)
+      const matched = await tx.query(`SELECT 1 FROM public.receptions_fournisseurs r
+        JOIN public.commande_fournisseur c ON c.fournisseur_id=r.fournisseur_id
+        JOIN public.commande_fournisseur_ligne l ON l.commande_id=c.id
+        JOIN public.articles a ON a.id=l.article_id
+        WHERE r.id=$1::uuid AND r.status='OPEN' AND r.confirmation_state='DRAFT'
+          AND l.id=$2::uuid AND l.statut_ligne='ACTIVE'
+          AND CASE WHEN $3::boolean THEN a.article_category='matiere'
+            ELSE EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=a.id) END
+          AND (NOT $4::boolean OR NOT ${subcontractDispatchRequiredSql('l')}) FOR UPDATE OF r`,
+        [receptionId, orderLineId, isMaterial, treatmentsOnly])
+      if (!matched.rowCount) throw new HttpError(409, 'RECEIPT_CERTIFICATE_SCOPE',
+        'Ce justificatif ne correspond pas à une ligne de commande active de ce fournisseur.')
+    } else if (treatmentsOnly) {
       if (body.document_type === "BON_LIVRAISON" && !body.reception_line_id) {
         await assertTreatmentReceiptDraft(tx, receptionId, audit.user_id);
       } else {
-        const labeledCertificate = body.document_type === 'CERTIFICAT_MATIERE'
+        const labeledCertificate = body.document_type === 'CERTIFICAT_MATIERE' || body.document_type === 'BON_LIVRAISON'
           || (body.document_type === 'AUTRE' && !!body.label && /^[A-Z0-9_-]+$/i.test(body.label));
         if (!labeledCertificate || !body.reception_line_id || !(await tx.query(
           `SELECT 1 FROM public.reception_fournisseur_lignes l WHERE l.id=$1::uuid AND l.reception_id=$2::uuid
             AND (EXISTS(SELECT 1 FROM public.reception_subcontract_origins o WHERE o.receipt_line_id=l.id)
+              OR ($3::boolean AND ${treatmentReceiptLineSql('l')})
               OR EXISTS(SELECT 1 FROM public.commande_fournisseur_ligne purchase
-                WHERE purchase.id=l.commande_fournisseur_ligne_id AND ${supplierSubcontractOrderLineSql("purchase")}))`, [body.reception_line_id,receptionId])).rowCount)
+                WHERE purchase.id=l.commande_fournisseur_ligne_id AND ${supplierSubcontractOrderLineSql("purchase")}))`,
+          [body.reception_line_id,receptionId, body.document_type === 'BON_LIVRAISON' || body.label === 'CERTIFICAT_TRAITEMENT'])).rowCount)
           throw new HttpError(403,"TREATMENT_RECEIPT_DOCUMENT_FORBIDDEN","Joignez le document requis à la ligne du retour de traitement.");
       }
     }
@@ -1864,6 +1893,8 @@ export async function repoCreateStockReceiptLocked(
     stock_managed:boolean
     processing_version:number
     bar_to_cut:boolean|null
+    article_category:string
+    origin_type:string
   }>(
     `
       SELECT
@@ -1873,7 +1904,7 @@ export async function repoCreateStockReceiptLocked(
         l.unite,
         l.lot_id::text AS lot_id,
         lot.lot_status,
-        r.reception_no, r.status AS reception_status,l.stock_unit,l.stock_conversion_coef::float8,article.unite AS article_unit,l.stock_managed,l.processing_version,
+        r.reception_no, r.status AS reception_status,l.stock_unit,l.stock_conversion_coef::float8,article.unite AS article_unit,l.stock_managed,l.processing_version,article.article_category,r.origin_type,
         (SELECT am.barre_a_decouper FROM public.articles_matiere am WHERE am.article_id=article.id) AS bar_to_cut
       FROM public.reception_fournisseur_lignes l
       JOIN public.receptions_fournisseurs r ON r.id = l.reception_id
@@ -1890,6 +1921,7 @@ export async function repoCreateStockReceiptLocked(
     throw new HttpError(409,'RECEIPT_PROCESSING_CHANGED','Une étape a changé. Relisez les quantités avant de confirmer.');
   if(line.stock_managed===false)throw new HttpError(409,'RECEIPT_NOT_STOCK_MANAGED','Cette réception est hors stock ; aucune entrée en magasin ne doit être enregistrée.')
   if (!line.lot_id) throw new HttpError(409, "LOT_REQUIRED", "Veuillez d'abord creer le lot")
+  if (line.article_category === 'matiere' && line.origin_type === 'SUPPLIER') await assertMaterialReceiptDocuments(tx, receptionId, lineId)
 
   const sameUnit=(a:string|null|undefined,b:string|null|undefined)=>Boolean(a&&b&&a.trim().toUpperCase()===b.trim().toUpperCase())
   if(body.unite&&!sameUnit(body.unite,line.unite))throw new HttpError(422,"RECEPTION_STOCK_INPUT_UNIT","La quantité à mettre en stock doit être exprimée dans l’unité de réception.")

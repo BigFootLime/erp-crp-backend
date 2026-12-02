@@ -1,6 +1,7 @@
 import { assertDeliveryNoteTx } from "./receipt-delivery-note.repository";
+import { readMissingReceiptDocuments } from "./receipt-subcontract-documents";
 import { acceptedSubcontractQuarantineSql, disposedSubcontractQuarantineSql, finishedSubcontractQuantitySql } from "./receipt-subcontract-stock-evidence";
-import { treatmentReceiptLineSql } from "./treatment-receipt-access";
+import { subcontractReturnOrderLineSql, treatmentReceiptLineSql } from "./treatment-receipt-access";
 import { receiptArticleContextSql, receiptOperatorKindSql } from './receipt-article-context';
 import { applyOperatorRequirements, operatorMaterialDimensions, requiredOperatorState, type MaterialControlDefinition, type OperatorDimension } from '../domain/operator-control-dimensions';
 import { proposeReceivedMaterialBars } from '../../stock/domain/material-bar-receipt';
@@ -32,7 +33,8 @@ import {
 
 type Queryable = Pick<PoolClient, "query">;
 export type ProcessingLine = {
-  flowContext?: { material?: MaterialControlDefinition | null };
+  flowContext?: { material?: MaterialControlDefinition | null; treatment?: object | null };
+  missingReceiptDocuments?: string[];
   materialBarProposal?: ReturnType<typeof proposeReceivedMaterialBars>;
   transferred?: number;
   treatmentReturn?: true;
@@ -144,10 +146,10 @@ export async function readProcessingLine(
         | "blocking"
         | "accepted"
         | "controlId"
-      > & { operatorKind: "MP" | null; operatorRequirements?: unknown; acceptedConcession: number }
+      > & { operatorKind: "MP" | null; operatorRequirements?: unknown; acceptedConcession: number; originType: string }
     >(
       `
-    SELECT l.id::text,l.reception_id::text AS "receptionId",r.reception_no AS "receptionNumber",r.status AS "receiptStatus",
+    SELECT l.id::text,l.reception_id::text AS "receptionId",r.reception_no AS "receptionNumber",r.status AS "receiptStatus",r.origin_type AS "originType",
       l.processing_policy AS policy,l.processing_version AS version,l.processing_reconciliation_required AS "reconciliationRequired",
       l.receipt_tool_id AS "toolId",l.stock_managed AS "stockManaged",l.receipt_quality_required AS "qualityRequired",
       ${receiptOperatorKindSql} AS "operatorKind",
@@ -214,10 +216,12 @@ export async function readProcessingLine(
       "La reprise de cette réception doit être vérifiée et justifiée.",
     );
   const subcontract = await readReceiptSubcontract(tx, lineId);
-  if (subcontract && !subcontract.linked)
-    blocking.push(
-      "Rattachez le retour aux lots expédiés du dossier de sous-traitance.",
-    );
+  if (subcontract && !subcontract.linked) {
+    const message = "missingDispatch" in subcontract && subcontract.missingDispatch
+      ? "Aucun départ de pièces n’est enregistré pour cette ligne fournisseur."
+      : "Rattachez le retour aux lots expédiés du dossier de sous-traitance.";
+    blocking.push(message);
+  }
   if (subcontract && row.openNc > 0) blocking.unshift("La non-conformité du retour doit être traitée par Qualité.");
   if (row.receiptStatus === "CANCELLED") blocking.push("Réception annulée.");
   if (row.packed > accepted + 0.000001)
@@ -281,8 +285,14 @@ export async function readProcessingLine(
       if (progress.stage === "TO_PACK" || progress.stage === "TO_STOCK") progress.stage = "TO_CONTROL";
     }
   }
+  const documentKind = row.flowContext?.treatment ? "treatment"
+    : row.flowContext?.material && row.stockManaged && row.originType === "SUPPLIER" ? "material" : null;
+  const missingReceiptDocuments = documentKind && row.receiptStatus === "OPEN" && progress.stage !== "DONE"
+    ? await readMissingReceiptDocuments(tx, row.receptionId, lineId, documentKind)
+    : [];
   return {
     ...line,
+    ...(missingReceiptDocuments.length ? { missingReceiptDocuments } : {}),
     ...(operatorEligible
       ? { operatorControl: {
           kind: operatorKind, reopenRequired: row.receiptStatus === "CLOSED",
@@ -631,7 +641,9 @@ export async function listProcessingLines(filters: ProcessingQuery, treatmentsOn
     const wip=await receiptTransferInstalled(tx)?'public.subcontract_receipt_transferred_968(v.id)':'0';
     const accounted = `(${wip}+${finishedSubcontractQuantitySql("v.id")})`;
     const disposed = `(COALESCE(d.disposed,0)+${disposedSubcontractQuarantineSql("v.id")})`;
-    const treatment = "EXISTS(SELECT 1 FROM public.reception_fournisseur_lignes l JOIN public.commande_fournisseur_ligne cl ON cl.id=l.commande_fournisseur_ligne_id WHERE l.id=v.id AND cl.type='SOUS_TRAITANCE')";
+    const treatment = `EXISTS(SELECT 1 FROM public.reception_fournisseur_lignes l
+      JOIN public.commande_fournisseur_ligne cl ON cl.id=l.commande_fournisseur_ligne_id
+      WHERE l.id=v.id AND ${subcontractReturnOrderLineSql("cl")})`;
     const stagePredicate: Record<string, string> = {
       TO_CONTROL: `CASE WHEN ${treatment} THEN NOT v.reconciliation_required AND COALESCE(d.open_nc,0)=0
         AND v.lot_status IS DISTINCT FROM 'BLOQUE' AND v.received>v.stocked+${accounted}+${disposed}
@@ -642,9 +654,9 @@ export async function listProcessingLines(filters: ProcessingQuery, treatmentsOn
         `NOT ${treatment} AND LEAST(v.accepted,CASE WHEN v.policy='PIECES_CONTROLE_EMBALLAGE' THEN v.packed+${accounted} ELSE v.accepted END) > v.stocked+${accounted} AND (v.stock_managed OR v.receipt_tool_id IS NOT NULL)`,
       DONE: `NOT v.reconciliation_required AND ((v.stocked+${accounted}+${disposed} >= v.received AND COALESCE(d.open_nc,0)=0) OR (NOT v.stock_managed AND v.receipt_tool_id IS NULL AND v.accepted>=v.received))`,
       BLOCKED: `v.reconciliation_required OR COALESCE(d.open_nc,0)>0 OR v.lot_status='BLOQUE' OR v.packed>v.accepted
-        OR EXISTS(SELECT 1 FROM public.reception_fournisseur_lignes r LEFT JOIN public.commande_fournisseur_ligne cl ON cl.id=r.commande_fournisseur_ligne_id WHERE r.id=v.id
-          AND ((cl.type IS DISTINCT FROM 'SOUS_TRAITANCE' AND r.receipt_quality_required AND (r.lot_id IS NULL OR v.lot_status IN('EN_ATTENTE','QUARANTAINE') OR NOT EXISTS(SELECT 1 FROM public.quality_control q WHERE q.lot_id=r.lot_id AND q.reception_ligne_id=r.id AND q.trigger_type='RECEPTION')))
-            OR (cl.type='SOUS_TRAITANCE' AND NOT EXISTS(SELECT 1 FROM public.reception_subcontract_origins b WHERE b.receipt_line_id=r.id))))`,
+        OR CASE WHEN ${treatment} THEN NOT EXISTS(SELECT 1 FROM public.reception_subcontract_origins b WHERE b.receipt_line_id=v.id)
+          ELSE EXISTS(SELECT 1 FROM public.reception_fournisseur_lignes r WHERE r.id=v.id AND r.receipt_quality_required
+            AND (r.lot_id IS NULL OR v.lot_status IN('EN_ATTENTE','QUARANTAINE') OR NOT EXISTS(SELECT 1 FROM public.quality_control q WHERE q.lot_id=r.lot_id AND q.reception_ligne_id=r.id AND q.trigger_type='RECEPTION'))) END`,
     };
     const where = `v.receipt_status<>'CANCELLED' AND ($1='' OR concat_ws(' ',v.reception_number,v.article_code,v.designation,v.supplier_name,v.order_code,v.lot_code) ILIKE $1) AND ($2::text IS NULL OR true) ${entityFilter}
       ${filters.stage ? `AND (${stagePredicate[filters.stage]})` : ""}

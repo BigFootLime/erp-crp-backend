@@ -6,7 +6,7 @@ import {
   saveMaterialPurchaseNeedTx,
 } from '../../commande-fournisseur/repository/material-purchasing.repository';
 import { describeCutLots, type CutPlan } from '../domain/of-cut-plan';
-import { readPostedCutReceipts } from './of-cut-plan-receipt.repository';
+import { cutReceiptEntitlements, readPostedCutReceipts } from './of-cut-plan-receipt.repository';
 import { transferMaterialReceiptTx } from './of-material-receipts.repository';
 import { barBlankStep, materialBalance, materialRequirementForPieces, quantity } from '../domain/of-material';
 import { assertMaterialOriginLimit } from '../domain/of-material-policy';
@@ -56,12 +56,15 @@ export async function saveCutPlanTx(
     const step = barBlankStep(need);
     const required = materialRequirementForPieces(rule, target);
     let remaining = materialBalance({ ...need, required }).missing;
-    const receipts = line.receiptLotId ? (await readPostedCutReceipts(tx, need.promises
-      .filter(promise => promise.received > promise.transferred).map(promise => String(promise.id))))
+    const { purchaseNeedIds, scope } = cutReceiptEntitlements(ofId,need,Boolean(current.technicalHash));
+    const scopes = new Map(scope ? purchaseNeedIds.map(id => [id,scope] as const) : []);
+    const receipts = line.receiptLotId ? (await readPostedCutReceipts(tx, purchaseNeedIds, scopes))
       .filter(row => row.lotId === line.receiptLotId) : [];
     const receipt = receipts.length === 1 ? receipts[0] : undefined;
     if (line.receiptLotId && (!receipt || !line.bars.length || line.purchaseBars))
       throw changed('Cette réception ne peut plus être affectée. Relisez le plan de coupe.');
+    if (receipt && receipt.quantityMm > quantity(Math.max(0, required - need.usableReserved - need.consumed)))
+      throw changed('La réception dépasse les bruts restant à affecter à cet OF. Relisez la quantité avant de réserver.');
     const lots = describeCutLots(need, () => true);
     let needId = need.id;
     if (!needId && current.technicalHash && line.bars.length) {
@@ -85,7 +88,7 @@ export async function saveCutPlanTx(
         audit.user_id,
         false,
       );
-      await linkUnassignedMaterialPurchasesTx(tx, ofId, need.key, version, [], audit);
+      if (!receipt) await linkUnassignedMaterialPurchasesTx(tx, ofId, need.key, version, [], audit);
       needId = (
         await tx.query<{ id: string }>(
           `SELECT id FROM public.of_material_needs WHERE of_id=$1
@@ -96,7 +99,9 @@ export async function saveCutPlanTx(
     }
     if (receipt) {
       if (!needId) throw changed('Validez la préparation de cet OF avant d’affecter une barre reçue.');
-      await linkUnassignedMaterialPurchasesTx(tx, ofId, need.key, version, [], audit);
+      const orderId = need.promises.find(promise => String(promise.id) === receipt.purchaseNeedId)?.command_id;
+      if (!orderId) throw changed('La commande liée à cette réception a changé. Relisez le plan de coupe.');
+      await linkUnassignedMaterialPurchasesTx(tx, ofId, need.key, version, [orderId], audit, [receipt.purchaseNeedId]);
     }
     const allocations = new Map<string, { barId: string; expectedVersion: number; quantityMm: number }[]>();
     for (const selected of line.bars) {

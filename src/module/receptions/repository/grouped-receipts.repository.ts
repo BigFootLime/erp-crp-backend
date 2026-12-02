@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { assertDeliveryNoteTx } from "./receipt-delivery-note.repository";
+import { assertDraftReceiptCertificate } from './receipt-subcontract-documents';
 import type { PoolClient } from 'pg';
 import { HttpError } from '../../../utils/httpError';
 import { consumableCommand } from '../../production/repository/consumable-command.repository';
@@ -10,6 +11,7 @@ import { expectedTreatmentReturnSql, readExpectedReceiptLinesTx } from './expect
 import { readOffStockSurplusTx } from './off-stock-surplus.repository';
 import {postToolReceiptTx} from './receipt-tool-stock.repository';
 import type { PrepareGroupedReceipt,ConfirmGroupedReceipt } from '../validators/grouped-receipts.validators';
+import { RECEIPT_EVIDENCE_POLICY } from '../validators/grouped-receipts.validators';
 import { roleHasCommandeFournisseurCapability } from '../../commande-fournisseur/domain/commande-fournisseur-rbac';
 import { groupedMaterialBarPortions } from '../domain/grouped-material-bars';
 import { bindReceiptSubcontractTx, readReceiptSubcontract } from "./receipt-subcontract.repository";
@@ -50,12 +52,22 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
     for(const choice of body.lines){
       const line=current.items.find(i=>i.id===choice.lineId);
       if(!line||line.supplierId!==receipt.supplierId)throw new HttpError(422,'RECEIPT_SUPPLIER_MISMATCH','Les lignes sélectionnées doivent appartenir au fournisseur de ce BL.');
+      if (line.dispatchRequired) throw new HttpError(409, 'SUBCONTRACT_DISPATCH_REQUIRED',
+        'Depuis l’OF, rattachez la ligne à la phase de sous-traitance et enregistrez le départ réel des pièces avant de valider la réception.');
+      if (line.requiredCertificate && body.evidencePolicy !== RECEIPT_EVIDENCE_POLICY) {
+        throw new HttpError(409, 'RECEIPT_CLIENT_UPDATE_REQUIRED',
+          `Actualisez l’ERP ou rouvrez CERP après sa mise à jour. Le BL et le brouillon ${receipt.number} sont conservés. Reprenez ce pointage dans « À réceptionner » pour joindre le certificat.`,
+          { receiptId, receiptNumber: receipt.number });
+      }
       if(line.version!==choice.expectedVersion)throw new HttpError(409,'RECEIPT_LINE_CHANGED','Une quantité, une condition ou un achat a changé. Relisez le reste à recevoir.');
       if((!line.articleId&&!line.offStockService)||!line.unit||!line.stockUnit)throw new HttpError(422,'RECEIPT_ARTICLE_REQUIRED','Complétez l’article et les unités de la ligne de commande avant réception.');
       if(line.offStockService&&(choice.destination||choice.supplierLotCode||choice.packs.length||choice.materialBars?.length))
         throw new HttpError(422,'RECEIPT_SERVICE_OFF_STOCK','Une prestation hors stock ne comporte ni lot, ni barres, ni destination de stock.');
       if(choice.quantity>line.remaining+0.000001&&(!roleHasCommandeFournisseurCapability(actor?.role,'over_receipt')||!choice.overReceiptReason||choice.overReceiptReason.length<3))
         throw new HttpError(403,'RECEIPT_OVER_DELIVERY_FORBIDDEN','Une sur-réception exige l’autorisation dédiée et une justification.');
+      if (line.requiredCertificate) {
+        await assertDraftReceiptCertificate(tx, receiptId, choice.lineId, line.requiredCertificate);
+      }
       if(line.treatmentCustody != null && choice.quantity>line.treatmentCustody+0.000001)
         throw new HttpError(409,'SUBCONTRACT_OVER_RETURN','Le retour dépasse le solde de l’envoi en traitement.');
       if(line.stockManaged&&!line.treatmentReturn&&!choice.destination)throw new HttpError(422,'RECEIPT_DESTINATION_REQUIRED','Confirmez le magasin et l’emplacement de réception.');
