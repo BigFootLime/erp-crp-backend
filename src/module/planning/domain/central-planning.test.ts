@@ -347,6 +347,10 @@ it("programme 9 h avec chauffe et pauses, et 6 h seulement pour les deux tours c
     {startMinute:810,endMinute:960}, {startMinute:975,endMinute:1140},
   ]);
   expect(machineWorkingMinutes("MCH-000011","TURNING",undefined,"Autre tour")).toBe(540);
+  expect(machineWorkingMinutes("MCH-000200","TURNING",undefined,"Hurco TM6 01")).toBe(360);
+  expect(machineWorkingMinutes("MCH-000199","TURNING",undefined,"Hurco TMX8i 01")).toBe(360);
+  expect(machineWorkingMinutes("MCH-000201","TURNING",undefined,"Hurco TM60 01")).toBe(540);
+  expect(machineWorkingMinutes("MCH-000200","TURNING",{dailyMinutes:540,byMachineCode:{"MCH-000200":300}},"Hurco TM6 01")).toBe(300);
   const turning = machineProductionShifts(machineWorkingMinutes("MCH-000011","TURNING",undefined,"Hurco TM6"));
   expect(turning.at(-1)?.endMinute).toBe(945);
   expect(turning.reduce((minutes,shift)=>minutes+shift.endMinute-shift.startMinute,0)).toBe(360);
