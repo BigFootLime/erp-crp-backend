@@ -68,7 +68,7 @@ vi.mock("../repository/commande-ar.repository", () => ({
 }));
 
 import { buildCommandeArPdfBuffer, renderCommandeArOfficialPdf, svcCreateCommandeArOfficial, svcGenerateCommandeAr, svcSendCommandeAr, svcSendCommandeArOfficial } from "./commande-ar.service";
-import { sendAcknowledgementSchema } from "../validators/commande-ar.validators";
+import { sendAcknowledgementSchema, sendCommandeArSchema } from "../validators/commande-ar.validators";
 import type { AuthoritativePdfArchiveRecord } from "../../../shared/authoritative-documents/authoritative-document.types";
 
 
@@ -406,31 +406,35 @@ describe("document officiel AR révisé", () => {
     expect(mocks.createDraft).not.toHaveBeenCalled();
   });
 
-  it("accepts the operator's Test send without customer recipients and forwards its idempotency key", async () => {
+  it.each([false,true])("accepts the authenticated Test recipient and preserves idempotency (revised=%s)", async (revised) => {
     vi.clearAllMocks();
     vi.stubEnv("CERP_EMAIL_TEST_MODE","test");
     vi.stubEnv("CERP_E2E_ISOLATED","");
     try {
-      const input = sendAcknowledgementSchema.parse({
-        params:{id:"123",documentId:archiveId},
-        body:{recipient_emails:[],idempotency_key:"claim-AR-v2"},
-      });
-      mocks.resolveOfficialArchive.mockResolvedValueOnce(GENERATED_DRAFT.ar_id);
+      const body = {recipient_emails:[],idempotency_key:"claim-AR-test"};
+      const input = revised
+        ? sendAcknowledgementSchema.parse({params:{id:"123",documentId:archiveId},body})
+        : sendCommandeArSchema.parse({params:{id:"123"},body:{...body,ar_id:GENERATED_DRAFT.ar_id}});
+      if (revised) mocks.resolveOfficialArchive.mockResolvedValueOnce(GENERATED_DRAFT.ar_id);
+      const draft = revised
+        ? {...GENERATED_DRAFT,content_snapshot:{...GENERATED_DRAFT.content_snapshot,ar_promise_revision:proof}}
+        : GENERATED_DRAFT;
       mocks.claimSend.mockResolvedValueOnce({
-        kind:"claimed",draft:{...GENERATED_DRAFT,content_snapshot:{...GENERATED_DRAFT.content_snapshot,ar_promise_revision:proof}},
-        lock_token:"token",idempotency_key:"claim-AR-v2",contacts:[],
+        kind:"claimed",draft,lock_token:"token",idempotency_key:body.idempotency_key,contacts:[],
       });
       mocks.findArchive.mockResolvedValueOnce(archiveId);
       mocks.readArchived.mockResolvedValueOnce({bytes:ARCHIVED_PDF,filename:"AR-00000123-v2.pdf"});
       mocks.sendEmail.mockResolvedValueOnce({ok:true,id:"provider-isolated"});
       mocks.finalizeSend.mockResolvedValueOnce({result:{ar_id:GENERATED_DRAFT.ar_id},notifications:[]});
-      await svcSendCommandeArOfficial({commande_id:123,archive_id:archiveId,user_id:7,user_role:"Secretaire",body:input.body});
+      const actor = {commande_id:123,user_id:7,user_role:"Secretaire"};
+      if (revised) await svcSendCommandeArOfficial({...actor,archive_id:archiveId,body:input.body});
+      else await svcSendCommandeAr({...actor,body:{...input.body,ar_id:GENERATED_DRAFT.ar_id}});
       expect(mocks.claimSend).toHaveBeenCalledWith(expect.objectContaining({
-        idempotency_key:"claim-AR-v2",recipient_emails:[],
+        idempotency_key:body.idempotency_key,recipient_emails:[],
       }));
       expect(mocks.sendEmail).toHaveBeenCalledWith(expect.objectContaining({
-        to:["sender@example.test"],subject:expect.stringContaining("Accusé de réception révisé"),
-        idempotencyKey:"claim-AR-v2",
+        to:["sender@example.test"],subject:expect.stringContaining(revised ? "Accusé de réception révisé" : "Accusé de réception"),
+        idempotencyKey:body.idempotency_key,
         attachments:[{filename:"AR-00000123-v2.pdf",content:ARCHIVED_PDF,contentType:"application/pdf"}],
       }));
     } finally { vi.unstubAllEnvs(); }
@@ -443,8 +447,11 @@ describe("document officiel AR révisé", () => {
     vi.stubEnv("CERP_ENVIRONMENT","production");
     vi.stubEnv("DATABASE_URL","postgresql://fixture@127.0.0.1/cerp_prod");
     try {
+      const request = sendCommandeArSchema.parse({
+        params:{id:"123"},body:{...SEND_BODY,recipient_emails:[]},
+      });
       await expect(svcSendCommandeAr({
-        commande_id:123,user_id:7,user_role:"Secretaire",body:{...SEND_BODY,recipient_emails:[]},
+        commande_id:123,user_id:7,user_role:"Secretaire",body:request.body,
       })).rejects.toMatchObject({status:422,code:"COMMANDE_AR_RECIPIENT_REQUIRED"});
       expect(mocks.claimSend).not.toHaveBeenCalled();
       expect(mocks.sendEmail).not.toHaveBeenCalled();
