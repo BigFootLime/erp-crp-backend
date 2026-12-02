@@ -11,7 +11,7 @@ type PresenceSource = "DECLARED" | "ATTENDANCE" | "PRODUCTION";
 export async function readWorkshopPresence(tx: CentralQuery, now = new Date()) {
   const { rows } = await tx.query<{
     user_id: number | null; name: string | null; present: boolean;
-    source: PresenceSource | null; day_end: Date; expected_people: number | null;
+    source: PresenceSource | null; day_end: Date; expected_people: number | null; revision: string;
   }>(`
     WITH bounds AS (
       SELECT date_trunc('day',$1::timestamptz AT TIME ZONE 'Europe/Paris') AT TIME ZONE 'Europe/Paris' AS start_at,
@@ -34,7 +34,8 @@ export async function readWorkshopPresence(tx: CentralQuery, now = new Date()) {
     )
     SELECT u.id AS user_id, COALESCE(NULLIF(btrim(concat_ws(' ',u.name,u.surname)),''),u.username) AS name,
       COALESCE(l.present,false) AS present,l.source,b.end_at AS day_end,
-      (SELECT (s.value_json->>'expectedPeople')::int FROM public.erp_settings s WHERE s.key=$2) AS expected_people
+      (SELECT (s.value_json->>'expectedPeople')::int FROM public.erp_settings s WHERE s.key=$2) AS expected_people,
+      (SELECT revision::text FROM public.planning_central_settings WHERE singleton) AS revision
     FROM bounds b LEFT JOIN (
       SELECT latest.* FROM latest JOIN public.users account ON account.id=latest.user_id
       WHERE upper(account.status::text)='ACTIVE'
@@ -44,15 +45,15 @@ export async function readWorkshopPresence(tx: CentralQuery, now = new Date()) {
     ? [{ id: row.user_id, name: row.name, source: row.source }] : []);
   return {
     people, known: rows.some(row => row.user_id !== null),
-    expectedPeople: rows[0].expected_people,
+    expectedPeople: rows[0].expected_people, revision: rows[0].revision,
     validUntil: new Date(rows[0].day_end).toISOString(),
   };
 }
 
 export async function getWorkshopPresence(userId: number, canSeeNames: boolean) {
-  const { people, known, expectedPeople } = await readWorkshopPresence(pool);
+  const { people, known, expectedPeople, revision } = await readWorkshopPresence(pool);
   return {
-    known, expectedPeople, count: people.length, selfPresent: people.some(person => person.id === userId),
+    known, expectedPeople, revision, count: people.length, selfPresent: people.some(person => person.id === userId),
     people: canSeeNames ? people : null,
   };
 }
