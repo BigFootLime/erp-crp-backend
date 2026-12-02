@@ -18,6 +18,25 @@ export function supplierSubcontractOrderLineSql(orderLine: string) {
       AND (op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE')))`;
 }
 
+export function subcontractReturnOrderLineSql(orderLine: string) {
+  return `(${orderLine}.type='SOUS_TRAITANCE' AND ${orderLine}.article_id IS NOT NULL
+    AND (${orderLine}.of_id IS NOT NULL
+      OR EXISTS(SELECT 1 FROM public.subcontract_purchase_origins o WHERE o.line_id=${orderLine}.id)
+      OR EXISTS(SELECT 1 FROM public.subcontract_work_packages p WHERE p.supplier_order_line_id=${orderLine}.id)))`;
+}
+
+export function subcontractDispatchRequiredSql(orderLine: string) {
+  return `(${subcontractReturnOrderLineSql(orderLine)}
+    AND NOT ${supplierSubcontractOrderLineSql(orderLine)}
+    AND NOT EXISTS(SELECT 1 FROM public.subcontract_work_packages p
+      JOIN public.subcontract_work_package_ledger e ON e.package_id=p.id AND e.event_type='ISSUE'
+      JOIN public.of_operations op ON op.id=p.of_operation_id
+      WHERE p.supplier_order_line_id=${orderLine}.id AND p.status='SENT'
+        AND (${orderLine}.of_id IS NULL OR op.of_id=${orderLine}.of_id)
+        AND op.status::text NOT IN('CANCELLED','BLOCKED')
+        AND (op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE'))))`;
+}
+
 export function treatmentReceiptLineSql(line: string) {
   return `(EXISTS(SELECT 1 FROM public.reception_subcontract_origins o WHERE o.receipt_line_id=${line}.id)
     OR EXISTS(SELECT 1 FROM public.commande_fournisseur_ligne purchase JOIN public.subcontract_work_packages p ON p.supplier_order_line_id=purchase.id
@@ -27,12 +46,15 @@ export function treatmentReceiptLineSql(line: string) {
 }
 
 export function treatmentReceiptDocumentSql(doc: string, actor: string) {
-  return `((${doc}.document_type='BON_LIVRAISON' AND EXISTS (SELECT 1 FROM public.receptions_fournisseurs r
+  return `(((${doc}.document_type='BON_LIVRAISON' OR (${doc}.document_type='AUTRE'
+      AND ${doc}.reception_line_id IS NULL AND ${doc}.label LIKE 'CERTIFICAT_TRAITEMENT:%')) AND EXISTS (SELECT 1 FROM public.receptions_fournisseurs r
       WHERE r.id=${doc}.reception_id AND ${treatmentReceiptDraftSql("r", actor)}))
     OR EXISTS(SELECT 1 FROM public.reception_fournisseur_lignes l WHERE l.reception_id=${doc}.reception_id
       AND ${treatmentReceiptLineSql("l")} AND (
         (l.id=${doc}.reception_line_id AND (${doc}.document_type IN ('BON_LIVRAISON','CERTIFICAT_MATIERE')
-          OR (${doc}.document_type='AUTRE' AND upper(trim(${doc}.label))='CERTIFICAT_CONFORMITE')))
+          OR (${doc}.document_type='AUTRE' AND upper(trim(${doc}.label)) IN('CERTIFICAT_CONFORMITE','CERTIFICAT_TRAITEMENT'))))
+        OR (${doc}.reception_line_id IS NULL AND ${doc}.document_type='AUTRE'
+          AND ${doc}.label='CERTIFICAT_TRAITEMENT:' || l.commande_fournisseur_ligne_id::text)
         OR (${doc}.document_type='BON_LIVRAISON' AND ${doc}.reception_line_id IS NULL AND NOT EXISTS(
           SELECT 1 FROM public.reception_fournisseur_lignes mixed WHERE mixed.reception_id=l.reception_id
           AND NOT ${treatmentReceiptLineSql("mixed")}))

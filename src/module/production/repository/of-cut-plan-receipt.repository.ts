@@ -3,6 +3,19 @@ import { receivedAllocationQuantity } from "../domain/material-future-supply";
 import { quantity } from "../domain/of-material";
 import { readMaterialReceipt, readMaterialReceiptAllocations, readMaterialReceiptTransferred } from "./of-material-receipt-capacity.repository";
 
+type CutReceiptScope = { ofId: number; sourceRef: string; articleId: string; unit: string };
+type CutReceiptNeed = {
+  key: string; articleId: string | null; unit: string | null; operationId?: string | null;
+  promises: ReadonlyArray<{id: unknown; received: number; transferred: number}>;
+};
+
+export function cutReceiptEntitlements(ofId: number, need: CutReceiptNeed, canLink: boolean) {
+  const purchaseNeedIds = need.promises.filter(p => p.received > p.transferred).map(p => String(p.id));
+  const scope = canLink && need.operationId && need.articleId && need.unit
+    ? { ofId, sourceRef: need.key, articleId: need.articleId, unit: need.unit } : undefined;
+  return { purchaseNeedIds, scope };
+}
+
 type PostedCutReceipt = {
   lotId: string;
   receiptId: string;
@@ -12,7 +25,7 @@ type PostedCutReceipt = {
 
 /** Expose only lots from a posted receipt of the actual order allocation.
  * The transfer writer still rechecks the entitlement and lot under lock. */
-export async function readPostedCutReceipts(tx: Pick<PoolClient, "query">, purchaseNeedIds: string[]) {
+export async function readPostedCutReceipts(tx: Pick<PoolClient, "query">, purchaseNeedIds: string[], unlinkedScopes: ReadonlyMap<string,CutReceiptScope> = new Map()) {
   if (!purchaseNeedIds.length) return [];
   const { rows } = await tx.query<PostedCutReceipt>(`
     SELECT COALESCE(portion.stock_lot_id, line.lot_id)::text AS "lotId",
@@ -44,9 +57,16 @@ export async function readPostedCutReceipts(tx: Pick<PoolClient, "query">, purch
     }
     const index = allocations.findIndex(row => row.id === candidate.purchaseNeedId);
     const allocation = allocations[index];
-    if (!allocation?.material_need_id || allocation.kept_separate || allocation.unit?.trim().toUpperCase() !== "MM"
-      || receipt.unite?.trim().toUpperCase() !== "MM"
-      || (allocation.article_id !== receipt.article_id && allocation.article_id !== receipt.source_article_id)) continue;
+    if (!allocation || allocation.kept_separate) continue;
+    const unlinked = unlinkedScopes.get(candidate.purchaseNeedId);
+    const matchesSource = unlinked && allocation.need_type === "OF_MATERIAL"
+      && Number(allocation.of_id) === unlinked.ofId && allocation.source_ref === unlinked.sourceRef
+      && allocation.line_article_id === unlinked.articleId
+      && allocation.line_unit?.trim().toUpperCase() === unlinked.unit.trim().toUpperCase();
+    const article = allocation.material_need_id ? allocation.article_id : matchesSource ? unlinked.articleId : null;
+    const unit = allocation.material_need_id ? allocation.unit : matchesSource ? unlinked.unit : null;
+    if (!article || unit?.trim().toUpperCase() !== "MM" || receipt.unite?.trim().toUpperCase() !== "MM"
+      || (article !== receipt.article_id && article !== receipt.source_article_id)) continue;
     const offset = allocation.receipt_offset ?? quantity(allocations.slice(0, index).reduce((sum, row) => sum + row.assigned, 0));
     const entitlement = receivedAllocationQuantity(receipt.receipt_start, receipt.qty, offset, allocation.assigned);
     if (entitlement <= 0) continue;

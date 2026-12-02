@@ -19,6 +19,10 @@ type PostedMaterialReceipt = {
 type MaterialReceiptAllocation = {
   id: string;
   material_need_id: string | null;
+  source_ref: string | null;
+  need_type: string;
+  line_article_id: string | null;
+  line_unit: string | null;
   of_id: number | string | null;
   assigned: number;
   receipt_offset: number | null;
@@ -54,6 +58,7 @@ export async function readMaterialReceipt(tx: Queryer, receiptId: string, portio
 
 export async function readMaterialReceiptAllocations(tx: Queryer, lineId: string, lock: boolean) {
   return (await tx.query<MaterialReceiptAllocation>(`SELECT b.id::text,b.material_need_id::text,b.besoin_of_id AS of_id,
+    b.besoin_ref::text AS source_ref,b.besoin_type::text AS need_type,l.article_id::text AS line_article_id,COALESCE(l.unite_stock,l.unite) AS line_unit,
     (CASE WHEN b.besoin_type='OF_MATERIAL' THEN b.quantite_couverte ELSE b.quantite_couverte*COALESCE(l.coef_conversion,1) END)::float8 AS assigned,b.stock_receipt_offset::float8 AS receipt_offset,
     n.article_id::text,n.unit,n.operation_id::text,
     EXISTS(SELECT 1 FROM public.of_material_revision_resolutions resolution WHERE resolution.previous_need_id=n.id AND resolution.disposition='KEEP_SEPARATE') AS kept_separate,

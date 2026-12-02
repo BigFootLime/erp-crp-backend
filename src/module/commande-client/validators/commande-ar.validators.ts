@@ -25,7 +25,8 @@ export const sendCommandeArSchema = z.object({
   }),
   body: z.object({
     ar_id: z.string().guid(),
-    recipient_emails: uniqueRecipientEmails.min(1),
+    // The service resolves the authenticated Test recipient and requires a recipient in Production.
+    recipient_emails: uniqueRecipientEmails,
     recipient_contact_ids: uniqueRecipientContactIds,
     email_body: z.string().trim().min(1).max(20000).optional().nullable(),
     message: z.string().trim().max(20000).optional().nullable(),
