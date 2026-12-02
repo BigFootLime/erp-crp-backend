@@ -307,9 +307,22 @@ export const ofReceiptBodySchema = z
     quality_reason: z.string().trim().min(3).max(1000).optional().nullable(),
     expected_of_updated_at: z.string().datetime({ offset: true }),
     commentaire: z.string().trim().min(1).max(2000).optional().nullable(),
+    label_batches: z.array(z.object({
+      pieces: z.number().int().positive().max(1000000),
+      copies: z.number().int().positive().max(250),
+      lane: z.enum(["DELIVERY", "ASSEMBLY", "FREE"]).nullable(),
+      affaire_id: z.number().int().positive().optional(),
+    }).strict()).min(1).max(20).optional(),
   })
   .strict()
   .superRefine((body, ctx) => {
+    if (body.label_batches && (body.label_batches.reduce((total, batch) => total + batch.pieces * batch.copies, 0) !== body.qty_ok
+      || body.label_batches.reduce((total, batch) => total + batch.copies, 0) > 250)) {
+      ctx.addIssue({ code: "custom", path: ["label_batches"], message: "Vérifiez la couverture des pièces et la limite de 250 étiquettes." });
+    }
+    if (body.label_batches?.some(batch => batch.affaire_id && batch.lane !== "DELIVERY")) {
+      ctx.addIssue({ code: "custom", path: ["label_batches"], message: "Une affaire doit être associée à la piste Livraison." });
+    }
     if (body.lot_mode === "EXISTING" && !body.lot_id) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["lot_id"], message: "Un lot existant doit etre selectionne." });
     }

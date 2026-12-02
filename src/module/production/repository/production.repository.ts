@@ -3060,6 +3060,10 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
     of_id: string;
     phase: number;
     designation: string;
+    type_operation: string | null;
+    active_revision: boolean;
+    declared_good: number | null;
+    declared_processed: number | null;
     cf_id: string | null;
     poste_id: string | null;
     poste_code: string | null;
@@ -3101,6 +3105,10 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
         op.of_id::text AS of_id,
         op.phase::int AS phase,
         op.designation,
+        source.type_operation::text AS type_operation,
+        (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE')) AS active_revision,
+        declaration.good AS declared_good,
+        declaration.processed AS declared_processed,
         op.cf_id::text AS cf_id,
         op.poste_id::text AS poste_id,
         p.code AS poste_code,
@@ -3133,6 +3141,11 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
         open_log.created_at::text AS open_log_created_at
       FROM of_operations op
       JOIN ordres_fabrication o ON o.id = op.of_id
+      LEFT JOIN public.pieces_techniques_operations source ON source.id=op.source_piece_operation_id
+      LEFT JOIN LATERAL (
+        SELECT sum(qty_good)::float8 AS good, sum(qty_good+qty_scrap+qty_rework+qty_pending_control)::float8 AS processed
+          FROM public.production_quantity_declarations WHERE operation_id=op.id
+      ) declaration ON true
       LEFT JOIN postes p ON p.id = op.poste_id
       LEFT JOIN machines m ON m.id = op.machine_id
       LEFT JOIN LATERAL (
@@ -3163,6 +3176,10 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
     of_id: toInt(row.of_id, "of_operations.of_id"),
     phase: row.phase,
     designation: row.designation,
+    type_operation: row.type_operation,
+    active_revision: row.active_revision,
+    declared_good: row.declared_good,
+    declared_processed: row.declared_processed,
     cf_id: row.cf_id,
     poste_id: row.poste_id,
     poste_code: row.poste_code,

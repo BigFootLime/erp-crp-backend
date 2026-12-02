@@ -43,3 +43,26 @@ it('allocates a mapped MP portion across OF needs and leaves supplier overpack i
   expect(m.reserve.mock.calls.map(call=>call[2])).toEqual(['material-receipt:receipt:a:portion','material-receipt:receipt:b:portion']);
   expect(tx.query.mock.calls.filter(([sql])=>sql.startsWith('INSERT INTO public.of_material_receipt_transfers'))).toHaveLength(2);
 });
+
+it('links only the selected physical bar to the existing receipt entitlement', async () => {
+  m.reserve.mockResolvedValue({reservation:{id:'reservation'}});
+  const tx={query:vi.fn(async(sql:string,params:unknown[]=[])=>{
+    const policy=materialOriginQueryFixture(sql,params,{need:19});if(policy)return policy;
+    if(sql.startsWith('SELECT s.id'))return {rows:[{id:'receipt',qty:3020,line_id:'line',article_id:'article',lot_id:'lot',unite:'mm',movement_status:'POSTED',dst_magasin_id:'store',dst_emplacement_id:1,receipt_start:0}]};
+    if(sql.startsWith('SELECT b.id'))return {rows:[{id:'allocation',material_need_id:'need',of_id:19,assigned:2990,transferred:0,article_id:'article',unit:'mm'}]};
+    if(sql.startsWith('SELECT COALESCE(sum'))return {rows:[{qty:0}]};
+    return {rows:[]};
+  })};
+  const audit = {user_id:1} as never;
+  const selection = { purchaseNeedId:'allocation', ofId:19, needId:'need', lotId:'lot',
+    bars:[{barId:'BAR-17',expectedVersion:4,quantityMm:2990}] };
+  expect(await transferMaterialReceiptTx(tx as never,'receipt',audit,undefined,{...selection,lotId:'wrong-lot'})).toEqual([]);
+  await expect(transferMaterialReceiptTx(tx as never,'receipt',audit,undefined,{...selection,
+    bars:[{barId:'BAR-17',expectedVersion:4,quantityMm:3000}],
+  })).rejects.toMatchObject({code:'OF_CUT_PLAN_RECEIPT_QUANTITY'});
+  expect(m.reserve).not.toHaveBeenCalled();
+  expect(await transferMaterialReceiptTx(tx as never,'receipt',audit,undefined,selection))
+    .toEqual([{ofId:19,reservationId:'reservation',quantity:2990}]);
+  expect(m.reserve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({qty:2990,barAllocations:selection.bars}),
+    audit,'material-receipt:receipt:allocation',tx,'need');
+});

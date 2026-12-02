@@ -46,7 +46,9 @@ describe.skipIf(!isolated)("Achats matière sur PostgreSQL jetable", () => {
     for (const [index, id] of suppliers.entries()) {
       await pool.query(`INSERT INTO public.fournisseurs(id,code,nom,raison_sociale,email,actif,status)
         VALUES($1::uuid,$2,$3,$3,$4,true,'actif')`, [id,
-        `RFQTEST-${suffix}-${index}`, `Fournisseur test ${index}`, `rfq-${suffix}-${index}@example.local`]);
+        `RFQTEST-${suffix}-${index}`, `Fournisseur test ${index}`, index === 2 ? null : `rfq-${suffix}-${index}@example.local`]);
+      if (index === 2) await pool.query(`INSERT INTO public.fournisseur_contacts(fournisseur_id,nom,email,actif,is_primary)
+        VALUES ($1::uuid,'Contact commercial',$2,true,true)`, [id, `rfq-${suffix}-2@example.local`]);
     }
     const sourceRefs = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const needs = await withRealtimeOutboxTransaction(await pool.connect(), tx => saveMaterialPurchaseNeedsTx(tx,

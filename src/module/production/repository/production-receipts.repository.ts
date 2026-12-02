@@ -1,3 +1,4 @@
+import { readOfDeliveryAffairs } from "./of-document-commercial.repository";
 import type { PoolClient } from "pg";
 import { createHash, randomUUID } from "crypto";
 
@@ -54,6 +55,7 @@ export type OfReceiptResult = {
   non_conformity_id: string | null;
   idempotent_replay: boolean;
   lane_distribution?: ReceiptLaneDistribution | null;
+  label_batches?: OfReceiptBodyDTO["label_batches"];
 };
 
 function movementNoFromSeq(n: number): string {
@@ -823,6 +825,49 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
     const laneDistribution = allocation ? await routeReceiptLaneDistributionTx(client, { receipt_id: receiptId,
       article_id: article.id, lot_id: lotId, stock_level_id: stockLevelId, stock_batch_id: stockBatchId,
       location_id: map.location_id, distribution: allocation }, params.audit) : null;
+    const documentsOnLabels = new Map<number, number>();
+    for (const batch of params.body.label_batches ?? []) {
+      if (batch.affaire_id) documentsOnLabels.set(batch.affaire_id,
+        (documentsOnLabels.get(batch.affaire_id) ?? 0) + batch.pieces * batch.copies);
+    }
+    if (documentsOnLabels.size) {
+      const deliveries = laneDistribution?.destinations.find(destination => destination.lane === "DELIVERY");
+      const capacity = new Map<number, number>();
+      if (deliveries) {
+        const ids = deliveries.reservations.map(item => item.source_reservation_id ?? item.reservation_id);
+        const addresses = (await client.query<{ id: string; affaire_id: number }>(
+          "SELECT id::text,livraison_affaire_id::int AS affaire_id FROM public.stock_reservations WHERE id=ANY($1::uuid[])",
+          [ids],
+        )).rows;
+        const affairsByReservation = new Map(addresses.map(row => [row.id, row.affaire_id]));
+        for (const reservation of deliveries.reservations) {
+          const affair = affairsByReservation.get(reservation.source_reservation_id ?? reservation.reservation_id);
+          if (affair) capacity.set(affair, (capacity.get(affair) ?? 0) + Number(reservation.quantity));
+        }
+      } else if (!laneDistribution) {
+        for (const affair of await readOfDeliveryAffairs(client, params.of_id)) {
+          capacity.set(affair.affaire_id, (capacity.get(affair.affaire_id) ?? 0) + (affair.remaining_quantity ?? affair.quantity));
+        }
+      }
+      if ([...documentsOnLabels].some(([affair, quantity]) => quantity > (capacity.get(affair) ?? 0))) {
+        throw new HttpError(409, "OF_RECEIPT_LABEL_AFFAIRE", "Le nombre de pièces étiquetées pour une affaire dépasse sa quantité disponible pour cette réception.");
+      }
+    }
+    if (params.body.label_batches && laneDistribution?.physical_routing_applied) {
+      const expected = new Map(laneDistribution.destinations.map(destination => [
+        destination.lane, parseCumpDecimal(destination.quantity),
+      ]));
+      for (const batch of params.body.label_batches) {
+        if (!batch.lane || !expected.has(batch.lane))
+          throw new HttpError(422, "OF_RECEIPT_LABEL_DESTINATION", "Choisissez la piste des étiquettes selon la répartition des pièces.");
+        expected.set(batch.lane, expected.get(batch.lane)! - parseCumpDecimal(String(batch.pieces * batch.copies)));
+      }
+      if ([...expected.values()].some(quantity => quantity !== 0n)) {
+        const quantities = laneDistribution.destinations.map(destination =>
+          `${destination.location_label ?? destination.lane} : ${destination.quantity}`).join(" · ");
+        throw new HttpError(409, "OF_RECEIPT_LABEL_DISTRIBUTION", `Répartition à corriger sur les étiquettes. ${quantities}.`);
+      }
+    }
     const reservedQuantity = laneDistribution?.destinations.reduce((sum, destination) =>
       sum + (destination.lane === "FREE" ? 0n : parseCumpDecimal(destination.quantity)), 0n) ?? 0n;
 
@@ -846,6 +891,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       non_conformity_id: nonConformityId,
       idempotent_replay: false,
       lane_distribution: laneDistribution,
+      ...(params.body.label_batches ? { label_batches: params.body.label_batches } : {}),
     };
 
     await client.query(
