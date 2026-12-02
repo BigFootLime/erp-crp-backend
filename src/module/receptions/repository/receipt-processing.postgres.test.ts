@@ -13,6 +13,7 @@ import { readMaterialBarInventoryTx } from '../../stock/repository/material-bar-
 import { allocateReceivedBarCodesTx } from '../../stock/repository/material-bar-receipt-code.repository';
 import { generateStockLotCode } from '../../../shared/codes/stock-lot-code.service';
 import { prepareGroupedReceipt,confirmGroupedReceipt } from './grouped-receipts.repository';
+import { RECEIPT_EVIDENCE_POLICY, type ConfirmGroupedReceipt } from '../validators/grouped-receipts.validators';
 import { readExpectedReceiptLinesTx } from './expected-receipts.repository';
 import { createEmplacementSchema } from "../../stock/validators/stock.validators";
 import { repoPreviewMovement } from "../../stock/repository/stock-movement-corrections.repository";
@@ -882,7 +883,8 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     const expected=(await readExpectedReceiptLinesTx(pool,{page:1,pageSize:100},[orderLineId])).items[0];
     expect(expected.materialBarProposal).toMatchObject({required:true,groups:[{lengthMm:3000,count:4}]});
     const choice={lineId:orderLineId,expectedVersion:expected.version,quantity:2,destination:{magasinId:warehouse,emplacementId:place},supplierLotCode:null,packs:[],overReceiptReason:null};
-    await expect(confirmGroupedReceipt(draft.id,{idempotencyKey:randomUUID(),lines:[choice]},audit())).rejects.toMatchObject({code:'RECEIPT_CERTIFICATE_REQUIRED'});
+    await expect(confirmGroupedReceipt(draft.id,{idempotencyKey:randomUUID(),lines:[choice]},audit())).rejects.toMatchObject({code:'RECEIPT_CLIENT_UPDATE_REQUIRED'});
+    await expect(confirmGroupedReceipt(draft.id,{idempotencyKey:randomUUID(),evidencePolicy:RECEIPT_EVIDENCE_POLICY,lines:[choice]},audit())).rejects.toMatchObject({code:'RECEIPT_CERTIFICATE_REQUIRED'});
     const certificateName=`fixture-grouped-ccpu-${draft.id}.pdf`,certificatePath=path.join(getDocumentStoragePath('receptions'),certificateName);
     const certificate=Buffer.from('%PDF-1.4\n% CCPU de recette des deux lots\n%%EOF');
     await fs.writeFile(certificatePath,certificate,{flag:'wx'});
@@ -891,10 +893,10 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       (reception_id,document_type,original_name,stored_name,storage_path,mime_type,size_bytes,sha256,created_by,label)
       VALUES($1,'CERTIFICAT_MATIERE',$2,$2,$3,'application/pdf',$4,$5,$6,$7)`,
       [draft.id,certificateName,certificatePath,certificate.length,createHash('sha256').update(certificate).digest('hex'),user,`CCPU:${orderLineId}`]);
-    await expect(confirmGroupedReceipt(draft.id,{idempotencyKey:randomUUID(),lines:[choice]},audit())).rejects.toMatchObject({code:'MATERIAL_BAR_RECEIPT_REQUIRED'});
+    await expect(confirmGroupedReceipt(draft.id,{idempotencyKey:randomUUID(),evidencePolicy:RECEIPT_EVIDENCE_POLICY,lines:[choice]},audit())).rejects.toMatchObject({code:'MATERIAL_BAR_RECEIPT_REQUIRED'});
     expect((await pool.query('SELECT count(*)::int AS count FROM public.reception_fournisseur_lignes WHERE reception_id=$1',[draft.id])).rows[0].count).toBe(0);
     const previous = BigInt((await pool.query("SELECT last_material_number::text AS last FROM public.stock_lot_code_counters")).rows[0].last);
-    const request={idempotencyKey:randomUUID(),lines:[{...choice,packs:[{quantity:1,supplierLotCode:'SUP-A',materialBars:[{lengthMm:3000,count:1}]},{quantity:1,supplierLotCode:'SUP-B',materialBars:[{lengthMm:1500,count:2}]}]}]};
+    const request:ConfirmGroupedReceipt={idempotencyKey:randomUUID(),evidencePolicy:RECEIPT_EVIDENCE_POLICY,lines:[{...choice,packs:[{quantity:1,supplierLotCode:'SUP-A',materialBars:[{lengthMm:3000,count:1}]},{quantity:1,supplierLotCode:'SUP-B',materialBars:[{lengthMm:1500,count:2}]}]}]};
     const result=await confirmGroupedReceipt(draft.id,request,audit());
     expect(result.state).toBe('CONFIRMED');expect(result.lines).toHaveLength(2);
     const firstLotCode = `MP-${previous + 1n}`, secondLotCode = `MP-${previous + 2n}`;

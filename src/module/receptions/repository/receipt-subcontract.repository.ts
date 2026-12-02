@@ -5,12 +5,13 @@ import { consumableCommand } from "../../production/repository/consumable-comman
 import type { AuditContext } from "./receptions.repository";
 import { processingEvent } from "./receipt-processing.repository";
 import { assertTreatmentReceiptDocuments } from "./receipt-subcontract-documents";
+import { subcontractReturnOrderLineSql } from "./treatment-receipt-access";
 import { assertSubcontractReturnVerified } from "../../subcontract/subcontract-return-proof.repository";
 type Queryable = Pick<PoolClient, "query">;
 export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
   const context = (
     await tx.query<{
-      type: string | null;
+      tracked_return: boolean | null;
       lot_id: string | null;
       line_id: string | null;
       supplier_material: boolean;
@@ -20,7 +21,7 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
       canonical_phase: number | null;
       supplier_accepted: boolean;
     }>(
-      `SELECT cl.type,l.lot_id::text,cl.id::text AS line_id,co.code AS order_code,
+      `SELECT ${subcontractReturnOrderLineSql("cl")} AS tracked_return,l.lot_id::text,cl.id::text AS line_id,co.code AS order_code,
        origin.of_id::int AS canonical_of_id,op.phase::int AS canonical_phase,
        EXISTS(SELECT 1 FROM public.subcontract_work_packages p
          JOIN public.subcontract_work_package_ledger e ON e.package_id=p.id AND e.event_type='ISSUE'
@@ -36,7 +37,7 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
       [lineId],
     )
   ).rows[0];
-  if (context?.type !== "SOUS_TRAITANCE") return null;
+  if (!context?.tracked_return) return null;
   if (context.supplier_material) return {required:true,linked:context.supplier_accepted,
     supplierMaterial:true as const,links:[],options:[],returns:[]};
   const links = (

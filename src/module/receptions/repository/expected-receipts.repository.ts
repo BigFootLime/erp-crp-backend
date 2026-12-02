@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { offStockServiceEligibilitySql, receiptArticleContextSql } from './receipt-article-context';
-import { subcontractDispatchRequiredSql, supplierSubcontractOrderLineSql } from './treatment-receipt-access';
+import { subcontractDispatchRequiredSql, subcontractReturnOrderLineSql, supplierSubcontractOrderLineSql } from './treatment-receipt-access';
 import pool from '../../../config/database';
 import { coverageFingerprint,quantity } from '../../production/domain/of-material';
 import type { ExpectedReceiptsQuery } from '../validators/grouped-receipts.validators';
@@ -57,6 +57,7 @@ export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,fil
     CASE WHEN free_service.eligible THEN false ELSE COALESCE(l.receipt_quality_required,a.receipt_quality_required,true) END AS "qualityRequired",
     COALESCE(l.receipt_consumption_mode,a.consumption_mode,'UNIT') AS "consumptionMode",
     ${subcontractDispatchRequiredSql('l')} AS "dispatchRequired",
+    CASE WHEN ${subcontractReturnOrderLineSql('l')} THEN true END AS "treatmentReturn",
     CASE
       WHEN a.article_category='matiere' THEN 'CERTIFICAT_MATIERE'
       WHEN EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=a.id) THEN 'CERTIFICAT_TRAITEMENT'
@@ -79,10 +80,9 @@ export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,fil
     r.stock_unit AS "stockUnit",COALESCE(r.stock_conversion_coef,1)::float8 AS coefficient,r.receipt_quality_required AS "qualityRequired"
     FROM public.reception_fournisseur_lignes r WHERE r.commande_fournisseur_ligne_id=ANY($1::uuid[])`,[items.map(i=>i.id)])).rows;
   for(const item of items){
-    if(item.type==='SOUS_TRAITANCE' && !item.offStockService) {
-      item.treatmentReturn=true;
+    if(item.treatmentReturn) {
       if(item.treatmentCustody != null) item.remaining=Math.min(item.remaining,item.treatmentCustody);
-    }
+    } else delete item.treatmentReturn;
     if(item.processingPolicy==='PIECES_CONTROLE_EMBALLAGE'){item.qualityRequired=true;item.stockManaged=true;}
     item.accepted=0;
     for(const receipt of receipts.filter(r=>r.orderLineId===item.id)){
@@ -94,8 +94,11 @@ export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,fil
     }
     item.accepted=quantity(item.accepted);
     item.materialBarProposal=groupedMaterialBarProposal(item,item.remaining);
-    const {total:_total,version:lineVersion,...facts}=item;
-    item.version=coverageFingerprint({...facts,lineVersion});
+    const {total:_total,version:lineVersion,dispatchRequired,requiredCertificate,...facts}=item;
+    item.version=coverageFingerprint({...facts,lineVersion,
+      ...(dispatchRequired ? {dispatchRequired} : {}),
+      ...(requiredCertificate ? {requiredCertificate} : {}),
+    });
   }
   return {items,total:items[0]?.total??0,page:filters.page,pageSize:filters.pageSize};
 }

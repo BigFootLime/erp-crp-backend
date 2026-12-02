@@ -18,12 +18,23 @@ export function supplierSubcontractOrderLineSql(orderLine: string) {
       AND (op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE')))`;
 }
 
-export function subcontractDispatchRequiredSql(orderLine: string) {
+export function subcontractReturnOrderLineSql(orderLine: string) {
   return `(${orderLine}.type='SOUS_TRAITANCE' AND ${orderLine}.article_id IS NOT NULL
+    AND (${orderLine}.of_id IS NOT NULL
+      OR EXISTS(SELECT 1 FROM public.subcontract_purchase_origins o WHERE o.line_id=${orderLine}.id)
+      OR EXISTS(SELECT 1 FROM public.subcontract_work_packages p WHERE p.supplier_order_line_id=${orderLine}.id)))`;
+}
+
+export function subcontractDispatchRequiredSql(orderLine: string) {
+  return `(${subcontractReturnOrderLineSql(orderLine)}
     AND NOT ${supplierSubcontractOrderLineSql(orderLine)}
     AND NOT EXISTS(SELECT 1 FROM public.subcontract_work_packages p
       JOIN public.subcontract_work_package_ledger e ON e.package_id=p.id AND e.event_type='ISSUE'
-      WHERE p.supplier_order_line_id=${orderLine}.id AND p.status='SENT'))`;
+      JOIN public.of_operations op ON op.id=p.of_operation_id
+      WHERE p.supplier_order_line_id=${orderLine}.id AND p.status='SENT'
+        AND (${orderLine}.of_id IS NULL OR op.of_id=${orderLine}.of_id)
+        AND op.status::text NOT IN('CANCELLED','BLOCKED')
+        AND (op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE'))))`;
 }
 
 export function treatmentReceiptLineSql(line: string) {
