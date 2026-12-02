@@ -1089,7 +1089,7 @@ export const GENERATED_ARTICLE_TAXONOMY = {
   article_categories: ["traitement_surface"],
   default_family_code: "TRT",
   stock_managed: false,
-  lot_tracking: false,
+  lot_tracking: true,
 } as const;
 
 export const PURCHASE_LINE_TYPE = "TRAITEMENT" as const;

@@ -427,7 +427,7 @@ export const createArticleSchema = z.object({
       stock_managed: z.boolean().optional().default(true),
       piece_technique_id: uuid.optional().nullable(),
       unite: z.string().trim().min(1).max(30).optional().nullable(),
-      lot_tracking: z.boolean().optional().default(false),
+      lot_tracking: z.boolean().optional(),
       is_sold: z.boolean().optional().default(false),
       sale_price_reference: z.coerce.number().positive().optional().nullable(),
       is_active: z.boolean().optional().default(true),
@@ -437,6 +437,10 @@ export const createArticleSchema = z.object({
       fourniture_client: fournitureClientSchema.optional(),
     })
     .strict()
+    .transform(body => ({
+      ...body,
+      lot_tracking: body.lot_tracking ?? (body.article_category === "traitement" || (body.article_category === "matiere" && body.stock_managed)),
+    }))
     .superRefine((body, ctx) => {
       if (body.article_category !== "matiere" && body.article_category !== "fabrique"
         && !(body.article_category === "achat" && body.article_categories?.includes("sous_traitance") && body.subcontract_definition)
@@ -462,7 +466,7 @@ export const createArticleSchema = z.object({
       if (body.article_category !== "fabrique" && body.piece_technique_id) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Only fabricated articles may reference a piece technique", path: ["piece_technique_id"] });
       }
-      if (!body.stock_managed && body.lot_tracking) {
+      if (!body.stock_managed && body.lot_tracking && body.article_category !== "traitement") {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: "lot_tracking requires stock_managed=true", path: ["lot_tracking"] });
       }
 
@@ -547,7 +551,7 @@ export const updateArticleSchema = z.object({
     })
     .strict()
     .superRefine((body, ctx) => {
-      if (body.stock_managed === false && body.lot_tracking === true) {
+      if (body.stock_managed === false && body.lot_tracking === true && body.article_category && body.article_category !== "traitement") {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: "lot_tracking requires stock_managed=true", path: ["lot_tracking"] });
       }
       if (body.article_matiere && body.article_category && body.article_category !== "matiere") {

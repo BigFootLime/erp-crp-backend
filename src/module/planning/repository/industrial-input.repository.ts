@@ -249,7 +249,8 @@ export async function readIndustrialInput(
   WHERE o.commande_ligne_id=l.id AND o.parent_of_id IS NULL AND o.statut::text<>'ANNULE'),0),0)::text AS quantity
  FROM public.commande_ligne l JOIN public.commande_client c ON c.id=l.commande_id JOIN public.articles a ON a.id=l.article_id
  WHERE l.article_id=ANY($1::uuid[]) AND c.order_type='INTERNE' AND COALESCE(c.internal_order_purpose,'STANDARD')='STANDARD'
- AND c.statut::text NOT IN('ANNULE','ARCHIVE') ORDER BY l.id LIMIT 2001`,
+ AND COALESCE((SELECT h.nouveau_statut FROM public.commande_historique h WHERE h.commande_id=c.id
+       ORDER BY h.date_action DESC,h.id DESC LIMIT 1),'BROUILLON') NOT IN('ANNULE','ARCHIVE') ORDER BY l.id LIMIT 2001`,
       [ids],
     )
   ).rows;

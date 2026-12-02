@@ -81,6 +81,7 @@ export const cuttingExecutionCommandSchema = z.discriminatedUnion("command", [
     .object({
       command: z.literal("preview-finish"),
       payload: finishOperationPreviewSchema.shape.body
+        .omit({ qty_good_total: true })
         .extend(zeroQuantities)
         .strict(),
     })
@@ -88,7 +89,7 @@ export const cuttingExecutionCommandSchema = z.discriminatedUnion("command", [
   z
     .object({
       command: z.literal("finish"),
-      payload: finishOperationSchema.shape.body.extend(zeroQuantities).strict(),
+      payload: finishOperationSchema.shape.body.omit({ qty_good_total: true }).extend(zeroQuantities).strict(),
     })
     .strict(),
 ]);

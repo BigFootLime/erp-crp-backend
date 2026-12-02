@@ -112,7 +112,7 @@ async function normalizeArticleState(args: {
   const status = normalizeArticleWorkflowStatus(args.status);
   const projet_id = typeof args.projet_id === "number" && Number.isFinite(args.projet_id) ? Math.trunc(args.projet_id) : null;
   const stock_managed = args.stock_managed;
-  const lot_tracking = stock_managed ? args.lot_tracking : false;
+  const lot_tracking = (stock_managed || article_category === "traitement") && args.lot_tracking;
 
   if (article_category === "fabrique" && !piece_technique_id) {
     throw new HttpError(400, "INVALID_ARTICLE", "Fabricated articles require piece_technique_id");

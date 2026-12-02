@@ -41,3 +41,4 @@ export {
   repoPreviewMachiningGroup as svcPreviewMachiningGroup,
   repoUnlinkMachiningGroup as svcUnlinkMachiningGroup,
 } from "../repository/machining-group.repository";
+export { repoReopenPreplanDossier as svcReopenPreplanDossier } from '../repository/preparation-actions.repository';

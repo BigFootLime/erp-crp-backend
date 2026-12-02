@@ -668,7 +668,16 @@ export function repoOfImprovementReturns(id: number) {
 }
 
 export async function repoPreparationWorkbench(id: number) {
-  return evaluateOfPreparation(pool, id);
+  const data = await evaluateOfPreparation(pool, id);
+  const history = (await pool.query<{revision_code:string;reason:string;corrected_at:string}>(
+    `SELECT r.revision_code,h.reason,h.corrected_at::text FROM public.of_preplan_dossier_revisions h
+       JOIN public.of_revisions r ON r.id=h.revision_id WHERE h.of_id=$1 ORDER BY r.revision_rank DESC`, [id],
+  )).rows;
+  if (!data.of.technical_snapshot_sha256 || data.of.statut !== 'BROUILLON') return {...data,correction_history:history};
+  const row = (await pool.query<{blocker: string | null}>(
+    'SELECT public.of_preplan_correction_blocker($1) AS blocker', [id],
+  )).rows[0];
+  return { ...data, correction_history:history, preplan_correction: { blocker: row.blocker } };
 }
 
 export async function repoSavePreparationDecisions(

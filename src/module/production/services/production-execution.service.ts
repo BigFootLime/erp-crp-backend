@@ -306,7 +306,7 @@ export async function svcDeclareQuantity(params: {
   idempotencyKey: string;
   audit: AuditContext;
   sourceContext?: ProductionQuantitySourceContext;
-  transactionHooks?: ProductionExecutionTransactionHooks<{ id: string }>;
+  transactionHooks?: ProductionExecutionTransactionHooks<{ id: string | null }>;
 }) {
   assertProductionExecutionCapability(params.actor.role, "declare_quantity");
   return repoDeclareQuantity({

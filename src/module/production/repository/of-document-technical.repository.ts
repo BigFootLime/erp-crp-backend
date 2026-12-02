@@ -7,10 +7,13 @@ import {
 
 /** Read only the data the workshop document needs; supplier prices and private storage paths never enter its payload. */
 export async function readOfDocumentTechnical(tx: DbQueryer, ofId: number, revision: OfRevisionRow) {
-  const root = (await tx.query<{ snapshot: unknown; hash: string | null; quantity: number }>(
-    "SELECT technical_snapshot AS snapshot,technical_snapshot_sha256 AS hash,quantite_lancee::float8 AS quantity FROM public.ordres_fabrication WHERE id=$1", [ofId])).rows[0];
-  const source = resolveOfDocumentTechnicalSource({ revisionStatus: revision.statut, revisionHash: revision.snapshot_sha256,
-    revisionSnapshot: revision.snapshot, rootHash: root?.hash ?? null, rootSnapshot: root?.snapshot });
+  const root = (await tx.query<{ snapshot: unknown; hash: string | null; quantity: number; archived_snapshot: unknown; archived_hash: string | null }>(
+    `SELECT o.technical_snapshot AS snapshot,o.technical_snapshot_sha256 AS hash,
+       COALESCE(h.quantity,o.quantite_lancee)::float8 AS quantity,h.snapshot AS archived_snapshot,h.snapshot_sha256 AS archived_hash
+       FROM public.ordres_fabrication o LEFT JOIN public.of_preplan_dossier_revisions h ON h.of_id=o.id AND h.revision_id=$2::uuid
+       WHERE o.id=$1`, [ofId,revision.id])).rows[0];
+  const source = resolveOfDocumentTechnicalSource({ revisionStatus: revision.statut, revisionHash: root?.archived_hash ?? revision.snapshot_sha256,
+    revisionSnapshot: root?.archived_hash ? root.archived_snapshot : revision.snapshot, rootHash: root?.hash ?? null, rootSnapshot: root?.snapshot });
   const purchases = ofDocumentFrozenPurchases(source);
   const frozenBom = ofDocumentFrozenNomenclature(source).map(row => ({ ...row,
     id: documentUuid(row.id), child_piece_technique_id: documentUuid(row.child_piece_technique_id),
