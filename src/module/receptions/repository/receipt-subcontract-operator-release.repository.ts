@@ -9,7 +9,7 @@ import { convertedStockQuantity } from "../domain/receipt-unit-conversion";
 import { assertReceiptReleaseAvailable } from "./receipt-quality-release.repository";
 import { assertReceiptDocumentIntegrity } from "./receipt-delivery-note.repository";
 import { assertTreatmentReturnPlanEvidence } from "../domain/treatment-return-plan";
-import { assertSubcontractReceiptDocuments } from "./receipt-subcontract-documents";
+import { assertSubcontractReceiptDocuments, assertTreatmentReceiptDocuments } from "./receipt-subcontract-documents";
 
 type Queryable = Pick<PoolClient, "query">;
 type Sources = Awaited<ReturnType<typeof readSubcontractReturnSources>>;
@@ -23,13 +23,14 @@ export async function readSubcontractOperatorReleaseContext(tx: Queryable, lineI
     lot_id: string; article_id: string; article_piece_id: string | null; article_family_id: string | null;
     of_piece_id: string; of_family_id: string | null; piece_version_id: string | null;
     supplier_id: string; phase: string; quantity: number; unit: string; receipt_unit: string; coefficient: number;
-    reception_id: string; document_codes: string[]; requirements: Array<{type?:string}>; crp_subcontract: boolean;
+    reception_id: string; document_codes: string[]; requirements: Array<{type?:string}>; crp_subcontract: boolean; is_treatment: boolean;
   }>(
     "SELECT lot.id::text AS lot_id,a.id::text AS article_id,a.piece_technique_id::text AS article_piece_id, " +
     "ap.famille_id::text AS article_family_id,o.piece_technique_id::text AS of_piece_id,pt.famille_id::text AS of_family_id, " +
     "o.piece_technique_version_id::text AS piece_version_id,r.fournisseur_id::text AS supplier_id, " +
     "op.phase::text,l.qty_received::float8 AS quantity,l.stock_unit AS unit,l.unite AS receipt_unit,l.stock_conversion_coef::float8 AS coefficient, " +
     "r.id::text AS reception_id,cl.exigences_qualite AS requirements, " +
+    "EXISTS(SELECT 1 FROM public.articles_traitement tr WHERE tr.article_id=a.id) AS is_treatment, " +
     "EXISTS(SELECT 1 FROM public.subcontract_purchase_origins origin WHERE origin.line_id=cl.id " +
     "AND origin.preparation_snapshot->>'materialProvider'='CRP' AND origin.preparation_snapshot ? 'plan') AS crp_subcontract," +
     "ARRAY(SELECT DISTINCT upper(trim(doc.code)) FROM (" +
@@ -73,6 +74,9 @@ export async function readSubcontractOperatorReleaseContext(tx: Queryable, lineI
 
   const modelDocuments = !measurementsOnly && scope.crp_subcontract
     ? await assertSubcontractReceiptDocuments(tx, scope.reception_id, lineId, false) : [];
+  if (!measurementsOnly && scope.is_treatment) {
+    modelDocuments.push(...await assertTreatmentReceiptDocuments(tx, scope.reception_id, lineId));
+  }
   const documentCodes = measurementsOnly ? [] : scope.document_codes.filter(code => !modelDocuments.some(doc => doc.kind === code));
   const documents = documentCodes.length ? (await tx.query<{
     id: string; code: string; tag: string | null; storage_path: string; size_bytes: string; sha256: string | null;

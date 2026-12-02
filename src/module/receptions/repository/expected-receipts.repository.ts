@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { offStockServiceEligibilitySql, receiptArticleContextSql } from './receipt-article-context';
-import { supplierSubcontractOrderLineSql } from './treatment-receipt-access';
+import { subcontractDispatchRequiredSql, supplierSubcontractOrderLineSql } from './treatment-receipt-access';
 import pool from '../../../config/database';
 import { coverageFingerprint,quantity } from '../../production/domain/of-material';
 import type { ExpectedReceiptsQuery } from '../validators/grouped-receipts.validators';
@@ -14,6 +14,8 @@ export type ExpectedReceiptLine=GroupedMaterialLine&{materialBarProposal?:Return
   processingPolicy?:'STANDARD'|'PIECES_CONTROLE_EMBALLAGE';toolId?:number|null;offStockService:boolean;
   treatmentReturn?: true;
   treatmentCustody?: number | null;
+  dispatchRequired?: boolean;
+  requiredCertificate?: 'CERTIFICAT_MATIERE' | 'CERTIFICAT_TRAITEMENT' | null;
   ofs:Array<{id:number;number:string}>;version:string;orderVersion:string;articleVersion:string;status:string;total:number};
 export const expectedTreatmentReturnSql = `l.type='SOUS_TRAITANCE' AND l.article_id IS NOT NULL AND (EXISTS (
     SELECT 1 FROM public.subcontract_work_packages p JOIN public.of_operations op ON op.id=p.of_operation_id
@@ -54,6 +56,11 @@ export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,fil
     COALESCE(s.qty,0)::float8 AS stocked,COALESCE(l.receipt_stock_managed,a.stock_managed,false) AS "stockManaged",
     CASE WHEN free_service.eligible THEN false ELSE COALESCE(l.receipt_quality_required,a.receipt_quality_required,true) END AS "qualityRequired",
     COALESCE(l.receipt_consumption_mode,a.consumption_mode,'UNIT') AS "consumptionMode",
+    ${subcontractDispatchRequiredSql('l')} AS "dispatchRequired",
+    CASE
+      WHEN a.article_category='matiere' THEN 'CERTIFICAT_MATIERE'
+      WHEN EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=a.id) THEN 'CERTIFICAT_TRAITEMENT'
+      ELSE NULL END AS "requiredCertificate",
     CASE WHEN custody.issued IS NULL THEN NULL ELSE GREATEST(0,custody.issued-GREATEST(COALESCE(custody.returned,0),COALESCE(r.received,0)))::float8 END AS "treatmentCustody",
     COALESCE(a.lot_tracking,false) AS "lotTracking",COALESCE(l.date_promesse,c.date_promesse,l.date_besoin,c.date_besoin)::text AS due,
     COALESCE(l.magasin_id,c.magasin_livraison_id)::text AS "destinationId",l.prix_unitaire_ht::float8 AS price,c.devise AS currency,

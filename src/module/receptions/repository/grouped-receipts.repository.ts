@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { assertDeliveryNoteTx } from "./receipt-delivery-note.repository";
+import { assertDraftReceiptCertificate } from './receipt-subcontract-documents';
 import type { PoolClient } from 'pg';
 import { HttpError } from '../../../utils/httpError';
 import { consumableCommand } from '../../production/repository/consumable-command.repository';
@@ -56,6 +57,11 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
         throw new HttpError(422,'RECEIPT_SERVICE_OFF_STOCK','Une prestation hors stock ne comporte ni lot, ni barres, ni destination de stock.');
       if(choice.quantity>line.remaining+0.000001&&(!roleHasCommandeFournisseurCapability(actor?.role,'over_receipt')||!choice.overReceiptReason||choice.overReceiptReason.length<3))
         throw new HttpError(403,'RECEIPT_OVER_DELIVERY_FORBIDDEN','Une sur-réception exige l’autorisation dédiée et une justification.');
+      if (line.dispatchRequired) throw new HttpError(409, 'SUBCONTRACT_DISPATCH_REQUIRED',
+        'Enregistrez le départ réel des pièces vers le sous-traitant avant de valider cette réception.');
+      if (line.requiredCertificate) {
+        await assertDraftReceiptCertificate(tx, receiptId, choice.lineId, line.requiredCertificate);
+      }
       if(line.treatmentCustody != null && choice.quantity>line.treatmentCustody+0.000001)
         throw new HttpError(409,'SUBCONTRACT_OVER_RETURN','Le retour dépasse le solde de l’envoi en traitement.');
       if(line.stockManaged&&!line.treatmentReturn&&!choice.destination)throw new HttpError(422,'RECEIPT_DESTINATION_REQUIRED','Confirmez le magasin et l’emplacement de réception.');

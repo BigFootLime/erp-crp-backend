@@ -1,4 +1,5 @@
 import { assertDeliveryNoteTx } from "./receipt-delivery-note.repository";
+import { readMissingReceiptDocuments } from "./receipt-subcontract-documents";
 import { acceptedSubcontractQuarantineSql, disposedSubcontractQuarantineSql, finishedSubcontractQuantitySql } from "./receipt-subcontract-stock-evidence";
 import { treatmentReceiptLineSql } from "./treatment-receipt-access";
 import { receiptArticleContextSql, receiptOperatorKindSql } from './receipt-article-context';
@@ -32,7 +33,8 @@ import {
 
 type Queryable = Pick<PoolClient, "query">;
 export type ProcessingLine = {
-  flowContext?: { material?: MaterialControlDefinition | null };
+  flowContext?: { material?: MaterialControlDefinition | null; treatment?: object | null };
+  missingReceiptDocuments?: string[];
   materialBarProposal?: ReturnType<typeof proposeReceivedMaterialBars>;
   transferred?: number;
   treatmentReturn?: true;
@@ -144,10 +146,10 @@ export async function readProcessingLine(
         | "blocking"
         | "accepted"
         | "controlId"
-      > & { operatorKind: "MP" | null; operatorRequirements?: unknown; acceptedConcession: number }
+      > & { operatorKind: "MP" | null; operatorRequirements?: unknown; acceptedConcession: number; originType: string }
     >(
       `
-    SELECT l.id::text,l.reception_id::text AS "receptionId",r.reception_no AS "receptionNumber",r.status AS "receiptStatus",
+    SELECT l.id::text,l.reception_id::text AS "receptionId",r.reception_no AS "receptionNumber",r.status AS "receiptStatus",r.origin_type AS "originType",
       l.processing_policy AS policy,l.processing_version AS version,l.processing_reconciliation_required AS "reconciliationRequired",
       l.receipt_tool_id AS "toolId",l.stock_managed AS "stockManaged",l.receipt_quality_required AS "qualityRequired",
       ${receiptOperatorKindSql} AS "operatorKind",
@@ -214,10 +216,12 @@ export async function readProcessingLine(
       "La reprise de cette réception doit être vérifiée et justifiée.",
     );
   const subcontract = await readReceiptSubcontract(tx, lineId);
-  if (subcontract && !subcontract.linked)
-    blocking.push(
-      "Rattachez le retour aux lots expédiés du dossier de sous-traitance.",
-    );
+  if (subcontract && !subcontract.linked) {
+    const message = "missingDispatch" in subcontract && subcontract.missingDispatch
+      ? "Aucun départ de pièces n’est enregistré pour cette ligne fournisseur."
+      : "Rattachez le retour aux lots expédiés du dossier de sous-traitance.";
+    blocking.push(message);
+  }
   if (subcontract && row.openNc > 0) blocking.unshift("La non-conformité du retour doit être traitée par Qualité.");
   if (row.receiptStatus === "CANCELLED") blocking.push("Réception annulée.");
   if (row.packed > accepted + 0.000001)
@@ -281,8 +285,14 @@ export async function readProcessingLine(
       if (progress.stage === "TO_PACK" || progress.stage === "TO_STOCK") progress.stage = "TO_CONTROL";
     }
   }
+  const documentKind = row.flowContext?.treatment ? "treatment"
+    : row.flowContext?.material && row.stockManaged && row.originType === "SUPPLIER" ? "material" : null;
+  const missingReceiptDocuments = documentKind && row.receiptStatus === "OPEN" && progress.stage !== "DONE"
+    ? await readMissingReceiptDocuments(tx, row.receptionId, lineId, documentKind)
+    : [];
   return {
     ...line,
+    ...(missingReceiptDocuments.length ? { missingReceiptDocuments } : {}),
     ...(operatorEligible
       ? { operatorControl: {
           kind: operatorKind, reopenRequired: row.receiptStatus === "CLOSED",

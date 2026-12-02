@@ -4,6 +4,7 @@ import { HttpError } from "../../../utils/httpError";
 import { consumableCommand } from "../../production/repository/consumable-command.repository";
 import type { AuditContext } from "./receptions.repository";
 import { processingEvent } from "./receipt-processing.repository";
+import { assertTreatmentReceiptDocuments } from "./receipt-subcontract-documents";
 import { assertSubcontractReturnVerified } from "../../subcontract/subcontract-return-proof.repository";
 type Queryable = Pick<PoolClient, "query">;
 export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
@@ -13,13 +14,24 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
       lot_id: string | null;
       line_id: string | null;
       supplier_material: boolean;
+      has_dispatch: boolean;
+      order_code: string | null;
+      canonical_of_id: number | null;
+      canonical_phase: number | null;
       supplier_accepted: boolean;
     }>(
-      `SELECT cl.type,l.lot_id::text,cl.id::text AS line_id,
+      `SELECT cl.type,l.lot_id::text,cl.id::text AS line_id,co.code AS order_code,
+       origin.of_id::int AS canonical_of_id,op.phase::int AS canonical_phase,
+       EXISTS(SELECT 1 FROM public.subcontract_work_packages p
+         JOIN public.subcontract_work_package_ledger e ON e.package_id=p.id AND e.event_type='ISSUE'
+         WHERE p.supplier_order_line_id=cl.id) AS has_dispatch,
        EXISTS(SELECT 1 FROM public.subcontract_purchase_origins origin WHERE origin.line_id=cl.id
          AND origin.preparation_snapshot->>'materialProvider'='SUPPLIER') AS supplier_material,
        EXISTS(SELECT 1 FROM public.subcontract_supplier_receipt_proofs proof WHERE proof.receipt_line_id=l.id) AS supplier_accepted
        FROM public.reception_fournisseur_lignes l LEFT JOIN public.commande_fournisseur_ligne cl ON cl.id=l.commande_fournisseur_ligne_id
+       LEFT JOIN public.commande_fournisseur co ON co.id=cl.commande_id
+       LEFT JOIN public.subcontract_purchase_origins origin ON origin.line_id=cl.id
+       LEFT JOIN public.of_operations op ON op.id=origin.operation_id AND op.of_id=origin.of_id
        WHERE l.id=$1::uuid`,
       [lineId],
     )
@@ -64,7 +76,10 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
       [context.line_id],
     )
   ).rows.filter((event) => event.available > 0);
-  return { required: true, linked: links.length > 0, links, options, returns, supplierMaterial:undefined };
+  return { required: true, linked: links.length > 0, links, options, returns, supplierMaterial:undefined,
+    ...(!context.has_dispatch && !links.length ? { missingDispatch: {
+      orderCode: context.order_code, ofId: context.canonical_of_id, phase: context.canonical_phase,
+    } } : {}) };
 }
 export async function assertReceiptSubcontractLinked(
   tx: Queryable,
@@ -113,8 +128,11 @@ export async function bindReceiptSubcontractTx(tx: PoolClient, receptionId: stri
           unit: string;
           version: number;
           status: string;
+          is_treatment: boolean;
         }>(
-          `SELECT l.lot_id::text,l.qty_received::float8 AS qty,l.unite AS unit,l.processing_version AS version,r.status FROM public.reception_fournisseur_lignes l JOIN public.receptions_fournisseurs r ON r.id=l.reception_id WHERE l.id=$1::uuid AND r.id=$2::uuid FOR UPDATE OF l,r`,
+          `SELECT l.lot_id::text,l.qty_received::float8 AS qty,l.unite AS unit,l.processing_version AS version,r.status,
+          EXISTS(SELECT 1 FROM public.articles_traitement a WHERE a.article_id=l.article_id) AS is_treatment
+          FROM public.reception_fournisseur_lignes l JOIN public.receptions_fournisseurs r ON r.id=l.reception_id WHERE l.id=$1::uuid AND r.id=$2::uuid FOR UPDATE OF l,r`,
           [lineId, receptionId],
         )
       ).rows[0];
@@ -128,6 +146,7 @@ export async function bindReceiptSubcontractTx(tx: PoolClient, receptionId: stri
           "RECEIPT_PROCESSING_CHANGED",
           "Relisez la réception ouverte avant de confirmer.",
         );
+      if (line.is_treatment) await assertTreatmentReceiptDocuments(tx, receptionId, lineId);
       if (!line.lot_id)
         throw new HttpError(
           409,
