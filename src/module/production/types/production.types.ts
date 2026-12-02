@@ -138,6 +138,10 @@ export type OfOperation = {
   of_id: number;
   phase: number;
   designation: string;
+  type_operation?: string | null;
+  active_revision?: boolean;
+  declared_good?: number | null;
+  declared_processed?: number | null;
   cf_id: string | null;
   poste_id: string | null;
   poste_code: string | null;
@@ -161,7 +165,7 @@ export type OfOperation = {
   open_time_log: OfTimeLog | null;
 };
 
-export type OfDeliveryAffair = { affaire_id:number; reference:string; quantity:number; due_date:string|null; confirmed:boolean; source_of_id:number };
+export type OfDeliveryAffair = { affaire_id:number; reference:string; quantity:number; due_date:string|null; confirmed:boolean; source_of_id:number; delivered_quantity:number; remaining_quantity:number };
 
 export type OrdreFabricationDetail = {
   id: number;

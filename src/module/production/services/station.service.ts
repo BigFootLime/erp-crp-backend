@@ -1,3 +1,4 @@
+import { readOfDeliveryAffairs } from "../repository/of-document-commercial.repository";
 // Service du poste opérateur tablette (#159).
 //
 // Il ORCHESTRE : il applique les politiques pures du domaine, appelle le
@@ -852,6 +853,8 @@ export async function svcDossier(params: {
   const piece = r.piece ?? null;
   const pieceVersion = r.piece_version ?? null;
   const canViewCosts = await hasStationSensitiveAuthority(params.station, params.jwtActor);
+  const deliveryAffairs = core.operation_type === "EMBALLAGE"
+    ? await readOfDeliveryAffairs(pool, params.ofId) : undefined;
 
   // --- Plan : le snapshot FIGÉ fait foi, jamais « la dernière version ». -----
   const documents: PlanDocumentRef[] = (r.plan_documents ?? []).map((d: any) => ({
@@ -972,6 +975,7 @@ export async function svcDossier(params: {
 
   return {
     server_time: new Date().toISOString(),
+    ...(deliveryAffairs ? { delivery_affairs: deliveryAffairs } : {}),
 
     identity: stripCostFields(
       {
@@ -993,6 +997,8 @@ export async function svcDossier(params: {
           phase: Number(core.phase ?? 0),
           designation: core.operation_designation,
           status: core.operation_status,
+          type_operation: core.operation_type ?? null,
+          previous_good: core.previous_good == null ? null : Number(core.previous_good),
           notes: core.operation_notes,
           planned_hours: Number(core.temps_total_planned ?? 0) > 0 ? Number(core.temps_total_planned) : null,
           real_hours: Number(core.temps_total_real ?? 0),

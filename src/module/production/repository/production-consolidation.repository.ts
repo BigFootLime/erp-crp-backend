@@ -1,3 +1,4 @@
+import { shortfallSchemaAvailable } from "./production-shortfall.repository";
 import { PLANNED_OPERATION_DURATION_MINUTES_SQL } from "../domain/planned-operation-duration";
 import { committedOperationSql } from '../../planning/repository/committed-operation.sql';
 import type { PoolClient } from "pg";
@@ -105,7 +106,15 @@ async function readSources(
 async function previewTx(tx: Db, request: ConsolidationRequest, lock = false) {
   await assertConsolidationEnabled(tx);
   const sources = await readSources(tx, request, lock);
-  await assertNoActiveMachiningGroups(tx, sources.map(source => source.id));
+  const sourceIds = sources.map(source => source.id);
+  await assertNoActiveMachiningGroups(tx, sourceIds);
+  if (await shortfallSchemaAvailable(tx)) {
+    const assigned = (await tx.query<{ present: boolean }>(`SELECT EXISTS(
+      SELECT 1 FROM public.production_shortfall_assignments
+      WHERE target_of_id=ANY($1::bigint[])) AS present`, [sourceIds])).rows[0]?.present;
+    if (assigned) throw new HttpError(409, "OF_SHORTFALL_ASSIGNED",
+      "Un OF retenu comme reprise de reliquat ne peut pas être regroupé.");
+  }
   if (request.producer_of_id) return previewExistingSurplusTx(tx, request, sources, lock);
   const plan = buildConsolidationPlan(sources, request.surplus_quantity);
   const ids=sources.map(s=>s.id);

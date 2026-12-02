@@ -1,9 +1,9 @@
 import { z } from "zod";
 
-export const WORKSTATION_TYPES = ["DECOUPE", "CONTROLE", "EMBALLAGE", "LAVAGE", "ASSEMBLAGE", "AUTRE"] as const;
+export const WORKSTATION_TYPES = ["DECOUPE", "CONTROLE", "EMBALLAGE", "LAVAGE", "ASSEMBLAGE", "MONTAGE", "AUTRE"] as const;
 export type WorkstationType = typeof WORKSTATION_TYPES[number];
 export const WORKSTATION_LABELS: Record<WorkstationType, string> = {
-  DECOUPE: "Découpe", CONTROLE: "Contrôle", EMBALLAGE: "Emballage", LAVAGE: "Lavage", ASSEMBLAGE: "Montage", AUTRE: "Autre opération manuelle",
+  DECOUPE: "Découpe", CONTROLE: "Contrôle", EMBALLAGE: "Emballage", LAVAGE: "Lavage", ASSEMBLAGE: "Assemblage", MONTAGE: "Montage", AUTRE: "Autre opération manuelle",
 };
 export const WORKSTATION_SETTING = "production.workstation_defaults";
 export const workstationDefaultsSchema = z.object({
@@ -18,9 +18,10 @@ export function isWorkstationType(type: string | null | undefined): type is Work
 }
 
 /** Explicit settings win. Canonical codes retain compatibility with existing ERP setups. */
-export function resolveDefaultPoste(type: WorkstationType, defaults: WorkstationDefaults, postes: readonly Workstation[]) {
+export function resolveDefaultPoste(type: WorkstationType, defaults: WorkstationDefaults, postes: readonly Workstation[]): Workstation | null {
   const selected = defaults.postes[type];
   if (selected !== undefined) return postes.find(poste => poste.id === selected && poste.is_active && !poste.archived_at && !poste.machine_id) ?? null;
   const candidates = postes.filter(poste => poste.code.trim().toUpperCase() === type && poste.is_active && !poste.archived_at && !poste.machine_id);
-  return candidates.length === 1 ? candidates[0] : null;
+  if (candidates.length === 1) return candidates[0];
+  return type === "MONTAGE" && candidates.length === 0 ? resolveDefaultPoste("ASSEMBLAGE", defaults, postes) : null;
 }

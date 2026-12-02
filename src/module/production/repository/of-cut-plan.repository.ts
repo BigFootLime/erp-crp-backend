@@ -6,6 +6,8 @@ import {
   saveMaterialPurchaseNeedTx,
 } from '../../commande-fournisseur/repository/material-purchasing.repository';
 import { describeCutLots, type CutPlan } from '../domain/of-cut-plan';
+import { readPostedCutReceipts } from './of-cut-plan-receipt.repository';
+import { transferMaterialReceiptTx } from './of-material-receipts.repository';
 import { barBlankStep, materialBalance, materialRequirementForPieces, quantity } from '../domain/of-material';
 import { assertMaterialOriginLimit } from '../domain/of-material-policy';
 import {
@@ -54,6 +56,12 @@ export async function saveCutPlanTx(
     const step = barBlankStep(need);
     const required = materialRequirementForPieces(rule, target);
     let remaining = materialBalance({ ...need, required }).missing;
+    const receipts = line.receiptLotId ? (await readPostedCutReceipts(tx, need.promises
+      .filter(promise => promise.received > promise.transferred).map(promise => String(promise.id))))
+      .filter(row => row.lotId === line.receiptLotId) : [];
+    const receipt = receipts.length === 1 ? receipts[0] : undefined;
+    if (line.receiptLotId && (!receipt || !line.bars.length || line.purchaseBars))
+      throw changed('Cette réception ne peut plus être affectée. Relisez le plan de coupe.');
     const lots = describeCutLots(need, () => true);
     let needId = need.id;
     if (!needId && current.technicalHash && line.bars.length) {
@@ -86,6 +94,10 @@ export async function saveCutPlanTx(
         )
       ).rows[0].id;
     }
+    if (receipt) {
+      if (!needId) throw changed('Validez la préparation de cet OF avant d’affecter une barre reçue.');
+      await linkUnassignedMaterialPurchasesTx(tx, ofId, need.key, version, [], audit);
+    }
     const allocations = new Map<string, { barId: string; expectedVersion: number; quantityMm: number }[]>();
     for (const selected of line.bars) {
       const lot = lots.find((item) => item.bars.some((bar) => bar.id === selected.barId));
@@ -97,7 +109,7 @@ export async function saveCutPlanTx(
         lot.blockers.length ||
         seenBars.has(bar.id) ||
         mm > bar.freeMm ||
-        mm > (Math.ceil(Math.round(remaining * 1000) / step) * step) / 1000
+        (receipt ? lot.id !== receipt.lotId : mm > (Math.ceil(Math.round(remaining * 1000) / step) * step) / 1000)
       )
         throw changed('Une barre sélectionnée est indisponible ou dépasse la quantité à couvrir.');
       assertMaterialOriginLimit(current.originPolicy, [lot.id]);
@@ -112,6 +124,13 @@ export async function saveCutPlanTx(
       const qty = quantity(barAllocations.reduce((sum, item) => sum + item.quantityMm, 0));
       if (qty > candidate.available)
         throw changed('Le cumul des barres dépasse la quantité libérée sur ce lot.');
+      if (receipt) {
+        const transfers = await transferMaterialReceiptTx(tx, receipt.receiptId, audit, receipt.portionId ?? undefined, {
+          purchaseNeedId: receipt.purchaseNeedId, ofId, needId: needId!, lotId: receipt.lotId, bars: barAllocations,
+        });
+        if (transfers.length !== 1) throw changed('La réception ne couvre plus ce besoin. Actualisez le plan de coupe.');
+        continue;
+      }
       await repoCreateStockReservation(
         {
           article_id: need.articleId,
@@ -130,6 +149,7 @@ export async function saveCutPlanTx(
         needId ? undefined : { sourceRef: need.key, technicalVersion: version },
       );
     }
+    if (receipt) continue;
     if (!line.purchaseBars) {
       if (need.openPurchase && need.openPurchase.assigned > remaining)
         throw changed(

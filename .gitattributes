@@ -2,3 +2,5 @@
 * text=auto
 *.sh text eol=lf
 docker/*.conf text eol=lf
+db/patches/20261202_gamme_montage_operation_type.sql text eol=lf
+db/patches/20261202_production_shortfall_assignments.sql text eol=lf

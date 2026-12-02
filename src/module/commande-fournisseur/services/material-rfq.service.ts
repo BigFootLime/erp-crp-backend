@@ -63,6 +63,14 @@ export async function materialRfqPdf(id: string) {
   return (await readFrozenMaterialRfqPdf(id)) ?? renderMaterialRfqPdf(await readMaterialRfq(id));
 }
 
+function rfqDispatchFailure(result: Awaited<ReturnType<typeof sendTransactionalEmail>> | undefined) {
+  const code = result && "error" in result ? /^Resend API error \((\d+)\)/.exec(result.error)?.[1] : undefined;
+  if (code === "401" || code === "403") return "La messagerie refuse l’expéditeur. Vérifiez le compte et le domaine d’envoi.";
+  if (code === "429") return "La messagerie limite temporairement les envois. Patientez puis relancez.";
+  if (code === "422") return "La messagerie a refusé le message. Vérifiez le destinataire et la pièce jointe.";
+  return "La messagerie n’a pas confirmé l’envoi. Une relance vérifie le même envoi, sans changer de destinataire.";
+}
+
 export async function sendMaterialRfq(id: string, audit: AuditContext) {
   const { pdf, supplierIds } = await prepareMaterialRfqDispatch(id, await materialRfqPdf(id), audit);
   const reference = rfqReference(id);
@@ -78,15 +86,15 @@ export async function sendMaterialRfq(id: string, audit: AuditContext) {
       subject,
       text: content,
       html,
-      timeoutMs: 4000,
+      timeoutMs: 12000,
       idempotencyKey: `material-rfq-${id}-${supplierId}`,
       attachments: [{ filename: materialRfqFilename(id), content: pdf, contentType: "application/pdf" }],
-    }).catch(() => null);
+    }).catch(() => undefined);
     await finishMaterialRfqDispatch(id, supplierId, claim.claimId, result?.ok && result.id
       ? { status: "SENT", providerId: result.id }
-      : !result || "skipped" in result
-        ? { status: "FAILED", issue: "Le service de messagerie est indisponible.", transportSkipped: true }
-        : { status: "FAILED", issue: "Le service de messagerie n’a pas confirmé la remise. Relancez pour vérifier le précédent envoi." }, audit);
+      : result && "skipped" in result
+        ? { status: "FAILED", issue: "La messagerie commerciale n’est pas configurée.", transportSkipped: true }
+        : { status: "FAILED", issue: rfqDispatchFailure(result) }, audit);
   }
   return readMaterialRfq(id);
 }

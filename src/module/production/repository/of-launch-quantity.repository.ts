@@ -2,6 +2,7 @@ import pool from '../../../config/database';
 import { readFrozenOfProfitabilityTx, readGammeProfitabilityTx } from '../../gammes/repository/gamme-profitability.repository';
 import { isOfPrelaunch, type OfStatut } from '../domain/of-status';
 import { describeCutLots } from '../domain/of-cut-plan';
+import { readPostedCutReceipts } from './of-cut-plan-receipt.repository';
 import { chooseLaunchBar, estimateLaunchBars } from '../domain/of-launch-bar';
 import { materialWorkflowEnabled } from './of-dossier.repository';
 import { readMaterialTx } from './of-material.repository';
@@ -25,14 +26,18 @@ function planMaterialCapacity(material: Material, bars: Bar[]) {
   return total;
 }
 
-function describeLaunchStock(material: Material, minimumQuantity: number) {
+async function describeLaunchStock(tx: import("pg").PoolClient, material: Material, minimumQuantity: number) {
   const { originsByLot, maximumLots, usedOrigins, unresolvedOpeningOrigins } = material.originPolicy;
   const originsUnresolved = !!unresolvedOpeningOrigins?.length;
   const acceptsLot = (id: string) => {
     const origins = originsByLot[id] ?? [];
     return !originsUnresolved && origins.length > 0 && new Set([...usedOrigins, ...origins]).size <= maximumLots;
   };
+  const pendingIds = (need: Material['needs'][number]) => need.promises
+    .filter(promise => promise.received > promise.transferred).map(promise => String(promise.id));
+  const pending = await readPostedCutReceipts(tx, [...new Set(material.needs.flatMap(pendingIds))]);
   const needs = material.needs.map(need => {
+    const needPendingIds = new Set(pendingIds(need));
     const rule = need.debitRule;
     const bars = estimateLaunchBars(need, acceptsLot);
     const quantitiesKnown = rule?.form === 'BAR' && rule.stockUnit.trim().toLowerCase() === 'mm' &&
@@ -56,7 +61,10 @@ function describeLaunchStock(material: Material, minimumQuantity: number) {
         expectedMm: need.expected,
         blockedMm: need.receivedBlocked,
       },
-      lots: describeCutLots(need, acceptsLot),
+      lots: describeCutLots(need, acceptsLot).map(lot => {
+        const receipts = pending.filter(row => row.lotId === lot.id && needPendingIds.has(row.purchaseNeedId));
+        return { ...lot, receivedForNeedMm: receipts.length === 1 ? receipts[0].quantityMm : undefined };
+      }),
       blankLengthMm: rule?.form === 'BAR' ? rule.unitsPerBlank * (rule.stockUnit.trim().toLowerCase() === 'm' ? 1000 : 1)
         : dimensions.longueur_mm ?? null,
       kerfMm: rule?.form === 'BAR' && rule.stockUnit.trim().toLowerCase() === 'mm' ? rule.kerfPerBlank : null,
@@ -117,7 +125,7 @@ export async function readOfLaunchQuantity(ofId: number, quantity?: number, summ
       ? await readFrozenOfProfitabilityTx(tx, ofId, target, economic)
       : gamme ? await readGammeProfitabilityTx(tx, gamme.id, target, economic) : null;
     const stock = !summaryOnly && quantity === undefined && !['ANNULE','CLOTURE','TERMINE'].includes(of.statut) && await materialWorkflowEnabled(tx)
-      ? describeLaunchStock(await readMaterialTx(tx, ofId, 'launch-quantity'), minimum)
+      ? await describeLaunchStock(tx, await readMaterialTx(tx, ofId, 'launch-quantity'), minimum)
       : null;
     await tx.query('COMMIT');
     const profit = estimate?.global.profit ?? null;

@@ -4,7 +4,7 @@ import { readCommercialEmailSetting } from "../../../shared/email/commercial-ema
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
 import { HttpError } from "../../../utils/httpError";
 import { insertAuditLog, type AuditContext } from "./commande-fournisseur.repository";
-import { lockRfqTx } from "./material-rfq.repository";
+import { lockRfqTx, materialRfqSupplierEmail } from "./material-rfq.repository";
 
 type Db = Pick<PoolClient, "query">;
 const validEmail = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
@@ -54,7 +54,7 @@ export async function claimMaterialRfqDispatch(id: string, supplierId: string, a
       state: string; supplierEmail: string | null; actorEmail: string | null; active: boolean; blocked: boolean;
       busy: boolean; expired: boolean; mode: "test" | "production" | null; originalRecipient: string | null;
     }>(
-      `SELECT s.send_status AS state,f.email AS "supplierEmail",
+      `SELECT s.send_status AS state,${materialRfqSupplierEmail} AS "supplierEmail",
         CASE WHEN u.directory_profile_id IS NOT NULL THEN u.directory_email ELSE u.email END AS "actorEmail",
         f.actif IS NOT FALSE AND COALESCE(f.status,'') NOT IN ('archive','inactif') AS active,
         s.dispatch_mode AS mode,s.dispatch_recipient AS "originalRecipient",
@@ -74,7 +74,7 @@ export async function claimMaterialRfqDispatch(id: string, supplierId: string, a
       (setting.mode === "test" && !sink ? normalizeEmail(row.actorEmail) : supplierEmail);
     const issue = !row.active ? "Fournisseur inactif." :
       row.blocked || row.expired ? "Vérifiez la remise du précédent envoi avant de relancer." :
-      !supplierEmail ? "Renseignez une adresse e-mail valide dans la fiche fournisseur." :
+      !supplierEmail ? "Renseignez une adresse valide dans la fiche fournisseur ou désignez un contact principal avec une adresse." :
       !recipient ? "L’adresse e-mail du compte de recette est manquante ou invalide." : null;
     if (issue || !recipient) {
       await tx.query(`UPDATE public.material_rfq_suppliers SET send_status='FAILED',dispatch_issue=$3
