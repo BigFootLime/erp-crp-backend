@@ -16,7 +16,27 @@ import {
   evaluateOfPreparation,
 } from "./production-preparation.repository";
 import type { z } from 'zod';
-import type { operationProgrammingSchema, manualPosteSchema } from '../validators/production-workbench.validators';
+import type { manualPosteSchema, operationProgrammingSchema, preplanCorrectionSchema } from '../validators/production-workbench.validators';
+
+export async function repoReopenPreplanDossier(id: number, input: z.infer<typeof preplanCorrectionSchema>, audit: AuditContext) {
+  return withRealtimeOutboxTransaction(await pool.connect(), async tx => {
+    try {
+      await tx.query('SELECT public.reopen_of_preplan_dossier($1,$2,$3,$4,$5,$6)',
+        [id,input.expected_updated_at,input.snapshot_sha256,input.version_id,input.reason,audit.user_id]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if ((error as {code?:string}).code === 'P0002') throw new HttpError(404,'OF_NOT_FOUND','Ordre de fabrication introuvable.');
+      if (message.startsWith('OF_CORRECTION_BLOCKED: '))
+        throw new HttpError(409,'OF_CORRECTION_BLOCKED', message.slice('OF_CORRECTION_BLOCKED: '.length));
+      if (message === 'OF_DOSSIER_CHANGED') throw new HttpError(409,'OF_DOSSIER_CHANGED','Le dossier a changé. Rechargez la préparation.');
+      if (message === 'OF_CORRECTION_VERSION_INVALID') throw new HttpError(422,'OF_VERSION_CONFLICT','Choisissez un indice utilisable de cette pièce.');
+      if (message === 'OF_CORRECTION_HISTORY_INCONSISTENT') throw new HttpError(409,'OF_CORRECTION_HISTORY_INCONSISTENT','L’archive et la préparation figée ne concordent pas. La reprise est bloquée.');
+      throw error;
+    }
+    await preparationAudit(tx,audit,id,'production.preparation.reopen-before-planning',input);
+    return persistPreparationEvaluation(tx,id);
+  });
+}
 
 export async function repoAssignPreparationPoste(id: number, input: z.infer<typeof manualPosteSchema>, audit: AuditContext) {
   return withRealtimeOutboxTransaction(await pool.connect(), async tx => {

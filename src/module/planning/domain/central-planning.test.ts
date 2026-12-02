@@ -346,7 +346,8 @@ it("programme 9 h avec chauffe et pauses, et 6 h seulement pour les deux tours c
     {startMinute:480,endMinute:600}, {startMinute:615,endMinute:720},
     {startMinute:810,endMinute:960}, {startMinute:975,endMinute:1140},
   ]);
-  const turning = machineProductionShifts(machineWorkingMinutes("MCH-000011","TURNING"));
+  expect(machineWorkingMinutes("MCH-000011","TURNING",undefined,"Autre tour")).toBe(540);
+  const turning = machineProductionShifts(machineWorkingMinutes("MCH-000011","TURNING",undefined,"Hurco TM6"));
   expect(turning.at(-1)?.endMinute).toBe(945);
   expect(turning.reduce((minutes,shift)=>minutes+shift.endMinute-shift.startMinute,0)).toBe(360);
   expect(machineWorkingMinutes("MCH-000012","TURNING",{dailyMinutes:540,byMachineCode:{"MCH-000012":300}})).toBe(300);
@@ -364,4 +365,19 @@ it("favorise un autre client à échéance égale et laisse le premier occuper l
   expect(result.forecasts.a.start).toBe(result.forecasts.b.end);
   expect(simulate([b,high]).forecasts.high.start).toBe(from);
   expect(simulate([a]).forecasts.a.start).toBe(from);
+});
+
+it("répartit deux échéances différentes si elles restent tenables et protège le délai d’une phase aval", () => {
+  const a = task("a",{clientId:"A",clientDependencyCurrentPct:80,clientDependencyTargetPct:25, due:"2026-09-07T10:00:00Z"});
+  const b = task("b",{clientId:"B",clientDependencyCurrentPct:10,clientDependencyTargetPct:40, due:"2026-09-08T10:00:00Z"});
+  const simulate = (tasks: CentralTask[], dependencies: Parameters<typeof schedule>[0]["dependencies"] = []) =>
+    schedule({tasks, resources:[resource], dependencies, from, requested:tasks.map(t=>({taskId:t.id,earliestStart:from}))});
+  expect(simulate([a,b]).forecasts.b.start).toBe(from);
+  expect(simulate([{...a,due:"2026-09-07T08:00:00Z"},b]).forecasts.a.start).toBe(from);
+  const child = task("packing",{view:"cutting",due:"2026-09-07T10:00:00Z"});
+  const edge = {predecessorId:"a",successorId:"packing",transferQuantity:null,releasedQuantity:0,lagMinutes:0};
+  const fixedResource = {...resource,id:"other",kind:"POSTE" as const};
+  const input = {tasks:[a,b,{...child,eligibleResourceIds:["other"],resourceIds:["other"]}], resources:[resource,fixedResource],
+    dependencies:[edge],from,requested:[a,b].map(t=>({taskId:t.id,earliestStart:from}))};
+  expect(schedule(input).forecasts.a.start).toBe(from);
 });

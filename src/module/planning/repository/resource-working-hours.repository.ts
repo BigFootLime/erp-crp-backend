@@ -83,8 +83,8 @@ export function saveMachineHours(input: { machineId: string; dailyMinutes: numbe
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[RESOURCE_WORKING_HOURS_KEY]);
     const { rows:[settings] } = await tx.query<{revision:string}>("SELECT revision::text FROM public.planning_central_settings WHERE singleton FOR UPDATE");
     if (settings?.revision !== input.revision) throw new HttpError(409,"PLANNING_STALE","Les horaires ont changé. Rechargez le planning.");
-    const { rows:[machine] } = await tx.query<{code:string;type:string}>(
-      "SELECT code,type::text FROM public.machines WHERE id=$1::uuid AND archived_at IS NULL FOR SHARE",[input.machineId]);
+    const { rows:[machine] } = await tx.query<{code:string;type:string;name:string}>(
+      "SELECT code,type::text,name FROM public.machines WHERE id=$1::uuid AND archived_at IS NULL FOR SHARE",[input.machineId]);
     if (!machine) throw new HttpError(404,"PLANNING_MACHINE_NOT_FOUND","Cette machine ne figure plus dans le planning.");
     const current = await readResourceHours(tx,true);
     const previous = current.value.machineCapacity;
@@ -93,7 +93,7 @@ export function saveMachineHours(input: { machineId: string; dailyMinutes: numbe
     if (input.dailyMinutes === null) delete byMachineCode[code];
     else byMachineCode[code] = input.dailyMinutes;
     const machineCapacity = { dailyMinutes: previous?.dailyMinutes ?? DEFAULT_MACHINE_CAPACITY, byMachineCode };
-    const dailyWorkingMinutes = machineWorkingMinutes(code,machine.type,machineCapacity);
+    const dailyWorkingMinutes = machineWorkingMinutes(code,machine.type,machineCapacity,machine.name);
     if (previous?.byMachineCode[code] === machineCapacity.byMachineCode[code]) return { dailyWorkingMinutes };
     await tx.query(`INSERT INTO public.erp_settings(key,value_json,created_by,updated_by)
       VALUES($1,$2::jsonb,$3,$3) ON CONFLICT(key) DO UPDATE SET value_json=EXCLUDED.value_json,updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by`,
@@ -105,7 +105,7 @@ export function saveMachineHours(input: { machineId: string; dailyMinutes: numbe
     await repoInsertAuditLog({tx,user_id:audit.user_id,ip:audit.ip,user_agent:audit.user_agent,device_type:audit.device_type,
       os:audit.os,browser:audit.browser,body:{event_type:"ACTION",action:"planning.machine-hours.configure",
       page_key:audit.page_key,entity_type:"machine",entity_id:input.machineId,path:audit.path,
-      details:{previous:machineWorkingMinutes(code,machine.type,previous),dailyWorkingMinutes}}});
+      details:{previous:machineWorkingMinutes(code,machine.type,previous,machine.name),dailyWorkingMinutes}}});
     return {dailyWorkingMinutes};
   });
 }

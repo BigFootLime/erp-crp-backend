@@ -83,6 +83,13 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
   for(const d of debitAdjustments){const id=effectiveNeed(d.need_id)!;adjustmentsByNeed.set(id,(adjustmentsByNeed.get(id)??0)+d.adjustment);}
   const reservations=(await tx.query(`SELECT r.id::text,r.material_need_id::text,to_jsonb(r)->>'cut_source_ref' AS cut_source_ref,to_jsonb(r)->>'cut_version_id' AS cut_version_id,r.article_id::text,r.qty_reserved::float8,r.qty_consumed::float8,r.status,r.row_version,r.lot_id::text,
     r.stock_batch_id::text,(r.expires_at IS NULL OR r.expires_at>now()) AS unexpired,
+    (r.source_type='OF' AND r.of_id=$1 AND r.lot_id IS NOT NULL AND r.stock_batch_id IS NOT NULL AND COALESCE(r.qty_consumed,0)=0 AND COALESCE(r.qty_prepared,0)=0
+      AND r.of_component_requirement_id IS NULL
+      AND NOT EXISTS(SELECT 1 FROM public.of_customer_material_receipt_transfers t WHERE t.reservation_id=r.id)
+      AND NOT EXISTS(SELECT 1 FROM public.production_consolidation_material_holds h WHERE h.producer_reservation_id=r.id)
+      AND NOT EXISTS(SELECT 1 FROM public.production_consolidation_material_transfers t WHERE t.reservation_id=r.id)
+    ) AS replaceable,
+    EXISTS(SELECT 1 FROM public.of_material_receipt_transfers t WHERE t.reservation_id=r.id) AS receipt_bound,
     l.lot_status,l.lot_code FROM public.stock_reservations r LEFT JOIN public.lots l ON l.id=r.lot_id
     WHERE(r.of_id=$1 OR(r.source_type='OF' AND r.source_id=$1::text)) AND(r.status IN ('ACTIVE','CONSUMED') OR r.qty_consumed>0)
       AND(r.status='CONSUMED' OR r.qty_consumed>0 OR r.expires_at IS NULL OR r.expires_at>now()) ORDER BY r.created_at,r.id`,[ofId])).rows;

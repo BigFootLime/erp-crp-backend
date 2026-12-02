@@ -95,11 +95,16 @@ export function capacitySlot(resources: Resource[], occupied: Map<string, Interv
   }
   return null;
 }
-function* operationsByCustomer(ready: CentralTask[], pressure: (task: CentralTask) => number) {
-  // Retain the scheduling priority and exact commercial date, then interleave clients with similar urgency.
+function* operationsByCustomer(ready: CentralTask[], pressure: (task: CentralTask) => number, flexibleDates: boolean) {
   for (let first = 0; first < ready.length;) {
     let end = first + 1;
-    while (end < ready.length && ready[end].priority === ready[first].priority && ready[end].due === ready[first].due) end++;
+    while (end < ready.length && ready[end].priority === ready[first].priority) {
+      const current = ready[end];
+      const mayShareCapacity = flexibleDates && current.view === "machines" && ready[first].view === "machines";
+      if (!mayShareCapacity && current.due !== ready[first].due) break;
+      if (flexibleDates && current.view !== ready[first].view) break;
+      end++;
+    }
     const queues = new Map<string, { tasks: CentralTask[]; cursor: number }>();
     for (const task of ready.slice(first,end)) {
       const customer = task.view === "machines" ? task.clientId ?? "" : "";
@@ -127,12 +132,38 @@ function* operationsByCustomer(ready: CentralTask[], pressure: (task: CentralTas
   }
 }
 
-export function schedule(input: {
+type ScheduleInput = {
   tasks: CentralTask[]; resources: Resource[]; dependencies: Dependency[]; from: string;
   requested: Array<{ taskId: string; earliestStart: string; resourceIds?: string[]; autoAssign?: boolean }>;
   signal?: AbortSignal;
   reserveOperationMargin?: boolean;
-}): ScheduleResult {
+};
+
+export function schedule(input: ScheduleInput): ScheduleResult {
+  const baseline = scheduleByPriority(input, false);
+  if (!baseline.feasible) return baseline;
+  const affected = new Set(baseline.affected);
+  const candidates = input.tasks.filter(task => affected.has(task.id) && task.view === "machines" &&
+    task.clientId && !task.locked && task.commitment !== "DONE" && task.commitment !== "STARTED");
+  if (!candidates.some(task => task.clientDependencyTargetPct != null) ||
+      new Set(candidates.map(task => task.clientId)).size < 2 ||
+      new Set(candidates.map(task => task.due)).size < 2) return baseline;
+
+  // Prefer spreading machine hours only if all operations still fit, including downstream commitments.
+  const balanced = scheduleByPriority(input, true);
+  if (!balanced.feasible) return baseline;
+  const existingConflicts = new Set(baseline.conflicts.map(c => JSON.stringify([c.taskId, c.code, c.relatedTaskId])));
+  if (balanced.conflicts.some(c => !existingConflicts.has(JSON.stringify([c.taskId, c.code, c.relatedTaskId])))) return baseline;
+  for (const task of input.tasks) {
+    const before = baseline.forecasts[task.id];
+    if (!before) continue;
+    const after = balanced.forecasts[task.id];
+    if (!after || (task.due && ms(after.end) > Math.max(ms(before.end), ms(task.due)))) return baseline;
+  }
+  return balanced;
+}
+
+function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): ScheduleResult {
   const margin = input.reserveOperationMargin ? OPERATION_CAPACITY_MARGIN : 0;
   const result: ScheduleResult = { changes: [], forecasts: {}, conflicts: [], feasible: false, affected: [] };
   const byId = new Map(input.tasks.map(t => [t.id, t]));
@@ -202,7 +233,7 @@ export function schedule(input: {
     readyIds = [];
     if (!ready.length) { for (const id of pending) conflict(id, "DEPENDENCY_CYCLE", "Les dépendances forment un cycle."); break; }
     const queue = ready.some(t => t.view === "machines" && t.clientDependencyTargetPct != null)
-      ? operationsByCustomer(ready,pressure) : ready;
+      ? operationsByCustomer(ready,pressure,flexibleDates) : ready;
     for (const t of queue) {
       pending.delete(t.id);
       for (const d of outgoing.get(t.id) ?? []) if (pending.has(d.successorId)) {

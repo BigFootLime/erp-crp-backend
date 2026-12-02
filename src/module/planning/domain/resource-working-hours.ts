@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { WORKSTATION_TYPES } from "../../production/domain/workstation-defaults";
 
-// CRP operating capacity in minutes. Exact inventory codes avoid matching a different lathe by model name.
-const SIX_HOUR_LATHE_CODES = new Set(["MCH-000199", "MCH-000200", "MCH-000011", "MCH-000012", "HM6", "TMX8"]);
+// Match the named workshop lathes in each inventory; generated inventory codes differ across databases.
+const SIX_HOUR_LATHE = /^(?:HURCO\s+)?(?:HM6|TM6|TMX8I?)$/i;
 export const DEFAULT_MACHINE_CAPACITY = 9 * 60;
 export const MACHINE_DISPLAY_WINDOW = { startMinute: 7 * 60, endMinute: 19 * 60 };
 const PRODUCTION_SHIFTS = [
@@ -21,9 +21,9 @@ export function machineProductionShifts(dailyMinutes: number) {
   });
 }
 
-export function machineWorkingMinutes(code: string, type: string, policy?: { dailyMinutes: number; byMachineCode: Record<string, number> }) {
+export function machineWorkingMinutes(code: string, type: string, policy?: { dailyMinutes: number; byMachineCode: Record<string, number> }, name = "") {
   const match = code.trim().toUpperCase();
-  return policy?.byMachineCode[match] ?? (type === "TURNING" && SIX_HOUR_LATHE_CODES.has(match) ? 6 * 60 : policy?.dailyMinutes ?? DEFAULT_MACHINE_CAPACITY);
+  return policy?.byMachineCode[match] ?? (type === "TURNING" && (SIX_HOUR_LATHE.test(name.trim()) || SIX_HOUR_LATHE.test(match)) ? 6 * 60 : policy?.dailyMinutes ?? DEFAULT_MACHINE_CAPACITY);
 }
 
 export const RESOURCE_WORKING_HOURS_KEY = "planning.resource_working_hours";

@@ -259,7 +259,7 @@ export async function readCentralResources(tx: CentralQuery, from: string, to: s
     const machineCode = str(row.machine_code)?.trim().toUpperCase();
     const startMinute = hours(override?.start ?? row.day_start);
     const normalEnd = hours(override?.end ?? row.day_end);
-    const dailyMinutes = machineCode ? machineWorkingMinutes(machineCode,String(row.machine_type),overrides.data.machineCapacity) : undefined;
+    const dailyMinutes = machineCode ? machineWorkingMinutes(machineCode,String(row.machine_type),overrides.data.machineCapacity,str(row.label) ?? "") : undefined;
     const shifts = dailyMinutes === undefined ? [{startMinute,endMinute:normalEnd}] : machineProductionShifts(dailyMinutes);
     const machineGroup = row.machine_type === "MILLING" || row.machine_type === "TURNING" ? row.machine_type : "OTHER";
     const closures = Array.isArray(row.closures) ? row.closures as Array<{start:string;end:string}> : [];

@@ -145,7 +145,8 @@ async function evaluateOfReadiness(tx: DbQueryer, ofId: number): Promise<OfReadi
     SELECT o.id::text AS id, o.technical_snapshot_sha256,
       jsonb_typeof(o.technical_snapshot) = 'object' AS technical_snapshot_present,
       statement_timestamp()::text AS evaluated_at,
-      (SELECT count(*)::int FROM public.of_operations op WHERE op.of_id = o.id) AS operation_count,
+      (SELECT count(*)::int FROM public.of_operations op WHERE op.of_id = o.id
+        AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)) AS operation_count,
       -- A cancelled or archived planning event is historical noise, not
       -- reservable execution capacity. Keep this aligned with the planning
       -- module's active-event predicates.
@@ -155,7 +156,8 @@ async function evaluateOfReadiness(tx: DbQueryer, ofId: number): Promise<OfReadi
           AND pe.archived_at IS NULL
           AND pe.status <> 'CANCELLED') AS planned_event_count,
       (SELECT count(DISTINCT op.id)::int FROM public.of_operations op
-        WHERE op.of_id = o.id AND EXISTS (
+        WHERE op.of_id = o.id AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)
+        AND EXISTS (
           SELECT 1 FROM public.operation_dossiers d
           JOIN public.operation_dossier_versions dv ON dv.dossier_id = d.id
           JOIN public.operation_dossier_version_documents dd ON dd.dossier_version_id = dv.id
@@ -3166,6 +3168,7 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
         LIMIT 1
       ) open_log ON TRUE
       WHERE op.of_id = $1::bigint
+        AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)
       ORDER BY op.phase ASC, op.id ASC
     `,
     [params.of_id, userId]
@@ -3327,6 +3330,7 @@ export async function repoListOrdresFabrication(filters: ListOfQueryDTO): Promis
           COUNT(*) FILTER (WHERE op.status = 'DONE') AS done_ops
         FROM of_operations op
         WHERE op.of_id = o.id
+          AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)
       ) ops ON TRUE
       ${whereSql}
       ORDER BY ${orderBy} ${orderDir}, o.id ${orderDir}
@@ -3544,6 +3548,7 @@ export async function repoGetOrdreFabricationTree(id: number): Promise<OrdreFabr
           COUNT(*) FILTER (WHERE op.status = 'DONE') AS done_ops
         FROM of_operations op
         WHERE op.of_id = e.id
+          AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)
       ) ops ON TRUE
       ORDER BY e.path_ids ASC
     `,

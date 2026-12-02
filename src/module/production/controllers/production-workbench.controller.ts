@@ -1,4 +1,8 @@
 import { canValidateTechnicalDossier } from "../domain/technical-dossier-approval";
+import { preplanCorrectionSchema } from '../validators/production-workbench.validators';
+import { requestHasGrantedAccountModuleAccess } from '../../access-control/context/account-module-access.context';
+import { roleHasOfCapability } from '../domain/of-rbac';
+import { svcReopenPreplanDossier } from '../services/production-workbench.service';
 import type { Request } from "express";
 import { consumableRights } from "./consumable-procurement.controller";
 import { redactOfPreparationPrices } from "../domain/of-purchase-price-visibility";
@@ -75,6 +79,11 @@ export const assignPreparationPoste = asyncHandler(async (req,res) => {
   res.json(await presentPreparation(req, () => svcAssignPreparationPoste(ofIdParamSchema.parse({params:req.params}).params.id,
     manualPosteSchema.parse(req.body),buildAuditContext(req))));
 });
+export const reopenPreplanDossier = asyncHandler(async (req,res) => {
+  res.json(await presentPreparation(req, () => svcReopenPreplanDossier(
+    ofIdParamSchema.parse({params:req.params}).params.id, preplanCorrectionSchema.parse(req.body), buildAuditContext(req),
+  )));
+});
 export const prepareOperationProgramming = asyncHandler(async (req,res) => {
   res.json(await presentPreparation(req, () => svcPrepareOperationProgramming(ofIdParamSchema.parse({params:req.params}).params.id,
     operationProgrammingSchema.parse(req.body),buildAuditContext(req))));
@@ -139,7 +148,8 @@ export const ofImprovementReturns = asyncHandler(async (req, res) => {
 });
 export const preparationWorkbench = asyncHandler(async (req, res) => {
   const data = await presentPreparation(req, () => svcPreparationWorkbench(ofIdParamSchema.parse({ params: req.params }).params.id));
-  res.json({ ...data, can_validate: canValidateTechnicalDossier(req.user) });
+  const mayEdit = requestHasGrantedAccountModuleAccess(req) || roleHasOfCapability(req.user?.role,'edit_prelaunch');
+  res.json({ ...data, ...(!mayEdit ? { preplan_correction: undefined } : {}), can_validate: canValidateTechnicalDossier(req.user) });
 });
 export const savePreparationDecisions = asyncHandler(async (req, res) => {
   res.json(
