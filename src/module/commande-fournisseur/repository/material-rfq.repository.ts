@@ -35,6 +35,13 @@ type OfferRow = MaterialRfqOffer & { rfqId: string; supplierId: string };
 const headerColumns = `id::text,title,currency,status,awarded_supplier_id::text AS "awardedSupplierId",
   order_id::text AS "orderId",award_tier_ids::text[] AS "awardTierIds",created_at::text AS "createdAt",closed_at::text AS "closedAt"`;
 
+// Prefer the published supplier address, then their explicitly designated active contact.
+export const materialRfqSupplierEmail = `
+  COALESCE(NULLIF(btrim(f.email), ''), (
+    SELECT NULLIF(btrim(contact.email), '') FROM public.fournisseur_contacts contact
+     WHERE contact.fournisseur_id=f.id AND contact.actif AND contact.is_primary
+  ))`;
+
 function rfqNotFound() {
   return new HttpError(404, "MATERIAL_RFQ_NOT_FOUND", "Appel d’offres introuvable.");
 }
@@ -67,7 +74,7 @@ async function readDetailsTx(tx: Db, headers: Header[]) {
        FROM public.material_rfq_tiers WHERE rfq_id=ANY($1::uuid[]) ORDER BY quantity,id`, [ids]);
   const suppliers = await tx.query<SupplierRow>(
       `SELECT s.supplier_id::text AS id,s.rfq_id::text AS "rfqId",s.supplier_name AS name,
-        CASE WHEN s.dispatch_started_at IS NULL THEN f.email ELSE s.email END AS email,
+        CASE WHEN s.dispatch_started_at IS NULL THEN ${materialRfqSupplierEmail} ELSE s.email END AS email,
         s.send_status AS "sendStatus",s.sent_at::text AS "sentAt",s.responded_at::text AS "respondedAt",s.dispatch_issue AS "dispatchIssue",
         attachment.name AS "attachmentName",COALESCE(attachment.items,'[]'::jsonb) AS attachments
        FROM public.material_rfq_suppliers s JOIN public.fournisseurs f ON f.id=s.supplier_id

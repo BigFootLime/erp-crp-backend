@@ -1406,9 +1406,22 @@ export async function repoDossier(params: {
              op.id AS operation_id, op.phase, op.designation AS operation_designation,
              op.status::text AS operation_status, op.temps_total_planned, op.temps_total_real,
              op.machine_id, op.poste_id, op.notes AS operation_notes,
-             op.source_piece_operation_id, op.tp, op.tf_unit, op.qte, op.coef
+             op.source_piece_operation_id, op.tp, op.tf_unit, op.qte, op.coef,
+             source.type_operation::text AS operation_type,
+             (
+               SELECT sum(q.qty_good)::float8 FROM public.production_quantity_declarations q
+               WHERE q.operation_id = (
+                 SELECT previous.id FROM public.of_operations previous
+                  WHERE previous.of_id = op.of_id AND previous.phase < op.phase AND previous.status::text = 'DONE'
+                    AND (previous.revision_id IS NULL OR EXISTS (
+                      SELECT 1 FROM public.of_revisions r WHERE r.id = previous.revision_id AND r.statut = 'ACTIVE'
+                    ))
+                  ORDER BY previous.phase DESC, previous.id DESC LIMIT 1
+               )
+             ) AS previous_good
         FROM public.ordres_fabrication o
         JOIN public.of_operations op ON op.of_id = o.id
+        LEFT JOIN public.pieces_techniques_operations source ON source.id = op.source_piece_operation_id
        WHERE o.id = $1 AND op.id = $2
     )
     SELECT

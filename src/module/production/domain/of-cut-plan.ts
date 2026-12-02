@@ -12,6 +12,7 @@ export const cutPlanSchema = z
           .object({
             needKey: z.string().guid(),
             purchaseBars: z.number().int().min(0).max(100000),
+            receiptLotId: z.string().guid().optional(),
             bars: z
               .array(
                 z

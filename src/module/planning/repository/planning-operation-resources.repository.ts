@@ -21,7 +21,7 @@ export async function readOperationQualifications(tx:Pick<PoolClient,"query">,op
       )
       SELECT op.id::text,NULLIF(btrim(op.machine_family_code),'') AS family,frozen.operation_type,
         CASE WHEN op.poste_id IS NOT NULL AND (p.id IS NULL OR NOT p.is_active OR p.archived_at IS NOT NULL) THEN '{}'::text[]
-          WHEN frozen.operation_type IN ('DECOUPE','ASSEMBLAGE','CONTROLE','LAVAGE','EMBALLAGE','AUTRE')
+          WHEN frozen.operation_type IN ('DECOUPE','ASSEMBLAGE','MONTAGE','CONTROLE','LAVAGE','EMBALLAGE','AUTRE')
           AND p.id IS NOT NULL AND p.is_active AND p.archived_at IS NULL AND p.machine_id IS NULL AND op.machine_id IS NULL
           THEN ARRAY['poste:'||p.id::text]
           ELSE COALESCE(array_agg(r.id ORDER BY r.id) FILTER(WHERE r.id IS NOT NULL),'{}'::text[]) END AS eligible

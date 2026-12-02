@@ -17,6 +17,7 @@ export const operationTypeSchema = z.enum([
   "DECOUPE",
   "REPRISE",
   "ASSEMBLAGE",
+  "MONTAGE",
   "CONTROLE",
   "LAVAGE",
   "SOUS_TRAITANCE",

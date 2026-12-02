@@ -103,6 +103,8 @@ SELECT jsonb_build_object(
     ORDER BY due_date,livraison_affaire_id,id) FROM progress),'[]'),
   'sourceOrders',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',source.id,'number',source.numero,'launched',source.quantite_lancee,
     'remaining',COALESCE(commitment.quantity,0)) ORDER BY source.id) FROM sources source LEFT JOIN commitments commitment ON commitment.id=source.id),'[]'),
+  'otherOrderIds',COALESCE((SELECT jsonb_agg(id ORDER BY id) FROM commitments
+    WHERE id NOT IN(SELECT id FROM source_ids) AND quantity>0),'[]'),
   'quantity',jsonb_build_object(
     'quantiteDemandee',CASE WHEN EXISTS(SELECT 1 FROM lines) THEN (SELECT quantity FROM demand) ELSE (SELECT quantite_lancee FROM current_of) END,
     'quantiteLivree',COALESCE((SELECT sum(shipped) FROM progress),0),
@@ -117,6 +119,7 @@ export type OfDocumentCommercialProjection = {
   affairs: OfDocumentAffaire[];
   sourceOrders: Array<{ id: number; number: string; launched: number; remaining: number }>;
   quantity: OfQuantityInput;
+  otherOrderIds: number[];
 };
 
 export async function readOfDocumentCommercial(tx: DbQueryer, ofId: number): Promise<OfDocumentCommercialProjection> {
@@ -142,10 +145,34 @@ export async function readOfDeliveryAffairs(tx: DbQueryer, ofId: number): Promis
       AND o.affaire_id IN (a.livraison_affaire_id,a.production_affaire_id)
     JOIN public.affaire f ON f.id=a.livraison_affaire_id AND f.statut::text NOT IN ('ANNULE','ANNULEE','CANCELLED')
     ORDER BY a.id,o.id
-  ) SELECT d.affaire_id,d.reference,d.source_of_id,COALESCE(p.quantity,d.qty_ordered)::float8 AS quantity,
-    COALESCE(p.due_date,r.initial_due_date,d.delai_client)::text AS due_date,
-    (r.id IS NOT NULL) AS confirmed
-  FROM deliveries d LEFT JOIN public.delivery_promise_roots r ON r.allocation_id=d.id AND d.ar_sent_at IS NOT NULL
-  LEFT JOIN public.delivery_promise_parts p ON p.root_id=r.id AND p.retired_at IS NULL
-  ORDER BY COALESCE(p.due_date,r.initial_due_date,d.delai_client),d.affaire_id,p.id`, [ofId])).rows;
+  ), cadences AS (
+    SELECT d.id,d.affaire_id,d.reference,d.source_of_id,p.id AS part_id,
+      COALESCE(p.quantity,d.qty_ordered) AS quantity,
+      COALESCE(p.due_date,r.initial_due_date,d.delai_client) AS due_date,
+      (r.id IS NOT NULL) AS confirmed,
+      COALESCE(shipped.quantity,0) AS shipped,
+      least(COALESCE(p.quantity,d.qty_ordered), COALESCE(part_shipped.quantity,0)) AS cadence_shipped
+    FROM deliveries d
+    LEFT JOIN public.delivery_promise_roots r ON r.allocation_id=d.id AND d.ar_sent_at IS NOT NULL
+    LEFT JOIN public.delivery_promise_parts p ON p.root_id=r.id AND p.retired_at IS NULL
+    LEFT JOIN LATERAL (
+      SELECT sum(item.quantite) AS quantity FROM public.bon_livraison_ligne_allocations item
+      JOIN public.bon_livraison_ligne line ON line.id=item.bon_livraison_ligne_id
+      JOIN public.bon_livraison bl ON bl.id=line.bon_livraison_id
+      WHERE item.commande_ligne_affaire_allocation_id=d.id AND bl.statut::text IN ('SHIPPED','DELIVERED')
+    ) shipped ON true
+    LEFT JOIN LATERAL (
+      SELECT sum(shipment.quantity) AS quantity FROM public.delivery_promise_shipments shipment
+      WHERE shipment.part_id=p.id
+    ) part_shipped ON true
+  ), progress AS (
+    SELECT *, cadence_shipped + least(quantity-cadence_shipped, greatest(0,
+      shipped-sum(cadence_shipped) OVER(PARTITION BY id)
+      -COALESCE(sum(quantity-cadence_shipped) OVER(
+        PARTITION BY id ORDER BY due_date,part_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0))) AS delivered
+    FROM cadences
+  )
+  SELECT affaire_id,reference,source_of_id,quantity::float8,due_date::text,confirmed,
+    delivered::float8 AS delivered_quantity,(quantity-delivered)::float8 AS remaining_quantity
+  FROM progress ORDER BY due_date,affaire_id,part_id`, [ofId])).rows;
 }

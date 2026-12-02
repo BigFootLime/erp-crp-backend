@@ -1757,6 +1757,7 @@ export type FinishOperationPreview = {
   remaining_after: number;
   will_stop_segment: boolean;
   will_complete_operation: boolean;
+  final_operation: boolean;
   requires_quality_decision: boolean;
   warnings: string[];
   /** Empreinte de l'aperçu : la confirmation doit la présenter à l'identique. */
@@ -1781,7 +1782,15 @@ async function buildFinishPreview(
   const opRes = await tx.query(
     `
       SELECT op.id::text AS id, op.phase, op.designation, op.status::text AS status,
-             op.temps_total_real::float8 AS temps_total_real, op.of_id::int AS of_id
+             op.temps_total_real::float8 AS temps_total_real, op.of_id::int AS of_id,
+             NOT EXISTS (
+               SELECT 1 FROM public.of_operations other
+               WHERE other.of_id = op.of_id AND other.id <> op.id AND other.status::text <> 'CANCELLED'
+                 AND (other.revision_id IS NULL OR EXISTS (
+                   SELECT 1 FROM public.of_revisions r WHERE r.id = other.revision_id AND r.statut = 'ACTIVE'
+                 ))
+                 AND other.status::text <> 'DONE'
+             ) AS final_operation
       FROM public.of_operations op WHERE op.id = $1::uuid
     `,
     [params.body.operation_id]
@@ -1858,9 +1867,10 @@ async function buildFinishPreview(
     });
     warnings.push(`La production dépasse la quantité lancée de ${-remainingAfter} pièce(s), dans la tolérance atelier de 10 %.`);
   }
-  warnings.push(
-    "Aucune entrée en stock n'est créée : la mise en stock passe par la réception de production."
-  );
+  const finalOperation = Boolean(params.body.complete_operation && operation.final_operation);
+  warnings.push(finalOperation
+    ? "Après validation de l’opération, la réception des pièces bonnes s’ouvre."
+    : "Aucune entrée en stock n'est créée : la mise en stock passe par la réception de production.");
 
   const preview = {
     of: {
@@ -1886,6 +1896,7 @@ async function buildFinishPreview(
     remaining_after: remainingAfter,
     will_stop_segment: Boolean(params.body.stop_active_segment) && Boolean(activeRes.rows[0]),
     will_complete_operation: Boolean(params.body.complete_operation),
+    final_operation: finalOperation,
     requires_quality_decision: declared.qty_scrap > 0 || declared.qty_pending_control > 0,
     warnings,
   };
@@ -1899,6 +1910,7 @@ async function buildFinishPreview(
     already_declared: preview.already_declared,
     active_segment_id: preview.active_segment?.id ?? null,
     will_complete_operation: preview.will_complete_operation,
+    ...(preview.final_operation ? { final_operation: true } : {}),
     ...(authorization?{authorization_version:authorization.version}:{}),
   });
 

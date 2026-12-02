@@ -1,6 +1,9 @@
 import type { PoolClient } from "pg";
 
 import pool from "../../../config/database";
+import { readStockLaneRoutingTx } from "../../stock/repository/stock-lane-routing.repository";
+import { readOfDeliveryAffairs, readOfDocumentCommercial } from "./of-document-commercial.repository";
+import type { OfDeliveryAffair } from "../types/production.types";
 import { HttpError } from "../../../utils/httpError";
 
 export type OfReceiptContext = {
@@ -25,6 +28,11 @@ export type OfReceiptContext = {
   received_qty_ok: number;
   qty_ok_receivable: number;
   default_location_id: string | null;
+  delivery_affairs: OfDeliveryAffair[];
+  finished_goods_location_id: string | null;
+  final_output_coverage: { demand: number; already_covered: number; delivered_or_reserved: number } | null;
+  assembly_targets: Array<{ of_id: number; number: string }>;
+  stock_destinations: Array<{ lane: "DELIVERY" | "ASSEMBLY" | "FREE"; label: string }>;
   output_lots: Array<{
     lot_id: string;
     lot_code: string;
@@ -225,7 +233,23 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
       ).rows[0]?.location_id ?? null
     : null;
   const defaultLocationId = internalLocationId ?? configuredDefaultLocationId;
+  const laneRouting = await readStockLaneRoutingTx(pool);
+  const finishedGoodsLocationId = laneRouting.routing_active
+    ? laneRouting.destinations.find(destination => destination.lane === "FREE")?.location_id ?? null : null;
 
+  const commercial = ofRow.commande_ligne_id !== null && Number(ofRow.quantite_bonne) < Number(ofRow.quantite_lancee)
+    ? await readOfDocumentCommercial(pool, ofId) : null;
+  const finalOutputCoverage = commercial?.scope === "CUSTOMER" ? {
+    demand: commercial.quantity.quantiteDemandee,
+    already_covered: commercial.quantity.quantiteLivree + commercial.quantity.stockReserve + commercial.quantity.couvertAutresOf,
+    delivered_or_reserved: commercial.quantity.quantiteLivree + commercial.quantity.stockReserve,
+  } : null;
+  const assemblyTargets = (await pool.query<{ of_id: number; number: string }>(`
+    SELECT DISTINCT parent.id::int AS of_id,parent.numero AS number
+    FROM public.of_component_requirements requirement
+    JOIN public.ordres_fabrication parent ON parent.id=requirement.consuming_of_id
+    WHERE requirement.component_of_id=$1 AND requirement.status IN ('OPEN','COVERED')
+    ORDER BY parent.id::int`, [ofId])).rows;
   const magasinsRes = await pool.query<{ id: string; code: string; name: string; is_active: boolean }>(
     `
       SELECT
@@ -278,6 +302,13 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
     received_qty_ok: receivedQty,
     qty_ok_receivable: qtyOkReceivable,
     default_location_id: defaultLocationId,
+    delivery_affairs: await readOfDeliveryAffairs(pool, ofId),
+    finished_goods_location_id: finishedGoodsLocationId,
+    final_output_coverage: finalOutputCoverage,
+    assembly_targets: assemblyTargets,
+    stock_destinations: laneRouting.routing_active ? laneRouting.destinations.map(destination => ({
+      lane: destination.lane, label: `${destination.magasin_code} · ${destination.emplacement_code}`,
+    })) : [],
     output_lots: outputLotsRes.rows.map((r) => ({
       lot_id: r.lot_id,
       lot_code: r.lot_code,

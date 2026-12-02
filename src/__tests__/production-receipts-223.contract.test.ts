@@ -14,6 +14,19 @@ const base = {
 };
 
 describe("#223 production receipt contract", () => {
+  it("valide cinq étiquettes de dix et refuse un conditionnement incomplet ou sur une autre piste", () => {
+    const input = {
+      ...base, qty_ok: 50, label_batches: [{ pieces: 10, copies: 5, lane: "DELIVERY", affaire_id: 42 }],
+    };
+    expect(ofReceiptBodySchema.safeParse(input).success).toBe(true);
+    expect(ofReceiptBodySchema.safeParse({ ...input,
+      label_batches: [{ pieces: 10, copies: 4, lane: "DELIVERY", affaire_id: 42 }],
+    }).success).toBe(false);
+    expect(ofReceiptBodySchema.safeParse({ ...input,
+      label_batches: [{ pieces: 10, copies: 5, lane: "ASSEMBLY", affaire_id: 42 }],
+    }).success).toBe(false);
+  });
+
   it("allows the API to omit the location for an internal-order auto destination", () => {
     const parsed = ofReceiptBodySchema.parse({
       qty_ok: 4,

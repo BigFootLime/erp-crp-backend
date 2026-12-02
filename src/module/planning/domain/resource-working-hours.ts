@@ -2,7 +2,7 @@ import { z } from "zod";
 import { WORKSTATION_TYPES } from "../../production/domain/workstation-defaults";
 
 export const RESOURCE_WORKING_HOURS_KEY = "planning.resource_working_hours";
-export const STANDARD_POSTE_HOURS_TYPES = ["DECOUPE", "CONTROLE", "ASSEMBLAGE"] as const;
+export const STANDARD_POSTE_HOURS_TYPES = ["DECOUPE", "CONTROLE", "ASSEMBLAGE", "MONTAGE"] as const;
 
 const workingTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Saisissez une heure au format HH:MM.");
 const workingWindow = z.object({ start: workingTime, end: workingTime }).strict()
