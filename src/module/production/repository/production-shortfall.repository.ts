@@ -92,9 +92,11 @@ export async function readShortfallState(tx: Db, ofId: number, finished: boolean
         d.id,d.commande_ligne_id AS line_id,d.livraison_affaire_id AS affaire_id,o.id AS demand_of_id,
         o.article_id,o.piece_technique_id,o.piece_technique_version_id,c.client_id,c.id AS command_id,
         f.reference,COALESCE(promised.date,l.delai_client) AS due_date,
-        s.share-COALESCE((SELECT sum(k.quantity) FROM public.production_shortfall_assignments a
-          JOIN public.production_shortfall_receipt_credits k ON k.assignment_id=a.id
-          WHERE a.finished_of_id=$1 AND a.allocation_id=d.id),0) AS share,
+        CASE WHEN bool_or(s.share IS NULL) OVER (PARTITION BY d.id) THEN NULL
+          ELSE sum(s.share) OVER (PARTITION BY d.id)-COALESCE((SELECT sum(k.quantity)
+            FROM public.production_shortfall_assignments a
+            JOIN public.production_shortfall_receipt_credits k ON k.assignment_id=a.id
+            WHERE a.finished_of_id=$1 AND a.allocation_id=d.id),0) END AS share,
         COALESCE(assigned.quantity,0) AS pending,
         greatest(0,d.qty_ordered - d.qty_delivered
           - COALESCE(reserved.quantity,0) - COALESCE(prepared.quantity,0) - COALESCE(other.quantity,0)) AS missing

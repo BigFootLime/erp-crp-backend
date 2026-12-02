@@ -20,7 +20,10 @@ export async function reserveReleasedShortfall(tx: Pick<PoolClient, "query">, ar
       greatest(0,a.quantity-COALESCE((SELECT sum(k.quantity)
         FROM public.production_shortfall_receipt_credits k WHERE k.assignment_id=a.id),0))::text AS remaining,
       (l.article_id=$2::uuid AND t.article_id=$2::uuid AND t.piece_technique_version_id=source.piece_technique_version_id
-        AND source.article_id=$2::uuid AND source.commande_ligne_id=l.id
+        AND source.article_id=$2::uuid AND COALESCE(d.article_ref_id,l.article_id)=$2::uuid
+        AND source.commande_ligne_id=l.id AND t.piece_technique_id=source.piece_technique_id
+        AND (t.client_id IS NULL OR t.client_id=customer.client_id)
+        AND customer.statut::text NOT IN ('ANNULE','ANNULEE','CANCELLED')
         AND source.affaire_id IN (d.livraison_affaire_id,d.production_affaire_id)
         AND f.statut::text NOT IN ('ANNULE','ANNULEE','CANCELLED')
         AND t.statut::text NOT IN ('ANNULE','CLOTURE')
@@ -30,6 +33,7 @@ export async function reserveReleasedShortfall(tx: Pick<PoolClient, "query">, ar
     JOIN public.ordres_fabrication source ON source.id=a.demand_of_id
     JOIN public.commande_ligne_affaire_allocation d ON d.id=a.allocation_id
     JOIN public.commande_ligne l ON l.id=d.commande_ligne_id
+    JOIN public.commande_client customer ON customer.id=l.commande_id AND customer.id=source.commande_id
     JOIN public.affaire f ON f.id=d.livraison_affaire_id
     WHERE a.target_of_id=$1
     ORDER BY d.commande_ligne_id,d.id,a.created_at,a.id`, [args.of_id,args.article_id])).rows;
