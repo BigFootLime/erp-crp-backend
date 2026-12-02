@@ -2,7 +2,7 @@ import { z } from "zod";
 import { WORKSTATION_TYPES } from "../../production/domain/workstation-defaults";
 
 // Match the named workshop lathes in each inventory; generated inventory codes differ across databases.
-const SIX_HOUR_LATHE = /^(?:HURCO\s+)?(?:HM6|TM6|TMX8I?)$/i;
+const SIX_HOUR_LATHE = /^(?:HURCO\s+)?(?:HM6|TM6|TMX8I?)(?:\s+01)?$/i;
 export const DEFAULT_MACHINE_CAPACITY = 9 * 60;
 export const MACHINE_DISPLAY_WINDOW = { startMinute: 7 * 60, endMinute: 19 * 60 };
 const PRODUCTION_SHIFTS = [
