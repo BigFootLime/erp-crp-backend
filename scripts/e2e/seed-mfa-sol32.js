@@ -18,12 +18,19 @@ async function main() {
     if (!keenan) throw new Error("KEENAN fixture missing");
     const encrypted = encryptMfaSecret(secret);
     await client.query(`UPDATE public.user_mfa_factors SET state='REVOKED', revoked_at=now(), updated_at=now() WHERE user_id=$1 AND state<>'REVOKED'`, [keenan.id]);
-    await client.query(
+    const factor = await client.query(
       `INSERT INTO public.user_mfa_factors
          (id,user_id,state,encrypted_secret,encryption_iv,encryption_tag,key_id,version,enrolled_at)
-       VALUES ('32000000-0000-4000-8000-000000000001',$1,'ACTIVE',$2,$3,$4,$5,1,now())`,
+       VALUES ('32000000-0000-4000-8000-000000000001',$1,'ACTIVE',$2,$3,$4,$5,1,now())
+       ON CONFLICT (id) DO UPDATE SET
+         state='ACTIVE', encrypted_secret=EXCLUDED.encrypted_secret,
+         encryption_iv=EXCLUDED.encryption_iv, encryption_tag=EXCLUDED.encryption_tag,
+         key_id=EXCLUDED.key_id, version=EXCLUDED.version, enrolled_at=EXCLUDED.enrolled_at,
+         revoked_at=NULL, updated_at=now()
+       WHERE user_mfa_factors.user_id=EXCLUDED.user_id`,
       [keenan.id, encrypted.encrypted, encrypted.iv, encrypted.tag, encrypted.keyId],
     );
+    if (factor.rowCount !== 1) throw new Error("KEENAN fixture factor belongs to another account");
 
     const passwordHash = await bcrypt.hash(password, 10);
     const adminResult = await client.query(
