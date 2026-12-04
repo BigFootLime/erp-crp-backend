@@ -61,32 +61,34 @@ describe.skipIf(!enabled)("Sous-rangs et assemblage — PostgreSQL jetable", () 
       expect((await create(payload, key)).replayed).toBe(true);
       const children = (await repoGetFabricationTree(parent.id))?.root.children;
       expect(children).toHaveLength(1);
-      expect(children?.[0]).toMatchObject({ ordre_affichage: 31, repere: "7", quantite_par_parent: 2.5 });
+      expect(children?.[0]).toMatchObject({ ordre_affichage: 7, repere: "7", quantite_par_parent: 2.5 });
       const where = await request(app).get("/pieces/" + child.id + "/assemblages").expect(200);
-      expect(where.body.items).toMatchObject([{ piece_id: parent.id, rang: 31, repere: "7", quantity: 2.5 }]);
+      expect(where.body.items).toMatchObject([{ piece_id: parent.id, rang: 7, repere: "7", quantity: 2.5 }]);
     }
   });
 
-  it("enregistre un repère NULL pour une création indépendante ou une association sans repère", async () => {
+  it("exige un repère pour une création indépendante et conserve les associations existantes", async () => {
     const mother = (await create({ commercial_scope: "CRP", indice_externe: "A", ensemble: true })).piece;
     const link = { parent_piece_id: mother.id, rang: 14, quantite: 2 };
     const { piece: child } = await create({
-      commercial_scope: "CRP", indice_externe: "B", sub_piece: { ...link, same_reference: false },
+      commercial_scope: "CRP", indice_externe: "B", sub_piece: { ...link, repere: 12, same_reference: false },
     });
     await repoAddBomLine(mother.id, { child_piece_id: child.id, rang: 30, quantite: 1 });
     const tree = await repoGetFabricationTree(mother.id);
-    expect(tree?.root.children.map(({ ordre_affichage, repere }) => [ordre_affichage, repere])).toEqual([[14, null], [30, null]]);
-    expect(createSubPieceTechniqueSchema.safeParse({
-      body: { name_piece: design, designation: design, sub_piece: { ...link, same_reference: true } },
-    }).success).toBe(false);
+    expect(tree?.root.children.map(({ ordre_affichage, repere }) => [ordre_affichage, repere])).toEqual([[12, "12"], [30, null]]);
+    for (const same_reference of [true, false]) {
+      expect(createSubPieceTechniqueSchema.safeParse({
+        body: { commercial_scope: "CRP", indice_externe: "B", name_piece: design, designation: design, sub_piece: { ...link, same_reference } },
+      }).success).toBe(false);
+    }
   });
 
   it("refuse le rang concurrent sans créer une pièce orpheline et interdit les déplacements", async () => {
     const mother = (await create({ commercial_scope: "CRP", indice_externe: "A", ensemble: true })).piece;
-    const attempts = await Promise.allSettled([14, 77].map((repere) => create({
-      designation: "Sous-rang synthétique " + repere,
+    const attempts = await Promise.allSettled([14, 77].map((rang) => create({
+      designation: "Sous-rang synthétique " + rang,
       commercial_scope: "CRP", indice_externe: "D",
-      sub_piece: { parent_piece_id: mother.id, same_reference: false, rang: 79, repere, quantite: 1 },
+      sub_piece: { parent_piece_id: mother.id, same_reference: false, rang, repere: 79, quantite: 1 },
     })));
     expect(attempts.filter((attempt) => attempt.status === "fulfilled")).toHaveLength(1);
     expect(attempts.find((attempt) => attempt.status === "rejected")).toMatchObject({ reason: { code: "BOM_RANK_TAKEN" } });

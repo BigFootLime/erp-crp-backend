@@ -1968,10 +1968,18 @@ export async function repoCreatePieceTechnique(
     }
 
     if (subPiece && parent) {
+      const usedMark = await client.query(
+        `SELECT 1 FROM public.pieces_techniques_nomenclature
+          WHERE parent_piece_technique_id=$1::uuid
+            AND parent_piece_technique_version_id IS NOT DISTINCT FROM $2::uuid
+            AND ltrim(btrim(repere), '0') = $3::text LIMIT 1`,
+        [subPiece.parent_piece_id, parent.bom_version_id, String(subPiece.repere)],
+      );
+      if (usedMark.rows.length) throw new HttpError(409, "BOM_RANK_TAKEN", "Ce repère est déjà utilisé dans cet assemblage.");
       await insertRankedBomLine(client, subPiece.parent_piece_id, parent.bom_version_id, {
         child_piece_id: pieceId,
-        rang: subPiece.rang,
-        repere: subPiece.repere == null ? null : String(subPiece.repere),
+        rang: subPiece.repere,
+        repere: String(subPiece.repere),
         quantite: subPiece.quantite,
       });
     }

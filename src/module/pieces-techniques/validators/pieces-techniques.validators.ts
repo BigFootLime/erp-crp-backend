@@ -218,7 +218,8 @@ function validateMaterialCutting(achat: { type_achat?: string; unite_prix?: stri
 const subPieceLinkSchema = z.object({
   parent_piece_id: uuid,
   parent_version_id: uuid.optional(),
-  rang: bomRank,
+  rang: bomRank.optional(),
+  repere: bomRank,
   quantite: z.coerce.number().positive(),
 })
 
@@ -226,8 +227,8 @@ const pieceCreationPayloadSchema = z.object({
   body: z.object({
     commercial_scope: z.enum(["CLIENTS", "CRP"]).optional(),
     sub_piece: z.discriminatedUnion("same_reference", [
-      subPieceLinkSchema.extend({ same_reference: z.literal(false), repere: bomRank.nullish() }),
-      subPieceLinkSchema.extend({ same_reference: z.literal(true), repere: bomRank }),
+      subPieceLinkSchema.extend({ same_reference: z.literal(false) }),
+      subPieceLinkSchema.extend({ same_reference: z.literal(true) }),
     ]).optional(),
     article_id: uuid.optional().nullable(),
     root_piece_technique_id: uuid.optional().nullable(),
