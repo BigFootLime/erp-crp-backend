@@ -9,10 +9,10 @@ export type ServicePreparation = PurchasePreparation & {
 export type ServicePreparationSource = {
     of: { id: number; quantity: number; hash: string | null; technicalVersion: string | null; ofRevisionId: string | null };
     hasDirectMaterial: boolean;
-    purchases: Array<{ id: string; article_id: string | null; designation?: string | null; nom?: string | null; gamme_operation_id?: string | null; materialProvider?: "CRP" | "SUPPLIER" }>;
+    purchases: Array<{ id: string; type_achat?: string; fournisseur_id?: string | null; article_id: string | null; designation?: string | null; nom?: string | null; gamme_operation_id?: string | null; materialProvider?: "CRP" | "SUPPLIER" }>;
     operations: Array<{ id: string; sourceId: string | null; label: string; returnDue: string | null }>;
     origins: Array<{ id: string; label: string }>;
-    offers: Array<{ id: string; articleId: string; supplierId: string; price: number | null; unit: string; delay: number | null }>;
+    offers: Array<{ id: string; preferred?: boolean; articleId: string; supplierId: string; price: number | null; unit: string; delay: number | null }>;
     drafts: Array<{ purchaseId: string | null; operationId: string; quantity: number; orderId: string; code: string }>;
     predecessorState: Array<{ operationId: string; predecessors: Array<{ status: string; good: number }> }>;
 };
@@ -23,9 +23,15 @@ export function servicePurchasePreparations(source: ServicePreparationSource, se
         const saved = selections.find(selection => selection.purchaseId === purchase.id);
         const eligible = source.operations.filter(op => !purchase.gamme_operation_id || op.sourceId === purchase.gamme_operation_id);
         const operation = saved?.operationId ? eligible.find(op => op.id === saved.operationId) : eligible.length === 1 ? eligible[0] : undefined;
-        const offer = saved?.catalogueId ? source.offers.find(candidate => candidate.id === saved.catalogueId && candidate.articleId === purchase.article_id) : undefined;
+        const candidates = source.offers.filter(candidate => candidate.articleId === purchase.article_id
+            && isSubcontractPieceUnit(candidate.unit));
+        const compatible = candidates.filter(candidate => !purchase.fournisseur_id || candidate.supplierId === purchase.fournisseur_id);
+        const preferred = compatible.filter(candidate => candidate.preferred);
+        const offer = saved ? candidates.find(candidate => candidate.id === saved.catalogueId)
+            : purchase.type_achat !== 'SOUS_TRAITANCE' ? undefined
+            : preferred.length === 1 ? preferred[0] : compatible.length === 1 ? compatible[0] : undefined;
         const selection: SubcontractSelection = { purchaseId: purchase.id, operationId: saved?.operationId ?? operation?.id ?? null,
-            catalogueId: saved?.catalogueId ?? null, destinationId: saved?.destinationId ?? null, due: saved?.due ?? operation?.returnDue ?? null };
+            catalogueId: saved ? saved.catalogueId : offer?.id ?? null, destinationId: saved?.destinationId ?? null, due: saved?.due ?? operation?.returnDue ?? null };
         const predecessors = source.predecessorState.find(state => state.operationId === operation?.id)?.predecessors ?? [];
         const supplierMaterial = purchase.materialProvider === "SUPPLIER";
         const realQuantity = supplierMaterial && !predecessors.length ? source.of.quantity : predecessors.length && predecessors.every(predecessor => predecessor.status === 'DONE')

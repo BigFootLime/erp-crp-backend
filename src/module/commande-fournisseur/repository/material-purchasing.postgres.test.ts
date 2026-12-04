@@ -8,6 +8,8 @@ import pool from "../../../config/database";
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
 import { validationErrorMiddleware } from "../../auth/middlewares/validationError.middleware";
 import supplierOrderRoutes from "../routes/commande-fournisseur.routes";
+import { claimMaterialRfqDispatch } from "./material-rfq-delivery.repository";
+import { readMaterialRfq } from "./material-rfq.repository";
 import { saveMaterialPurchaseNeedsTx } from "./material-purchasing.repository";
 
 const configuration = new URL(process.env.DATABASE_URL || "postgres://127.0.0.1/off");
@@ -20,6 +22,35 @@ type CapturedMail = { to: string[]; subject: string; text: string; attachments: 
 
 describe.skipIf(!isolated)("Achats matière sur PostgreSQL jetable", () => {
   afterAll(() => pool.end());
+
+  it("résout la même adresse en aperçu et avant remise sans envoyer de message", async () => {
+    const actor = (await pool.query("SELECT id FROM public.users WHERE status='Active' ORDER BY id LIMIT 1")).rows[0].id;
+    const audit = { user_id:actor, ip:null, user_agent:null, device_type:null, os:null, browser:null, path:null,
+      page_key:null, client_session_id:null };
+    const rfq = (await pool.query(`INSERT INTO public.material_rfqs(title,currency,created_by)
+      VALUES('Recette contacts locaux','EUR',$1) RETURNING id`, [actor])).rows[0].id;
+    const supplier = randomUUID();
+    await pool.query(`INSERT INTO public.fournisseurs(id,code,nom,email,actif,status)
+      VALUES($1,$2,'Fournisseur test','adresse-invalide',true,'actif')`, [supplier,`TEST-${supplier.slice(0,8)}`]);
+    await pool.query(`INSERT INTO public.material_rfq_suppliers(rfq_id,supplier_id,supplier_name)
+      VALUES($1,$2,'Fournisseur test')`, [rfq,supplier]);
+    await pool.query(`INSERT INTO public.fournisseur_contacts(fournisseur_id,nom,email,actif,is_primary)
+      VALUES ($1,'Secondaire','secondaire@example.invalid',true,false),($1,'Principal','principal@example.invalid',true,true)`, [supplier]);
+    const preview = async () => (await readMaterialRfq(rfq)).suppliers[0];
+    expect((await preview()).email).toBe("principal@example.invalid");
+    await pool.query("UPDATE public.fournisseurs SET email='general@example.invalid' WHERE id=$1", [supplier]);
+    expect((await preview()).email).toBe("general@example.invalid");
+    await pool.query("UPDATE public.fournisseurs SET email=NULL WHERE id=$1", [supplier]);
+    await pool.query("UPDATE public.fournisseur_contacts SET actif=false WHERE fournisseur_id=$1 AND is_primary", [supplier]);
+    expect((await preview()).email).toBeNull();
+    expect(await claimMaterialRfqDispatch(rfq,supplier,audit)).toBeNull();
+    expect((await preview()).sendStatus).toBe("FAILED");
+    await pool.query("UPDATE public.fournisseur_contacts SET actif=true WHERE fournisseur_id=$1 AND is_primary", [supplier]);
+    const claimed = await claimMaterialRfqDispatch(rfq,supplier,audit);
+    expect(claimed).toMatchObject({recipient:"principal@example.invalid",mode:"test"});
+    await pool.query("UPDATE public.fournisseurs SET email='nouveau@example.invalid' WHERE id=$1", [supplier]);
+    expect((await preview()).email).toBe("principal@example.invalid");
+  });
 
   it("envoie un appel à plusieurs fournisseurs, attribue un palier puis conserve une offre tardive", async () => {
     const identity = await pool.query<{ database: string; port: number }>(

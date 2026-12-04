@@ -4,6 +4,7 @@ import { readCatalogueLinePriceTx,readCatalogueOrderQuantityTx,assertCatalogueMi
 import { catalogueBatchQuantities,catalogueQuantityKey } from '../domain/catalogue-order-quantity';
 import { priceCatalogueLine, changesCataloguePricing, type CataloguePriceSnapshot } from "../domain/catalogue-line-pricing";
 import {findUntouchedMaterialDraftTx,recordMaterialDraftBaselineTx} from './material-draft-baseline.repository';
+import { subcontractInstructionsTx } from "../../subcontract/subcontract-purchase-defaults";
 import { readSubcontractPurchaseEvidenceTx } from "../../subcontract/subcontract-purchase-evidence.repository";
 import { assertSubcontractPurchaseReadyTx,assertSubcontractLineIdentityTx } from './subcontract-purchase.repository';
 import {assertPurchaseLineCoveragePatch,type AllocatedPurchaseLine} from '../domain/purchase-line-coverage';
@@ -948,7 +949,8 @@ export async function repoCreateCommandeFournisseurTx(
         body.incoterm ?? null,
         body.mode_transport ?? null,
         body.date_besoin ?? null,
-        body.commentaire_public ?? null,
+        await subcontractInstructionsTx(client, body.lignes.flatMap(line =>
+          line.type === "SOUS_TRAITANCE" && line.article_id ? [line.article_id] : []), body.commentaire_public),
         body.note_interne ?? null,
         body.frais_port_ht,
         body.tva_frais_pct,
@@ -2450,10 +2452,12 @@ export async function createMaterialDraftsTx(
     const reusable = !options?.standalone && first.ofId && !group.some(l=>l.subcontract) ? await findUntouchedMaterialDraftTx(tx,first) : null;
     const code = reusable?.code ?? await generateCommandeFournisseurCode(tx);
     const destinationId = group.every(line => line.destinationId === first.destinationId) ? first.destinationId : null;
+    const instructions = await subcontractInstructionsTx(tx, group.flatMap(line =>
+      line.type === "SOUS_TRAITANCE" ? [line.articleId] : []));
     const id = reusable?.id ?? (await tx.query<{id:string}>(`INSERT INTO public.commande_fournisseur
-      (code,origine,fournisseur_id,devise,magasin_livraison_id,note_interne,created_by,updated_by)
-      VALUES($1,$6,$2::uuid,$3,$4::uuid,'Approvisionnement préparé. Confirmer les quantités, prix et délais avant validation.', $5,$5) RETURNING id`,
-      [code,first.supplierId,first.currency,destinationId,audit.user_id,group.some(l=>l.ofId)?'RUPTURE_OF':'MANUEL'])).rows[0].id;
+      (code,origine,fournisseur_id,devise,magasin_livraison_id,commentaire_public,note_interne,created_by,updated_by)
+      VALUES($1,$6,$2::uuid,$3,$4::uuid,$7,'Approvisionnement préparé. Confirmer les quantités, prix et délais avant validation.', $5,$5) RETURNING id`,
+      [code,first.supplierId,first.currency,destinationId,audit.user_id,group.some(l=>l.ofId)?'RUPTURE_OF':'MANUEL',instructions])).rows[0].id;
     const position = reusable ? Number((await tx.query('SELECT COALESCE(max(position),0) AS position FROM public.commande_fournisseur_ligne WHERE commande_id=$1::uuid',[id])).rows[0].position) : 0;
     const catalogueQuantities=catalogueBatchQuantities(group.map(line=>({catalogue_id:line.catalogueId,article_id:line.articleId,unite:line.unit,quantite:line.quantity})));
     for (const [index,line] of group.entries()) {

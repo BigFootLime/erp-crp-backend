@@ -27,6 +27,7 @@ type Header = {
 type LineRow = { id: string; rfqId: string; needId: string; snapshot: MaterialPurchaseNeedInput };
 type TierRow = { id: string; lineId: string; quantity: number };
 type SupplierRow = {
+  started: boolean; supplierEmail: string | null; primaryEmail: string | null;
   id: string; rfqId: string; name: string; email: string | null; sendStatus: "PENDING" | "SENT" | "FAILED";
   sentAt: string | null; respondedAt: string | null; attachmentName: string | null; dispatchIssue: string | null;
   attachments: { id: string; name: string; createdAt: string }[];
@@ -38,12 +39,22 @@ const deliveryDateSql = `to_char((s.responded_at AT TIME ZONE 'Europe/Paris')::d
 const headerColumns = `id::text,title,currency,status,awarded_supplier_id::text AS "awardedSupplierId",
   order_id::text AS "orderId",award_tier_ids::text[] AS "awardTierIds",created_at::text AS "createdAt",closed_at::text AS "closedAt"`;
 
-// Prefer the published supplier address, then their explicitly designated active contact.
-export const materialRfqSupplierEmail = `
-  COALESCE(NULLIF(btrim(f.email), ''), (
-    SELECT NULLIF(btrim(contact.email), '') FROM public.fournisseur_contacts contact
-     WHERE contact.fournisseur_id=f.id AND contact.actif AND contact.is_primary
-  ))`;
+// Preview and dispatch use exactly the same validity rules. Never pick an
+// arbitrary secondary contact when the supplier has no usable destination.
+export const materialRfqSupplierEmails = `
+  f.email AS "supplierEmail", (
+    SELECT contact.email FROM public.fournisseur_contacts contact
+    WHERE contact.fournisseur_id=f.id AND contact.actif AND contact.is_primary
+  ) AS "primaryEmail"`;
+
+export function normalizeRfqEmail(email: string | null) {
+  const clean = email?.trim().toLowerCase();
+  return clean && clean.length <= 254 && /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(clean) ? clean : null;
+}
+
+export function resolveRfqSupplierEmail(supplierEmail: string | null, primaryEmail: string | null) {
+  return normalizeRfqEmail(supplierEmail) ?? normalizeRfqEmail(primaryEmail);
+}
 
 function rfqNotFound() {
   return new HttpError(404, "MATERIAL_RFQ_NOT_FOUND", "Appel d’offres introuvable.");
@@ -77,7 +88,7 @@ async function readDetailsTx(tx: Db, headers: Header[]) {
        FROM public.material_rfq_tiers WHERE rfq_id=ANY($1::uuid[]) ORDER BY quantity,id`, [ids]);
   const suppliers = await tx.query<SupplierRow>(
       `SELECT s.supplier_id::text AS id,s.rfq_id::text AS "rfqId",s.supplier_name AS name,
-        CASE WHEN s.dispatch_started_at IS NULL THEN ${materialRfqSupplierEmail} ELSE s.email END AS email,
+        s.dispatch_started_at IS NOT NULL AS started,s.email,${materialRfqSupplierEmails},
         s.send_status AS "sendStatus",s.sent_at::text AS "sentAt",s.responded_at::text AS "respondedAt",s.dispatch_issue AS "dispatchIssue",
         attachment.name AS "attachmentName",COALESCE(attachment.items,'[]'::jsonb) AS attachments
        FROM public.material_rfq_suppliers s JOIN public.fournisseurs f ON f.id=s.supplier_id
@@ -100,8 +111,8 @@ async function readDetailsTx(tx: Db, headers: Header[]) {
       unit: snapshot.unit, due: snapshot.due,
       tiers: tiers.rows.filter(tier => tier.lineId === id).map(({ id, quantity }) => ({ id, quantity })),
     })),
-    suppliers: suppliers.rows.filter(row => row.rfqId === header.id).map(({ rfqId: _rfqId, ...supplier }) => ({
-      ...supplier,
+    suppliers: suppliers.rows.filter(row => row.rfqId === header.id).map(({ rfqId: _rfqId, started, supplierEmail, primaryEmail, ...supplier }) => ({
+      ...supplier, email: started ? supplier.email : resolveRfqSupplierEmail(supplierEmail, primaryEmail),
       offers: offers.rows.filter(offer => offer.rfqId === header.id && offer.supplierId === supplier.id)
         .map(({ tierId, price, delay, supplierReference, deliveryDate }) => ({ tierId, price, delay, supplierReference, deliveryDate })),
     })),
