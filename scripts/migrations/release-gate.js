@@ -31,7 +31,7 @@ const API_WEBHOOKS_PATCH = "20260814_api_contract_webhooks_sol28.sql";
 const MFA_POLICY_PATCH = "20260816_mfa_policy_and_device_labels.sql";
 const DEVIS_AUDIT_GRANTS_PATCH = "20260819_devis_preparation_idempotency_grants_002_003.sql";
 const SOL06_SUPPORT = path.join(SUPPORT_DIR, "20260810_system_reference_data_readiness");
-const POSTGRES_IMAGE = "postgres@sha256:16bc17c64a573ef34162af9298258d1aec548232985b33ed7b1eac33ba35c229";
+const POSTGRES_IMAGE = "postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9";
 const DEFAULT_REPORT_DIR = path.join(ROOT, "docs", "release");
 const KNOWN_EXTERNAL_APPLIED_PATCHES = Object.freeze({
   "20260731_ged_fiches_360.sql": "bae97fdcb9629c67078cc3ff8da25bc84fa4d2749ee682678519992bea403ee3",
