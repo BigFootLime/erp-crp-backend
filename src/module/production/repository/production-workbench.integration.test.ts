@@ -26,6 +26,15 @@ import { repoGenerateSelfInspection } from "./self-inspection.repository";
 import { repoCompleteOfDossier, repoOfDossier } from "./of-dossier.repository";
 import { configureOfMaterial, getOfMaterial } from "./of-material.repository";
 import { confirmOfMaterial } from "./of-material-confirmation.repository";
+import { commandCustomerMaterial } from "./customer-material.repository";
+import { repoCreateStockReceipt } from "../../receptions/repository/receptions.repository";
+import { repoCreateEmplacement } from "../../stock/repository/stock-locations.repository";
+import { createEmplacementSchema } from "../../stock/validators/stock.validators";
+import {
+  repoCreateExecution, repoCreatePlan, repoDecideExecution, repoPreviewExecution,
+  repoPreviewVerdict, repoRecordMeasurements, repoTransitionPlan,
+} from "../../qualite/repository/quality-360.repository";
+import { createPlanSchema, measurementInputSchema } from "../../qualite/validators/quality-360.validators";
 import { readCentralDependencies } from '../../planning/repository/planning-central.repository';
 import { applicableProgram, type OperationContext } from '../../terminals/repository/terminal-dossier.repository';
 import {
@@ -222,6 +231,88 @@ describe.skipIf(!isolated)(
         expect(page.items).toEqual(expect.arrayContaining([expect.objectContaining({id,material_state:"TO_SUPPLY",
           material_customer_pending:expected, material_purchase_requested:false, material_order_pending:false})]));
       }
+    });
+    it("reserves released customer material from a call exactly once", async () => {
+      const fixture = await seedProductionWorkbenchFixture();
+      await prepareFixture(fixture);
+      const [ofId, otherOfId] = fixture.ids;
+      const material = await getOfMaterial(ofId);
+      if (!material.enabled) throw new Error("Le parcours matière doit être activé.");
+      const need = material.needs[0];
+      if (!need.articleId || !material.clientId) throw new Error("La matière et son client sont requis.");
+      const key = (version: string) => ({ expectedVersion: version, idempotencyKey: randomUUID() });
+      const configured = await configureOfMaterial(ofId, need.key, {
+        ...key(material.version), configuration: {
+          operationId: material.operations[0].id,
+          requirements: { grade: null, condition: null, ownerClientId: material.clientId, dimensions: {}, certificates: [], manualChecks: [] },
+          supplyMode: "CUSTOMER", allowPartial: false, supplierId: null, destinationId: null,
+          debitRule: { form: "UNIT", stockUnit: "kg", unitsPerBlank: 1, kerfPerBlank: 0, yieldValidated: true },
+        },
+      }, fixture.audit);
+      const date = new Date().toISOString().slice(0, 10);
+      const note = "Réception de bruts pour une recette fictive";
+      const prepared = await commandCustomerMaterial(ofId, {
+        ...key(configured.version), action: "PREPARE", needKey: need.key, quantity: 2, needDate: date, note,
+      }, fixture.audit);
+      const callId = prepared.coverage.customerCalls[0].id;
+      await expect(commandCustomerMaterial(ofId, {
+        ...key(prepared.coverage.version), callId, action: "RECEIVE", quantity: 2, date, reference: "BL-CLIENT-FICTIF", note,
+      }, fixture.audit)).rejects.toMatchObject({ code: "CUSTOMER_MATERIAL_SEND_REQUIRED" });
+      const sent = await commandCustomerMaterial(ofId, {
+        ...key(prepared.coverage.version), callId, action: "SENT", reference: "APPEL-CLIENT-FICTIF", note,
+      }, fixture.audit);
+      const receive = {
+        ...key(sent.coverage.version), callId, action: "RECEIVE" as const, quantity: 2, date, reference: "BL-CLIENT-FICTIF", note,
+      };
+      const { reception, coverage } = await commandCustomerMaterial(ofId, receive, fixture.audit);
+      if (!reception) throw new Error("La réception de brut client n’a pas été créée.");
+      expect((await commandCustomerMaterial(ofId, receive, fixture.audit)).reception).toEqual(reception);
+      expect(coverage.customerCalls[0]).toMatchObject({ received: 2, transferred: 0 });
+
+      const warehouse = (await pool.query<{ id: string }>("SELECT id::text FROM public.magasins WHERE code='NEW-MP'")).rows[0];
+      const place = await repoCreateEmplacement(warehouse.id, createEmplacementSchema.shape.body.parse({ code: fixture.code }), fixture.audit);
+      if (!place) throw new Error("L’emplacement de recette n’a pas été créé.");
+      const stock = { qty: 2, unite: "kg", dst_magasin_id: warehouse.id, dst_emplacement_id: place.id };
+      await expect(repoCreateStockReceipt(reception.receptionId, reception.lineId, stock, fixture.audit, randomUUID()))
+        .rejects.toMatchObject({ code: "LOT_NOT_RELEASED" });
+
+      const actor = { ...fixture.audit, role: "SuperAdmin", request_id: "recette-brut-client" };
+      const sampling = { rule: "LOT" };
+      const draft = await repoCreatePlan({ actor, idempotencyKey: randomUUID(), body: createPlanSchema.shape.body.parse({
+        label: "Contrôle du brut client fictif", trigger_type: "RECEPTION", article_id: need.articleId, sampling,
+        characteristics: [{ characteristic_key: "ASPECT", position: 1, label: "Aspect conforme", characteristic_type: "VISUAL",
+          value_kind: "BOOLEAN", criticality: "MAJOR", expected_boolean: true, trigger: "RECEPTION", sampling }],
+      }) });
+      const review = await repoTransitionPlan({ id: draft.plan.id, actor, body: { expected_updated_at: new Date(draft.plan.updated_at).toISOString(), target_status: "IN_REVIEW" } });
+      if (!review) throw new Error("Le plan de contrôle n’a pas été soumis.");
+      await repoTransitionPlan({ id: draft.plan.id, actor, body: { expected_updated_at: new Date(review.plan.updated_at).toISOString(), target_status: "PUBLISHED" } });
+      const source = { source_type: "LOT" as const, source_id: reception.lotId, lot_id: reception.lotId, article_id: need.articleId,
+        trigger: "RECEPTION" as const, reception_ligne_id: reception.lineId, population: 2, unite: "kg" };
+      const preview = await repoPreviewExecution(source);
+      const execution = await repoCreateExecution({ actor, body: { ...source, preview_sha256: preview.snapshot_sha256 }, idempotencyKey: randomUUID() });
+      const measured = await repoRecordMeasurements({ id: execution.id, actor, body: {
+        expected_updated_at: new Date(execution.updated_at).toISOString(), measurements: [measurementInputSchema.parse({ characteristic_key: "ASPECT", sample_no: 1, value_boolean: true })],
+      } });
+      const verdict = await repoPreviewVerdict(execution.id);
+      if (!measured || !verdict) throw new Error("Le contrôle de recette n’a pas été mesuré.");
+      await repoDecideExecution({ id: execution.id, actor, idempotencyKey: randomUUID(), body: {
+        expected_updated_at: new Date(measured.updated_at).toISOString(), preview_sha256: verdict.preview_sha256,
+        object_type: "LOT", object_id: reception.lotId, decision: "FULL", qty: 2, unite: "kg",
+        justification: "Contrôle conforme des deux kilos du lot fictif.",
+      } });
+
+      const stockKey = randomUUID();
+      const posted = await repoCreateStockReceipt(reception.receptionId, reception.lineId, stock, fixture.audit, stockKey);
+      expect(posted?.stock_movement_id).toBeTruthy();
+      expect((await repoCreateStockReceipt(reception.receptionId, reception.lineId, stock, fixture.audit, stockKey))?.stock_movement_id)
+        .toBe(posted?.stock_movement_id);
+      const reservations = await pool.query(`SELECT r.of_id::int, r.qty_reserved::float8, l.client_proprietaire_id
+        FROM public.of_customer_material_receipt_transfers t JOIN public.stock_reservations r ON r.id=t.reservation_id
+        JOIN public.stock_batches b ON b.id=r.stock_batch_id JOIN public.lots l ON l.id=b.lot_id
+        WHERE t.call_id=$1`, [callId]);
+      expect(reservations.rows).toEqual([{ of_id: ofId, qty_reserved: 2, client_proprietaire_id: material.clientId }]);
+      expect(await getOfMaterial(ofId)).toMatchObject({ needs: [expect.objectContaining({ reserved: 2 })] });
+      expect(await getOfMaterial(otherOfId)).toMatchObject({ needs: [expect.objectContaining({ reserved: 0 })] });
     });
     it('allocates another OF against the remaining supplier line and moves it to waiting', async () => {
       const f=await seedProductionWorkbenchFixture();
