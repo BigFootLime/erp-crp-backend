@@ -88,7 +88,7 @@ export async function readSubcontractFlows(
   for (const row of rows) {
     if (!row.receipt_line_id || budget.has(row.receipt_line_id)) continue;
     for (const source of await readSubcontractReturnSources(tx, row.receipt_line_id)) {
-      if (!source.recorded) uncheckedOrigins.add(source.originId);
+      if (!source.recorded || source.proofStatus === "MISSING" || source.proofStatus === "UNDETERMINED") uncheckedOrigins.add(source.originId);
       if (source.recorded?.verdict === "NON_CONFORME") {
         nonconformingOrigins.add(source.originId);
         const approvals = await approvedCustomerSubcontractOrigins(tx, row.receipt_line_id, source.originId);

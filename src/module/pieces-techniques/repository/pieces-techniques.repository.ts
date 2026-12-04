@@ -133,6 +133,8 @@ function mapCoreRow(row: PieceTechniqueCoreRow): PieceTechnique {
     code_piece: row.code_piece,
     designation: row.designation,
     designation_2: row.designation_2,
+    designation_t1: row.designation_t1,
+    designation_t2: row.designation_t2,
     prix_unitaire: row.prix_unitaire,
     statut: row.statut,
     en_fabrication: (row.en_fabrication ?? 0) === 1,
@@ -167,6 +169,8 @@ type PieceTechniqueCoreRow = {
   code_piece: string;
   designation: string;
   designation_2: string | null;
+  designation_t1: string | null;
+  designation_t2: string | null;
   prix_unitaire: number;
   statut: PieceTechniqueStatut;
   en_fabrication: number;
@@ -258,6 +262,8 @@ function buildListWhere(filters: ListPiecesTechniquesQueryDTO) {
       p.code_piece ILIKE ${p}
       OR p.designation ILIKE ${p}
       OR p.designation_2 ILIKE ${p}
+      OR p.designation_t1 ILIKE ${p}
+      OR p.designation_t2 ILIKE ${p}
       OR p.name_piece ILIKE ${p}
       OR p.client_name ILIKE ${p}
       OR p.code_client ILIKE ${p}
@@ -415,6 +421,7 @@ export async function repoListPieceTechniques(filters: ListPiecesTechniquesQuery
       COALESCE(na.achats_total_ht, 0)::float8 AS achats_total_ht,
       -- #146 — Complétude de niveau liste. Additif : aucun champ existant n'est touché.
       current_version.indice AS applicable_indice,
+      COALESCE(current_version.sans_indice, false) AS applicable_sans_indice,
       current_version.plan_reference AS applicable_plan_reference,
       current_version.indice AS indice,
       COALESCE(p.crp_plan_reference, current_version.plan_reference) AS plan_reference,
@@ -437,6 +444,7 @@ export async function repoListPieceTechniques(filters: ListPiecesTechniquesQuery
         v.id,
         v.code_metier,
         COALESCE(NULLIF(btrim(v.indice_externe_original), ''), NULLIF(btrim(v.indice), '')) AS indice,
+        (v.indice = 'NA' AND v.indice_externe_original IS NULL) AS sans_indice,
         v.plan_reference,
         v.date_effet,
         v.version_interne
@@ -591,6 +599,8 @@ export async function repoGetPieceTechnique(id: string, includes: Set<string>): 
       p.code_piece,
       p.designation,
       p.designation_2,
+      p.designation_t1,
+      p.designation_t2,
       p.prix_unitaire::float8 AS prix_unitaire,
       p.statut::text AS statut,
       p.en_fabrication::int AS en_fabrication,
@@ -1818,7 +1828,7 @@ export async function repoCreatePieceTechnique(
     if (inherited && (!inherited.plan_reference || !inherited.code_piece)) {
       throw new HttpError(422, "PARENT_REFERENCE_REQUIRED", "Renseignez la référence plan de la pièce mère.");
     }
-    const suffix = subPiece?.same_reference ? " REP " + String(subPiece.repere).padStart(2, "0") : "";
+    const suffix = subPiece?.same_reference ? ` R${subPiece.repere}` : "";
     const actorUserId = audit.user_id;
     const createdBy = actorUserId;
     const updatedBy = actorUserId;
@@ -1857,14 +1867,14 @@ export async function repoCreatePieceTechnique(
         famille_id, name_piece, code_piece, designation, designation_2,
         prix_unitaire, statut, en_fabrication, cycle, cycle_fabrication,
         code_client, client_name, ensemble, quality_levels, piece_critique,
-        commercial_scope, crp_plan_reference
+        commercial_scope, crp_plan_reference, designation_t1, designation_t2
       )
       VALUES (
         $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5,
         $6, $7, $8, $9,
         $10, $11, $12, $13,
         $14, $15, $16, $17, $18,
-        $19, $20, $21, $22::text[], $23, $24, $25
+        $19, $20, $21, $22::text[], $23, $24, $25, $26, $27
       )
       RETURNING
         id::text AS id,
@@ -1883,6 +1893,8 @@ export async function repoCreatePieceTechnique(
         code_piece,
         designation,
         designation_2,
+        designation_t1,
+        designation_t2,
         prix_unitaire::float8 AS prix_unitaire,
         statut::text AS statut,
         en_fabrication::int AS en_fabrication,
@@ -1920,6 +1932,8 @@ export async function repoCreatePieceTechnique(
       body.piece_critique ?? false,
       scope,
       crpReference,
+      body.designation_t1 || null,
+      body.designation_t2 || null,
     ];
 
     const mainRes = await client.query<PieceTechniqueCoreRow>(insertMainSQL, mainParams);
@@ -1954,10 +1968,18 @@ export async function repoCreatePieceTechnique(
     }
 
     if (subPiece && parent) {
+      const usedMark = await client.query(
+        `SELECT 1 FROM public.pieces_techniques_nomenclature
+          WHERE parent_piece_technique_id=$1::uuid
+            AND parent_piece_technique_version_id IS NOT DISTINCT FROM $2::uuid
+            AND ltrim(btrim(repere), '0') = $3::text LIMIT 1`,
+        [subPiece.parent_piece_id, parent.bom_version_id, String(subPiece.repere)],
+      );
+      if (usedMark.rows.length) throw new HttpError(409, "BOM_RANK_TAKEN", "Ce repère est déjà utilisé dans cet assemblage.");
       await insertRankedBomLine(client, subPiece.parent_piece_id, parent.bom_version_id, {
         child_piece_id: pieceId,
-        rang: subPiece.rang,
-        repere: subPiece.repere == null ? null : String(subPiece.repere),
+        rang: subPiece.repere,
+        repere: String(subPiece.repere),
         quantite: subPiece.quantite,
       });
     }
@@ -2361,6 +2383,8 @@ export async function repoUpdatePieceTechnique(
   if (patch.name_piece !== undefined) sets.push(`name_piece = ${push(patch.name_piece)}`);
   if (patch.designation !== undefined) sets.push(`designation = ${push(patch.designation)}`);
   if (patch.designation_2 !== undefined) sets.push(`designation_2 = ${push(patch.designation_2)}`);
+  if (patch.designation_t1 !== undefined) sets.push(`designation_t1 = ${push(patch.designation_t1 || null)}`);
+  if (patch.designation_t2 !== undefined) sets.push(`designation_t2 = ${push(patch.designation_t2 || null)}`);
   if (patch.prix_unitaire !== undefined) sets.push(`prix_unitaire = ${push(patch.prix_unitaire)}`);
   if (patch.cycle !== undefined) sets.push(`cycle = ${push(patch.cycle)}`);
   if (patch.cycle_fabrication !== undefined) sets.push(`cycle_fabrication = ${push(patch.cycle_fabrication)}`);
@@ -3462,10 +3486,12 @@ export async function repoAddAchat(
     const count=Number((await client.query(`SELECT count(*) AS count FROM public.pieces_techniques_achats WHERE piece_technique_id=$1::uuid AND piece_technique_version_id IS NOT DISTINCT FROM $2::uuid AND type_achat='MATIERE'`,[pieceTechniqueId,body.piece_technique_version_id??null])).rows[0].count);
     if(count>=2)throw new HttpError(422,'MATERIAL_LIMIT_REACHED','Deux matières premières au maximum par dossier de pièce.');
   }
-  let linked: {id:string;phase:number;designation:string;short_name:string|null}|undefined;
-  if(body.gamme_operation_id){
-    if(!["TRAITEMENT","MATIERE"].includes(body.type_achat)||!body.article_id||!body.piece_technique_version_id||!audit) throw new HttpError(422,"PS_OPERATION_CONTEXT","Sélectionnez l’article et la version de pièce avant de rattacher une opération.");
-    linked=body.type_achat === "MATIERE" ? (await client.query<{id:string;phase:number;designation:string;short_name:null}>(`SELECT o.id::text,o.phase,o.designation,NULL::text AS short_name FROM public.pieces_techniques_operations o JOIN public.gammes g ON g.id=o.gamme_id JOIN public.articles a ON a.id=$4::uuid AND a.article_category='matiere' AND a.is_active WHERE o.id=$1::uuid AND o.piece_technique_id=$2::uuid AND g.piece_technique_version_id=$3::uuid AND o.type_operation='DECOUPE' AND o.phase IS NOT NULL AND g.statut IN ('BROUILLON','EN_VALIDATION') FOR UPDATE OF o,g`,[body.gamme_operation_id,pieceTechniqueId,body.piece_technique_version_id,body.article_id])).rows[0] : (await client.query<{id:string;phase:number;designation:string;short_name:string|null}>(`
+  if (body.gamme_operation_id && (!["TRAITEMENT", "MATIERE", "SOUS_TRAITANCE"].includes(body.type_achat)
+    || !body.article_id || !body.piece_technique_version_id || !audit)) {
+    throw new HttpError(422, "PS_OPERATION_CONTEXT", "Sélectionnez l’article et la version de pièce avant de rattacher une opération.");
+  }
+  if(body.gamme_operation_id && body.type_achat !== "SOUS_TRAITANCE"){
+    const linked=body.type_achat === "MATIERE" ? (await client.query<{id:string;phase:number;designation:string;short_name:null}>(`SELECT o.id::text,o.phase,o.designation,NULL::text AS short_name FROM public.pieces_techniques_operations o JOIN public.gammes g ON g.id=o.gamme_id JOIN public.articles a ON a.id=$4::uuid AND a.article_category='matiere' AND a.is_active WHERE o.id=$1::uuid AND o.piece_technique_id=$2::uuid AND g.piece_technique_version_id=$3::uuid AND o.type_operation='DECOUPE' AND o.phase IS NOT NULL AND g.statut IN ('BROUILLON','EN_VALIDATION') FOR UPDATE OF o,g`,[body.gamme_operation_id,pieceTechniqueId,body.piece_technique_version_id,body.article_id])).rows[0] : (await client.query<{id:string;phase:number;designation:string;short_name:string|null}>(`
       SELECT o.id::text,o.phase,o.designation,f.designation_courte AS short_name
       FROM public.pieces_techniques_operations o JOIN public.gammes g ON g.id=o.gamme_id
       JOIN public.articles_traitement t ON t.article_id=$4::uuid AND t.piece_technique_id=$2::uuid
@@ -3603,10 +3629,11 @@ export async function repoAddAchat(
     designation_2: r.designation_2,
     designation_3: r.designation_3,
   };
-  if(linked&&saved?.id&&audit){
-    const binding=await linkPurchaseOperationTx(client,{pieceId:pieceTechniqueId,lineId:saved.id,operationId:linked.id,actorId:audit.user_id,preparationOf});
+  if(body.gamme_operation_id&&saved?.id&&audit){
+    const binding=await linkPurchaseOperationTx(client,{pieceId:pieceTechniqueId,lineId:saved.id,operationId:body.gamme_operation_id,actorId:audit.user_id,preparationOf});
     await repoInsertAuditLog({user_id:audit.user_id,body:{event_type:'ACTION',action:'pieces-techniques.purchase.operation.link',page_key:audit.page_key,entity_type:'pieces_techniques_achats',entity_id:saved.id,details:binding},ip:audit.ip,user_agent:audit.user_agent,device_type:audit.device_type,os:audit.os,browser:audit.browser,tx:client});
-    saved.gamme_operation_id=linked.id;
+    saved.gamme_operation_id=binding.operation_id;
+    saved.phase=binding.phase ?? saved.phase;
   }
   await client.query('COMMIT');return saved;
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
@@ -3746,12 +3773,12 @@ export async function repoUpdateAchat(
 export async function repoDeleteAchat(pieceTechniqueId: string, achatId: string): Promise<boolean> {
  const client=await db.connect();
  try{await client.query('BEGIN');
-  const row=(await client.query<{gamme_operation_id:string|null;statut:string|null}>(`SELECT p.gamme_operation_id::text,g.statut FROM public.pieces_techniques_achats p LEFT JOIN public.gammes g ON g.id=p.gamme_id WHERE p.id=$1::uuid AND p.piece_technique_id=$2::uuid FOR UPDATE OF p`,[achatId,pieceTechniqueId])).rows[0];
+  const row=(await client.query<{gamme_operation_id:string|null;statut:string|null;type_achat:string}>(`SELECT p.gamme_operation_id::text,g.statut,p.type_achat FROM public.pieces_techniques_achats p LEFT JOIN public.gammes g ON g.id=p.gamme_id WHERE p.id=$1::uuid AND p.piece_technique_id=$2::uuid FOR UPDATE OF p`,[achatId,pieceTechniqueId])).rows[0];
   if(!row){await client.query('ROLLBACK');return false;}
   if(row.gamme_operation_id&&row.statut&&!['BROUILLON','EN_VALIDATION'].includes(row.statut))throw new HttpError(409,'GAMME_NOT_EDITABLE','Cette gamme est figée : créez une gamme de travail avant de modifier ses rattachements.');
   await client.query('DELETE FROM public.gamme_operation_finitions WHERE achat_ligne_id=$1::uuid',[achatId]);
   await client.query('DELETE FROM public.pieces_techniques_achats WHERE id=$1::uuid',[achatId]);
-  if(row.gamme_operation_id)await syncOperationFinishTitleTx(client,row.gamme_operation_id);
+  if(row.gamme_operation_id && row.type_achat === 'TRAITEMENT')await syncOperationFinishTitleTx(client,row.gamme_operation_id);
   await client.query('COMMIT');return true;
  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }

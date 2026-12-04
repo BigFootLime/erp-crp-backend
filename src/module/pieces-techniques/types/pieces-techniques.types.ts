@@ -182,6 +182,8 @@ export type PieceTechnique = {
   code_piece: string
   designation: string
   designation_2: string | null
+  designation_t1?: string | null
+  designation_t2?: string | null
   prix_unitaire: number
   statut: PieceTechniqueStatut
   en_fabrication: boolean
@@ -218,6 +220,8 @@ export type CreatePieceTechniqueInput = {
   code_piece: string
   designation: string
   designation_2?: string | null
+  designation_t1?: string | null
+  designation_t2?: string | null
   prix_unitaire: number
   statut?: PieceTechniqueStatut
   en_fabrication?: boolean
@@ -251,6 +255,7 @@ export type PieceTechniqueListItem = Pick<
   // --- #146 : complétude de niveau liste, strictement additive. ---
   /** Indice de la version APPLICABLE, `null` s'il n'y en a pas. */
   applicable_indice?: string | null
+  applicable_sans_indice?: boolean
   /** Référence de plan de la version applicable — le champ le plus recherché au poste. */
   applicable_plan_reference?: string | null
   plan_reference?: string | null

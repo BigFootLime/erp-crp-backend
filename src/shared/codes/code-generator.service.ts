@@ -196,8 +196,14 @@ export function previewPieceTechniqueCode(input: {
   clientCode: string;
   planReference: string;
   indiceExterne: string;
+  existingPieceCode?: string;
 }): string {
-  const suffix = input.planReference.match(/( REP (?:0[1-9]|[1-9][0-9]))+$/)?.[0] ?? "";
+  const knownSuffix = input.existingPieceCode?.match(/( (?:REP (?:0[1-9]|[1-9][0-9])|R[1-9][0-9]?))+$/)?.[0];
+  // An external plan may itself end in R7. Only a previously issued piece
+  // code establishes that the same ending is an inherited sub-piece suffix.
+  const suffix = knownSuffix && input.planReference.endsWith(knownSuffix)
+    ? knownSuffix
+    : input.planReference.match(/( REP (?:0[1-9]|[1-9][0-9]))+$/)?.[0] ?? "";
   const planReference = suffix ? input.planReference.slice(0, -suffix.length) : input.planReference;
   return [
     normalizeClientSegment(input.clientCode),
@@ -208,7 +214,7 @@ export function previewPieceTechniqueCode(input: {
 
 export async function generatePieceTechniqueBusinessCode(
   tx: DbQueryer,
-  input: { clientId?: string | null; clientCode?: string | null; planReference: string; indiceExterne: string }
+  input: { clientId?: string | null; clientCode?: string | null; planReference: string; indiceExterne: string; existingPieceCode?: string }
 ): Promise<string> {
   const clientCode = input.clientId ? await requireClientCode(tx, input.clientId) : input.clientCode;
   if (!clientCode) {
@@ -218,6 +224,7 @@ export async function generatePieceTechniqueBusinessCode(
     clientCode,
     planReference: input.planReference,
     indiceExterne: input.indiceExterne,
+    existingPieceCode: input.existingPieceCode,
   });
 }
 

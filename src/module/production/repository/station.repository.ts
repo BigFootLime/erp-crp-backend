@@ -1139,6 +1139,12 @@ export type WorklistRow = {
   child_of_pending: number;
 };
 
+function numericOfId(value: string | null): string | null {
+  if (!value || !/^\d+$/.test(value)) return null;
+  const id = BigInt(value);
+  return id <= 9223372036854775807n ? id.toString() : null;
+}
+
 /**
  * File de travail, en UNE requête.
  *
@@ -1156,7 +1162,7 @@ export async function repoWorklist(params: {
   machineOnly: boolean;
   materialOnly?: boolean;
   includeBlocked: boolean;
-  limit: number;
+  limit?: number;
 }): Promise<WorklistRow[]> {
   const openingInstalled = (await pool.query("SELECT to_regclass('public.data_cutover_wip_operation_checkpoints') IS NOT NULL AS installed")).rows[0]?.installed;
   const openingProcessed = openingInstalled
@@ -1211,6 +1217,7 @@ export async function repoWorklist(params: {
               AND mn.superseded_at IS NULL AND mn.technical_version_id=o.piece_technique_version_id))
          AND (
            $2::text IS NULL
+           OR o.id = $6::bigint
            OR o.numero ILIKE '%' || $2 || '%'
            OR op.designation ILIKE '%' || $2 || '%'
            OR EXISTS (
@@ -1219,7 +1226,7 @@ export async function repoWorklist(params: {
                 AND (pt.code_piece ILIKE '%' || $2 || '%' OR pt.designation ILIKE '%' || $2 || '%')
            )
          )
-       ORDER BY o.date_fin_prevue NULLS LAST, op.phase, op.id
+       ORDER BY (o.id = $6::bigint) DESC, o.date_fin_prevue NULLS LAST, op.phase, op.id
        LIMIT 500
     ),
     prepared_dossiers AS (
@@ -1292,7 +1299,7 @@ export async function repoWorklist(params: {
       LEFT JOIN public.affaire a ON a.id = c.affaire_id
       LEFT JOIN public.machines m ON m.id = c.machine_id
       LEFT JOIN public.production_operation_quantities qc ON qc.operation_id=c.operation_id
-     ORDER BY c.date_fin_prevue NULLS LAST, c.phase, c.operation_id
+     ORDER BY (c.of_id = $6::bigint) DESC, c.date_fin_prevue NULLS LAST, c.phase, c.operation_id
     `,
     [
       params.machineId,
@@ -1300,6 +1307,7 @@ export async function repoWorklist(params: {
       params.workshopZone,
       params.machineOnly,
       params.materialOnly??false,
+      numericOfId(params.q),
     ]
   );
 
@@ -1678,12 +1686,25 @@ export async function repoResolveScan(code: string, materialOnly = false): Promi
 > {
   // Formats acceptés : « OF-2026-0007 », « OF-2026-0007/30 », une URL CERP se
   // terminant par l'un des deux, ou un identifiant numérique d'OF.
-  const cleaned = code.trim().replace(/^.*\/(?=[A-Za-z0-9-]+(?:\/\d+)?$)/, "");
+  const raw = code.trim();
+  let cleaned = raw;
+  if (raw.includes("://") || raw.startsWith("/")) {
+    let path: string;
+    try { path = new URL(raw, "https://atelier.invalid").pathname; } catch { return null; }
+    const segments = path.split("/").filter(Boolean);
+    const last = segments.at(-1);
+    const previous = segments.at(-2);
+    if (!last) return null;
+    // Une URL de fiche /ofs/16 désigne l'OF 16. Un suffixe /16/30 désigne sa phase 30.
+    const hasOrder = previous && (/^OF-/i.test(previous) || /\d/.test(previous) || /^ofs?$/i.test(segments.at(-3) ?? ""));
+    cleaned = hasOrder && /^\d+$/.test(last) ? previous + "/" + last : last;
+  }
   const match = /^([A-Za-z0-9-]+?)(?:\/(\d+))?$/.exec(cleaned);
   if (!match) return null;
 
   const numero = match[1];
   const phase = match[2] ? Number(match[2]) : null;
+  if (phase !== null && phase > 2147483647) return null;
 
   const { rows } = await pool.query(
     `SELECT o.id, o.numero,
@@ -1709,8 +1730,9 @@ export async function repoResolveScan(code: string, materialOnly = false): Promi
               ORDER BY op.phase LIMIT 1) AS phase
        FROM public.ordres_fabrication o
       WHERE o.numero = $1 OR ($3::bigint IS NOT NULL AND o.id = $3::bigint)
+      ORDER BY (o.numero = $1) DESC, o.id
       LIMIT 1`,
-    [numero, phase, /^\d+$/.test(numero) ? numero : null, materialOnly]
+    [numero, phase, numericOfId(numero), materialOnly]
   );
 
   const row = rows[0];

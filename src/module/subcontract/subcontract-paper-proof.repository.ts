@@ -40,6 +40,15 @@ export async function listWorkshopPaperScans(tx: Db, ofId: number) {
   return (await readWorkshopPaperScans(tx, ofId)).map(({ version_id, label }) => ({ version_id, label }));
 }
 
+export async function assertWorkshopPaperScan(tx: Db, ofId: number, versionId: string) {
+  const [scan] = await readWorkshopPaperScans(tx, ofId, versionId, true);
+  if (!scan) throw new HttpError(422, "WORKSHOP_PAPER_SCAN_REQUIRED",
+    "Choisissez un relevé d’autocontrôle rempli et applicable de cet OF.");
+  const bytes = await readBlob(scan.storage_key, scan.sha256);
+  if (bytes.length !== scan.size)
+    throw new HttpError(409, "GED_INTEGRITY", "La taille de la fiche GED ne correspond plus à sa version.");
+}
+
 export async function readPinnedWorkshopPaperScan(tx: Db, proof: PaperDepartureProof) {
   const [scan] = await readWorkshopPaperScans(tx, proof.ofId, proof.documentId, false, true);
   if (!scan || scan.sha256 !== proof.documentSha256) {

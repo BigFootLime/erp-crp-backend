@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
 import { readSubcontractPlanTx } from "../../subcontract/subcontract-plan.repository";
+import { subcontractPlanReference, type PlanIdentity } from "../../subcontract/subcontract-purchase-defaults";
 import type { SubcontractDefinition } from "../validators/subcontract-definition";
 
 const codeSegment = (value: string) => value.normalize("NFD").replace(/\p{Diacritic}/gu, "")
@@ -17,10 +18,10 @@ export function subcontractArticleCode(familyCode: string, reference: string, in
   return code;
 }
 
-type TechnicalIdentity = { designation: string; reference: string; indice: string };
+type TechnicalIdentity = PlanIdentity & { designation: string; reference: string };
 async function readTechnicalIdentity(tx: PoolClient, definition: SubcontractDefinition): Promise<TechnicalIdentity> {
   const row = (await tx.query<TechnicalIdentity>(
-    `SELECT p.designation,COALESCE(NULLIF(trim(v.code_metier),''),p.code_piece) AS reference,
+    `SELECT p.designation,p.code_piece AS "pieceCode",v.plan_reference AS "versionPlan",COALESCE(NULLIF(trim(v.code_metier),''),p.code_piece) AS reference,
        COALESCE(NULLIF(trim(v.indice_externe_original),''),v.indice) AS indice
      FROM public.pieces_techniques p JOIN public.piece_technique_versions v ON v.piece_technique_id=p.id
      WHERE p.id=$1::uuid AND v.id=$2::uuid FOR SHARE OF p,v`,
@@ -54,11 +55,11 @@ export async function syncSubcontractDefinitionTx(
   if (definition === undefined) return;
   const context = (await tx.query<{
     code: string; family_code: string; family_label: string;
-    prior_piece_id: string | null; prior_piece_version_id: string | null; prior_plan_id: string | null;
+    prior_piece_id: string | null; prior_piece_version_id: string | null; prior_plan_id: string | null; prior_plan_reference: string | null;
   }>(
     `SELECT a.code,a.family_code,f.designation AS family_label,
        d.piece_technique_id::text AS prior_piece_id,d.piece_technique_version_id::text AS prior_piece_version_id,
-       d.plan_document_version_id::text AS prior_plan_id
+       d.plan_document_version_id::text AS prior_plan_id,d.plan_reference AS prior_plan_reference
      FROM public.articles a JOIN public.article_category_link c ON c.article_id=a.id AND c.category_code='sous_traitance'
      JOIN public.articles_achat_families f ON f.code=a.family_code
      LEFT JOIN public.article_subcontract_definition d ON d.article_id=a.id
@@ -88,6 +89,9 @@ export async function syncSubcontractDefinitionTx(
        description=EXCLUDED.description,material_provider=EXCLUDED.material_provider,plan_reference=EXCLUDED.plan_reference,
        comment=EXCLUDED.comment,updated_at=now(),updated_by=EXCLUDED.updated_by,plan_document_version_id=EXCLUDED.plan_document_version_id`,
     [id,definition.piece_technique_id,definition.piece_technique_version_id,context.family_label,
-      definition.description,definition.material_provider,definition.plan_reference,definition.comment??null,userId,planVersionId],
+      definition.description,definition.material_provider,
+      subcontractPlanReference(technical, definition.plan_reference,
+        context.prior_piece_version_id === definition.piece_technique_version_id ? context.prior_plan_reference : null),
+      definition.comment??null,userId,planVersionId],
   );
 }

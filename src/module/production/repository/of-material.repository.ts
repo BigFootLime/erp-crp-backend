@@ -9,7 +9,7 @@ import {withRealtimeOutboxTransaction} from "../../../shared/realtime/realtime-o
 import {materialWorkflowEnabled,readOfDossierTx,type DossierDb} from "./of-dossier.repository";
 import {evaluateOfPreparation,preparationAudit} from "./production-preparation.repository";
 import type {AuditContext} from "./production.repository";
-import {materialPropertiesFingerprint,coverageFingerprint,materialRequirementForPieces,proposeMaterialCoverage,planMaterialPurchase,quantity,type MaterialNeed,type MaterialLot,type MaterialRequirements,type DebitRule} from "../domain/of-material";
+import {materialPropertiesFingerprint,coverageFingerprint,materialRequirementForPieces,wholeBlankCountForPieces,proposeMaterialCoverage,planMaterialPurchase,quantity,type MaterialNeed,type MaterialLot,type MaterialRequirements,type DebitRule} from "../domain/of-material";
 import {physicalMaterialInventoryBlockers} from '../domain/of-material-bars';
 import {readMaterialBarCoverageTx} from './material-bar-coverage.repository';
 import {readFutureMaterialSupplyTx,futureSupplyCompatibility,futureSupplyRequirementsMatch} from './material-future-supply.repository';
@@ -35,8 +35,8 @@ export type NeedConfiguration={operationId:string;requirements:MaterialRequireme
 export type Candidate=MaterialLot&{magasinId:string;emplacementId:number;version:string;properties:Record<string,unknown>;propertiesHash:string;qualityControlId:string|null;qualityExplanation:string[];documents:Array<{id:string;label:string;receptionId:string}>};
 const cuttingForPurchase=(purchase:Purchase,finishedPieces:number)=>{
   const longueurCoupeMm=Number(purchase.longueur_mm),piecesParBrut=Number(purchase.quantite_pieces);
-  if(!Number.isSafeInteger(finishedPieces)||finishedPieces<0||!Number.isFinite(piecesParBrut)||piecesParBrut<=0)return null;
-  const nombreBruts=Math.ceil(finishedPieces/piecesParBrut-1e-9);
+  const nombreBruts=wholeBlankCountForPieces(finishedPieces,piecesParBrut);
+  if(nombreBruts===null)return null;
   const cut=Number.isFinite(longueurCoupeMm)&&longueurCoupeMm>0?longueurCoupeMm:null;
   return {longueurCoupeMm:cut,piecesParBrut,brutsParPiece:1/piecesParBrut,nombreBruts,longueurTotaleMm:cut===null?null:quantity(nombreBruts*cut)};
 };

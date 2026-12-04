@@ -335,7 +335,7 @@ describe("#227 — idempotence de création : le double clic ne crée pas deux p
           rowCount: 1,
         });
       }
-      if (String(sql).includes("FROM pieces_techniques_nomenclature")) {
+      if (String(sql).includes("JOIN public.pieces_techniques_nomenclature n")) {
         return Promise.resolve({ rows: [replayBom], rowCount: 1 });
       }
       if (String(sql).includes("FROM pieces_techniques_operations")) {
@@ -460,7 +460,7 @@ describe("#227 — idempotence de création : le double clic ne crée pas deux p
       if (query.includes("FROM pieces_techniques p") && stored) {
         return { rows: [stored.core], rowCount: 1 };
       }
-      if (query.includes("FROM pieces_techniques_nomenclature")) {
+      if (query.includes("JOIN public.pieces_techniques_nomenclature n")) {
         return { rows: [replayBom], rowCount: 1 };
       }
       if (query.includes("FROM pieces_techniques_operations")) {
@@ -588,7 +588,7 @@ describe("#227 — idempotence de création : le double clic ne crée pas deux p
       expect(replay?.body.operations).toEqual([expect.objectContaining({ id: replayOperation.id })]);
       expect(replay?.body.achats).toEqual([expect.objectContaining({ id: replayAchat.id })]);
     }
-    expect(stored?.key).toBe(idempotencyKey);
+    expect(stored).toMatchObject({ key: idempotencyKey });
     const flattened = transactionQueries.flat();
     expect(flattened.filter((query) => query === "COMMIT")).toHaveLength(1);
     expect(flattened.filter((query) => query === "ROLLBACK").length).toBeGreaterThanOrEqual(1);

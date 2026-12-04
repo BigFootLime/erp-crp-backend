@@ -2,6 +2,26 @@ import {describe,it,expect} from "vitest";
 import {assertOperationQuantityCeiling,evaluateOperationReadiness,type OperationReadinessFacts} from "./operation-readiness";
 const base:OperationReadinessFacts={id:"cut",label:"Découpe",phase:10,status:"TODO",targetQuantity:100,processedQuantity:0,dossierComplete:true,executionStatus:"BROUILLON",planned:true,machineBlocked:false,preparationMissing:false,programRequired:false,programReady:false,qualityBlocked:false,componentsMissing:false,materials:[{label:"Bruts",availableBlanks:60,allowPartial:true,blockers:[]}],predecessors:[]};
 describe("autorisation par opération et quantité",()=>{
+  it("attend la séparation avant la finition et borne chaque côté aux paires conformes", () => {
+    const finishing = { ...base, materials: [] };
+    const split = { commonNumber: "OF-PAIRE-RECETTE", routeMatches: true, waiting: true, quantityCeiling: 0 };
+    expect(evaluateOperationReadiness({ ...finishing, symmetricSplit: split })).toMatchObject({
+      canStart: false, availableQuantity: 0,
+      blockers: [expect.objectContaining({ code: "SYMMETRIC_SPLIT_WAITING" })],
+    });
+    const released = {
+      ...finishing, targetQuantity: 90,
+      symmetricSplit: { ...split, waiting: false, quantityCeiling: 90 },
+    };
+    expect(evaluateOperationReadiness(released)).toMatchObject({
+      canStart: true, remainingQuantity: 90, availableQuantity: 90, declarableQuantity: 90,
+    });
+    expect(evaluateOperationReadiness({ ...released, status: "DONE", processedQuantity: 90 }))
+      .toMatchObject({ canStart: false, remainingQuantity: 0, availableQuantity: 0, declarableQuantity: 0 });
+    expect(evaluateOperationReadiness({ ...finishing, symmetricSplit: { ...split, waiting: false, routeMatches: false, quantityCeiling: 90 } }))
+      .toMatchObject({ canStart: false, availableQuantity: 0,
+        blockers: [expect.objectContaining({ code: "SYMMETRIC_SPLIT_ROUTE_CHANGED" })] });
+  });
   it('conserve la cible de 50 et limite le cumul réel à 55 pièces physiquement disponibles',()=>{
     const running={...base,status:'RUNNING',executionStatus:'EN_COURS',targetQuantity:50,materials:[]};
     expect(evaluateOperationReadiness(running)).toMatchObject({remainingQuantity:50,availableQuantity:50,declarableQuantity:55});

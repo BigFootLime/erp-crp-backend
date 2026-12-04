@@ -209,7 +209,8 @@ export async function releaseCustomerAcceptedSubcontractReturn(tx: PoolClient, c
   if (!["QUARANTAINE","EN_ATTENTE","BLOQUE"].includes(quarantined.lot_status) || quantity > quarantined.available)
     throw new HttpError(409, "SUBCONTRACT_CONCESSION_QUARANTINE_CHANGED", "La prison ne contient plus exactement la quantité à libérer.");
   const source = (await readSubcontractReturnSources(tx, quarantined.line_id)).find(item => item.originId === quarantined.origin_id);
-  if (!source || source.recorded?.nonConformityId !== concession.non_conformity_id)
+  if (!source || source.proofStatus === "MISSING" || source.proofStatus === "UNDETERMINED"
+    || source.recorded?.nonConformityId !== concession.non_conformity_id)
     throw new HttpError(409, "SUBCONTRACT_CONCESSION_ORIGIN_CHANGED", "Vérifiez le contrôle opérateur à l’origine du lot isolé.");
 
   const input = { lineId: quarantined.line_id, lotId: quarantined.lot_id, ofId: quarantined.of_id,
@@ -253,7 +254,8 @@ export async function routeQualityReleasedSubcontractReturn(tx: PoolClient, inpu
 }) {
   const sources = await readSubcontractReturnSources(tx, input.lineId);
   const first = sources[0];
-  if (!first || sources.some(source => source.recorded?.verdict !== "CONFORME" || source.recorded.appearance !== "OK"
+  if (!first || sources.some(source => source.proofStatus === "MISSING" || source.proofStatus === "UNDETERMINED"
+    || source.recorded?.verdict !== "CONFORME" || source.recorded.appearance !== "OK"
     || source.ofId !== first.ofId || source.operationId !== first.operationId)) return;
   const row = (await tx.query<{ id: string; qty: number; conversion: number; qty_origins: number; historically_processed: boolean }>(`
     SELECT r.reception_id::text AS id,r.qty_received::float8 AS qty,COALESCE(r.stock_conversion_coef,1)::float8 AS conversion,

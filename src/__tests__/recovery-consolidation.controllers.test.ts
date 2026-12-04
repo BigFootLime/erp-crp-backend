@@ -6,6 +6,7 @@ vi.mock('../module/planning/services/recovery-consolidation.service',()=>({svcPr
 vi.mock('../module/planning/controllers/planning-central.controller',()=>Object.fromEntries([
   'centralApply','centralGetSimulation','centralSimulate','centralSnapshot','centralStatus','centralUnplan','centralObservations',
   'centralPreview','centralWorkshopCalendar','centralSetWorkshopCalendar',
+  'centralResourceCalendar','centralWorkshopPresence','centralDeclarePresence','centralSetStaffing','centralSetMachineHours',
   'centralOfProcurement','centralSaveOfProcurement','centralAutoOf'].map(name=>[name,vi.fn()])));
 vi.mock('../module/planning/controllers/planning-master-plan.controller',()=>({masterPlan:vi.fn()}));
 vi.mock('../module/planning/controllers/urgency-approval.controller',()=>({approveRecovery:vi.fn(),previewRecoveryApproval:vi.fn()}));
@@ -15,7 +16,11 @@ import { validationErrorMiddleware } from '../module/auth/middlewares/validation
 const id='cfc82e22-f9cc-40a6-b9c7-fb9d5f52ba63',group='6dcae4b0-bb8c-4d75-9dcb-270763a5e5ab';
 const url=`/planning/v2/urgency-recoveries/${id}/consolidations/${group}/preview`;
 function app(){const server=express();server.use(express.json());
-  server.use((req,_res,next)=>{if(req.get('x-test-role'))req.user={id:8,role:req.get('x-test-role')} as Express.User;next();});
+  server.use((req, _res, next) => {
+    const role = req.get('x-test-role');
+    if (role) req.user = { id: 8, username: 'planner', email: 'planner@example.test', role };
+    next();
+  });
   server.use('/planning/v2',centralRouter);server.use(validationErrorMiddleware);
   server.use(((error,_req,res,_next)=>res.status(error.status??500).json({code:error.code})) as ErrorRequestHandler);return server;
 }

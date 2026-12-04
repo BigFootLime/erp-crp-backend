@@ -55,10 +55,8 @@ import {
 } from "../shared/uploads/secure-upload";
 import { setUploadScannerForTests } from "../shared/uploads/upload-scanner";
 
-const EICAR = Buffer.from(
-  "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*",
-  "ascii"
-);
+// The scanner is simulated here. docker/scanner-smoke.mjs exercises real ClamAV with EICAR.
+const REJECTED_TEXT = Buffer.from("Synthetic document for the quarantine workflow.\n", "utf8");
 const CLEAN_TEXT = Buffer.from("Rapport de controle dimensionnel\n", "utf8");
 const CLASS_ROW = {
   class_key: "RAPPORT_CONTROLE",
@@ -137,7 +135,7 @@ function quarantineSession(overrides: Record<string, unknown> = {}) {
       link: null,
     },
     document_id: null,
-    reject_reason: "Eicar-Signature FOUND",
+    reject_reason: "Simulated-Signature FOUND",
     ...overrides,
   };
 }
@@ -184,17 +182,17 @@ afterEach(async () => {
 });
 
 describe("GED antivirus quarantine", () => {
-  it("keeps the EICAR test file private, records the verdict, and creates no document", async () => {
-    const file = await stagedFile(EICAR, "eicar.txt");
+  it("keeps a file flagged by the simulated scanner private, records the verdict, and creates no document", async () => {
+    const file = await stagedFile(REJECTED_TEXT, "rejected.txt");
     setUploadScannerForTests({
-      name: "clamav-eicar-test",
+      name: "simulated-infected-verdict",
       scan: async (input) => {
         expect(input.path).toContain(`${path.sep}quarantine${path.sep}`);
-        expect(await fs.readFile(input.path!)).toEqual(EICAR);
+        expect(await fs.readFile(input.path!)).toEqual(REJECTED_TEXT);
         return {
           status: "infected",
           provider: "clamdscan",
-          reason: "Eicar-Signature FOUND",
+          reason: "Simulated-Signature FOUND",
           signature_version: "ClamAV 1.4.5/27000",
         };
       },
@@ -202,7 +200,7 @@ describe("GED antivirus quarantine", () => {
 
     await expect(uploadDocument(
       { id: 7, role: "Administrateur" },
-      { class_key: CLASS_ROW.class_key, title: "EICAR test" },
+      { class_key: CLASS_ROW.class_key, title: "Simulated rejection" },
       file
     )).rejects.toMatchObject({ status: 422, code: "GED_SCAN_INFECTED" });
 
@@ -223,7 +221,7 @@ describe("GED antivirus quarantine", () => {
       "vault-root",
       "quarantine",
       `${sessionId}.quarantine`
-    ))).toEqual(EICAR);
+    ))).toEqual(REJECTED_TEXT);
     expect(await fs.stat(file.path).catch(() => null)).toBeNull();
     expect(repository.repoLogAccess.mock.calls.map((call) => call[1].event_type)).toEqual(
       expect.arrayContaining(["SCAN_PENDING", "SCAN_INFECTED", "QUARANTINED"])
@@ -370,10 +368,10 @@ describe("GED antivirus quarantine", () => {
       version_id: "33333333-3333-4333-8333-333333333333",
       document_id: DOCUMENT_DETAIL.id,
       status: "PUBLIE",
-      original_name: "eicar.txt",
+      original_name: "rejected.txt",
       mime_type: "text/plain",
-      sha256: crypto.createHash("sha256").update(EICAR).digest("hex"),
-      size_bytes: EICAR.byteLength,
+      sha256: crypto.createHash("sha256").update(REJECTED_TEXT).digest("hex"),
+      size_bytes: REJECTED_TEXT.byteLength,
       storage_key: "quarantine/must-never-be-resolved.quarantine",
       scan_status: "infected",
       quarantine_status: "quarantined",
@@ -389,10 +387,10 @@ describe("GED antivirus quarantine", () => {
     repository.repoGetQuarantineSession.mockResolvedValue({
       id: SESSION_ID,
       class_key: CLASS_ROW.class_key,
-      title: "EICAR test",
-      original_name: "eicar.txt",
-      size_bytes: EICAR.byteLength,
-      sha256: crypto.createHash("sha256").update(EICAR).digest("hex"),
+      title: "Simulated rejection",
+      original_name: "rejected.txt",
+      size_bytes: REJECTED_TEXT.byteLength,
+      sha256: crypto.createHash("sha256").update(REJECTED_TEXT).digest("hex"),
       scan_status: "infected",
       quarantine_status: "quarantined",
       scan_provider: "clamdscan",
@@ -407,7 +405,7 @@ describe("GED antivirus quarantine", () => {
       quarantine_key: `quarantine/${SESSION_ID}.quarantine`,
       request_metadata: { kind: "new_document" },
       document_id: null,
-      reject_reason: "Eicar-Signature FOUND",
+      reject_reason: "Simulated-Signature FOUND",
     });
 
     await expect(releaseQuarantine(

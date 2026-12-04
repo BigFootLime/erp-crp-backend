@@ -26,6 +26,7 @@ import { lockStockLaneTopology } from "../../stock/repository/stock-lane-routing
 import { routeReceiptLaneDistributionTx } from "../../stock/repository/receipt-lane-transfer.repository";
 import { reserveUrgencyRecoveryReceiptTx } from "./urgency-recovery-receipt.repository";
 import { resolveArticleForPieceTechnique } from "./production-receipts.read-model.repository";
+import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 import { reconcileReleasedConsolidationLot, reserveProducedComponentForParentOf, reserveReleasedReceiptOutput } from "./production-receipt-lot-reconciliation.repository";
 export { reconcileReleasedConsolidationLot, reserveProducedComponentForParentOf, reserveProducedQtyForCommandeLine } from "./production-receipt-lot-reconciliation.repository";
 export {
@@ -438,6 +439,11 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
     );
     const ofRow = ofRes.rows[0] ?? null;
     if (!ofRow) throw new HttpError(404, "OF_NOT_FOUND", "Ordre de fabrication introuvable");
+    const symmetricMember = await readSymmetricOfMemberTx(client, params.of_id);
+    if (symmetricMember?.member_role === "COMMON")
+      throw new HttpError(409, "SYMMETRIC_SPLIT_COMMON_RECEIPT", "Réceptionnez les références gauche et droite sur leurs OF respectifs.");
+    if (symmetricMember && symmetricMember.released_quantity === null)
+      throw new HttpError(409, "SYMMETRIC_SPLIT_WAITING", "Confirmez la séparation sur l’OF commun avant la réception.");
 
     if (Date.parse(ofRow.updated_at) !== Date.parse(params.body.expected_of_updated_at)) {
       throw new HttpError(
@@ -467,7 +473,8 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       [params.of_id]
     );
     const alreadyReceived = Number(receivedRes.rows[0]?.received ?? 0);
-    const receivable = Math.max(0, Number(ofRow.quantite_bonne) - alreadyReceived);
+    const receivable = Math.max(0, Math.min(Number(ofRow.quantite_bonne),
+      symmetricMember?.released_quantity ?? Infinity) - alreadyReceived);
     if (params.body.qty_ok > receivable + 1e-9) {
       throw new HttpError(
         422,

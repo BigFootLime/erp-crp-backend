@@ -3,14 +3,15 @@
 //
 // Ce fichier applique la politique `methodes-policy.ts` ; il ne la redéfinit
 // pas. Rappels structurants :
-//   - `phase` = numéro d'opération MÉTIER, jamais renuméroté par un reorder ;
-//   - `ordre` = position d'affichage, seule valeur touchée par le reorder ;
+//   - `phase` = numéro d'opération métier, renuméroté sur demande explicite ;
+//   - `ordre` = position d'affichage ;
 //   - les temps sont stockés en HEURES DÉCIMALES, saisis en minutes ;
 //   - `taux_horaire` est FIGÉ depuis le tarif du centre de frais, jamais saisi ;
 //   - `temps_total` et `cout_mo` sont CALCULÉS, jamais reçus du client.
 
 import type { PoolClient } from "pg";
 import { preparationOperationIssues } from "../../production/domain/preparation-rules";
+import type { PhysicalConversion } from "../../production/domain/physical-operation-quantities";
 
 import db from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
@@ -32,6 +33,8 @@ import {
   hoursToMinutes,
   minutesToHours,
   nextPhaseNumber,
+  PHASE_MAX,
+  PHASE_STEP,
   normalizeProgramNumber,
   resolveOperationDesignation,
   suggestInsertPhase,
@@ -42,7 +45,7 @@ import {
 } from "../../methodes/domain/methodes-policy";
 import { repoResolveCostCenterRate } from "../../methodes/repository/methodes.repository";
 import type { AuditContext } from "../../pieces-techniques/repository/pieces-techniques.repository";
-import type { OperationTypeDTO } from "../validators/gammes.validators";
+import type { OperationTypeDTO, ReorderOperationsBodyDTO } from "../validators/gammes.validators";
 
 /* -------------------------------------------------------------------------- */
 /* Colonnes et DTO                                                            */
@@ -51,6 +54,7 @@ import type { OperationTypeDTO } from "../validators/gammes.validators";
 export const OP_COLS = `
   o.id::text AS id, o.piece_technique_id::text AS piece_technique_id, o.gamme_id::text AS gamme_id,
   o.ordre, o.phase, o.designation, o.designation_2, o.designation_auto, o.type_operation,
+  o.conversion_input_qty, o.conversion_output_qty,
   o.machine_id::text AS machine_id, o.poste_id::text AS poste_id, o.cf_id::text AS cf_id,
   o.machine_family_code, o.numero_programme,
   o.machine_ids, o.programmation_minutes::float8 AS programmation_minutes, o.amelioration_continue,
@@ -102,6 +106,7 @@ export type GammeOperationDTO = {
   phase: number | null;
   designation: string;
   designation_2: string | null;
+  physical_conversion: PhysicalConversion | null;
   designation_auto: boolean;
   type_operation: OperationTypeDTO | null;
   machine_id: string | null;
@@ -189,6 +194,8 @@ function mapOperation(row: Record<string, unknown>, at: string): GammeOperationD
     phase: row.phase === null || row.phase === undefined ? null : Number(row.phase),
     designation: String(row.designation ?? ""),
     designation_2: (row.designation_2 as string | null) ?? null,
+    physical_conversion: row.conversion_input_qty == null || row.conversion_output_qty == null
+      ? null : { input: Number(row.conversion_input_qty), output: Number(row.conversion_output_qty) },
     designation_auto: Boolean(row.designation_auto),
     type_operation: (row.type_operation as OperationTypeDTO | null) ?? null,
     machine_id: (row.machine_id as string | null) ?? null,
@@ -454,6 +461,7 @@ export type OperationWriteInput = {
   insert_after_operation_id?: string | null;
   designation?: string | null;
   designation_2?: string | null;
+  physical_conversion?: PhysicalConversion | null;
   type_operation?: OperationTypeDTO | null;
   machine_family_code?: string | null;
   machine_id?: string | null;
@@ -754,6 +762,18 @@ export async function repoCreateGammeOperation(
 
     const resolved = await resolveOperation(client, gammeId, input, null);
 
+    const insertion = input.insert_after_operation_id
+      ? await client.query<{ id: string }>(
+          `SELECT id::text AS id FROM public.pieces_techniques_operations
+            WHERE gamme_id = $1 ORDER BY ordre NULLS LAST, phase NULLS LAST, id`,
+          [gammeId],
+        )
+      : null;
+    const position = insertion?.rows.findIndex(row => row.id === input.insert_after_operation_id) ?? -1;
+    if (insertion && position < 0) {
+      throw new HttpError(422, "OPERATION_NOT_FOUND", "L’opération choisie pour l’insertion n’appartient plus à cette gamme.");
+    }
+
     const ordreRes = await client.query<{ next_ordre: number }>(
       `SELECT COALESCE(MAX(ordre), 0) + 10 AS next_ordre FROM public.pieces_techniques_operations WHERE gamme_id = $1`,
       [gammeId]
@@ -765,9 +785,10 @@ export async function repoCreateGammeOperation(
          type_operation, machine_id, poste_id, cf_id, machine_family_code, numero_programme,
          tp, tf_unit, qte, coef, taux_horaire, taux_horaire_source, taux_horaire_effective_at,
          cf_rate_id, prix, temps_fabrication, temps_total, cout_mo, consignes, created_by, updated_by, prix_vente_horaire,
-         machine_ids, programmation_minutes, amelioration_continue, amelioration_id)
+         machine_ids, programmation_minutes, amelioration_continue, amelioration_id,
+         conversion_input_qty, conversion_output_qty)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$27,$28,$29,$30,$31,
-         CASE WHEN $31::text IS NOT NULL THEN gen_random_uuid() END)
+         CASE WHEN $31::text IS NOT NULL THEN gen_random_uuid() END, $32, $33)
        RETURNING id::text AS id`,
       [
         gamme.piece_technique_id,
@@ -801,9 +822,22 @@ export async function repoCreateGammeOperation(
         resolved.machine_ids,
         input.programmation_minutes ?? null,
         input.amelioration_continue ?? null,
+        input.physical_conversion?.input ?? null,
+        input.physical_conversion?.output ?? null,
       ]
     );
     createdId = res.rows[0].id;
+    if (insertion) {
+      const order = insertion.rows.map(row => row.id);
+      order.splice(position + 1, 0, createdId);
+      await client.query(
+        `UPDATE public.pieces_techniques_operations o
+            SET ordre = (positions.pos * $3)::integer, updated_at = now(), updated_by = $4
+           FROM unnest($1::uuid[]) WITH ORDINALITY AS positions(id, pos)
+          WHERE o.id = positions.id AND o.gamme_id = $2 AND o.ordre IS DISTINCT FROM (positions.pos * $3)::integer`,
+        [order, gammeId, PHASE_STEP, audit.user_id],
+      );
+    }
     await insertAudit(client, audit, "gammes.operations.create", "gamme_operation", createdId, {
       gamme_id: gammeId,
       phase: resolved.phase,
@@ -813,6 +847,7 @@ export async function repoCreateGammeOperation(
       machine_ids: input.machine_ids,
       programmation_minutes: input.programmation_minutes,
       amelioration_continue: input.amelioration_continue,
+      physical_conversion: input.physical_conversion,
     });
     await client.query("COMMIT");
   } catch (error) {
@@ -908,6 +943,8 @@ export async function repoUpdateGammeOperation(
          machine_ids=$27, programmation_minutes=$28, amelioration_continue=$29,
          amelioration_id=CASE WHEN $29::text IS NULL THEN NULL
            WHEN amelioration_continue IS DISTINCT FROM $29::text THEN gen_random_uuid() ELSE amelioration_id END,
+         conversion_input_qty=CASE WHEN $30::boolean THEN $31 ELSE conversion_input_qty END,
+         conversion_output_qty=CASE WHEN $30::boolean THEN $32 ELSE conversion_output_qty END,
          updated_at = now()
        WHERE id = $1`,
       [
@@ -940,6 +977,9 @@ export async function repoUpdateGammeOperation(
         resolved.machine_ids,
         input.programmation_minutes !== undefined ? input.programmation_minutes : current.programmation_minutes,
         input.amelioration_continue !== undefined ? input.amelioration_continue : current.amelioration_continue,
+        input.physical_conversion !== undefined,
+        input.physical_conversion?.input ?? null,
+        input.physical_conversion?.output ?? null,
       ]
     );
     await insertAudit(client, audit, "gammes.operations.update", "gamme_operation", operationId, {
@@ -949,6 +989,7 @@ export async function repoUpdateGammeOperation(
       machine_ids: input.machine_ids,
       programmation_minutes: input.programmation_minutes,
       amelioration_continue: input.amelioration_continue,
+      physical_conversion: input.physical_conversion,
       taux_horaire_avant:current.taux_horaire,taux_horaire_apres:resolved.taux_horaire,prix_vente_horaire_avant:current.prix_vente_horaire,prix_vente_horaire_apres:input.prix_vente_horaire!==undefined?input.prix_vente_horaire:current.prix_vente_horaire,
     });
     await client.query("COMMIT");
@@ -1047,13 +1088,14 @@ export async function repoDeleteGammeOperation(
 }
 
 /**
- * Réordonne via `ordre` — NE TOUCHE JAMAIS à `phase`. Refuse un ordre partiel :
- * réordonner la moitié d'une gamme donnerait un résultat non déterministe.
+ * Réordonne toute la gamme. La confirmation explicite permet d'aligner les
+ * numéros de phase, après contrôle des versions présentées à l'utilisateur.
  */
 export async function repoReorderGammeOperations(
   gammeId: string,
   order: string[],
-  audit: AuditContext
+  audit: AuditContext,
+  renumber?: ReorderOperationsBodyDTO["renumber"],
 ): Promise<GammeOperationDTO[]> {
   const client = await db.connect();
   try {
@@ -1061,8 +1103,9 @@ export async function repoReorderGammeOperations(
     const gamme = await loadGammeContext(client, gammeId, true);
     assertGammeEditable(gamme.statut);
 
-    const existing = await client.query<{ id: string }>(
-      `SELECT id::text AS id FROM public.pieces_techniques_operations WHERE gamme_id = $1`,
+    const existing = await client.query<{ id: string; phase: number | null; updated_at: string }>(
+      `SELECT id::text AS id, phase, updated_at::text AS updated_at
+         FROM public.pieces_techniques_operations WHERE gamme_id = $1 ORDER BY id FOR UPDATE`,
       [gammeId]
     );
     const known = new Set(existing.rows.map((row) => row.id));
@@ -1078,14 +1121,57 @@ export async function repoReorderGammeOperations(
       );
     }
 
+    let phaseChanges: Array<{ id: string; before: number | null; phase: number }> = [];
+    if (renumber) {
+      const expected = new Map(renumber.expected_operations.map(row => [row.id, row.updated_at]));
+      if (expected.size !== order.length || expected.size !== renumber.expected_operations.length ||
+        existing.rows.some(row => !expected.has(row.id))) {
+        throw new HttpError(409, "CONCURRENT_MODIFICATION", "La gamme a changé. Rechargez-la avant de renuméroter les phases.");
+      }
+      for (const row of existing.rows) {
+        assertOptimisticVersion({ expectedUpdatedAt: expected.get(row.id), currentUpdatedAt: row.updated_at, label: "la phase" });
+      }
+      if (order.length * PHASE_STEP > PHASE_MAX) {
+        throw new HttpError(422, "PHASE_RANGE_EXHAUSTED", "Cette gamme a trop de phases pour être renumérotée de dix en dix.");
+      }
+      const byId = new Map(existing.rows.map(row => [row.id, row]));
+      phaseChanges = order.flatMap((id, index) => {
+        const before = byId.get(id)!.phase;
+        const phase = (index + 1) * PHASE_STEP;
+        return before === phase ? [] : [{ id, before, phase }];
+      });
+      if (phaseChanges.length) {
+        const engagement = await client.query(
+          "SELECT 1 FROM public.of_operations WHERE source_piece_operation_id = ANY($1::uuid[]) LIMIT 1",
+          [phaseChanges.map(row => row.id)],
+        );
+        if (engagement.rowCount) {
+          throw new HttpError(409, "GAMME_OPERATION_IN_USE", "Une phase à renuméroter est déjà utilisée par un OF. Créez une révision de la gamme.");
+        }
+        // Reserve unused numbers before the final assignment. The partial
+        // unique index checks each update and purchase links follow by UUID.
+        const occupied = new Set([...existing.rows.map(row => row.phase), ...phaseChanges.map(row => row.phase)]);
+        let temporary = PHASE_MAX;
+        for (const change of phaseChanges) {
+          while (temporary > 0 && occupied.has(temporary)) temporary--;
+          if (!temporary) throw new HttpError(422, "PHASE_RANGE_EXHAUSTED", "Aucun numéro libre pour renuméroter cette gamme.");
+          await client.query("UPDATE public.pieces_techniques_operations SET phase = $1 WHERE id = $2", [temporary--, change.id]);
+        }
+      }
+    }
+
     for (let index = 0; index < order.length; index += 1) {
+      const phase = (index + 1) * PHASE_STEP;
       await client.query(
-        `UPDATE public.pieces_techniques_operations SET ordre = $1, updated_at = now(), updated_by = $4
+        `UPDATE public.pieces_techniques_operations
+            SET ordre = $1, phase = CASE WHEN $5 THEN $1 ELSE phase END, updated_at = now(), updated_by = $4
           WHERE id = $2 AND gamme_id = $3`,
-        [(index + 1) * 10, order[index], gammeId, audit.user_id]
+        [phase, order[index], gammeId, audit.user_id, Boolean(renumber)]
       );
     }
-    await insertAudit(client, audit, "gammes.operations.reorder", "gamme", gammeId, { count: order.length });
+    await insertAudit(client, audit, "gammes.operations.reorder", "gamme", gammeId, {
+      count: order.length, ...(renumber && { phase_changes: phaseChanges }),
+    });
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -1109,7 +1195,8 @@ export async function repoGammePublicationReadiness(gammeId: string): Promise<Pu
   const gamme = await db.query(`SELECT 1 FROM public.gammes WHERE id = $1`, [gammeId]);
   if (gamme.rowCount === 0) throw new HttpError(404, "NOT_FOUND", "Gamme introuvable");
   const operations = await db.query(
-    `SELECT id::text AS id, phase, designation, machine_family_code, numero_programme
+    `SELECT id::text AS id, phase, designation, machine_family_code, numero_programme,
+            type_operation, conversion_input_qty IS NOT NULL AS has_physical_conversion
        FROM public.pieces_techniques_operations WHERE gamme_id = $1 ORDER BY ordre NULLS LAST, phase`,
     [gammeId]
   );
@@ -1121,6 +1208,8 @@ export async function repoGammePublicationReadiness(gammeId: string): Promise<Pu
       designation: (row.designation as string | null) ?? null,
       machine_family_code: (row.machine_family_code as string | null) ?? null,
       numero_programme: (row.numero_programme as string | null) ?? null,
+      type_operation: row.type_operation,
+      has_physical_conversion: row.has_physical_conversion,
     })),
     families
   );
@@ -1133,11 +1222,13 @@ export async function repoGammePublicationReadiness(gammeId: string): Promise<Pu
  * verrouillées : un aperçu « publiable » ne vaut pas autorisation.
  */
 export async function readGammePublicationBlockersTx(tx: Pick<PoolClient, "query">, gammeId: string) {
-  const operations = await tx.query(`SELECT id::text,phase,designation,machine_family_code,numero_programme
+  const operations = await tx.query(`SELECT id::text,phase,designation,machine_family_code,numero_programme,
+    type_operation,conversion_input_qty IS NOT NULL AS has_physical_conversion
     FROM public.pieces_techniques_operations WHERE gamme_id=$1`, [gammeId]);
   return collectPublicationBlockers(operations.rows.map(row => ({
     id: String(row.id), phase: row.phase == null ? null : Number(row.phase), designation: row.designation,
     machine_family_code: row.machine_family_code, numero_programme: row.numero_programme,
+    type_operation: row.type_operation, has_physical_conversion: row.has_physical_conversion,
   })), await loadFamilyMap(tx));
 }
 
@@ -1167,7 +1258,8 @@ export async function publishGammeTx(
     }
 
     const operations = await client.query(
-      `SELECT id::text AS id, phase, designation, machine_family_code, numero_programme
+      `SELECT id::text AS id, phase, designation, machine_family_code, numero_programme,
+              type_operation, conversion_input_qty IS NOT NULL AS has_physical_conversion
          FROM public.pieces_techniques_operations WHERE gamme_id = $1 FOR UPDATE`,
       [gammeId]
     );
@@ -1179,6 +1271,8 @@ export async function publishGammeTx(
         designation: (row.designation as string | null) ?? null,
         machine_family_code: (row.machine_family_code as string | null) ?? null,
         numero_programme: (row.numero_programme as string | null) ?? null,
+        type_operation: row.type_operation,
+        has_physical_conversion: row.has_physical_conversion,
       })),
       families
     );

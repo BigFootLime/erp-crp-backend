@@ -46,11 +46,13 @@ export function describeCutLots(
     .map(({ lot, reasons, available }) => {
       const inventory = need.barInventories?.[lot.batchId];
       const held = new Map<string, number>();
-      const heldForNeed = new Map<string, number>();
+      const heldForNeed = new Map<string, { reservationId: string; remainingMm: number }[]>();
       for (const hold of inventory?.holds ?? []) {
         held.set(hold.barId, (held.get(hold.barId) ?? 0) + hold.remainingMm);
         if (reservationsForNeed.has(hold.reservationId)) {
-          heldForNeed.set(hold.barId, (heldForNeed.get(hold.barId) ?? 0) + hold.remainingMm);
+          const allocations = heldForNeed.get(hold.barId) ?? [];
+          allocations.push({ reservationId: hold.reservationId, remainingMm: quantity(hold.remainingMm) });
+          heldForNeed.set(hold.barId, allocations);
         }
       }
       const blockers = [...reasons];
@@ -70,7 +72,8 @@ export function describeCutLots(
           code: bar.code ?? lot.code,
           version: bar.version,
           lengthMm: bar.lengthMm,
-          reservedForNeedMm: quantity(heldForNeed.get(bar.id) ?? 0),
+          reservationsForNeed: heldForNeed.get(bar.id) ?? [],
+          reservedForNeedMm: quantity((heldForNeed.get(bar.id) ?? []).reduce((sum, hold) => sum + hold.remainingMm, 0)),
           freeMm: Math.max(0, quantity(bar.lengthMm - (bar.depreciatedMm ?? 0) - (held.get(bar.id) ?? 0))),
         })),
       };

@@ -40,7 +40,7 @@ export async function readPlanningProcurementTx(tx:Pick<PoolClient,'query'>,ofId
   LEFT JOIN public.commande_fournisseur_ligne_besoin b ON b.ligne_id=l.id AND NOT b.annule
   WHERE (l.of_id=$1 OR b.besoin_of_id=$1 OR origin.of_id=$1) AND l.statut_ligne='ACTIVE' AND c.statut<>'ANNULEE' ORDER BY l.id`,[ofId]);
  const offers=(await tx.query<{id:string;article_id:string;supplier_id:string;label:string;unit:string;stock_unit:string|null;coefficient:number|null;currency:string;price:number|null;moq:number|null;pack:number|null}>(`SELECT c.id::text,c.article_id::text,c.fournisseur_id::text AS supplier_id,COALESCE(f.nom,f.raison_sociale)||' · '||c.unite AS label,c.unite AS unit,c.unite_stock AS stock_unit,c.coef_conversion::float8 AS coefficient,c.devise AS currency,c.prix_unitaire::float8 AS price,c.moq::float8 AS moq,c.lot_achat::float8 AS pack
-  FROM public.fournisseur_catalogue c JOIN public.fournisseurs f ON f.id=c.fournisseur_id WHERE c.actif AND f.actif IS NOT FALSE
+  FROM public.fournisseur_catalogue c JOIN public.fournisseurs f ON f.id=c.fournisseur_id WHERE c.actif AND f.actif IS NOT FALSE AND COALESCE(f.status,'') NOT IN ('archive','inactif')
   AND (c.valid_from IS NULL OR c.valid_from<=current_date) AND(c.valid_to IS NULL OR c.valid_to>=current_date)
   AND c.article_id=ANY($1::uuid[]) ORDER BY c.updated_at DESC,c.id`,[[...new Set([...material.needs.flatMap(n=>n.articleId?[n.articleId]:[]),...service.purchases.flatMap(p=>p.article_id?[p.article_id]:[])])]])).rows;
  const articles=(await tx.query<{id:string;unit:string}>(`SELECT id::text,unite AS unit FROM public.articles WHERE id=ANY($1::uuid[])`,[service.purchases.flatMap(p=>p.article_id?[p.article_id]:[])])).rows;
@@ -73,7 +73,10 @@ export async function readPlanningProcurementTx(tx:Pick<PoolClient,'query'>,ofId
   const purchase=service.purchases.find(p=>p.id===prep.sourceRef),key='PRESTATION:'+prep.sourceRef,saved=state?.entries.find(e=>e.key===key);
   const operation=service.operations.find(o=>o.id===prep.service.selection.operationId)||service.operations.find(o=>o.sourceId===purchase?.gamme_operation_id)||(service.operations.length===1?service.operations[0]:undefined);
   const eligible=offers.filter(o=>o.article_id===purchase?.article_id&&isSubcontractPieceUnit(o.unit));
-  const selected=eligible.find(o=>o.id===(saved?.catalogueId??prep.service.selection.catalogueId))??(eligible.filter(o=>o.supplier_id===purchase?.fournisseur_id).length===1?eligible.find(o=>o.supplier_id===purchase?.fournisseur_id):undefined);
+  const selected=saved
+    ? eligible.find(o=>o.id===saved.catalogueId&&o.supplier_id===saved.supplierId)
+    : eligible.find(o=>o.id===prep.service.selection.catalogueId)
+      ?? (eligible.filter(o=>o.supplier_id===purchase?.fournisseur_id).length===1?eligible.find(o=>o.supplier_id===purchase?.fournisseur_id):undefined);
   const target=provisionalServiceQuantity(service.of.quantity,operation?await readSubcontractForecastPredecessorsTx(tx,operation.id):[]).quantity;
   entries.push({key,kind:'PRESTATION',sourceRef:prep.sourceRef!,operationId:operation?.id??null,label:prep.designation,unit:selected?.unit??articles.find(a=>a.id===purchase?.article_id)?.unit??null,
    required:target,missing:Math.max(0,target-service.drafts.filter(d=>d.purchaseId===purchase?.id&&d.operationId===operation?.id).reduce((n,d)=>n+d.quantity,0)),

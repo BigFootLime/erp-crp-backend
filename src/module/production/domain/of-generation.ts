@@ -312,7 +312,9 @@ export async function copyPieceOperationsToOf(tx: Queryable, params: {
         temps_total_planned,
         status,
         notes,
-        source_piece_operation_id
+        source_piece_operation_id,
+        conversion_input_qty,
+        conversion_output_qty
       )
       SELECT
         $1::bigint AS of_id,
@@ -345,7 +347,9 @@ export async function copyPieceOperationsToOf(tx: Queryable, params: {
         )::numeric(12,3) AS temps_total_planned,
         'TODO'::of_operation_status AS status,
         pto.designation_2 AS notes,
-        pto.id AS source_piece_operation_id
+        pto.id AS source_piece_operation_id,
+        pto.conversion_input_qty,
+        pto.conversion_output_qty
       FROM public.pieces_techniques_operations pto
       LEFT JOIN public.centres_frais cf ON cf.id = pto.cf_id
       WHERE pto.piece_technique_id = $2::uuid

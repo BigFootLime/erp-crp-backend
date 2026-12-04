@@ -114,6 +114,8 @@ describe("/api/v1/receptions", () => {
     const token = makeToken()
 
     mocks.poolQuery
+      .mockResolvedValueOnce({ rows: [] }) // Révision des droits indisponible, lecture hors cache
+      .mockResolvedValueOnce({ rows: [{ is_superadmin: true }] })
       .mockResolvedValueOnce({ rows: [{ total: 1 }] })
       .mockResolvedValueOnce({
         rows: [
@@ -153,9 +155,11 @@ describe("/api/v1/receptions", () => {
     })
     expect(typeof res.body.items[0].lines_count).toBe("number")
 
-    expect(mocks.poolQuery).toHaveBeenCalledTimes(2)
-    const countCall = mocks.poolQuery.mock.calls[0]
-    const dataCall = mocks.poolQuery.mock.calls[1]
+    expect(mocks.poolQuery).toHaveBeenCalledTimes(4)
+    const [epochCall, profileCall, countCall, dataCall] = mocks.poolQuery.mock.calls
+    expect(String(epochCall[0])).toContain("public.realtime_authorization_epoch")
+    expect(String(profileCall[0])).toContain("FROM public.users u")
+    expect(profileCall[1]).toEqual([1])
 
     expect(String(countCall[0])).toContain("FROM public.receptions_fournisseurs")
     expect(countCall[1]).toEqual(["%RF-%", "OPEN"])

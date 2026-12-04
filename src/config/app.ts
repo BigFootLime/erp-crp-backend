@@ -78,6 +78,7 @@ const corsOptionsDelegate: cors.CorsOptionsDelegate = (req, cb) => {
       "X-Page-Key",
       "X-Client-Session-Id",
       "X-Session-Id",
+      "X-Station-Session",
       "Idempotency-Key",
     ],
     exposedHeaders: [

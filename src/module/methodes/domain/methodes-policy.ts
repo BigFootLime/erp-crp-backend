@@ -656,6 +656,8 @@ export type PublishableOperation = {
   designation: string | null;
   machine_family_code: string | null;
   numero_programme: string | null;
+  has_physical_conversion?: boolean;
+  type_operation?: string | null;
 };
 
 export type PublicationBlocker = {
@@ -676,6 +678,7 @@ export function collectPublicationBlockers(
   families: ReadonlyMap<string, MachineFamilyRef>
 ): PublicationBlocker[] {
   const blockers: PublicationBlocker[] = [];
+  const firstPhase = Math.min(...operations.map(operation => operation.phase ?? Infinity));
   if (operations.length === 0) {
     blockers.push({
       operation_id: "",
@@ -685,6 +688,16 @@ export function collectPublicationBlockers(
     });
   }
   for (const operation of operations) {
+    if (operation.has_physical_conversion && (operation.phase === firstPhase || operation.type_operation === "SOUS_TRAITANCE")) {
+      blockers.push({
+        operation_id: operation.id,
+        phase: operation.phase,
+        code: "OPERATION_PHYSICAL_CONVERSION_INVALID",
+        message: operation.type_operation === "SOUS_TRAITANCE"
+          ? "Renseignez la conversion sur une phase de fabrication interne."
+          : "Placez la conversion après la phase qui fournit les bruts.",
+      });
+    }
     if (!operation.designation || operation.designation.trim() === "") {
       blockers.push({
         operation_id: operation.id,

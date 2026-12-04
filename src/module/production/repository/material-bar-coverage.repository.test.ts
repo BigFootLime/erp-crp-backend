@@ -15,6 +15,9 @@ describe('OF physical bar inventory read model',()=>{
     const tx=db(),result=await readMaterialBarCoverageTx(tx,['batch','other']);
     expect(result.batch).toMatchObject({status:'CONFIRMED',warning:null,bars,holds});
     expect(tx.query).toHaveBeenCalledTimes(5);
+    const barSql = tx.query.mock.calls[2][0];
+    expect(barSql).toMatch(/COALESCE\(receipt_bar_code,\s*'BAR-'/i);
+    expect(barSql).toMatch(/ORDER BY created_at,\s*CASE WHEN receipt_bar_code IS NOT NULL THEN public_number END NULLS FIRST,\s*id/i);
     for(const [,args] of tx.query.mock.calls.slice(1))expect(args).toEqual([['batch','other']]);
   });
   it.each([

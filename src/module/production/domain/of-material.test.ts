@@ -59,4 +59,11 @@ describe("Material coverage",()=>{
     expect(materialRequirementForPieces(rule,101)).toBe(5100);
     expect(materialRequirementForPieces({...rule,piecesPerBlank:1/3},101)).toBe(30300);
   });
+  it("rounds positive demand up to a physical blank at the allowed yield limits", () => {
+    const rule = { form: "BAR" as const, stockUnit: "mm", unitsPerBlank: 1000, kerfPerBlank: 0, yieldValidated: true };
+    expect(materialRequirementForPieces({ ...rule, piecesPerBlank: 200 }, 200)).toBe(1000);
+    expect(materialRequirementForPieces({ ...rule, piecesPerBlank: 200 }, 201)).toBe(2000);
+    expect(materialRequirementForPieces({ ...rule, piecesPerBlank: 1e9 }, 1)).toBe(1000);
+    expect(materialRequirementForPieces({ ...rule, piecesPerBlank: 0.9999999999 }, 3)).toBe(4000);
+  });
 });

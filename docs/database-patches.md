@@ -3,6 +3,12 @@
 CERP stores SQL patch files in `db/patches/`. The local-first production
 database is PostgreSQL on HYPERBOX2, database `cerp_prod`.
 
+`20261204_piece_typed_designations.sql` ajoute deux colonnes facultatives aux pièces techniques. L’ajout sans valeur par défaut conserve les lignes existantes sans réécriture. Appliquer avant l’API qui lit les désignations T1 et T2. En cas de retour applicatif, conserver les colonnes pour préserver les désignations saisies.
+
+Les deux patchs `20261204_operation_physical_conversion*` ajoutent et valident les quantités d’entrée et de sortie des conversions de phase. Les colonnes restent nulles pour les gammes et OF existants. La validation des contraintes se fait séparément pour limiter le verrou exclusif de l’ajout. Après une déclaration sur un OF converti, garder un lecteur compatible pendant un retour applicatif et conserver les colonnes.
+
+`20261204_symmetric_of_split.sql` crée trois tables vides. Elles relient l’OF de découpe et d’usinage commun aux OF gauche et droite et enregistrent une décision de séparation par paire. La décision référence le PDF d’autocontrôle rempli de l’OF commun. Chaque OF de finition reçoit au maximum une pièce par paire conforme. Les réceptions utilisent les articles, lots et commandes de chaque côté. Le patch prend les verrous de référence des tables parentes sans réécriture des lignes existantes. Vérifier les membres, les phases et les droits en base isolée. Conserver les tables et suspendre les mutations et réceptions des OF liés si l’API doit temporairement revenir à une version antérieure.
+
 ## Montage et reliquats de fin de production
 
 Les deux patchs du 2 décembre 2026 conservent les lignes existantes. Montage
@@ -950,3 +956,25 @@ réaliser et vérifier une sauvegarde restaurable, appliquer le patch puis lance
 le verify sur `cerp_test` avant de répéter la même séquence sur `cerp_prod`. Le
 rollback en place est volontairement refusé dès lors qu’il pourrait supprimer
 un lien d’audit.
+
+## Rattachement des prestations de sous-traitance aux phases
+
+Le patch `20261204_subcontract_operation_links.sql` autorise les lignes
+`SOUS_TRAITANCE` sur les opérations externes du même dossier. L’article doit
+appartenir à la pièce technique. Le lien conserve les identifiants de phase
+et de prestation. Le changement de numéro de phase se répercute sur la ligne
+d’achat liée. Les règles de rattachement des matières et des procédés spéciaux
+restent applicables.
+
+Le patch remplace deux fonctions. Il réutilise les déclencheurs et index
+existants, sans réécriture des lignes. Le preflight conserve les définitions
+antérieures. Un retour à la version précédente de l’API conserve les fonctions
+additives et les liens historiques.
+
+La répétition SOL-06 reconnaît la contrainte Qualité validée qui correspond
+à la version installée. Les vérifications d’achats exigent les colonnes
+historiques par nom et laissent les migrations suivantes en ajouter.
+La fixture renseigne des taux fictifs pour les sept centres de frais
+introduits après le point de sauvegarde. Le rapport indique le nombre de
+centres sans tarif avant de les renseigner. En service, les centres actifs
+doivent disposer de taux applicables et sourcés propres à l’atelier.

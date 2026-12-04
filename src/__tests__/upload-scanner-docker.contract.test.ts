@@ -36,10 +36,12 @@ describe("autonomous ClamAV Docker contract", () => {
     expect(dockerfile).not.toContain("alpine/edge");
     expect(dockerfile).toContain("clamav-daemon");
     expect(dockerfile).toContain("clamav-clamdscan");
-    expect(dockerfile).toContain('"clamav=1.4.6-r0"');
-    expect(dockerfile).toContain('"clamav-daemon=1.4.6-r0"');
-    expect(dockerfile).toContain('"clamav-clamdscan=1.4.6-r0"');
-    expect(dockerfile).toContain('"freshclam=1.4.6-r0"');
+    expect(dockerfile).toContain('"libcrypto3=3.5.10-r0"');
+    expect(dockerfile).toContain('"libssl3=3.5.10-r0"');
+    expect(dockerfile).toContain('"clamav=1.4.7-r0"');
+    expect(dockerfile).toContain('"clamav-daemon=1.4.7-r0"');
+    expect(dockerfile).toContain('"clamav-clamdscan=1.4.7-r0"');
+    expect(dockerfile).toContain('"freshclam=1.4.7-r0"');
     expect(dockerfile).toContain('"curl=8.23.0-r0"');
     expect(dockerfile).toContain('"tini=0.19.0-r3"');
     expect(dockerfile).toContain('"su-exec=0.3-r0"');
@@ -85,6 +87,8 @@ describe("autonomous ClamAV Docker contract", () => {
     expect(freshclamConfig).not.toMatch(/^Checks\s+/m);
     expect(entrypoint).toContain("--checks=12");
     expect(freshclamConfig).toMatch(/NotifyClamd\s+\/etc\/clamav\/clamd\.conf/);
+    expect(scannerSmoke).toContain('infected.status !== "infected" || infected.mode !== "enforce"');
+    expect(scannerSmoke).toContain("EICAR scan failed");
     expect(scannerSmoke).toContain("nestedArchive(20)");
     expect(scannerSmoke).toContain('exceeded.status !== "infected"');
   });
