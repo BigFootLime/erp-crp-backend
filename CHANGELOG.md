@@ -1,9 +1,15 @@
 # Changelog
 
-- Non publié — Le calcul industriel des créneaux respecte les machines sélectionnées pour chaque phase de la gamme et écarte les machines indisponibles. Une machine de même famille ne remplace plus une sélection explicite.
+## CERP 2.1.45 · candidat API
 
-- Non publié — Le dépôt CARCO demande de choisir entre historiques et vues mensuelles. Pour une série d’instantanés datés sans vue mensuelle, il lit le dernier. Le reçu indique les feuilles écartées. Un dépôt partiel ne signale jamais les lignes absentes comme retirées. Les vues sans solde restant doivent être complétées avant transmission.
-- Non publié — La validation technique d’un OF peut activer sa pièce en brouillon sur les bases où le champ « En fabrication » est booléen, tout en conservant la compatibilité avec les anciennes colonnes numériques.
+- Le planning peut repérer les pointages ouverts du compte connecté via le tableau opérateur existant. Chaque segment garde ses identifiants d’OF, d’opération et de machine. La limite sur les suggestions ne restreint pas les pointages en cours.
+- La simulation d’un OF conserve la charge des autres OF sans engager leurs créneaux. Le calcul industriel respecte les machines sélectionnées pour chaque phase et écarte les machines indisponibles.
+- Le dépôt CARCO demande de choisir entre historiques et vues mensuelles. Pour une série d’instantanés datés sans vue mensuelle, il lit le dernier. Le reçu indique les feuilles écartées. Un dépôt partiel ne signale jamais les lignes absentes comme retirées. Les vues sans solde restant doivent être complétées avant transmission.
+- La validation technique d’un OF peut activer sa pièce en brouillon sur les bases où le champ « En fabrication » est booléen. Elle conserve la compatibilité avec les anciennes colonnes numériques.
+
+L’image API inclut le module qui détermine les migrations applicables. Cette livraison ne nécessite aucune nouvelle migration. La version de livraison se renseigne dans `CERP_RELEASE_VERSION`. La version npm du composant API reste indépendante.
+
+## Notes antérieures
 
 - Non publié — Liste des OF. Chaque ligne distingue la demande d’achat matière enregistrée ou en consultation, la commande fournisseur en attente et l’appel matière client envoyé ou annoncé. Une préparation automatique seule ne déclenche aucun de ces indicateurs. Les OF couverts conservent le numéro et l’état de validation de leur producteur, même quand un filtre masque celui-ci. Le calcul des quantités couvertes et les files de travail restent inchangés.
 
