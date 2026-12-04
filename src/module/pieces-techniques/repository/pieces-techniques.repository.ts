@@ -3462,10 +3462,12 @@ export async function repoAddAchat(
     const count=Number((await client.query(`SELECT count(*) AS count FROM public.pieces_techniques_achats WHERE piece_technique_id=$1::uuid AND piece_technique_version_id IS NOT DISTINCT FROM $2::uuid AND type_achat='MATIERE'`,[pieceTechniqueId,body.piece_technique_version_id??null])).rows[0].count);
     if(count>=2)throw new HttpError(422,'MATERIAL_LIMIT_REACHED','Deux matières premières au maximum par dossier de pièce.');
   }
-  let linked: {id:string;phase:number;designation:string;short_name:string|null}|undefined;
-  if(body.gamme_operation_id){
-    if(!["TRAITEMENT","MATIERE"].includes(body.type_achat)||!body.article_id||!body.piece_technique_version_id||!audit) throw new HttpError(422,"PS_OPERATION_CONTEXT","Sélectionnez l’article et la version de pièce avant de rattacher une opération.");
-    linked=body.type_achat === "MATIERE" ? (await client.query<{id:string;phase:number;designation:string;short_name:null}>(`SELECT o.id::text,o.phase,o.designation,NULL::text AS short_name FROM public.pieces_techniques_operations o JOIN public.gammes g ON g.id=o.gamme_id JOIN public.articles a ON a.id=$4::uuid AND a.article_category='matiere' AND a.is_active WHERE o.id=$1::uuid AND o.piece_technique_id=$2::uuid AND g.piece_technique_version_id=$3::uuid AND o.type_operation='DECOUPE' AND o.phase IS NOT NULL AND g.statut IN ('BROUILLON','EN_VALIDATION') FOR UPDATE OF o,g`,[body.gamme_operation_id,pieceTechniqueId,body.piece_technique_version_id,body.article_id])).rows[0] : (await client.query<{id:string;phase:number;designation:string;short_name:string|null}>(`
+  if (body.gamme_operation_id && (!["TRAITEMENT", "MATIERE", "SOUS_TRAITANCE"].includes(body.type_achat)
+    || !body.article_id || !body.piece_technique_version_id || !audit)) {
+    throw new HttpError(422, "PS_OPERATION_CONTEXT", "Sélectionnez l’article et la version de pièce avant de rattacher une opération.");
+  }
+  if(body.gamme_operation_id && body.type_achat !== "SOUS_TRAITANCE"){
+    const linked=body.type_achat === "MATIERE" ? (await client.query<{id:string;phase:number;designation:string;short_name:null}>(`SELECT o.id::text,o.phase,o.designation,NULL::text AS short_name FROM public.pieces_techniques_operations o JOIN public.gammes g ON g.id=o.gamme_id JOIN public.articles a ON a.id=$4::uuid AND a.article_category='matiere' AND a.is_active WHERE o.id=$1::uuid AND o.piece_technique_id=$2::uuid AND g.piece_technique_version_id=$3::uuid AND o.type_operation='DECOUPE' AND o.phase IS NOT NULL AND g.statut IN ('BROUILLON','EN_VALIDATION') FOR UPDATE OF o,g`,[body.gamme_operation_id,pieceTechniqueId,body.piece_technique_version_id,body.article_id])).rows[0] : (await client.query<{id:string;phase:number;designation:string;short_name:string|null}>(`
       SELECT o.id::text,o.phase,o.designation,f.designation_courte AS short_name
       FROM public.pieces_techniques_operations o JOIN public.gammes g ON g.id=o.gamme_id
       JOIN public.articles_traitement t ON t.article_id=$4::uuid AND t.piece_technique_id=$2::uuid
@@ -3603,10 +3605,11 @@ export async function repoAddAchat(
     designation_2: r.designation_2,
     designation_3: r.designation_3,
   };
-  if(linked&&saved?.id&&audit){
-    const binding=await linkPurchaseOperationTx(client,{pieceId:pieceTechniqueId,lineId:saved.id,operationId:linked.id,actorId:audit.user_id,preparationOf});
+  if(body.gamme_operation_id&&saved?.id&&audit){
+    const binding=await linkPurchaseOperationTx(client,{pieceId:pieceTechniqueId,lineId:saved.id,operationId:body.gamme_operation_id,actorId:audit.user_id,preparationOf});
     await repoInsertAuditLog({user_id:audit.user_id,body:{event_type:'ACTION',action:'pieces-techniques.purchase.operation.link',page_key:audit.page_key,entity_type:'pieces_techniques_achats',entity_id:saved.id,details:binding},ip:audit.ip,user_agent:audit.user_agent,device_type:audit.device_type,os:audit.os,browser:audit.browser,tx:client});
-    saved.gamme_operation_id=linked.id;
+    saved.gamme_operation_id=binding.operation_id;
+    saved.phase=binding.phase ?? saved.phase;
   }
   await client.query('COMMIT');return saved;
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
@@ -3746,12 +3749,12 @@ export async function repoUpdateAchat(
 export async function repoDeleteAchat(pieceTechniqueId: string, achatId: string): Promise<boolean> {
  const client=await db.connect();
  try{await client.query('BEGIN');
-  const row=(await client.query<{gamme_operation_id:string|null;statut:string|null}>(`SELECT p.gamme_operation_id::text,g.statut FROM public.pieces_techniques_achats p LEFT JOIN public.gammes g ON g.id=p.gamme_id WHERE p.id=$1::uuid AND p.piece_technique_id=$2::uuid FOR UPDATE OF p`,[achatId,pieceTechniqueId])).rows[0];
+  const row=(await client.query<{gamme_operation_id:string|null;statut:string|null;type_achat:string}>(`SELECT p.gamme_operation_id::text,g.statut,p.type_achat FROM public.pieces_techniques_achats p LEFT JOIN public.gammes g ON g.id=p.gamme_id WHERE p.id=$1::uuid AND p.piece_technique_id=$2::uuid FOR UPDATE OF p`,[achatId,pieceTechniqueId])).rows[0];
   if(!row){await client.query('ROLLBACK');return false;}
   if(row.gamme_operation_id&&row.statut&&!['BROUILLON','EN_VALIDATION'].includes(row.statut))throw new HttpError(409,'GAMME_NOT_EDITABLE','Cette gamme est figée : créez une gamme de travail avant de modifier ses rattachements.');
   await client.query('DELETE FROM public.gamme_operation_finitions WHERE achat_ligne_id=$1::uuid',[achatId]);
   await client.query('DELETE FROM public.pieces_techniques_achats WHERE id=$1::uuid',[achatId]);
-  if(row.gamme_operation_id)await syncOperationFinishTitleTx(client,row.gamme_operation_id);
+  if(row.gamme_operation_id && row.type_achat === 'TRAITEMENT')await syncOperationFinishTitleTx(client,row.gamme_operation_id);
   await client.query('COMMIT');return true;
  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }

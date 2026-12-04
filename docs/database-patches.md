@@ -950,3 +950,17 @@ réaliser et vérifier une sauvegarde restaurable, appliquer le patch puis lance
 le verify sur `cerp_test` avant de répéter la même séquence sur `cerp_prod`. Le
 rollback en place est volontairement refusé dès lors qu’il pourrait supprimer
 un lien d’audit.
+
+## Rattachement des prestations de sous-traitance aux phases
+
+Le patch `20261204_subcontract_operation_links.sql` autorise les lignes
+`SOUS_TRAITANCE` sur les opérations externes du même dossier. L’article doit
+appartenir à la pièce technique. Le lien conserve les identifiants de phase
+et de prestation. Le changement de numéro de phase se répercute sur la ligne
+d’achat liée. Les règles de rattachement des matières et des procédés spéciaux
+restent applicables.
+
+Le patch remplace deux fonctions. Il réutilise les déclencheurs et index
+existants, sans réécriture des lignes. Le preflight conserve les définitions
+antérieures. Un retour à la version précédente de l’API conserve les fonctions
+additives et les liens historiques.

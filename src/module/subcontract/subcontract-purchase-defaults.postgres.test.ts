@@ -4,6 +4,10 @@ import pool from "../../config/database";
 import { seedProductionWorkbenchFixture } from "../../__tests__/fixtures/production-workbench.fixture";
 import { createMaterialDraftsTx, repoCreateCommandeFournisseurTx } from "../commande-fournisseur/repository/commande-fournisseur.repository";
 import { createCommandeSchema } from "../commande-fournisseur/validators/commande-fournisseur.validators";
+import { repoCreateGammeOperation, repoListGammeOperations, repoReorderGammeOperations } from "../gammes/repository/gamme-operations.repository";
+import { repoCreateGammeRevision } from "../gammes/repository/gammes.repository";
+import { addAchatSVC, updateAchatSVC } from "../pieces-techniques/services/pieces-techniques.service";
+import { addAchatSchema } from "../pieces-techniques/validators/pieces-techniques.validators";
 import { syncSubcontractDefinitionTx } from "../stock/repository/article-subcontract-definition.repository";
 import { repoGetArticle } from "../stock/repository/stock-article-lifecycle.repository";
 import { readSubcontractProcurementTx } from "./subcontract-procurement.repository";
@@ -11,7 +15,7 @@ import { readSubcontractProcurementTx } from "./subcontract-procurement.reposito
 const isolated = process.env.CERP_E2E_ISOLATED === "1" && process.env.CERP_E2E_MANAGED_STACK === "1";
 describe.skipIf(!isolated)("Sous-traitance sur la base de recette isolée", () => {
   afterAll(() => pool.end());
-  it("conserve le plan de l’indice, le tarif applicable et les instructions des nouvelles commandes", async () => {
+  it("rattache une sous-traitance et conserve le plan, le tarif et les instructions des nouvelles commandes", async () => {
     const f = await seedProductionWorkbenchFixture();
     const article = randomUUID(), code = `ST-PIECE-COMMERCE-${f.code.toUpperCase()}-A`;
     const supplier = "50000000-0000-4000-8000-000000000001";
@@ -32,9 +36,54 @@ describe.skipIf(!isolated)("Sous-traitance sur la base de recette isolée", () =
         VALUES ($1,$2,$3,'Usinage','SOUS_TRAITANCE','u','u',1,35,'EUR',$4,true,NULL),
                ($5,$2,$3,'Ancien tarif','SOUS_TRAITANCE','u','u',1,15,'EUR',$6,true,current_date-1)`,
         [catalogue,supplier,article,code,expired,code+"-EXP"]);
-      await tx.query(`INSERT INTO public.pieces_techniques_achats(piece_technique_id,piece_technique_version_id,phase,nom,designation,type_achat,article_id,quantite,unite_prix)
-        VALUES($1,$2,20,'Usinage','Usinage','SOUS_TRAITANCE',$3,1,'u')`, [f.piece,f.version,article]);
       await tx.query("COMMIT");
+      const { gamme } = await repoCreateGammeRevision(f.gamme, {}, f.audit, randomUUID());
+      const first = await repoCreateGammeOperation(gamme.id, {
+        numero_operation:20, designation:"Usinage externe", type_operation:"SOUS_TRAITANCE", temps_unitaire_minutes:0,
+      }, f.audit);
+      const second = await repoCreateGammeOperation(gamme.id, {
+        numero_operation:30, designation:"Reprise externe", type_operation:"SOUS_TRAITANCE", temps_unitaire_minutes:0,
+      }, f.audit);
+      const invalid = (await pool.query<{ id: string }>(
+        "SELECT id::text FROM public.pieces_techniques_operations WHERE gamme_id=$1 AND phase=10", [gamme.id],
+      )).rows[0];
+      const purchase = addAchatSchema.parse({ body: {
+        type_achat:"SOUS_TRAITANCE", piece_technique_version_id:f.version, article_id:article,
+        nom:"Usinage", designation:"Usinage", quantite:1, unite_prix:"u", gamme_operation_id:first.id,
+      } }).body;
+      await expect(addAchatSVC(f.piece, { ...purchase, gamme_operation_id:invalid.id }, f.audit))
+        .rejects.toMatchObject({ code:"PURCHASE_OPERATION_CHOICE" });
+      expect((await pool.query("SELECT id FROM public.pieces_techniques_achats WHERE article_id=$1", [article])).rowCount).toBe(0);
+      const linked = await addAchatSVC(f.piece, purchase, f.audit);
+      expect(linked).toMatchObject({ gamme_operation_id:first.id, phase:20 });
+      expect(await updateAchatSVC(f.piece, linked!.id!, { gamme_operation_id:second.id }, f.audit))
+        .toMatchObject({ gamme_operation_id:second.id, phase:30 });
+      await pool.query("UPDATE public.pieces_techniques_operations SET phase=35 WHERE id=$1", [second.id]);
+      expect((await pool.query("SELECT phase FROM public.pieces_techniques_achats WHERE id=$1", [linked!.id])).rows[0].phase).toBe(35);
+      await expect(pool.query("UPDATE public.pieces_techniques_operations SET type_operation='DECOUPE' WHERE id=$1", [second.id]))
+        .rejects.toThrow("OPERATION_PURCHASE_LINKED");
+      const current = await repoListGammeOperations(gamme.id);
+      const order = [invalid.id, second.id, first.id];
+      const versions = current.map(row => ({ id:row.id, updated_at:row.updated_at! }));
+      await expect(repoReorderGammeOperations(gamme.id, order, f.audit, {
+        expected_operations:versions.map((row, i) => i ? row : { ...row, updated_at:"2000-01-01T00:00:00Z" }),
+      })).rejects.toMatchObject({ status:409 });
+      expect((await repoListGammeOperations(gamme.id)).map(row => row.phase)).toEqual([10,20,35]);
+      const reordered = await repoReorderGammeOperations(gamme.id, order, f.audit, { expected_operations:versions });
+      expect(reordered.map(row => [row.id, row.phase])).toEqual([[invalid.id,10],[second.id,20],[first.id,30]]);
+      expect((await pool.query("SELECT phase FROM public.pieces_techniques_achats WHERE id=$1", [linked!.id])).rows[0].phase).toBe(20);
+      const inserted = await repoCreateGammeOperation(gamme.id, {
+        insert_after_operation_id:invalid.id, designation:"Ébavurage externe",
+        type_operation:"SOUS_TRAITANCE", temps_unitaire_minutes:0,
+      }, f.audit);
+      expect(inserted.phase).toBe(15);
+      expect((await repoListGammeOperations(gamme.id)).map(row => row.id))
+        .toEqual([invalid.id,inserted.id,second.id,first.id]);
+      expect(await updateAchatSVC(f.piece, linked!.id!, { gamme_operation_id:null }, f.audit))
+        .toMatchObject({ gamme_operation_id:null, phase:null });
+      expect((await pool.query("SELECT designation FROM public.pieces_techniques_operations WHERE id=$1", [second.id])).rows[0].designation)
+        .toBe("Reprise externe");
+
       const stock = await repoGetArticle(article,true);
       expect(stock?.subcontract_definition).toMatchObject({plan_reference:f.code,comment});
       expect(stock?.suppliers).toEqual(expect.arrayContaining([

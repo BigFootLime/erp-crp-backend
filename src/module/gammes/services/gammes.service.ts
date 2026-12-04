@@ -22,6 +22,7 @@ import {
 import type {
   CreateGammeBodyDTO,
   CreateGammeRevisionBodyDTO,
+  ReorderOperationsBodyDTO,
   UpdateGammeBodyDTO,
 } from "../validators/gammes.validators"
 
@@ -55,8 +56,8 @@ export const deleteGammeOperationSVC = (
   expectedUpdatedAt: string,
   audit: AuditContext
 ) => repoDeleteGammeOperation(gammeId, operationId, expectedUpdatedAt, audit)
-export const reorderGammeOperationsSVC = (gammeId: string, order: string[], audit: AuditContext) =>
-  repoReorderGammeOperations(gammeId, order, audit)
+export const reorderGammeOperationsSVC = (gammeId: string, body: ReorderOperationsBodyDTO, audit: AuditContext) =>
+  repoReorderGammeOperations(gammeId, body.order, audit, body.renumber)
 
 export const gammePublicationReadinessSVC = (gammeId: string) => repoGammePublicationReadiness(gammeId)
 export const publishGammeSVC = (gammeId: string, expectedUpdatedAt: string, audit: AuditContext, applyToExistingOf?: boolean) =>

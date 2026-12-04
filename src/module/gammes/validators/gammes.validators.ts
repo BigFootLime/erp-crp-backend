@@ -170,7 +170,12 @@ export const publishGammeSchema = z.object({
   }),
 })
 
-export const reorderOperationsSchema = z.object({ body: z.object({ order: z.array(uuid).min(1) }) })
+export const reorderOperationsSchema = z.object({ body: z.object({
+  order: z.array(uuid).min(1),
+  renumber: z.object({
+    expected_operations: z.array(z.object({ id: uuid, updated_at: z.string().trim().min(1) })).min(1),
+  }).optional(),
+}) })
 export type ReorderOperationsBodyDTO = z.infer<typeof reorderOperationsSchema>["body"]
 
 export function validate(schema: z.ZodTypeAny): RequestHandler {

@@ -155,7 +155,7 @@ describe("Routes/contrôleurs gammes et versions", () => {
     )
     expect(mocks.reorderGammeOperations).toHaveBeenCalledWith(
       GAMME_ID,
-      [OPERATION_ID],
+      { order: [OPERATION_ID] },
       expect.objectContaining({ user_id: 1 })
     )
   })
