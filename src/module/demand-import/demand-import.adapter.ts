@@ -1,4 +1,5 @@
 import { parseTabularFile } from "../import-assistant/domain/tabular-file-parser";
+import type { ParsedTabularSheet } from "../import-assistant/types/import-assistant.types";
 import { HttpError } from "../../utils/httpError";
 import type {
   CanonicalDemandImportRow,
@@ -166,7 +167,7 @@ function genericCandidate(row: DemandImportRawRow): Candidate {
 function visionCandidate(row: DemandImportRawRow): Candidate {
   const rawNeedDate = value(row, "DATE_BESOIN", "need_date");
   const base = genericCandidate(row);
-  const remaining = value(row, "QTE_SOLDE");
+  const hasBalanceColumn = Object.prototype.hasOwnProperty.call(row, "QTE_SOLDE");
   return {
     ...base,
     external_site: value(row, "external_site", "SITE"),
@@ -174,10 +175,10 @@ function visionCandidate(row: DemandImportRawRow): Candidate {
     external_line_key: value(row, "ID_LIGNE", "NUM_LIGNE_CDE", "NUM_LIGNE", "external_line_key"),
     external_schedule_key: value(row, "ID_ECHEANCE", "external_schedule_key"),
     kind: kindFromVision(value(row, "FERMETE", "kind", "TYPE_CDE")),
-    quantity: remaining !== undefined ? normalizeQuantity(remaining) : base.quantity,
+    quantity: hasBalanceColumn ? normalizeQuantity(value(row, "QTE_SOLDE")) : base.quantity,
     source_delivered_quantity: normalizeQuantity(value(row, "QTE_LIV")),
     source_customer_stock_quantity: normalizeQuantity(value(row, "STOCK_CLIENT")),
-    quantity_basis: remaining !== undefined ? "REMAINING" : base.quantity_basis,
+    quantity_basis: hasBalanceColumn ? "REMAINING" : base.quantity_basis,
     unit: base.unit ?? value(row, "UA")?.toUpperCase(),
     need_date: VISION_NEED_DATE_SENTINELS.has(rawNeedDate ?? "")
       ? undefined
@@ -623,6 +624,55 @@ export function parseDemandImport(
   };
 }
 
+/** Native CARCO workbooks can contain several exports, an ADV return and monthly planning views. */
+function carcoWorkbookSheet(sheets: ParsedTabularSheet[], selected?: string): ParsedTabularSheet {
+  const ambiguous = () => new HttpError(422, "CARCO_SHEET_CHOICE_REQUIRED",
+    "Ce classeur contient plusieurs sources. Choisissez la feuille dont vous voulez présenter les besoins à l’ADV.", { sheets: sheets.map(sheet => sheet.name) });
+  const monthly = (name: string) => /^planning\b/i.test(name.trim());
+  const auxiliary = (name: string) => /^(?:retour\b|synth[èe]ses?\b|besoins?$)/i.test(name.trim());
+  const datedTitle = (name: string) => /^au\s+(\d.*)$/i.exec(name.trim());
+  const checkSource = (sheet: ParsedTabularSheet) => {
+    if (auxiliary(sheet.name))
+      throw new HttpError(422, "CARCO_SHEET_RETURN", "Un retour ou un tableau de synthèse ne constitue pas un relevé d’échéances client. Choisissez la feuille détaillée.");
+    if (monthly(sheet.name) || datedTitle(sheet.name)) {
+      const required = ["ARTICLE", "NUM_CDE", "NUM_LIGNE_CDE", "TYPE_CDE", "QTE_SOLDE", "DATE_BESOIN"];
+      const missing = required.filter(header => !sheet.headers.includes(header));
+      if (missing.length || !sheet.rows.length)
+        throw new HttpError(422, "CARCO_SHEET_INCOMPLETE", missing.length
+          ? `La feuille choisie ne fournit pas ${missing.join(", ")}. Complétez le relevé ou utilisez le modèle Demandes. QTE_CDE ne remplace pas le solde restant.`
+          : "La feuille choisie est vide. Vérifiez le relevé à présenter.");
+    }
+    return sheet;
+  };
+  const shared = sheets.find(sheet => sheet.name.trim() === "Demandes");
+  if (selected !== undefined) {
+    const sheet = sheets.find(item => item.name === selected);
+    if (!sheet) throw new HttpError(422, "CARCO_SHEET_CHOICE_REQUIRED", "Cette feuille ne figure pas dans le classeur choisi.", { sheets: sheets.map(item => item.name) });
+    if (shared && sheet !== shared)
+      throw new HttpError(422, "CARCO_SHEET_SHARED", "Ce classeur utilise la feuille Demandes. Sélectionnez les échéances à transmettre dans cette feuille.");
+    return checkSource(sheet);
+  }
+  if (shared) return shared;
+  if (sheets.some(sheet => monthly(sheet.name)) && sheets.length > 1) throw ambiguous();
+
+  const dated = sheets.flatMap(sheet => {
+    const title = datedTitle(sheet.name);
+    if (!title) return [];
+    const date = normalizeDate(title[1]);
+    if (!date) throw ambiguous();
+    return [{ sheet, date }];
+  }).sort((a, b) => b.date.localeCompare(a.date));
+  if (dated.length) {
+    const latest = dated[0];
+    if (dated[1]?.date === latest.date) throw ambiguous();
+    return checkSource(latest.sheet);
+  }
+
+  const candidates = sheets.filter(sheet => sheet.rows.length && !auxiliary(sheet.name));
+  if (candidates.length !== 1) throw ambiguous();
+  return checkSource(candidates[0]);
+}
+
 /** Parses only CSV/XLSX via the hardened shared parser, then applies the source-specific mapping. */
 export function parseDemandImportFile(
   input: DemandImportFileInput,
@@ -638,12 +688,10 @@ export function parseDemandImportFile(
     );
   }
   const parsed = parseTabularFile(input.file);
-  const shared = input.preferSharedWorkbook && !input.sheet_name && /\.xlsx$/i.test(input.file.originalname)
-    ? parsed.sheets.find((candidate) => candidate.name === "Demandes")
-    : undefined;
-  const sheet = input.sheet_name
+  const carco = input.source === "VISION_SYSTEMS" && input.preferSharedWorkbook && /\.xlsx$/i.test(input.file.originalname);
+  const sheet = carco ? carcoWorkbookSheet(parsed.sheets, input.sheet_name) : input.sheet_name
     ? parsed.sheets.find((candidate) => candidate.name === input.sheet_name)
-    : shared ?? parsed.sheets.find((candidate) => candidate.rows.length > 0);
+    : parsed.sheets.find((candidate) => candidate.rows.length > 0);
   if (!sheet)
     throw new HttpError(
       400,
@@ -652,6 +700,7 @@ export function parseDemandImportFile(
     );
   let rows = sheet.rows;
   let rowNumbers: number[] | undefined;
+  const shared = carco && sheet.name.trim() === "Demandes";
   if (shared) {
     if (sheet.headers.includes("STOCK_CLIENT") &&
         (sheet.headers.length !== CLAYENS_SHARED_WORKBOOK_HEADERS.length ||
@@ -664,17 +713,18 @@ export function parseDemandImportFile(
     const required = ["NUM_CDE", "NUM_LIGNE_CDE", "ID_ECHEANCE", "ARTICLE", "TYPE_CDE", "DATE_BESOIN", "QTE_SOLDE"];
     if (!required.every((name) => sheet.headers.includes(name)))
       throw new HttpError(422, "DEMAND_WORKBOOK_HEADERS", "Les colonnes d’identification, de besoin et de quantité de la feuille Demandes sont requises.");
-    if (sheet.headers.includes("TRANSMETTRE")) {
-      const selected = rows.flatMap((row, index) =>
-        String(row.TRANSMETTRE ?? "").trim().toUpperCase() === "OUI"
-          ? [{ row, number: index + 2 }]
-          : [],
-      );
-      if (!selected.length)
-        throw new HttpError(422, "DEMAND_WORKBOOK_NO_SELECTION", "Indiquez OUI dans la colonne TRANSMETTRE de chaque demande à déposer.");
-      rows = selected.map((item) => item.row);
-      rowNumbers = selected.map((item) => item.number);
-    }
+  }
+  const selectedRowsOnly = carco && sheet.headers.includes("TRANSMETTRE");
+  if (selectedRowsOnly) {
+    const selected = rows.flatMap((row, index) =>
+      String(row.TRANSMETTRE ?? "").trim().toUpperCase() === "OUI"
+        ? [{ row, number: index + 2 }]
+        : [],
+    );
+    if (!selected.length)
+      throw new HttpError(422, "DEMAND_WORKBOOK_NO_SELECTION", "Indiquez OUI dans la colonne TRANSMETTRE de chaque demande à déposer.");
+    rows = selected.map((item) => item.row);
+    rowNumbers = selected.map((item) => item.number);
   }
   const result = parseDemandImport({
     source: input.source,
@@ -684,6 +734,10 @@ export function parseDemandImportFile(
     first_data_row_number: 2,
   });
   if (input.source !== "VISION_SYSTEMS") return result;
+  if (carco) {
+    result.workbook_selection = { sheet_name: sheet.name, excluded_sheets: parsed.sheets.filter(other => other !== sheet).map(other => other.name) };
+    if (selectedRowsOnly) result.selected_rows_only = true;
+  }
   if (shared) return { ...result, format: "SHARED_WORKBOOK" };
   const arHeaders = ["LIEU_EXP_FO", "QTE_CDE", "QTE_SOLDE", "DATE_DEMANDEE", "DATE_CONF", "DATE_BESOIN"];
   return arHeaders.every((header) => sheet.headers.includes(header))

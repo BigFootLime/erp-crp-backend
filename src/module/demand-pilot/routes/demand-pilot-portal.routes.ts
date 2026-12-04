@@ -5,7 +5,7 @@ import { HttpError } from "../../../utils/httpError";
 import {
   recordCarco,
   listPortalCarcoDeposits,
-  portalCarcoDepositSite,
+  portalCarcoReceipt,
   portalCarcoSites,
 } from "../services/carco-review.service";
 import { requireClientTransactions } from "../../client-portal/domain/transactional-rollout";
@@ -37,6 +37,7 @@ router.post(
         external_site: z.string().trim().min(1).max(80),
         source_version: z.string().trim().min(1).max(160),
         source_as_of: z.string().datetime({ offset: true }),
+        sheet_name: z.string().min(1).max(31).optional(),
         complete_snapshot: z.enum(["true", "false"]).default("false"),
       })
       .strict()
@@ -55,12 +56,9 @@ router.post(
       input.complete_snapshot === "true",
       req.file,
       { portalAccountId: identity.accountId },
+      input.sheet_name,
     );
-    res.json({
-      id,
-      source_version: input.source_version,
-      external_site: input.external_site,
-    });
+    res.json(await portalCarcoReceipt(identity.clientId, identity.accountId, id));
   }),
 );
 router.get(
@@ -68,7 +66,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const id = z.string().uuid().parse(req.params.id);
     const { clientId, accountId } = req.portalIdentity!;
-    const site = await portalCarcoDepositSite(clientId, accountId, id);
+    const { external_site: site } = await portalCarcoReceipt(clientId, accountId, id);
     const csv = await exportCarco({ clientId, site }, id, accountId);
     res.set("Cache-Control", "private, no-store");
     res.attachment("CERP-retour-echeances.csv").type("text/csv").send(csv);

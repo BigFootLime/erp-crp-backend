@@ -277,6 +277,15 @@ export async function releasePilotOf(
     });
     const ready = await repoGetOfReadiness({ id: ofId });
     expect(ready?.blockers).toEqual([]);
+    const revision = (await pool.query<{ revision: string }>(
+      "SELECT revision::text FROM public.planning_central_settings WHERE singleton",
+    )).rows[0].revision;
+    const confirmed = await request(app)
+      .post("/api/v1/planning/validate-for-ar")
+      .set("Authorization", planningAuthorization)
+      .send({ of_ids: [ofId], expected_planning_revision: revision });
+    expect(confirmed.status, JSON.stringify(confirmed.body)).toBe(200);
+    expect(confirmed.body.of_results).toEqual([expect.objectContaining({ of_id: ofId, kind: "CONFIRMED" })]);
     const read = await request(app)
       .get(dossierPath + "/operation-readiness")
       .set("Authorization", authorization)

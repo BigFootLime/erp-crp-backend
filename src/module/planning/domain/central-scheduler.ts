@@ -137,6 +137,7 @@ type ScheduleInput = {
   requested: Array<{ taskId: string; earliestStart: string; resourceIds?: string[]; autoAssign?: boolean }>;
   signal?: AbortSignal;
   reserveOperationMargin?: boolean;
+  limitToRequestedTasks?: boolean;
 };
 
 export function schedule(input: ScheduleInput): ScheduleResult {
@@ -170,7 +171,8 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
   const resourceMap = new Map(input.resources.map(r => [r.id, r]));
   const requests = new Map(input.requested.map(r => [r.taskId, r]));
   const { incoming, outgoing } = dependencyIndex(input.dependencies);
-  const affected = dependencyClosure(input.dependencies,[...requests.keys()],'downstream');
+  const affected = input.limitToRequestedTasks ? new Set(requests.keys())
+    : dependencyClosure(input.dependencies,[...requests.keys()],'downstream');
   result.affected = [...affected].sort();
   const occupied = new Map<string, Interval[]>();
   const loadByCustomer = new Map<string,number>();

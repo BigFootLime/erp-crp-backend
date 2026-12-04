@@ -1,4 +1,6 @@
 import { randomUUID, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { repoPath } from "../../../__tests__/helpers/repo-paths";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import request from "supertest";
 import express from "express";
@@ -11,6 +13,7 @@ import { decideDemand } from "./demand-pilot.repository";
 import { processAgreedCounterOffer } from "../services/demand-counter.worker";
 import { industrialTx } from "../../planning/services/industrial-runs.service";
 import { saveArticleMapping } from "./demand-mapping.repository";
+import { bindCarco, getCarco, submitCarco } from "../services/carco-review.service";
 import { configureStockLane } from "../../stock/repository/stock-lanes.repository";
 const url = new URL(process.env.DATABASE_URL ?? "postgres://localhost/off");
 const isolated =
@@ -225,6 +228,47 @@ describe.skipIf(!isolated)(
       expect((await get()).body.data[0].crp_stock).toEqual({ quantity: "8", unit: "U" });
       await pool.query("INSERT INTO public.article_client_links(article_id,client_id,created_by) VALUES($1,$2,$3)", [article, otherClient, actor]);
       expect((await get()).body.data[0].crp_stock).toBeUndefined();
+    });
+    it("qualifies a synthetic seven-sheet workbook only after the customer and ADV choose its scope", async () => {
+      const externalSite = site + "-CARCO";
+      const scope = { clientId: client, site: externalSite };
+      await industrialTx(async tx => {
+        await tx.query("INSERT INTO client_portal_demand_sites(portal_account_id,external_site,created_by_user_id) VALUES($1,$2,$3)", [account, externalSite, actor]);
+        await saveArticleMapping(tx, { client_id: client, article_id: article, external_code: "VISION-MAKE-SYNTHETIC", external_unit: "PCE", units_per_external: 1 }, actor);
+      });
+      const bytes = readFileSync(repoPath("test-support", "demand", "carco-synthetic.xlsx"));
+      // Excel preserves the trailing space. The preview must resolve the sheet
+      // and report its missing remaining balance, without prompting for it again.
+      const preview = await request(app).post(base + "/preview").set("Authorization", "Bearer " + token)
+        .field("source", "VISION_SYSTEMS").field("external_site", externalSite).field("source_version", "W1")
+        .field("source_as_of", "2026-12-01T10:00:00Z").field("sheet_name", "Planning de DECEMBRE ")
+        .attach("file", bytes, {filename:"synthetic.xlsx",contentType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"})
+        .expect(422);
+      expect(preview.body.code).toBe("CARCO_SHEET_INCOMPLETE");
+      const deposit = (sheet?: string) => {
+        const upload = request(app).post(base + "/carco").set("Authorization", "Bearer " + token)
+          .field("external_site", externalSite).field("source_version", "W1")
+          .field("source_as_of", "2026-12-01T10:00:00Z").field("complete_snapshot", "true");
+        if (sheet) upload.field("sheet_name", sheet);
+        return upload.attach("file", bytes, { filename: "synthetic.xlsx", contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      };
+      expect((await deposit().expect(422)).body.code).toBe("CARCO_SHEET_CHOICE_REQUIRED");
+      expect((await deposit("Planning de DECEMBRE ").expect(422)).body.code).toBe("CARCO_SHEET_INCOMPLETE");
+      expect((await pool.query("SELECT count(*)::int AS n FROM public.carco_reviews WHERE client_id=$1 AND external_site=$2", [client, externalSite])).rows[0].n).toBe(0);
+      const { body: receipt } = await deposit("Planning de NOVEMBRE").expect(200);
+      expect(receipt.workbook_selection.sheet_name).toBe("Planning de NOVEMBRE");
+      expect(receipt.workbook_selection.excluded_sheets).toHaveLength(6);
+      expect((await deposit("Planning de NOVEMBRE").expect(200)).body.id).toBe(receipt.id);
+      await deposit("au 12-11-2026").expect(409);
+      const first = (await getCarco(scope, receipt.id))!;
+      expect(first.complete).toBe(false);
+      expect(first.ready).toHaveLength(0);
+      await expect(submitCarco(scope, receipt.id, actor, randomUUID(), first.qualification_hash)).rejects.toMatchObject({code:"CARCO_NOT_READY"});
+      await bindCarco(scope, receipt.id, 2, "S1", actor);
+      const qualified = (await getCarco(scope, receipt.id))!;
+      expect(qualified.workbook_selection).toEqual(receipt.workbook_selection);
+      expect(qualified.ready).toMatchObject([{ quantity:9, quantity_basis:"REMAINING", need_date:"2027-01-01", source_confirmed_date:"2027-01-04" }]);
+      expect(await submitCarco(scope, receipt.id, actor, randomUUID(), qualified.qualification_hash)).toMatchObject({created:1, missing:0});
     });
     it("limits the return file to the account that deposited the scoped report", async () => {
       const other = randomUUID();
