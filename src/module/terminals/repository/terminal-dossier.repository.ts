@@ -88,7 +88,7 @@ export async function plannedWorklist(terminal: Terminal, offset = 0) {
     pt.code_piece,pt.designation AS piece_designation,c.company_name AS client_name,
     e.id::text AS planning_event_id,e.start_ts::text,e.end_ts::text,e.updated_at::text AS planning_version,e.status::text AS planning_status,
     active.id::text AS active_id,active.operator_user_id,active.activity_code,
-    EXISTS(SELECT 1 FROM public.of_operations prev WHERE prev.of_id=o.id AND prev.phase<op.phase AND prev.status NOT IN('DONE','CANCELLED')
+    EXISTS(SELECT 1 FROM public.of_operations prev WHERE prev.of_id=o.id AND prev.phase<op.phase AND prev.status::text NOT IN('DONE','CANCELLED')
       ${predecessorCompletedExclusion}) AS predecessor_pending,
     count(*) OVER()::int AS total
     FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id

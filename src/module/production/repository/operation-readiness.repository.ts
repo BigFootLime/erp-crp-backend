@@ -18,6 +18,7 @@ import { IMPORTED_INSPECTION_EVIDENCE_SQL } from './imported-inspection.sql';
 import { SUBCONTRACT_FINISHED_STOCK } from "../../receptions/repository/receipt-subcontract-stock-evidence";
 import { OPERATION_DEPENDENCY_EDGES, readOperationProgress } from "./of-operation-progress.sql";
 import { physicalOperationTargets, physicalOutputForInput } from "../domain/physical-operation-quantities";
+import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 
 type OperationRow = {source_operation:object|null;version_id:string|null;programming_preparation?:ProgrammingPreparation;id:string;kind:string|null;machine_id:string|null;machine_status:string|null;machine_unavailable:boolean;good:number;scrap:number;pending:number;rework:number;updated_at:string;program_required:boolean;program_ready:boolean;quality_blocked:boolean;inspection_missing:boolean;conversion_input_qty:number|null;conversion_output_qty:number|null};
 type DependencyRow = {successor:string;predecessor:string;label:string;status:string;good:number;transferred:number;minimum:number|null;partial:boolean};
@@ -28,11 +29,12 @@ export async function usesOperationReadiness(tx:DossierDb,ofId:number){
   if(await materialWorkflowEnabled(tx))return true;
   const guarded=(await tx.query<{guarded:boolean}>(`SELECT EXISTS(SELECT 1 FROM public.of_dossier_validations WHERE of_id=$1)
     OR EXISTS(SELECT 1 FROM public.of_material_needs WHERE of_id=$1)
-    OR EXISTS(SELECT 1 FROM public.of_operations op WHERE op.of_id=$1 AND op.status<>'CANCELLED'
+    OR EXISTS(SELECT 1 FROM public.of_operations op WHERE op.of_id=$1 AND op.status::text<>'CANCELLED'
       AND to_jsonb(op)->>'conversion_input_qty' IS NOT NULL AND (op.revision_id IS NULL OR EXISTS(
         SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'
       ))) AS guarded`,[ofId])).rows[0]?.guarded===true;
   if(guarded)return true;
+  if(await readSymmetricOfMemberTx(tx,ofId))return true;
   // A cutover OF can have neither a native material need nor a prepared
   // dossier yet. Its append-only opening checkpoints still need the normal
   // readiness projection so operators see completed predecessors and do not
@@ -45,6 +47,8 @@ export async function usesOperationReadiness(tx:DossierDb,ofId:number){
 }
 export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material?:Awaited<ReturnType<typeof readMaterialTx>>,reservationAvailability?:MaterialReservationAvailability){
   const dossier=await readOfDossierTx(tx,ofId);
+  const symmetricMember = await readSymmetricOfMemberTx(tx, ofId);
+  const finishingMember = symmetricMember?.member_role !== "COMMON" ? symmetricMember : null;
   const coverage=material??await readMaterialTx(tx,ofId);
   // Cutover checkpoints are opening facts, not operator declarations.  They
   // make an evidenced predecessor available without manufacturing a time log
@@ -105,7 +109,8 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
           : null,
       };
     });
-  const physicalTargets = physicalOperationTargets(physicalRoute, dossier.quantity);
+  const finishingQuantity = finishingMember?.released_quantity ?? dossier.quantity;
+  const physicalTargets = physicalOperationTargets(physicalRoute, finishingQuantity);
   const physicalRouteIndex = new Map(physicalRoute.map((operation, index) => [operation.id, index]));
   const external=await readSubcontractFlows(tx,predecessorIds);
   const externalTransfers=await readExternalTransfers(tx,external);
@@ -130,7 +135,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
   const statuses=['HORS_SERVICE','OUT_OF_SERVICE','MAINTENANCE','EN_MAINTENANCE','IN_MAINTENANCE','INDISPONIBLE'];
   const results=dossier.operations.map(op=>{
     const row=rowsById.get(op.id);
-    const targetQuantity = physicalTargets.get(op.id) ?? dossier.quantity;
+    const targetQuantity = physicalTargets.get(op.id) ?? finishingQuantity;
     const routeIndex = physicalRouteIndex.get(op.id) ?? -1;
     const conversion = physicalRoute[routeIndex]?.conversion ?? null;
     const predecessorEdges = dependencies.filter(dependency => dependency.successor === op.id);
@@ -140,6 +145,11 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     const openingProcessed=(opening?.quantityGood??0)+(opening?.quantityScrap??0)+(opening?.quantityPendingControl??0);
     const noProgramming=row?.programming_preparation?.mode === "NOT_REQUIRED" && programmingPreparationCurrent(row.source_operation??{},row.version_id,row.programming_preparation);
     const facts:OperationReadinessFacts={id:op.id,label:op.label,phase:op.phase,status:op.status,targetQuantity,conversionBlocked,
+      symmetricSplit: finishingMember ? {
+        commonNumber: finishingMember.common_number, waiting: finishingMember.released_quantity === null,
+        routeMatches: physicalRoute[0]?.id === finishingMember.operation_id && coverage.needs.length === 0,
+        quantityCeiling: op.id === finishingMember.operation_id ? finishingMember.released_quantity ?? 0 : undefined,
+      } : undefined,
       processedQuantity:Number(row?.good??0)+Number(row?.scrap??0)+Number(row?.pending??0)+Number(row?.rework??0)+openingProcessed,dossierComplete:dossier.status==='COMPLETE',executionStatus:dossier.executionStatus,
       planningConfirmationRequired:dossier.status==='COMPLETE' && dossier.executionStatus==='BROUILLON' && op.status!=='RUNNING',
       planned:op.planned||['RUNNING','DONE'].includes(op.status),machineBlocked:row?.machine_unavailable===true||statuses.includes(row?.machine_status??''),
@@ -163,7 +173,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
           const transferred=[...externalTransfers,...supplier.transfers]
             .filter(b=>b.operation_id===d.predecessor&&b.successor_operation_id===op.id)
             .reduce((n,b)=>n+b.effective,0)+openingGood;
-          return {id:d.predecessor,label:d.label,done:good>=(physicalTargets.get(d.predecessor)??dossier.quantity),good:physicalOutputForInput(good,conversion),
+          return {id:d.predecessor,label:d.label,done:good>=(physicalTargets.get(d.predecessor)??finishingQuantity),good:physicalOutputForInput(good,conversion),
             transferred:physicalOutputForInput(transferred,conversion),
             partial:d.minimum!==null,minimum:d.minimum??1,requireTransfer:true,origin:openingPredecessor?'CUTOVER_OPENING' as const:undefined};
         }

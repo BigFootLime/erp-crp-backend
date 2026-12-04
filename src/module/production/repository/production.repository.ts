@@ -86,6 +86,7 @@ import {assertMaterialOperationStartTx,usesOperationReadiness,lockMaterialExecut
 import { releasePrelaunchPurchaseAllocationsTx } from "./of-prelaunch-cancellation.repository";
 import {assertUrgencyRecoveryStartTx} from './urgency-recovery-gate.repository';
 import { assertMachiningGroupAdditionalQuantityEditable } from './machining-group-guards.repository';
+import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 
 export type AuditContext = {
   user_id: number;
@@ -4012,6 +4013,9 @@ export async function repoUpdateOrdreFabrication(params: {
       if (Number(params.patch.quantite_lancee) < Number(ofRow.quantite_bonne))
         throw new HttpError(422, "OF_QUANTITY_BELOW_PRODUCED", "La quantité ne peut pas être inférieure aux pièces déjà déclarées.");
       await assertMachiningGroupAdditionalQuantityEditable(client, params.id);
+      if (Number(params.patch.quantite_lancee) !== Number(ofRow.launch_quantity)
+        && await readSymmetricOfMemberTx(client, params.id))
+        throw new HttpError(409, "SYMMETRIC_SPLIT_QUANTITY_LOCKED", "La quantité est liée aux autres OF de la paire.");
     }
 
     if (params.cutPlan) {

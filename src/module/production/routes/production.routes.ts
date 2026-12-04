@@ -32,6 +32,7 @@ import { roleHasOfCapability, type OfCapability } from "../domain/of-rbac";
 import {
   createMachiningGroup, getMachiningGroup, previewMachiningGroup, unlinkMachiningGroup,
 } from "../controllers/machining-group.controller";
+import { bindSymmetricOfSplit, getSymmetricOfSplit, releaseSymmetricOfSplit } from "../controllers/symmetric-of-split.controller";
 import {readMaterial,configureMaterial,confirmMaterial,verifyMaterialLot,readOperationReadiness,debitMaterial,customerMaterial,correctDebitMaterial,transferMaterial,reconcileMaterial,prepareMaterialPurchases,chooseMaterialSupplier} from "../controllers/of-material.controller";
 import {readConsumables,configureConsumable,prepareConsumables,withdrawConsumable,reconcileConsumables,prepareConsumablePurchases} from '../controllers/consumable-procurement.controller';
 import {
@@ -255,6 +256,9 @@ router.get("/ofs", listOrdresFabrication);
 router.get('/workbench/config',requireOfCapability('read'),productionWorkbenchConfig);
 router.get('/worklist',requireOfCapability('read'),productionWorklist);
 router.get('/ofs/:id/machining-group',requireOfCapability('read'),getMachiningGroup);
+router.get('/ofs/:id/symmetric-split',requireOfCapability('read'),getSymmetricOfSplit);
+router.post('/ofs/:id/symmetric-split',requireOfCapability('generate'),bindSymmetricOfSplit);
+router.post('/ofs/:id/symmetric-split/release',requireOfCapability('operate'),releaseSymmetricOfSplit);
 router.post('/machining-groups/preview',requireOfCapability('generate'),previewMachiningGroup);
 router.post('/machining-groups',requireOfCapability('generate'),createMachiningGroup);
 router.post('/machining-groups/:id/unlink',requireOfCapability('generate'),unlinkMachiningGroup);

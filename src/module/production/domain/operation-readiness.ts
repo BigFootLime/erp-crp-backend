@@ -8,6 +8,7 @@ export type OperationReadinessFacts = {
   dossierComplete: boolean; executionStatus: string; planned: boolean; machineBlocked: boolean;
   planningConfirmationRequired?: boolean;
   conversionBlocked?: boolean;
+  symmetricSplit?: { commonNumber: string; waiting: boolean; routeMatches: boolean; quantityCeiling?: number };
   preparationMissing: boolean; programRequired: boolean; programReady: boolean; qualityBlocked: boolean;
    componentsMissing: boolean; inspectionMissing?: boolean; wholeOfMaterialBlockers?: string[];
   materials: Array<{label: string; availableBlanks: number; allowPartial: boolean; blockers: string[]}>;
@@ -25,7 +26,8 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
   const block = (code: string, message: string, action: string, target: OperationBlocker["target"]) => blockers.push({code,message,action,target});
   const remaining = Math.max(0, f.targetQuantity - f.processedQuantity);
   const maximumActualRemaining = Math.max(0, f.targetQuantity + workshopQuantityTolerance(f.targetQuantity) - f.processedQuantity);
-  let ceiling = f.conversionBlocked ? 0 : Math.min(f.targetQuantity + workshopQuantityTolerance(f.targetQuantity), f.componentCeiling ?? Infinity);
+  let ceiling = f.conversionBlocked ? 0 : Math.min(f.targetQuantity + workshopQuantityTolerance(f.targetQuantity),
+    f.componentCeiling ?? Infinity, f.symmetricSplit?.quantityCeiling ?? Infinity);
   if (!["BROUILLON", "PLANIFIE", "EN_COURS", "EN_PAUSE"].includes(f.executionStatus)) block("OF_CLOSED", "Cet OF est clôturé ou annulé.", "Consulter son historique", "dossier");
   if (!f.dossierComplete) block("DOSSIER_INCOMPLETE", "Le dossier doit être Complet avant le démarrage.", "Compléter ou revalider le dossier", "dossier");
   if (!f.planned) block("OPERATION_NOT_PLANNED", "Cette opération ne possède pas de créneau engagé.", "Planifier cette opération", "planning");
@@ -39,6 +41,13 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
   if (f.qualityBlocked) block("QUALITY_BLOCKED", "Un contrôle applicable ou une non-conformité bloque cette opération.", "Consulter le contrôle et sa décision", "qualite");
   if (f.componentsMissing) block("COMPONENTS_MISSING", "Les composants de cet assemblage ne sont pas tous réservés et libérés par la qualité.", "Vérifier la couverture et la qualité des composants", "matiere");
   if (f.conversionBlocked) block("PHYSICAL_CONVERSION_PREDECESSOR_REQUIRED", "Cette conversion doit suivre une seule phase physique.", "Vérifier l’ordre des opérations et les dépendances", "operations");
+  if (f.symmetricSplit && (!f.symmetricSplit.routeMatches || f.symmetricSplit.waiting)) {
+    ceiling = 0;
+    if (!f.symmetricSplit.routeMatches)
+      block("SYMMETRIC_SPLIT_ROUTE_CHANGED", "La première phase a changé depuis le rattachement de la paire.", "Vérifier la gamme", "operations");
+    else block("SYMMETRIC_SPLIT_WAITING", `La séparation attend la fin de ${f.symmetricSplit.commonNumber} et son autocontrôle.`,
+      "Confirmer la séparation sur l’OF commun", "operations");
+  }
   for(const reason of f.wholeOfMaterialBlockers??[]) block('OF_FULL_MATERIAL_REQUIRED',reason,
     'Réserver toute la matière de l’OF ; les achats attendus ne permettent pas de démarrer', 'matiere');
   for (const m of f.materials) {

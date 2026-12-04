@@ -7,6 +7,8 @@ database is PostgreSQL on HYPERBOX2, database `cerp_prod`.
 
 Les deux patchs `20261204_operation_physical_conversion*` ajoutent et valident les quantités d’entrée et de sortie des conversions de phase. Les colonnes restent nulles pour les gammes et OF existants. La validation des contraintes se fait séparément pour limiter le verrou exclusif de l’ajout. Après une déclaration sur un OF converti, garder un lecteur compatible pendant un retour applicatif et conserver les colonnes.
 
+`20261204_symmetric_of_split.sql` crée trois tables vides. Elles relient l’OF de découpe et d’usinage commun aux OF gauche et droite et enregistrent une décision de séparation par paire. La décision référence le PDF d’autocontrôle rempli de l’OF commun. Chaque OF de finition reçoit au maximum une pièce par paire conforme. Les réceptions utilisent les articles, lots et commandes de chaque côté. Le patch prend les verrous de référence des tables parentes sans réécriture des lignes existantes. Vérifier les membres, les phases et les droits en base isolée. Conserver les tables et suspendre les mutations et réceptions des OF liés si l’API doit temporairement revenir à une version antérieure.
+
 ## Montage et reliquats de fin de production
 
 Les deux patchs du 2 décembre 2026 conservent les lignes existantes. Montage

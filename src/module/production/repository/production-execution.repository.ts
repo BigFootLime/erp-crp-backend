@@ -20,6 +20,7 @@ import pool from "../../../config/database";
 import {assertMaintenanceMachineUnblockedTx} from "./operator-maintenance-read.repository";
 import {PLANNED_OPERATION_DURATION_MINUTES_SQL} from '../domain/planned-operation-duration';
 import {assertMaterialOperationStartTx,usesOperationReadiness,lockMaterialExecutionTx,assertMaterialQuantityTx,syncMaterialOfQuantitiesTx} from "./operation-readiness.repository";
+import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 import {workshopQuantityTolerance} from '../domain/operation-readiness';
 import {readWipOpeningCheckpointForOperationTx} from "../wip-opening/wip-opening-read.repository";
 import { HttpError } from "../../../utils/httpError";
@@ -74,6 +75,9 @@ export async function repoCompensateQuantity(params:{id:string;reason:string;ide
     if(!hint)throw new HttpError(404,'PRODUCTION_QUANTITY_NOT_FOUND','Déclaration introuvable.');
     const material=await lockMaterialExecutionTx(client,Number(hint.of_id));
     await client.query('SELECT id FROM public.ordres_fabrication WHERE id=$1 FOR UPDATE',[hint.of_id]);
+    const split = await readSymmetricOfMemberTx(client, Number(hint.of_id));
+    if (split?.member_role === "COMMON" && split.released_quantity !== null)
+      throw new HttpError(409, "SYMMETRIC_SPLIT_SOURCE_LOCKED", "Les deux références utilisent déjà les quantités de cet OF commun.");
     if(hint.operation_id)await client.query('SELECT id FROM public.of_operations WHERE id=$1 FOR UPDATE',[hint.operation_id]);
     const original=(await client.query<{id:string;pointage_id:string|null;compensates_id:string|null;non_conformity_id:string|null}>(
       'SELECT id,pointage_id,compensates_id,non_conformity_id FROM public.production_quantity_declarations WHERE id=$1 FOR UPDATE',[params.id])).rows[0];
@@ -1759,6 +1763,7 @@ export type FinishOperationPreview = {
   will_stop_segment: boolean;
   will_complete_operation: boolean;
   final_operation: boolean;
+  stock_receipt_allowed?: false;
   requires_quality_decision: boolean;
   warnings: string[];
   /** Empreinte de l'aperçu : la confirmation doit la présenter à l'identique. */
@@ -1904,9 +1909,14 @@ async function buildFinishPreview(
     warnings.push(`La production dépasse la quantité lancée de ${-remainingAfter} pièce(s), dans la tolérance atelier de 10 %.`);
   }
   const finalOperation = Boolean(params.body.complete_operation && operation.final_operation);
-  warnings.push(finalOperation
-    ? "Après validation de l’opération, la réception des pièces bonnes s’ouvre."
-    : "Aucune entrée en stock n'est créée : la mise en stock passe par la réception de production.");
+  const commonSplitOutput = finalOperation && (await readSymmetricOfMemberTx(tx, params.body.of_id))?.member_role === "COMMON";
+  if (commonSplitOutput) {
+    warnings.push("Confirmez la séparation depuis le dossier de l’OF commun.");
+  } else {
+    warnings.push(finalOperation
+      ? "Après validation de l’opération, la réception des pièces bonnes s’ouvre."
+      : "Aucune entrée en stock n'est créée : la mise en stock passe par la réception de production.");
+  }
 
   const preview = {
     of: {
@@ -1935,6 +1945,7 @@ async function buildFinishPreview(
     will_stop_segment: Boolean(params.body.stop_active_segment) && Boolean(activeRes.rows[0]),
     will_complete_operation: Boolean(params.body.complete_operation),
     final_operation: finalOperation,
+    ...(commonSplitOutput ? { stock_receipt_allowed: false as const } : {}),
     requires_quality_decision: declared.qty_scrap > 0 || declared.qty_pending_control > 0,
     warnings,
   };
@@ -1950,6 +1961,7 @@ async function buildFinishPreview(
     active_segment_id: preview.active_segment?.id ?? null,
     will_complete_operation: preview.will_complete_operation,
     ...(preview.final_operation ? { final_operation: true } : {}),
+    ...(preview.stock_receipt_allowed === false ? { stock_receipt_allowed: false } : {}),
     ...(authorization?{authorization_version:authorization.version}:{}),
   });
 
