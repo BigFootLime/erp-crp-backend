@@ -1,4 +1,5 @@
 import { getAssemblyPlanning, saveAssemblyPlanning } from "../controllers/assembly-planning.controller";
+import { centralMachineSignals } from "../controllers/planning-machine-signals.controller";
 import { Router } from "express";
 import industrialRouter from "./industrial-plan.routes";
 import { centralApply, centralGetSimulation, centralSimulate, centralSnapshot, centralStatus, centralUnplan, centralObservations, centralPreview, centralWorkshopCalendar,centralSetWorkshopCalendar,centralResourceCalendar,centralWorkshopPresence,centralDeclarePresence,centralSetStaffing,centralSetMachineHours,centralOfProcurement,centralSaveOfProcurement,centralAutoOf } from "../controllers/planning-central.controller";
@@ -26,6 +27,7 @@ router.patch('/ofs/:id/launch-quantity',requirePlanningCapability('manage_schedu
 router.get('/ofs/:id/cutting-surplus',requirePlanningCapability('manage_schedule'),getCuttingSurplus);
 router.post('/ofs/:id/cutting-surplus/preview',requirePlanningCapability('manage_schedule'),previewCuttingSurplus);
 router.get("/snapshot",requirePlanningCapability("read"),centralSnapshot);
+router.get("/machine-signals", requirePlanningCapability("read"), centralMachineSignals);
 router.get("/resource-calendar",requirePlanningCapability("read"),centralResourceCalendar);
 router.get("/workshop-presence",requirePlanningCapability("read"),centralWorkshopPresence);
 router.put("/workshop-presence",requirePlanningCapability("read"),centralDeclarePresence);

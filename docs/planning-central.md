@@ -1,5 +1,11 @@
 # Planning central — première publication (#717)
 
+## États machines C-Pulse
+
+Le planning appelle `GET /api/v1/planning/v2/machine-signals` dans le contexte authentifié de l’entreprise et de la base. Pour l’activer, configurez `CERP_CPULSE_ENABLED=true` sur l’API de l’environnement retenu. Vérifiez la santé du [relais officiel C-Pulse](https://c-pulse.croix-rousse-precision.fr/api/cpulse-relay/health) et les associations par UUID de machines pour cette base dans C-Pulse.
+
+L’API utilise exclusivement le GET de parc officiel en HTTPS. Le relais revérifie la session, l’entreprise et le droit de lecture des machines. Les états et l’heure sont transmis sans le texte des alarmes ou le programme CN. Une erreur ou une absence de droit rend le signal indisponible. Ce flux n’ajuste ni les créneaux ni les pointages.
+
 ## Identité des pièces sur la grille
 
 Le snapshot du planning transmet `planReference`, `pieceIndex` et `pieceDesignation`. Il privilégie l’identité figée dans le dossier OF, puis la version technique rattachée pour le plan et l’indice et la pièce technique pour la désignation. Le champ `revision` reste l’identifiant technique de version. Les informations d’affichage n’entrent pas dans la version de concurrence d’une tâche.
