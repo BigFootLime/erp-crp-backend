@@ -2427,6 +2427,7 @@ export type MaterialDraftLine = {
   needId: string | null; sourceRef: string; ofId: number | null; articleId: string; designation: string;
   supplierId: string; currency: string; destinationId: string | null; unit: string;
   quantity: number; assigned: number; price: number | null; due: string | null;
+  deliveryDate?: string | null;
   type?:"MATIERE"|"ARTICLE"|"SOUS_TRAITANCE";stockUnit?:string;coefficient?:number;catalogueId?:string|null;supplierReference?:string|null;delay?:number|null;
   applyCataloguePricing?: boolean;
   subcontract?:{operationId:string;materialOriginId:string|null;snapshot:unknown};
@@ -2460,7 +2461,7 @@ export async function createMaterialDraftsTx(
         type:line.type??"MATIERE",article_id:line.articleId,designation:line.designation,unite:line.unit,unite_stock:line.stockUnit??line.unit,coef_conversion:line.coefficient??1,
         catalogue_id:line.catalogueId,reference_fournisseur:line.supplierReference,
         apply_catalogue_pricing:line.applyCataloguePricing ?? (line.type==='SOUS_TRAITANCE'&&line.price!==null),
-        quantite:line.quantity,prix_unitaire_ht:line.price,remise_pct:0,tva_pct:20,frais_ht:0,date_besoin:line.due,delai_jours:line.delay,
+        quantite:line.quantity,prix_unitaire_ht:line.price,remise_pct:0,tva_pct:20,frais_ht:0,date_besoin:line.due,date_promesse:line.deliveryDate,delai_jours:line.delay,
         of_id:line.ofId,operation_libelle:line.operation,magasin_id:line.destinationId,
         exigences_qualite:line.requirements.map(valeur=>({type:"SPECIFICATION" as const,valeur,obligatoire:true})),documents_attendus:line.documentRequirements??[],besoins:[],
       },audit.user_id,true,catalogueQuantities.get(catalogueQuantityKey({catalogue_id:line.catalogueId,article_id:line.articleId,unite:line.unit,quantite:line.quantity})));

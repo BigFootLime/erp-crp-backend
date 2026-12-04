@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const id = z.string().uuid();
+const id = z.string().uuid().toLowerCase();
 const positiveQuantity = z.number().positive().max(999_999_999).refine(
   value => Math.abs(value * 1000 - Math.round(value * 1000)) < 0.0001,
   "Utilisez au maximum trois décimales pour les quantités.",
@@ -29,9 +29,13 @@ export const rfqResponseSchema = z.object({
     tierId: id,
     price: z.number().nonnegative().max(999_999_999).refine(value =>
       Math.abs(value * 1_000_000 - Math.round(value * 1_000_000)) < 0.0001),
-    delay: z.number().int().min(0).max(3650),
-    supplierReference: z.string().trim().min(1).max(120),
-  }).strict()).min(1).max(480).refine(offers => new Set(offers.map(offer => offer.tierId)).size === offers.length),
+    delay: z.number().int().min(0).max(3650).optional(),
+    deliveryDate: z.iso.date().optional(),
+    supplierReference: z.string().trim().min(1).max(120).optional(),
+  }).strict().refine(offer => (offer.delay === undefined) !== (offer.deliveryDate === undefined), {
+    message: "Indiquez une date de livraison ou un délai en jours, un seul des deux.",
+    path: ["deliveryDate"],
+  })).min(1).max(480).refine(offers => new Set(offers.map(offer => offer.tierId)).size === offers.length),
 }).strict();
 export const awardSchema = z.object({ supplierId: id, tierIds: ids }).strict();
 export const purchasingListSchema = z.object({

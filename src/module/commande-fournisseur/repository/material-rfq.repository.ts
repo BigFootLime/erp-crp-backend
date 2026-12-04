@@ -31,7 +31,10 @@ type SupplierRow = {
   sentAt: string | null; respondedAt: string | null; attachmentName: string | null; dispatchIssue: string | null;
   attachments: { id: string; name: string; createdAt: string }[];
 };
-type OfferRow = MaterialRfqOffer & { rfqId: string; supplierId: string };
+type StoredOffer = { tierId: string; price: number; delay: number; supplierReference: string; deliveryDate: string };
+type OfferRow = StoredOffer & { rfqId: string; supplierId: string };
+// Both projections use the supplier's first response date, even after a partial update.
+const deliveryDateSql = `to_char((s.responded_at AT TIME ZONE 'Europe/Paris')::date + o.delay_days,'YYYY-MM-DD')`;
 const headerColumns = `id::text,title,currency,status,awarded_supplier_id::text AS "awardedSupplierId",
   order_id::text AS "orderId",award_tier_ids::text[] AS "awardTierIds",created_at::text AS "createdAt",closed_at::text AS "closedAt"`;
 
@@ -85,9 +88,10 @@ async function readDetailsTx(tx: Db, headers: Header[]) {
          FROM public.material_rfq_response_attachments a WHERE a.rfq_id=s.rfq_id AND a.supplier_id=s.supplier_id
        ) attachment ON true WHERE s.rfq_id=ANY($1::uuid[]) ORDER BY s.supplier_name,s.supplier_id`, [ids]);
   const offers = await tx.query<OfferRow>(
-      `SELECT rfq_id::text AS "rfqId",supplier_id::text AS "supplierId",tier_id::text AS "tierId",price::float8,
-        delay_days AS delay,supplier_reference AS "supplierReference" FROM public.material_rfq_offers
-       WHERE rfq_id=ANY($1::uuid[]) ORDER BY tier_id`, [ids]);
+      `SELECT o.rfq_id::text AS "rfqId",o.supplier_id::text AS "supplierId",o.tier_id::text AS "tierId",o.price::float8,
+        o.delay_days AS delay,o.supplier_reference AS "supplierReference",${deliveryDateSql} AS "deliveryDate"
+       FROM public.material_rfq_offers o JOIN public.material_rfq_suppliers s USING (rfq_id,supplier_id)
+       WHERE o.rfq_id=ANY($1::uuid[]) ORDER BY o.tier_id`, [ids]);
   return headers.map(header => ({
     ...header,
     lines: lines.rows.filter(line => line.rfqId === header.id).map(({ id, needId, snapshot }) => ({
@@ -99,7 +103,7 @@ async function readDetailsTx(tx: Db, headers: Header[]) {
     suppliers: suppliers.rows.filter(row => row.rfqId === header.id).map(({ rfqId: _rfqId, ...supplier }) => ({
       ...supplier,
       offers: offers.rows.filter(offer => offer.rfqId === header.id && offer.supplierId === supplier.id)
-        .map(({ tierId, price, delay, supplierReference }) => ({ tierId, price, delay, supplierReference })),
+        .map(({ tierId, price, delay, supplierReference, deliveryDate }) => ({ tierId, price, delay, supplierReference, deliveryDate })),
     })),
   }));
 }
@@ -192,16 +196,29 @@ export async function addMaterialRfqSuppliers(id: string, supplierIds: string[],
 }
 
 async function lockInvitationTx(tx: PoolClient, id: string, supplierId: string) {
-  const { rowCount } = await tx.query(`SELECT supplier_id FROM public.material_rfq_suppliers
+  const { rows: [invitation] } = await tx.query<{ responseDate: string }>(`
+    SELECT to_char(COALESCE(responded_at,now()) AT TIME ZONE 'Europe/Paris','YYYY-MM-DD') AS "responseDate"
+    FROM public.material_rfq_suppliers
     WHERE rfq_id=$1::uuid AND supplier_id=$2::uuid FOR UPDATE`, [id, supplierId]);
-  if (!rowCount) throw new HttpError(404, "MATERIAL_RFQ_SUPPLIER_NOT_FOUND", "Ce fournisseur ne participe pas à cet appel d’offres.");
+  if (!invitation) throw new HttpError(404, "MATERIAL_RFQ_SUPPLIER_NOT_FOUND", "Ce fournisseur ne participe pas à cet appel d’offres.");
+  return invitation.responseDate;
 }
 
 export async function saveMaterialRfqOffers(id: string, supplierId: string, offers: MaterialRfqOffer[], audit: AuditContext) {
   return withRealtimeOutboxTransaction(await pool.connect(), async tx => {
     const header = await lockRfqTx(tx, id);
-    await lockInvitationTx(tx, id, supplierId);
-    const ids = offers.map(offer => offer.tierId);
+    const responseDate = await lockInvitationTx(tx, id, supplierId);
+    const normalized = offers.map(offer => {
+      // ISO calendar days are parsed at UTC midnight, so DST never adds or removes a day.
+      const delay = offer.deliveryDate === undefined ? offer.delay :
+        (Date.parse(offer.deliveryDate) - Date.parse(responseDate)) / 86_400_000;
+      if (delay === undefined || !Number.isInteger(delay) || delay < 0 || delay > 3650) {
+        throw new HttpError(422, "MATERIAL_RFQ_DELIVERY_DATE_INVALID",
+          "La date de livraison doit se situer entre la première réponse du fournisseur et 3 650 jours après celle-ci.");
+      }
+      return { ...offer, delay };
+    });
+    const ids = normalized.map(offer => offer.tierId);
     const { rows: valid } = await tx.query<{ id: string }>(
       "SELECT id::text FROM public.material_rfq_tiers WHERE rfq_id=$1::uuid AND id=ANY($2::uuid[])", [id, ids],
     );
@@ -210,20 +227,23 @@ export async function saveMaterialRfqOffers(id: string, supplierId: string, offe
     }
     const selected = header.awardedSupplierId === supplierId ? new Set(header.awardTierIds) : new Set<string>();
     const current = selected.size ? (await readMaterialRfq(id, tx)).suppliers.find(s => s.id === supplierId)?.offers ?? [] : [];
-    for (const offer of offers) {
+    for (const offer of normalized) {
       if (!selected.has(offer.tierId)) continue;
       const awarded = current.find(row => row.tierId === offer.tierId);
-      if (awarded?.price !== offer.price || awarded.delay !== offer.delay || awarded.supplierReference !== offer.supplierReference) {
+      if (awarded?.price !== offer.price || awarded.delay !== offer.delay ||
+          (offer.supplierReference !== undefined && awarded.supplierReference !== offer.supplierReference)) {
         throw new HttpError(409, "MATERIAL_RFQ_OFFER_AWARDED", "Les conditions reprises dans le bon de commande sont figées.");
       }
     }
-    if (offers.some(offer => !selected.has(offer.tierId))) {
+    const changes = normalized.filter(offer => !selected.has(offer.tierId));
+    if (changes.length) {
+      // Historical column is NOT NULL. Empty means no code supplied, never erase an existing reference.
       await tx.query(`INSERT INTO public.material_rfq_offers(rfq_id,supplier_id,tier_id,price,delay_days,supplier_reference)
-        SELECT $1::uuid,$2::uuid,(o->>'tierId')::uuid,(o->>'price')::numeric,(o->>'delay')::integer,o->>'supplierReference'
+        SELECT $1::uuid,$2::uuid,(o->>'tierId')::uuid,(o->>'price')::numeric,(o->>'delay')::integer,COALESCE(o->>'supplierReference','')
         FROM jsonb_array_elements($3::jsonb) o
         ON CONFLICT (rfq_id,supplier_id,tier_id) DO UPDATE SET price=EXCLUDED.price,delay_days=EXCLUDED.delay_days,
-          supplier_reference=EXCLUDED.supplier_reference,updated_at=now()`,
-      [id, supplierId, JSON.stringify(offers.filter(offer => !selected.has(offer.tierId)))]);
+          supplier_reference=COALESCE(NULLIF(EXCLUDED.supplier_reference,''),material_rfq_offers.supplier_reference),updated_at=now()`,
+      [id, supplierId, JSON.stringify(changes)]);
     }
     await tx.query(`UPDATE public.material_rfq_suppliers SET responded_at=COALESCE(responded_at,now())
       WHERE rfq_id=$1::uuid AND supplier_id=$2::uuid`, [id, supplierId]);
@@ -272,12 +292,13 @@ export async function awardMaterialRfq(id: string, input: MaterialRfqAward, audi
     }
     if (header.status !== "OPEN") throw rfqNotOpen();
     await lockInvitationTx(tx, id, input.supplierId);
-    const { rows } = await tx.query<LineRow & MaterialRfqOffer & { quantity: number }>(
+    const { rows } = await tx.query<LineRow & StoredOffer & { quantity: number }>(
       `SELECT l.id::text,l.need_id::text AS "needId",l.snapshot,t.id::text AS "tierId",t.quantity::float8,
-          o.price::float8,o.delay_days AS delay,o.supplier_reference AS "supplierReference"
+          o.price::float8,o.delay_days AS delay,o.supplier_reference AS "supplierReference",${deliveryDateSql} AS "deliveryDate"
        FROM public.material_rfq_lines l
        JOIN public.material_rfq_tiers t ON t.line_id=l.id
        JOIN public.material_rfq_offers o ON o.rfq_id=l.rfq_id AND o.tier_id=t.id AND o.supplier_id=$3::uuid
+       JOIN public.material_rfq_suppliers s ON s.rfq_id=o.rfq_id AND s.supplier_id=o.supplier_id
        WHERE l.rfq_id=$1::uuid AND t.id=ANY($2::uuid[]) ORDER BY l.position`, [id, input.tierIds, input.supplierId],
     );
     const { rows: allLines } = await tx.query<{ id: string }>("SELECT id::text FROM public.material_rfq_lines WHERE rfq_id=$1::uuid", [id]);

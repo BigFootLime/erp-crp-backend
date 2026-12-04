@@ -32,12 +32,12 @@ async function renderMaterialRfqPdf(rfq: MaterialRfq) {
     generatedAt: formatDateFR(rfq.createdAt),
     legalIdentity: issuerIdentityLine(issuer),
     title,
-    subject: "Demande de prix et de délai par section matière",
+    subject: "Prix et date de livraison par section matière",
     creationDate: new Date(rfq.createdAt),
   }, ctx => {
     ctx.legalStrip([{ label: "Devise demandée", value: rfq.currency },
       { label: "Date de consultation", value: formatDateFR(rfq.createdAt) }]);
-    ctx.notesSection("Réponse attendue", "Merci d’indiquer pour chaque quantité votre prix unitaire HT, le délai en jours et votre référence article. Indiquez la durée de validité de votre offre.");
+    ctx.notesSection("Réponse attendue", "Merci d’indiquer pour chaque quantité votre prix unitaire HT et la date de livraison proposée. Précisez la durée de validité de votre offre.");
     ctx.section("Matières à chiffrer");
     ctx.linesTable({
       columns: [
@@ -74,9 +74,10 @@ function rfqDispatchFailure(result: Awaited<ReturnType<typeof sendTransactionalE
 export async function sendMaterialRfq(id: string, audit: AuditContext) {
   const { pdf, supplierIds } = await prepareMaterialRfqDispatch(id, await materialRfqPdf(id), audit);
   const reference = rfqReference(id);
-  const subject = `Demande de prix et de délai matière · ${reference}`;
-  const content = "Bonjour,\n\nVous trouverez en pièce jointe notre demande de prix pour les matières et quantités indiquées. Merci de préciser pour chaque palier le prix unitaire HT, le délai proposé en jours et votre référence.\n\nCordialement,\nLe service achats";
-  const html = "<p>Bonjour,</p><p>Vous trouverez en pièce jointe notre demande de prix pour les matières et quantités indiquées. Merci de préciser pour chaque palier le prix unitaire HT, le délai proposé en jours et votre référence.</p><p>Cordialement,<br>Le service achats</p>";
+  const subject = `Demande de prix et de date de livraison matière · ${reference}`;
+  const message = "Vous trouverez notre demande de prix en pièce jointe. Merci de préciser pour chaque palier le prix unitaire HT et la date de livraison proposée.";
+  const content = `Bonjour,\n\n${message}\n\nCordialement,\nLe service achats`;
+  const html = `<p>Bonjour,</p><p>${message}</p><p>Cordialement,<br>Le service achats</p>`;
   for (const supplierId of supplierIds) {
     const claim = await claimMaterialRfqDispatch(id, supplierId, audit);
     if (!claim) continue;
