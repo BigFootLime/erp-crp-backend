@@ -415,6 +415,7 @@ export async function repoListPieceTechniques(filters: ListPiecesTechniquesQuery
       COALESCE(na.achats_total_ht, 0)::float8 AS achats_total_ht,
       -- #146 — Complétude de niveau liste. Additif : aucun champ existant n'est touché.
       current_version.indice AS applicable_indice,
+      COALESCE(current_version.sans_indice, false) AS applicable_sans_indice,
       current_version.plan_reference AS applicable_plan_reference,
       current_version.indice AS indice,
       COALESCE(p.crp_plan_reference, current_version.plan_reference) AS plan_reference,
@@ -437,6 +438,7 @@ export async function repoListPieceTechniques(filters: ListPiecesTechniquesQuery
         v.id,
         v.code_metier,
         COALESCE(NULLIF(btrim(v.indice_externe_original), ''), NULLIF(btrim(v.indice), '')) AS indice,
+        (v.indice = 'NA' AND v.indice_externe_original IS NULL) AS sans_indice,
         v.plan_reference,
         v.date_effet,
         v.version_interne
