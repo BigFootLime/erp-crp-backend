@@ -1,4 +1,5 @@
 import type { OfDocumentDecoupe, OfDocumentOperationExecution } from "./of-document";
+import { wholeBlankCountForPieces } from "./of-material";
 
 type JsonRecord = Record<string, unknown>;
 const object = (value: unknown): JsonRecord => value !== null && typeof value === "object" && !Array.isArray(value) ? value as JsonRecord : {};
@@ -126,8 +127,9 @@ export function ofDocumentMaterialCutting(purchase: JsonRecord, launched: unknow
   const longueurCoupeMm = numeric(purchase.longueur_mm);
   const piecesParBrut = numeric(purchase.quantite_pieces);
   const quantity = numeric(launched);
-  if (piecesParBrut === null || piecesParBrut <= 0 || quantity === null || quantity < 0 || !Number.isSafeInteger(quantity)) return null;
-  const nombreBruts = Math.ceil(quantity / piecesParBrut - 1e-9);
+  if (piecesParBrut === null || quantity === null) return null;
+  const nombreBruts = wholeBlankCountForPieces(quantity, piecesParBrut);
+  if (nombreBruts === null) return null;
   return { longueurCoupeMm, piecesParBrut, brutsParPiece: 1 / piecesParBrut,
     nombreBruts, longueurTotaleMm: longueurCoupeMm !== null && longueurCoupeMm > 0 ? Math.round(nombreBruts * longueurCoupeMm * 1000) / 1000 : null };
 }

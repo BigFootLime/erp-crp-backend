@@ -213,11 +213,20 @@ export function debitQuantity(rule:DebitRule,blanks:number){
   if(rule.form==="SHEET"&&!rule.yieldValidated)throw new Error("Le rendement de la tôle doit être confirmé par les méthodes.");
   return quantity(blanks*(rule.unitsPerBlank+rule.kerfPerBlank));
 }
-/** Converts an OF finished-piece quantity into whole physical raw blanks. */
-export function materialRequirementForPieces(rule:DebitRule,finishedPieces:number){
-  const piecesPerBlank=rule.piecesPerBlank??1;
-  if(!Number.isSafeInteger(finishedPieces)||finishedPieces<=0||!Number.isFinite(piecesPerBlank)||piecesPerBlank<=0)throw new Error("Invalid material yield or quantity");
-  // The canonical reciprocal (e.g. 1 / 3) must not create a fourth blank through
-  // floating point noise when the mathematical quotient is exactly an integer.
-  return debitQuantity(rule,Math.ceil(finishedPieces/piecesPerBlank-1e-9));
+/** Projects a finished-piece quantity into whole physical raw blanks. */
+export function wholeBlankCountForPieces(finishedPieces: number, piecesPerBlank: number): number | null {
+  if (!Number.isSafeInteger(finishedPieces) || finishedPieces < 0 || !Number.isFinite(piecesPerBlank) || piecesPerBlank <= 0) return null;
+  if (finishedPieces === 0) return 0;
+  const exact = finishedPieces / piecesPerBlank;
+  const whole = Math.floor(exact);
+  // Guard the representational error introduced by a reciprocal such as 1 / 3.
+  const tolerance = Math.min(1e-9, 2 * Number.EPSILON * exact);
+  const blanks = Math.max(1, exact - whole <= tolerance ? whole : Math.ceil(exact));
+  return Number.isSafeInteger(blanks) ? blanks : null;
+}
+
+export function materialRequirementForPieces(rule: DebitRule, finishedPieces: number) {
+  const blanks = wholeBlankCountForPieces(finishedPieces, rule.piecesPerBlank ?? 1);
+  if (!blanks) throw new Error("Invalid material yield or quantity");
+  return debitQuantity(rule, blanks);
 }
