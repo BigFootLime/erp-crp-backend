@@ -75,7 +75,7 @@ export const previewSchema = z
     external_site: key,
     source_version: key,
     source_as_of: iso,
-    sheet_name: z.string().trim().min(1).max(160).optional(),
+    sheet_name: z.string().min(1).max(160).optional(),
   })
   .strict();
 export const listSchema = z.object({

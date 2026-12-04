@@ -62,6 +62,8 @@ export type DemandImportSummary = {
 
 export type DemandImportResult = {
   format?: "CLAYENS_AR" | "SHARED_WORKBOOK";
+  workbook_selection?: { sheet_name: string; excluded_sheets: string[] };
+  selected_rows_only?: true;
   rows: CanonicalDemandImportRow[];
   preview_rows: DemandImportPreviewRow[];
   diagnostics: DemandImportDiagnostic[];

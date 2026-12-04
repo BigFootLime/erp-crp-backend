@@ -1,5 +1,10 @@
 # Changelog
 
+- Non publié — Le calcul industriel des créneaux respecte les machines sélectionnées pour chaque phase de la gamme et écarte les machines indisponibles. Une machine de même famille ne remplace plus une sélection explicite.
+
+- Non publié — Le dépôt CARCO demande de choisir entre historiques et vues mensuelles. Pour une série d’instantanés datés sans vue mensuelle, il lit le dernier. Le reçu indique les feuilles écartées. Un dépôt partiel ne signale jamais les lignes absentes comme retirées. Les vues sans solde restant doivent être complétées avant transmission.
+- Non publié — La validation technique d’un OF peut activer sa pièce en brouillon sur les bases où le champ « En fabrication » est booléen, tout en conservant la compatibilité avec les anciennes colonnes numériques.
+
 - Non publié — Liste des OF. Chaque ligne distingue la demande d’achat matière enregistrée ou en consultation, la commande fournisseur en attente et l’appel matière client envoyé ou annoncé. Une préparation automatique seule ne déclenche aucun de ces indicateurs. Les OF couverts conservent le numéro et l’état de validation de leur producteur, même quand un filtre masque celui-ci. Le calcul des quantités couvertes et les files de travail restent inchangés.
 
 - Non publié — Appels d’offres matière. La saisie par palier accepte une date de livraison sans code article fournisseur. Les délais en jours restent valides et partent de la première réponse, dans le fuseau de Paris. L’attribution conserve séparément la date du besoin et la date promise. Les conditions déjà retenues restent figées.

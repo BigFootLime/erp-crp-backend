@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import pool from "../../../config/database";
 import { readCentralResources, readCentralSnapshot } from "./planning-central.repository";
-import { applyCentralSimulation, createCentralSimulation, createCuttingSurplusSimulation, unplanCentral } from "../services/planning-central.service";
+import { createOfAutoSimulation, applyCentralSimulation, createCentralSimulation, createCuttingSurplusSimulation, unplanCentral } from "../services/planning-central.service";
 import { readOfCuttingSurplus } from "./cutting-surplus.repository";
 import {readMaterialTx} from '../../production/repository/of-material.repository';
 import type { AuditContext } from "./planning.repository";
@@ -143,6 +143,37 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
     expect((await pool.query('SELECT quantite_lancee::int AS quantity FROM public.ordres_fabrication WHERE id=$1', [f.of])).rows[0].quantity).toBe(10);
     await expect(createCuttingSurplusSimulation(f.of, proof.token, audit(), randomUUID()))
       .rejects.toMatchObject({ code: 'PLANNING_SIMULATION_OBSOLETE' });
+  });
+
+  it("limite l’autoplan d’un OF à ses opérations et à la programmation partagée dont il a besoin", async()=>{
+    const a=await operationFixture(), b=await operationFixture(), shared=await fixture(),other=await fixture();
+    await pool.query('INSERT INTO public.planning_operation_dependencies(predecessor_id,successor_id) VALUES($1,$2),($1,$3),($4,$3)',[shared.task,'op:'+a.operations[0],'op:'+b.operations[0],other.task]);
+    const preview=await createOfAutoSimulation(a.of,from,true,audit(),randomUUID());
+    expect(preview.result.feasible,JSON.stringify(preview.result.conflicts)).toBe(true);
+    const allowed=[...a.operations.map(id=>'op:'+id),shared.task].sort();
+    expect(preview.intent.changes.map(i=>i.taskId).sort()).toEqual(allowed);
+    expect(preview.result.changes.map(i=>i.taskId).sort()).toEqual(allowed);
+    await applyCentralSimulation(preview.id,preview.revision,audit(),randomUUID());
+    expect((await pool.query('SELECT count(*)::int AS n FROM public.planning_events WHERE of_id=$1 AND archived_at IS NULL',[b.of])).rows[0].n).toBe(0);
+    expect((await pool.query('SELECT committed_start FROM public.planning_tasks WHERE id=$1',[other.task])).rows[0].committed_start).toBeNull();
+  });
+  it("préserve le créneau déjà engagé d’un autre OF qui dépend du programme commun",async()=>{
+    const a=await operationFixture(), b=await operationFixture(), shared=await fixture();
+    await pool.query('INSERT INTO public.planning_operation_dependencies(predecessor_id,successor_id) VALUES($1,$2),($1,$3)',[shared.task,'op:'+a.operations[0],'op:'+b.operations[0]]);
+    await pool.query(`INSERT INTO public.planning_events(id,kind,status,priority,of_id,of_operation_id,title,start_ts,end_ts,machine_id,created_by,updated_by)
+      VALUES(gen_random_uuid(),'OF_OPERATION','PLANNED','NORMAL',$1,$2,'Créneau confirmé B',$3,$4,$5,$6,$6)`,[b.of,b.operations[0],from,"2026-09-07T08:00:00Z",b.machine,actor]);
+    const preview=await createOfAutoSimulation(a.of,from,true,audit(),randomUUID());
+    expect(preview.result.feasible).toBe(false);
+    expect(preview.result.conflicts).toContainEqual(expect.objectContaining({taskId:'op:'+b.operations[0],code:'LOCKED_DEPENDENCY'}));
+    await expect(applyCentralSimulation(preview.id,preview.revision,audit(),randomUUID())).rejects.toMatchObject({code:'PLANNING_SIMULATION_INFEASIBLE'});
+    expect((await pool.query('SELECT count(*)::int AS n FROM public.planning_events WHERE of_id=$1',[a.of])).rows[0].n).toBe(0);
+  });
+  it("demande une nouvelle simulation pour un ancien aperçu d’OF dont le périmètre était ambigu",async()=>{
+    const a=await operationFixture();
+    const preview=await createOfAutoSimulation(a.of,from,true,audit(),randomUUID());
+    await pool.query("UPDATE public.planning_simulations SET request=request-'planningScopeVersion'-'limitToRequestedTasks' WHERE id=$1",[preview.id]);
+    await expect(applyCentralSimulation(preview.id,preview.revision,audit(),randomUUID())).rejects.toMatchObject({code:'PLANNING_SIMULATION_OBSOLETE'});
+    expect((await pool.query('SELECT count(*)::int AS n FROM public.planning_events WHERE of_id=$1',[a.of])).rows[0].n).toBe(0);
   });
 
   it("projects frozen plan identity ahead of the linked version and part record",async()=>{

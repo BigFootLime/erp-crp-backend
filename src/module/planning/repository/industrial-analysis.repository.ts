@@ -47,15 +47,23 @@ export async function readIndustrialRouting(db: Db, articles: string[]) {
     await db.query<RoutingStep>(
       `SELECT a.id::text AS article_id,op.id::text AS operation_id,op.phase,op.designation AS label,op.type_operation::text AS kind,
   op.tp::float8*60 AS setup_minutes,(op.tf_unit*COALESCE(op.qte,1)*COALESCE(op.coef,1))::float8*60 AS unit_minutes,
-  CASE WHEN op.machine_id IS NOT NULL THEN ARRAY['machine:'||op.machine_id::text] ELSE '{}'::text[] END ||
-  CASE WHEN op.poste_id IS NOT NULL THEN ARRAY['poste:'||op.poste_id::text] ELSE '{}'::text[] END ||
-  COALESCE((SELECT array_agg('machine:'||m.id::text ORDER BY m.id) FROM public.machines m
-    WHERE m.id IS DISTINCT FROM op.machine_id AND m.archived_at IS NULL AND m.status='ACTIVE' AND m.is_available IS NOT FALSE
-     AND NULLIF(trim(op.machine_family_code),'') IS NOT NULL AND upper(trim(m.machine_family_code))=upper(trim(op.machine_family_code))
-     AND NOT EXISTS(SELECT 1 FROM public.production_maintenance_holds h WHERE h.machine_id=m.id AND h.resolved_at IS NULL)),'{}'::text[]) AS resource_ids
+  ARRAY(SELECT 'machine:' || id::text FROM unnest(qualified.ids) id) ||
+  ARRAY(SELECT 'poste:' || p.id::text FROM public.postes p WHERE p.id=op.poste_id AND p.is_active AND p.archived_at IS NULL
+    AND (p.machine_id=ANY(qualified.ids) OR (p.machine_id IS NULL AND op.machine_id IS NULL
+      AND op.type_operation::text IN ('DECOUPE','ASSEMBLAGE','MONTAGE','CONTROLE','LAVAGE','EMBALLAGE','AUTRE')))) AS resource_ids
   FROM public.articles a JOIN LATERAL(SELECT v.id FROM public.piece_technique_versions v WHERE v.piece_technique_id=a.piece_technique_id AND v.statut='APPLICABLE'
    AND(v.date_application IS NULL OR v.date_application<=CURRENT_DATE) ORDER BY v.date_application DESC NULLS LAST,v.version_interne DESC,v.created_at DESC,v.id LIMIT 1) v ON true
   JOIN public.gammes g ON g.piece_technique_version_id=v.id AND g.is_current JOIN public.pieces_techniques_operations op ON op.gamme_id=g.id
+  CROSS JOIN LATERAL (SELECT COALESCE(op.machine_ids,array_remove(ARRAY[op.machine_id],NULL)) AS ids,
+    NULLIF(upper(btrim(op.machine_family_code)),'') AS family) selection
+  CROSS JOIN LATERAL (SELECT ARRAY(SELECT m.id FROM public.machines m
+    WHERE m.archived_at IS NULL AND m.status='ACTIVE' AND m.is_available IS NOT FALSE
+      AND COALESCE((to_jsonb(m)->>'scheduling_enabled')::boolean,true)
+      AND (selection.family IS NOT NULL OR cardinality(selection.ids)>0)
+      AND (selection.family IS NULL OR upper(btrim(m.machine_family_code))=selection.family)
+      AND (cardinality(selection.ids)=0 OR m.id=ANY(selection.ids))
+      AND NOT EXISTS(SELECT 1 FROM public.production_maintenance_holds h WHERE h.machine_id=m.id AND h.resolved_at IS NULL)
+    ORDER BY m.id) AS ids) qualified
   WHERE a.id=ANY($1::uuid[]) ORDER BY a.id,op.phase,op.id`,
       [articles],
     )
