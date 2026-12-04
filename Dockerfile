@@ -80,6 +80,7 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack 
 # instead of relying on an unrelated host checkout.
 COPY scripts/db-patches.js ./scripts/db-patches.js
 COPY scripts/migrations/patch-dependencies.js ./scripts/migrations/patch-dependencies.js
+COPY scripts/migrations/metrology-ged-applicability.js ./scripts/migrations/metrology-ged-applicability.js
 COPY db/patches ./db/patches
 COPY resources/outillage-catalogue ./resources/outillage-catalogue
 
