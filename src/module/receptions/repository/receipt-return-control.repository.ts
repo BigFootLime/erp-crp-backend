@@ -8,7 +8,7 @@ import type { AutocontrolProof } from "../../qualite/domain/autocontrol-proof";
 import { insertQualityEvent, lockReceiptPlanQualification, type QualityActor } from "../../qualite/repository/quality-360.repository";
 import { repoCreateNonConformityTx } from "../../qualite/repository/qualite.repository";
 import { readPinnedWorkshopPaperScan, type PaperDepartureProof } from "../../subcontract/subcontract-paper-proof.repository";
-import { readSubcontractReturnSources, SUBCONTRACT_RETURN_VERIFIED } from "../../subcontract/subcontract-return-proof.repository";
+import { readSubcontractReturnSources, returnProofBlock, SUBCONTRACT_RETURN_VERIFIED } from "../../subcontract/subcontract-return-proof.repository";
 import type { SubcontractReturnControlBody } from "../validators/receipt-processing.validators";
 import { processingEvent, readProcessingLine } from "./receipt-processing.repository";
 import { readSubcontractOperatorReleaseContext, releaseVerifiedSubcontractReturn } from "./receipt-subcontract-operator-release.repository";
@@ -52,7 +52,7 @@ export async function readReceiptReturnControl(receptionId: string, lineId: stri
       ON m.id=(e.details->>'quarantineOutboundMovementId')::uuid AND m.status='POSTED'
     WHERE e.receipt_line_id=$1::uuid AND e.event_type=$2 GROUP BY 1`, [lineId,SUBCONTRACT_CUSTOMER_RELEASE])).rows;
   const sources = details.map(source => ({
-    issueId: source.issueId, quantity: source.quantity, unit: source.unit, lotCode: source.lotCode,
+    issueId: source.issueId, proofStatus: source.proofStatus, quantity: source.quantity, unit: source.unit, lotCode: source.lotCode,
     proofs: source.proofs.map(proof => ({
       controlId: proof.controlId, operationId: proof.operationId, mode: proof.mode,
       confirmedAt: proof.confirmedAt, documentId: proof.documentId, measurements: proof.measurements,
@@ -67,10 +67,11 @@ export async function readReceiptReturnControl(receptionId: string, lineId: stri
         ? { quarantineRemainingQuantity: Math.max(0,source.quantity - (exits.find(event=>event.origin_id===source.originId)?.quantity ?? 0)) } : {}),
     } } : {}),
   }));
+  const proofBlock = returnProofBlock(details);
   const pending = sources.some(source => !source.recorded);
   let formalQualityRequired: boolean | undefined;
-  let validationBlock: { code: string; message: string; details?: unknown } | undefined;
-  if (sources.length) {
+  let validationBlock: { code: string; message: string; details?: unknown } | undefined = proofBlock;
+  if (!proofBlock && sources.length) {
     if (pending) {
       formalQualityRequired = false;
       try { await readSubcontractOperatorReleaseContext(pool, lineId, details); }
@@ -83,7 +84,7 @@ export async function readReceiptReturnControl(receptionId: string, lineId: stri
       formalQualityRequired = processing.accepted + 1e-9 < processing.received;
     }
   }
-  return { version: line.version, canRecord: mayReceive && ["OPEN","CLOSED"].includes(line.status) && pending,
+  return { version: line.version, canRecord: mayReceive && !proofBlock && ["OPEN","CLOSED"].includes(line.status) && pending,
     reopenRequired: false, sources,
     ...(validationBlock ? { validationBlock } : {}),
     ...(formalQualityRequired === undefined ? {} : { formalQualityRequired }) };
@@ -118,6 +119,8 @@ export async function recordReceiptReturnControl(receptionId: string, lineId: st
     if (!["OPEN","CLOSED"].includes(line.status)) throw new HttpError(409, "RECEIPT_NOT_OPEN", "La réception annulée ne peut pas être contrôlée.");
     if (line.version !== body.expectedVersion) throw new HttpError(409, "RECEIPT_PROCESSING_CHANGED", "Relisez la ligne avant de confirmer le contrôle.");
     const origins = await readSubcontractReturnSources(tx, lineId);
+    const block = returnProofBlock(origins);
+    if (block) throw new HttpError(409, block.code, block.message);
     const source = origins.find(item => item.issueId === body.sourceIssueId);
     if (!source || !line.lotId) throw new HttpError(409, "SUBCONTRACT_RETURN_PROOF_REQUIRED", "Rattachez le retour à son envoi avec autocontrôle vérifié.");
     if (source.recorded) throw new HttpError(409, "SUBCONTRACT_RETURN_CONTROL_EXISTS", "Ce retour a déjà été contrôlé.");
@@ -186,7 +189,7 @@ export async function recordReceiptReturnControl(receptionId: string, lineId: st
     const result = { sourceIssueId: source.issueId, verdict: body.verdict, appearance: body.appearance, nonConformityId, ...destination };
     if (prison) await processingEvent(tx, lineId, actor, SUBCONTRACT_QUARANTINE_STOCK, { ...result, originId: source.originId,
       sourceLotId: line.lotId, quantity: source.quantity, unit: source.unit });
-    const detail = { ...result, lineId, receptionId, lotId: line.lotId, measurements,
+    const detail = { ...result, lineId, receptionId, lotId: line.lotId, proofStatus: source.proofStatus, measurements,
       planMeasurements, paperMeasurement: body.paperMeasurement, comment: body.comment };
     await processingEvent(tx, lineId, actor, SUBCONTRACT_RETURN_VERIFIED, detail);
     const correlations = (await tx.query<{ id: string; correlation_id: string }>(
