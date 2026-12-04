@@ -13,6 +13,7 @@ import pool from "../../../config/database";
 import { repoProductionWorklist } from "./production-worklist.repository";
 import { readOfDeliveryAffairs } from './of-document-commercial.repository';
 import { reserveProducedDeliveryDemands } from './receipt-delivery-reservations.repository';
+import { orderMaterialPurchaseNeeds, saveMaterialPurchaseNeedTx } from "../../commande-fournisseur/repository/material-purchasing.repository";
 import { createMaterialDraftsTx } from '../../commande-fournisseur/repository/commande-fournisseur.repository';
 import { withRealtimeOutboxTransaction } from '../../../shared/realtime/realtime-outbox-transaction';
 import {
@@ -159,6 +160,69 @@ describe.skipIf(!isolated)(
     afterAll(async () => {
       await pool.end();
     });
+    it("shows explicit material requests before a canonical need exists without changing worklist coverage", async () => {
+      const f = await seedProductionWorkbenchFixture();
+      const ofId = f.ids[0];
+      const read = async () => {
+        const page = await repoProductionWorklist({q:f.code, queue:"ALL", kind:"ALL", page:1, pageSize:25});
+        return (page.items as Array<{id:number; material_state:string}>).find(item => item.id === ofId)!;
+      };
+      const before = await read();
+      expect(before).toMatchObject({material_purchase_requested:false, material_customer_pending:false, material_order_pending:false});
+      const {rows:[need]} = await pool.query(`INSERT INTO public.material_purchase_needs
+        (of_id,source_ref,article_id,snapshot,created_by,updated_by)
+        SELECT $1,a.id,a.article_id,jsonb_build_object('technicalVersion',$2::text),$3,$3
+        FROM public.pieces_techniques_achats a WHERE a.piece_technique_version_id=$2::uuid AND a.type_achat='MATIERE'
+        RETURNING id,source_ref,article_id`, [ofId,f.version,f.audit.user_id]);
+      for (const [status, version, expected] of [
+        ["OPEN", f.version, true], ["RFQ", f.version, true], ["RFQ", randomUUID(), false], ["WITHDRAWN", f.version, false],
+      ] as const) {
+        await pool.query("UPDATE public.material_purchase_needs SET status=$2,snapshot=jsonb_build_object('technicalVersion',$3::text) WHERE id=$1",
+          [need.id,status,version]);
+        expect(await read()).toMatchObject({material_purchase_requested:expected, material_state:before.material_state});
+      }
+      const supplier = (await pool.query<{id:string}>("SELECT id::text FROM public.fournisseurs WHERE code='E2E-FOURN-001'")).rows[0].id;
+      const request = await withRealtimeOutboxTransaction(await pool.connect(), tx =>
+        saveMaterialPurchaseNeedTx(tx, {
+          needId:null, sourceRef:need.source_ref, ofId, articleId:need.article_id, designation:"Matière de recette",
+          supplierId:supplier, currency:"EUR", destinationId:null, unit:"kg", quantity:10, assigned:5, price:10, due:null,
+          requirements:[], operation:"Découpe", technicalVersion:f.version,
+        }, f.audit));
+      await orderMaterialPurchaseNeeds([request], supplier, f.audit);
+      const allocation = await pool.query(`SELECT r.status,r.need_id,b.material_need_id,b.quantite_couverte::float AS quantity
+        FROM public.material_purchase_needs r
+        JOIN public.commande_fournisseur_ligne l ON l.commande_id=r.order_id
+        JOIN public.commande_fournisseur_ligne_besoin b ON b.ligne_id=l.id AND b.besoin_ref=r.source_ref::text
+        WHERE r.id=$1`, [request]);
+      expect(allocation.rows).toEqual([{status:"ORDERED", need_id:null, material_need_id:null, quantity:5}]);
+      expect(await read()).toMatchObject({material_purchase_requested:false, material_order_pending:true,
+        material_customer_pending:false, material_state:before.material_state});
+      await pool.query("UPDATE public.commande_fournisseur_ligne_besoin SET annule=true WHERE besoin_of_id=$1 AND besoin_ref=$2",
+        [ofId,need.source_ref]);
+      expect(await read()).toMatchObject({material_order_pending:false, material_state:before.material_state});
+    });
+    it("shows customer material only for a sent or announced call, including a partial supply", async () => {
+      const f = await seedProductionWorkbenchFixture();
+      await prepareFixture(f);
+      const id = f.ids[0];
+      const material = await getOfMaterial(id);
+      if (!material.enabled) throw new Error("Le parcours matière doit être activé.");
+      await configureOfMaterial(id,material.needs[0].key,{expectedVersion:material.version,idempotencyKey:randomUUID(),configuration:{
+        operationId:material.operations[0].id,requirements:{grade:null,condition:null,ownerClientId:"901",dimensions:{},certificates:[],manualChecks:[]},
+        supplyMode:"CUSTOMER",allowPartial:false,supplierId:null,destinationId:null,
+        debitRule:{form:"UNIT",stockUnit:"kg",unitsPerBlank:10,kerfPerBlank:0,yieldValidated:true},
+      }},f.audit);
+      const {rows:[call]} = await pool.query(`INSERT INTO public.of_customer_material_calls
+        (need_id,client_id,quantity,unit,requirements,note,created_by,updated_by)
+        SELECT id,'901',1,unit,requirements,'Appel fictif partiel',$2,$2 FROM public.of_material_needs
+        WHERE of_id=$1 AND need_kind='MATIERE' AND superseded_at IS NULL RETURNING id`, [id,f.audit.user_id]);
+      for (const [status, expected] of [["PREPARED",false],["SENT",true],["ANNOUNCED",true],["CANCELLED",false]] as const) {
+        await pool.query("UPDATE public.of_customer_material_calls SET status=$2 WHERE id=$1",[call.id,status]);
+        const page = await repoProductionWorklist({q:f.code,queue:"MATERIAL_TO_SUPPLY",kind:"ALL",page:1,pageSize:25});
+        expect(page.items).toEqual(expect.arrayContaining([expect.objectContaining({id,material_state:"TO_SUPPLY",
+          material_customer_pending:expected, material_purchase_requested:false, material_order_pending:false})]));
+      }
+    });
     it('allocates another OF against the remaining supplier line and moves it to waiting', async () => {
       const f=await seedProductionWorkbenchFixture();
       await prepareFixture(f);
@@ -191,7 +255,8 @@ describe.skipIf(!isolated)(
         FROM public.commande_fournisseur_ligne o JOIN public.commande_fournisseur_ligne_besoin b ON b.ligne_id=o.id
         WHERE o.commande_id=$1::uuid AND NOT b.annule GROUP BY o.id`,[commands[0].id])).rows).toEqual([{ordered:12000,assigned:4000}]);
       const waiting=await repoProductionWorklist({q:f.code,queue:'MATERIAL_WAITING',kind:'ALL',page:1,pageSize:25});
-      expect(waiting.items).toEqual(expect.arrayContaining([expect.objectContaining({id:f.ids[1],material_state:'WAITING'})]));
+      expect(waiting.items).toEqual(expect.arrayContaining([expect.objectContaining({id:f.ids[1],material_state:'WAITING',material_purchase_requested:false,
+        material_order_pending:true,material_customer_pending:false})]));
     });
     it('groups a second delivery into the surplus of a planned OF without changing its quantity, slot or material', async () => {
       const f=await seedProductionWorkbenchFixture();
@@ -228,6 +293,10 @@ describe.skipIf(!isolated)(
       const command={request,preview_hash:preview.preview_hash,idempotency_key:randomUUID()};
       const [first,second]=await Promise.all([repoCreateConsolidation(command,f.audit),repoCreateConsolidation(command,f.audit)]);
       expect(first.id).toBe(second.id);
+      const numbers = (await pool.query<{id:number;numero:string}>("SELECT id::int,numero FROM public.ordres_fabrication WHERE id=ANY($1::bigint[])", [[recipient,producer]])).rows;
+      const covered = await repoProductionWorklist({q:numbers.find(o=>o.id===recipient)!.numero,queue:"COVERED",kind:"ALL",page:1,pageSize:25});
+      expect(covered.items).toEqual([expect.objectContaining({id:recipient,covered_by_of_id:producer,
+        covered_by_of_numero:numbers.find(o=>o.id===producer)!.numero,covered_by_validated:true})]);
       expect([first,second].filter(result=>result.idempotent_replay)).toHaveLength(1);
       expect((await pool.query('SELECT quantite_lancee::int FROM public.ordres_fabrication WHERE id=$1',[producer])).rows[0].quantite_lancee).toBe(20);
       expect((await pool.query('SELECT id::text,start_ts::text,end_ts::text FROM public.planning_events WHERE of_id=$1',[producer])).rows).toEqual([slot]);

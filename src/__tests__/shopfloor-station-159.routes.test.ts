@@ -46,7 +46,7 @@ vi.mock("../module/access-control/services/access-control.service", () => ({
 
 vi.mock("../module/auth/middlewares/auth.middleware", () => ({
   authenticateToken: (
-    req: { user?: { id: number; role: string }; headers?: Record<string, string | string[] | undefined> },
+    req: { user?: { id: number; role: string; mfa: boolean; amr: string[] }; headers?: Record<string, string | string[] | undefined> },
     res: { status: (code: number) => { json: (body: unknown) => void } },
     next: () => void
   ) => {
@@ -792,24 +792,32 @@ describe("#159 — file de travail", () => {
     expect(normal.status).toBe(200);
     expect(normal.body.items).toEqual([]);
     expect(mocks.poolQuery.mock.calls.find(([sql]) => /WITH candidate_ops AS/i.test(sql))?.[1])
-      .toEqual([MACHINE_ID,null,"USINAGE",false,false]);
+      .toEqual([MACHINE_ID,null,"USINAGE",false,false,null]);
 
     mocks.poolQuery.mockClear();
     const defaults = await station(request(app).get(`${BASE}/worklist`));
     expect(defaults.status).toBe(200);
     expect(defaults.body.items).toEqual([]);
     expect(mocks.poolQuery.mock.calls.find(([sql]) => /WITH candidate_ops AS/i.test(sql))?.[1])
-      .toEqual([MACHINE_ID,null,"USINAGE",true,false]);
+      .toEqual([MACHINE_ID,null,"USINAGE",true,false,null]);
 
     mocks.poolQuery.mockClear();
     const cutting = await station(request(app).get(`${BASE}/worklist?include_blocked=true&machine_only=true&material_only=true`));
     expect(cutting.status).toBe(200);
     expect(cutting.body.items).toHaveLength(1);
     expect(mocks.poolQuery.mock.calls.find(([sql]) => /WITH candidate_ops AS/i.test(sql))?.[1])
-      .toEqual([null,null,"USINAGE",false,true]);
+      .toEqual([null,null,"USINAGE",false,true,null]);
 
     const invalid = await station(request(app).get(`${BASE}/worklist?include_blocked=maybe`));
     expect(invalid.status).toBe(400);
+  });
+
+  it("transmet le numéro d’OF recherché à la requête atelier", async () => {
+    on(/WITH candidate_ops AS/i, [worklistRow()]);
+    const res = await station(request(app).get(`${BASE}/worklist?q=42`));
+    expect(res.status).toBe(200);
+    expect(mocks.poolQuery.mock.calls.find(([sql]) => /WITH candidate_ops AS/i.test(sql))?.[1])
+      .toEqual([MACHINE_ID,"42","USINAGE",true,false,"42"]);
   });
 
   it("rend consultable une opération préparée et planifiée sans annoncer qu'elle peut démarrer", async () => {

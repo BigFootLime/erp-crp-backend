@@ -48,11 +48,23 @@ it('affiche la longueur réservée pour ce besoin en séparant les autres attrib
   } satisfies MaterialLot;
   const [cutLot] = describeCutLots({
     candidates: [{ lot, available: 520, reasons: [] }],
-    reservations: [{ id: 'ce-besoin', status: 'ACTIVE', unexpired: true }],
+    reservations: [
+      { id: 'ce-besoin', status: 'ACTIVE', unexpired: true },
+      { id: 'deuxieme', status: 'ACTIVE', unexpired: true },
+      { id: 'expiree', status: 'ACTIVE', unexpired: false },
+      { id: 'annulee', status: 'RELEASED', unexpired: true },
+    ],
     barInventories: { b: { ...available.b, holds: [
-      { barId: 'bar', remainingMm: 2000, reservationId: 'ce-besoin' },
-      { barId: 'bar', remainingMm: 500, reservationId: 'autre-besoin' },
+      { barId: 'bar', remainingMm: 1500, reservationId: 'ce-besoin' },
+      { barId: 'bar', remainingMm: 500, reservationId: 'deuxieme' },
+      { barId: 'bar', remainingMm: 300, reservationId: 'autre-besoin' },
+      { barId: 'bar', remainingMm: 100, reservationId: 'expiree' },
+      { barId: 'bar', remainingMm: 100, reservationId: 'annulee' },
     ] } },
   }, () => true);
   expect(cutLot).toMatchObject({ barInventoryStatus: 'CONFIRMED', bars: [{ id: 'bar', reservedForNeedMm: 2000, freeMm: 520 }] });
+  expect(cutLot.bars[0]).toHaveProperty('reservationsForNeed', [
+    {reservationId: 'ce-besoin', remainingMm: 1500},
+    {reservationId: 'deuxieme', remainingMm: 500},
+  ]);
 });

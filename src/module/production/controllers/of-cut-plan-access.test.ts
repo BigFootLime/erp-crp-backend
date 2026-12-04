@@ -64,6 +64,15 @@ describe('coupe et droits inter-modules', () => {
     grant(stock(false), purchases(true));
     expect((await read().expect(200)).body).toMatchObject({ canReserve: false, canPurchase: true });
   });
+  it.each(['launch-quantity', 'material/cut-plan'])('restitue les affectations existantes sans écriture sur %s', async path => {
+    const bar = { id: 'bar-1', code: 'MP-8004-1', reservedForNeedMm: 2000, freeMm: 1020,
+      reservationsForNeed: [{ reservationId: 'reservation-1', remainingMm: 2000 }] };
+    const data = { ofId: 5, stock: { needs: [{ lots: [{ bars: [bar] }] }] } };
+    mocks.preview.mockResolvedValueOnce(data);
+    const result = await request(api).get(prefix + path).expect(200);
+    expect(result.body).toMatchObject(data);
+    expect(mocks.write).not.toHaveBeenCalled();
+  });
   it.each(['launch-quantity', 'material/cut-plan'])('vérifie chaque action avant toute écriture sur %s', async path => {
     const body = path === 'launch-quantity' ? quantity : { expected_updated_at: quantity.expected_updated_at };
     const save = (reserve: boolean, buy: boolean, role = 'Administrateur') =>

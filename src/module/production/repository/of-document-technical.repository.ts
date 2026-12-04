@@ -80,7 +80,7 @@ export async function readOfDocumentTechnical(tx: DbQueryer, ofId: number, revis
   const needIds = materials.flatMap(material => material.needId ? [material.needId] : []);
   const debits = needIds.length ? (await tx.query<WorkshopDocumentMaterialDebit>(`
     SELECT op.phase,l.lot_code AS lot,
-      CASE WHEN b.public_number IS NULL THEN NULL ELSE 'BAR-'||lpad(b.public_number::text,greatest(6,length(b.public_number::text)),'0') END AS bar,
+      COALESCE(b.receipt_bar_code,'BAR-'||lpad(b.public_number::text,greatest(6,length(b.public_number::text)),'0')) AS bar,
       n.unit,COALESCE((event.source->>'cutMm')::float8+(event.source->>'discardedMm')::float8+(event.source->>'extraMm')::float8,s.actual_qty,abs(m.qty))::float8 AS actual,
       COALESCE((event.source->>'cutMm')::float8,s.cut_qty,s.actual_qty,abs(m.qty))::float8 AS cut,
       COALESCE((event.source->>'discardedMm')::float8,s.discarded_qty,0)::float8 AS discarded,

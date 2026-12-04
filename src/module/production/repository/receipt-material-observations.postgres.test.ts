@@ -3,7 +3,7 @@ import { mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool, type PoolClient } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import pool from "../../../config/database";
 import { createPilotFixtureArticle, createPilotFixtureClient } from "../../../__tests__/fixtures/demand-pilot.fixture";
 import { confirmOfScheduleTx } from "../../planning/repository/planning-confirmation.repository";
@@ -143,14 +143,12 @@ describe.skipIf(!enabled)("contrôle réception de la matière réservée à un 
         VALUES($1,$2,0,'R00','ACTIVE',$3::jsonb,$4,now())`, [revision, ofId, JSON.stringify(snapshot), snapshotHash]);
       await tx.query(`INSERT INTO public.of_operations(id,of_id,revision_id,phase,designation,status)
         VALUES($1,$2,$3,10,'Découpe matière de recette','TODO')`, [operation, ofId, revision]);
-      const slot = await tx.query(`WITH next_slot AS (
-        SELECT GREATEST(now(),max(end_ts))+interval '1 day' AS starts_at FROM public.planning_events WHERE isfinite(end_ts)
-      )
-        INSERT INTO public.planning_events(id,kind,status,title,start_ts,end_ts,of_operation_id,machine_id,poste_id,created_by,updated_by)
-        SELECT gen_random_uuid(),kind,'PLANNED','Créneau fictif',starts_at,starts_at+interval '1 hour',$1,
-          machine_id,poste_id,$2,$2 FROM public.planning_events CROSS JOIN next_slot
-        WHERE of_operation_id IS NOT NULL AND archived_at IS NULL AND (machine_id IS NOT NULL OR poste_id IS NOT NULL)
-        ORDER BY id LIMIT 1`, [operation, actor]);
+      const poste = randomUUID();
+      await tx.query("INSERT INTO public.postes(id,code,label,is_active) VALUES($1,$2,'Découpe de recette',true)", [poste, code]);
+      const slot = await tx.query(`INSERT INTO public.planning_events
+        (id,of_id,of_operation_id,poste_id,status,title,start_ts,end_ts,created_by,updated_by)
+        VALUES(gen_random_uuid(),$1,$2,$3,'PLANNED','Créneau fictif',now()+interval '1 day',now()+interval '25 hours',$4,$4)`,
+      [ofId, operation, poste, actor]);
       expect(slot.rowCount).toBe(1);
       const dossier = await readOfDossierTx(tx, ofId);
       await tx.query(`INSERT INTO public.of_dossier_validations(of_id,source_hash,planning_revision,evidence,decided_by)
@@ -160,7 +158,29 @@ describe.skipIf(!enabled)("contrôle réception de la matière réservée à un 
   }
 
   type Fixture = Awaited<ReturnType<typeof seed>>;
+  async function attachMaterialDocuments(f: Fixture) {
+    const directory = await mkdtemp(join(tmpdir(), "cerp-receipt-of-"));
+    const files: string[] = [];
+    onTestFinished(async () => {
+      for (const path of files) await unlink(path);
+      await rmdir(directory);
+    });
+    for (const kind of ["BON_LIVRAISON", "CERTIFICAT_MATIERE"]) {
+      const name = `${kind}-${f.code}.txt`;
+      const path = join(directory, name);
+      const bytes = Buffer.from(`Document fictif de recette PostgreSQL : ${kind} ${f.code}`);
+      await writeFile(path, bytes, { flag: "wx" });
+      files.push(path);
+      await owner.query(`INSERT INTO public.reception_fournisseur_documents
+        (reception_id,reception_line_id,document_type,original_name,stored_name,storage_path,mime_type,size_bytes,sha256,created_by)
+        VALUES($1,$2,$3,$4,$4,$5,'text/plain',$6,$7,$8)`,
+      [f.receipt, kind === "BON_LIVRAISON" ? null : f.line, kind, name, path, bytes.length,
+        createHash("sha256").update(bytes).digest("hex"), actor]);
+    }
+  }
+
   async function recordControl(f: Fixture, postDirectly: boolean, length = 56) {
+    if (postDirectly) await attachMaterialDocuments(f);
     const line = await readProcessingLine(pool, f.line, f.receipt);
     expect(line.operatorControl).toMatchObject({ kind: "MP", grade: "5754", stockTogether: true });
     const recorded: Record<string, number> = { Longueur: length, Largeur: 37, "Épaisseur": 1, "Diamètre": 37 };
