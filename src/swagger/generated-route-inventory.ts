@@ -8,7 +8,7 @@ export type GeneratedRouteContract = {
   rbac: readonly string[];
 };
 
-export const GENERATED_ROUTE_SOURCE_SHA256 = "48a73b431449c60b0b3a2aa2cd309e90886c2095c744f3a0741c0b48158f96aa";
+export const GENERATED_ROUTE_SOURCE_SHA256 = "4754d0002e2db4b457214a3a83cc6f6ee41d32b80b102c9522be9ca7d1dda534";
 export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
@@ -16431,7 +16431,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/assembly",
-    "source": "src/module/planning/routes/planning-central.routes.ts:15",
+    "source": "src/module/planning/routes/planning-central.routes.ts:16",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16451,7 +16451,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "put",
     "path": "/planning/v2/assembly",
-    "source": "src/module/planning/routes/planning-central.routes.ts:16",
+    "source": "src/module/planning/routes/planning-central.routes.ts:17",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16738,9 +16738,29 @@ export const GENERATED_ROUTE_INVENTORY = [
     ]
   },
   {
+    "method": "get",
+    "path": "/planning/v2/machine-signals",
+    "source": "src/module/planning/routes/planning-central.routes.ts:30",
+    "middleware": [
+      "anonymous",
+      "authenticateToken",
+      "moduleAccessGate",
+      "authenticateToken",
+      "requireProductionOrAdmin",
+      "requirePlanningCapability(read)",
+      "centralMachineSignals"
+    ],
+    "authenticated": true,
+    "rbac": [
+      "moduleAccessGate",
+      "requireProductionOrAdmin",
+      "requirePlanningCapability(read)"
+    ]
+  },
+  {
     "method": "put",
     "path": "/planning/v2/machines/{machineId}/hours",
-    "source": "src/module/planning/routes/planning-central.routes.ts:33",
+    "source": "src/module/planning/routes/planning-central.routes.ts:35",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16760,7 +16780,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/master-plan",
-    "source": "src/module/planning/routes/planning-central.routes.ts:18",
+    "source": "src/module/planning/routes/planning-central.routes.ts:19",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16780,7 +16800,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/ofs/{id}/cutting-surplus",
-    "source": "src/module/planning/routes/planning-central.routes.ts:26",
+    "source": "src/module/planning/routes/planning-central.routes.ts:27",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16800,7 +16820,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/planning/v2/ofs/{id}/cutting-surplus/preview",
-    "source": "src/module/planning/routes/planning-central.routes.ts:27",
+    "source": "src/module/planning/routes/planning-central.routes.ts:28",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16820,7 +16840,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/ofs/{id}/launch-quantity",
-    "source": "src/module/planning/routes/planning-central.routes.ts:24",
+    "source": "src/module/planning/routes/planning-central.routes.ts:25",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16840,7 +16860,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/planning/v2/ofs/{id}/launch-quantity",
-    "source": "src/module/planning/routes/planning-central.routes.ts:25",
+    "source": "src/module/planning/routes/planning-central.routes.ts:26",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16860,7 +16880,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/planning/v2/ofs/{ofId}/auto-plan",
-    "source": "src/module/planning/routes/planning-central.routes.ts:23",
+    "source": "src/module/planning/routes/planning-central.routes.ts:24",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16880,7 +16900,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/ofs/{ofId}/preparation",
-    "source": "src/module/planning/routes/planning-central.routes.ts:21",
+    "source": "src/module/planning/routes/planning-central.routes.ts:22",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16900,7 +16920,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/planning/v2/ofs/{ofId}/preparation",
-    "source": "src/module/planning/routes/planning-central.routes.ts:22",
+    "source": "src/module/planning/routes/planning-central.routes.ts:23",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16920,7 +16940,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/operations/{operationId}/observations",
-    "source": "src/module/planning/routes/planning-central.routes.ts:34",
+    "source": "src/module/planning/routes/planning-central.routes.ts:36",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16940,7 +16960,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/planning/v2/preview",
-    "source": "src/module/planning/routes/planning-central.routes.ts:36",
+    "source": "src/module/planning/routes/planning-central.routes.ts:38",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16960,7 +16980,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/resource-calendar",
-    "source": "src/module/planning/routes/planning-central.routes.ts:29",
+    "source": "src/module/planning/routes/planning-central.routes.ts:31",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -16980,7 +17000,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/planning/v2/simulations",
-    "source": "src/module/planning/routes/planning-central.routes.ts:35",
+    "source": "src/module/planning/routes/planning-central.routes.ts:37",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17000,7 +17020,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/simulations/{id}",
-    "source": "src/module/planning/routes/planning-central.routes.ts:37",
+    "source": "src/module/planning/routes/planning-central.routes.ts:39",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17020,7 +17040,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/planning/v2/simulations/{id}/apply",
-    "source": "src/module/planning/routes/planning-central.routes.ts:38",
+    "source": "src/module/planning/routes/planning-central.routes.ts:40",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17040,7 +17060,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/snapshot",
-    "source": "src/module/planning/routes/planning-central.routes.ts:28",
+    "source": "src/module/planning/routes/planning-central.routes.ts:29",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17060,7 +17080,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/status",
-    "source": "src/module/planning/routes/planning-central.routes.ts:17",
+    "source": "src/module/planning/routes/planning-central.routes.ts:18",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17080,7 +17100,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/planning/v2/unplan",
-    "source": "src/module/planning/routes/planning-central.routes.ts:39",
+    "source": "src/module/planning/routes/planning-central.routes.ts:41",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17100,7 +17120,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/urgency-recoveries/{recoveryId}/consolidation-candidates",
-    "source": "src/module/planning/routes/planning-central.routes.ts:45",
+    "source": "src/module/planning/routes/planning-central.routes.ts:47",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17120,7 +17140,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/planning/v2/urgency-recoveries/{recoveryId}/consolidations/{consolidationId}/apply",
-    "source": "src/module/planning/routes/planning-central.routes.ts:46",
+    "source": "src/module/planning/routes/planning-central.routes.ts:48",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17140,7 +17160,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/urgency-recoveries/{recoveryId}/consolidations/{consolidationId}/preview",
-    "source": "src/module/planning/routes/planning-central.routes.ts:44",
+    "source": "src/module/planning/routes/planning-central.routes.ts:46",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17160,7 +17180,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/urgency-requests/{requestId}/approval-preview",
-    "source": "src/module/planning/routes/planning-central.routes.ts:40",
+    "source": "src/module/planning/routes/planning-central.routes.ts:42",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17180,7 +17200,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/planning/v2/urgency-requests/{requestId}/approve",
-    "source": "src/module/planning/routes/planning-central.routes.ts:41",
+    "source": "src/module/planning/routes/planning-central.routes.ts:43",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17200,7 +17220,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/planning/v2/urgency-requests/{requestId}/cancel-retaining-production",
-    "source": "src/module/planning/routes/planning-central.routes.ts:42",
+    "source": "src/module/planning/routes/planning-central.routes.ts:44",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17220,7 +17240,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/planning/v2/urgency-requests/{requestId}/restitute",
-    "source": "src/module/planning/routes/planning-central.routes.ts:43",
+    "source": "src/module/planning/routes/planning-central.routes.ts:45",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17240,7 +17260,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/workshop-calendar",
-    "source": "src/module/planning/routes/planning-central.routes.ts:19",
+    "source": "src/module/planning/routes/planning-central.routes.ts:20",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17260,7 +17280,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/planning/v2/workshop-calendar",
-    "source": "src/module/planning/routes/planning-central.routes.ts:20",
+    "source": "src/module/planning/routes/planning-central.routes.ts:21",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17280,7 +17300,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/planning/v2/workshop-presence",
-    "source": "src/module/planning/routes/planning-central.routes.ts:30",
+    "source": "src/module/planning/routes/planning-central.routes.ts:32",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17300,7 +17320,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "put",
     "path": "/planning/v2/workshop-presence",
-    "source": "src/module/planning/routes/planning-central.routes.ts:31",
+    "source": "src/module/planning/routes/planning-central.routes.ts:33",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -17320,7 +17340,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "put",
     "path": "/planning/v2/workshop-staffing",
-    "source": "src/module/planning/routes/planning-central.routes.ts:32",
+    "source": "src/module/planning/routes/planning-central.routes.ts:34",
     "middleware": [
       "anonymous",
       "authenticateToken",
