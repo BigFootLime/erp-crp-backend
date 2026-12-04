@@ -5,6 +5,8 @@ database is PostgreSQL on HYPERBOX2, database `cerp_prod`.
 
 `20261204_piece_typed_designations.sql` ajoute deux colonnes facultatives aux pièces techniques. L’ajout sans valeur par défaut conserve les lignes existantes sans réécriture. Appliquer avant l’API qui lit les désignations T1 et T2. En cas de retour applicatif, conserver les colonnes pour préserver les désignations saisies.
 
+Les deux patchs `20261204_operation_physical_conversion*` ajoutent et valident les quantités d’entrée et de sortie des conversions de phase. Les colonnes restent nulles pour les gammes et OF existants. La validation des contraintes se fait séparément pour limiter le verrou exclusif de l’ajout. Après une déclaration sur un OF converti, garder un lecteur compatible pendant un retour applicatif et conserver les colonnes.
+
 ## Montage et reliquats de fin de production
 
 Les deux patchs du 2 décembre 2026 conservent les lignes existantes. Montage

@@ -105,6 +105,10 @@ const operationCore = z
     // publiée, elle, n'accepte jamais une opération sans désignation figée.
     designation: z.string().trim().max(200).optional().nullable(),
     designation_2: z.string().max(200).optional().nullable(),
+    physical_conversion: z.object({
+      input: z.number().int().min(1).max(1_000_000),
+      output: z.number().int().min(1).max(1_000_000),
+    }).strict().optional().nullable(),
     type_operation: operationTypeSchema.optional().nullable(),
     machine_family_code: machineFamilyCode.optional().nullable(),
     machine_ids: z.array(uuid).max(100).refine(ids => new Set(ids).size === ids.length, "Machines en double").optional(),
