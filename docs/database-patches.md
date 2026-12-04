@@ -964,3 +964,11 @@ Le patch remplace deux fonctions. Il réutilise les déclencheurs et index
 existants, sans réécriture des lignes. Le preflight conserve les définitions
 antérieures. Un retour à la version précédente de l’API conserve les fonctions
 additives et les liens historiques.
+
+La répétition SOL-06 reconnaît la contrainte Qualité validée qui correspond
+à la version installée. Les vérifications d’achats exigent les colonnes
+historiques par nom et laissent les migrations suivantes en ajouter.
+La fixture renseigne des taux fictifs pour les sept centres de frais
+introduits après le point de sauvegarde. Le rapport indique le nombre de
+centres sans tarif avant de les renseigner. En service, les centres actifs
+doivent disposer de taux applicables et sourcés propres à l’atelier.

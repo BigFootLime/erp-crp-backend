@@ -834,15 +834,34 @@ async function rehearse(options = {}) {
       // ledger. The disposable source stops before this table exists, so its
       // legacy grant must be restored after migration, before role verification.
       await verifyClient.query("GRANT SELECT ON public.article_category_referential TO cerp_app");
+      const { rows: [rates] } = await verifyClient.query(
+        `SELECT actual_value FROM public.fn_business_prerequisite_status('PRODUCTION')
+          WHERE prerequisite_code='CURRENT_COST_CENTER_RATES'`,
+      );
+      const { seedWorkshopFixtureRates } = require("../e2e/seed-isolated");
+      report.workshop_rate_fixture = {
+        missing_before_fixture: rates?.actual_value?.active_cost_centers_without_rate ?? null,
+        inserted: await seedWorkshopFixtureRates(verifyClient),
+      };
+      const failures = [];
       for (const patch of expectedPending) {
         const verifySql = patchSupportSql(patch, "verify");
         if (verifySql) {
-          await runSqlFile(verifyClient, verifySql);
-          if (patch === "20261008_stock_value_adjustments_1007.sql") {
-            report.stock_value_uniqueness = await verifyStockValueUniqueness(verifyClient, verifySql,
-              patchSupportSql(STOCK_INVOICE_RECONCILIATIONS_PATCH, "rollback"));
+          try {
+            await runSqlFile(verifyClient, verifySql);
+            if (patch === "20261008_stock_value_adjustments_1007.sql") {
+              report.stock_value_uniqueness = await verifyStockValueUniqueness(verifyClient, verifySql,
+                patchSupportSql(STOCK_INVOICE_RECONCILIATIONS_PATCH, "rollback"));
+            }
+          } catch (error) {
+            failures.push({ patch, code: error.code ?? null, message: error.message });
+            await verifyClient.query("ROLLBACK");
           }
         }
+      }
+      if (failures.length) {
+        report.verify_failures = failures;
+        fail(failures.map(({ patch, message }) => `${patch}: ${message}`).join("\n"));
       }
     } finally {
       await verifyClient.end();

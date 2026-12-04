@@ -4,7 +4,10 @@ DO $$ BEGIN
  IF (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND (
    (table_name='fournisseur_catalogue' AND column_name IN ('forfait_ht','minimum_facturation_ht','price_tiers')) OR
    (table_name='commande_fournisseur_ligne' AND column_name='catalogue_pricing_snapshot') OR
-   table_name='article_subcontract_definition')) <> 14 THEN
+   (table_name='article_subcontract_definition' AND column_name IN (
+     'article_id','piece_technique_id','piece_technique_version_id','family_label','description',
+     'material_provider','plan_reference','comment','updated_at','updated_by'
+   )))) <> 14 THEN
    RAISE EXCEPTION 'Articles purchase flow: missing schema columns';
  END IF;
  IF (SELECT count(*) FROM pg_constraint WHERE conrelid='public.fournisseur_catalogue'::regclass
