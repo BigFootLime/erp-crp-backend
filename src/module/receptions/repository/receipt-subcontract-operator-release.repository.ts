@@ -123,7 +123,7 @@ export async function releaseVerifiedSubcontractReturn(tx: PoolClient, input: {
   await assertReceiptReleaseAvailable(tx, { id: lineId, unit: scope.unit, quantity: qty }, qty, scope.unit);
   const evidence = { lineId, lotId: scope.lot_id, ofId: scope.ofId, operationId: scope.operationId, quantity: qty, unit: scope.unit,
     plans:scope.plans.map(({id,code,version})=>({id,code,version})), documentIds:scope.documentIds,
-    sources: sources.map(source => ({ issueId: source.issueId, quantity: source.quantity, proofIds: source.proofs.map(proof => proof.controlId ?? proof.documentId) })),
+    sources: sources.map(source => ({ issueId: source.issueId, quantity: source.quantity, proofStatus: source.proofStatus, proofIds: source.proofs.map(proof => proof.controlId ?? proof.documentId) })),
     ...(input.supplierMaterial ? { materialProvider: "SUPPLIER", ...input.supplierMaterial } : {}) };
   const proofSha256 = qualityRequestHash("receptions.subcontract-return-release", evidence);
   const reference = await generateTransactionalBusinessCode(tx, { prefix: "CQ" });

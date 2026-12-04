@@ -1,5 +1,13 @@
 # Changelog
 
+- Non publié — Liste des OF. Chaque ligne distingue la demande d’achat matière enregistrée ou en consultation, la commande fournisseur en attente et l’appel matière client envoyé ou annoncé. Une préparation automatique seule ne déclenche aucun de ces indicateurs. Les OF couverts conservent le numéro et l’état de validation de leur producteur, même quand un filtre masque celui-ci. Le calcul des quantités couvertes et les files de travail restent inchangés.
+
+- Non publié — Appels d’offres matière. La saisie par palier accepte une date de livraison sans code article fournisseur. Les délais en jours restent valides et partent de la première réponse, dans le fuseau de Paris. L’attribution conserve séparément la date du besoin et la date promise. Les conditions déjà retenues restent figées.
+
+- Non publié — Réception de traitement (#1699, #1702). Les retours affichent la commande fournisseur et distinguent, par origine, les autocontrôles retrouvés, les preuves manquantes et les départs historiques à faire vérifier par Qualité. Pour les nouveaux départs de traitement sans fiche papier, le besoin d’autocontrôle d’usinage est mémorisé avec le lot et l’opération lorsqu’il est établi. Une absence d’exigence tracée laisse en place les contrôles et certificats de retour. Aucun départ historique n’est créé ni modifié.
+
+- Non publié — Découpe et atelier. Les aperçus de coupe et les dossiers reprennent le code de réception des barres quand il existe. Le plan détaille les longueurs par réservation active du besoin. La recherche accepte l’identifiant interne de l’OF, le scan conserve la phase et la limite d’affichage s’applique après filtrage et classement des candidats.
+
 - UNRELEASED — La validation du planning mémorise les créneaux et affectations confirmés d’un OF. L’aperçu du plan de coupe distingue le stock réservé, la matière consommée, les quantités attendues et les réceptions en attente de libération.
 
 - Commandes clients : le filtre multistatuts est appliqué avant le total et la pagination. Le filtre historique à un seul statut reste disponible.

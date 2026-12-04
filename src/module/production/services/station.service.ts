@@ -692,7 +692,6 @@ export async function svcWorklist(params: {
     machineOnly: !params.query.material_only && params.query.machine_only && Boolean(params.station.machine_id),
     includeBlocked: params.query.include_blocked,
     materialOnly: params.query.material_only,
-    limit: params.query.limit,
   });
 
   const canViewCosts = await hasStationSensitiveAuthority(params.station, params.jwtActor);
@@ -775,17 +774,21 @@ export async function svcWorklist(params: {
     );
   });
 
-  const filtered = params.query.include_blocked
+  const visible = params.query.include_blocked
     ? items
     : items.filter((item) => item.readiness !== "BLOCKED" || item.mine);
 
-  filtered.sort((a, b) =>
+  // Classer toute la fenêtre de candidats avant de limiter la liste du poste.
+  const exactId = params.query.q && /^\d+$/.test(params.query.q) ? Number(params.query.q) : null;
+  visible.sort((a, b) =>
+    Number(b.of.id === exactId) - Number(a.of.id === exactId) ||
     compareWorklistEntries(
       { readiness: a.readiness, due_date: a.of.date_fin_prevue, phase: a.phase, mine: a.mine, pending_entry: a.qty_pending_control > 0 },
       { readiness: b.readiness, due_date: b.of.date_fin_prevue, phase: b.phase, mine: b.mine, pending_entry: b.qty_pending_control > 0 }
     )
   );
 
+  const filtered = visible.slice(0, params.query.limit);
   const recommended = filtered.find((item) => item.mine) ?? filtered.find((item) => item.readiness === "READY") ?? null;
 
   return {

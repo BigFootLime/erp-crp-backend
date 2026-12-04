@@ -8,9 +8,9 @@ final runtime stage; build tooling remains available in the builder stage.
 
 ## Runtime reductions
 
-- `libcrypto3` and `libssl3` are explicitly installed at `3.5.9-r0`; `zlib`
-  is explicitly installed at `1.4-r0`. These are the Alpine v3.24 security
-  patches selected during the F11 review.
+- `libcrypto3` and `libssl3` are explicitly installed at `3.5.10-r0`; `zlib`
+  is explicitly installed at `1.4-r0`. The OpenSSL pins follow the security
+  update published in the Alpine v3.24 package index on 2026-12-01.
 - The integration build on 2026-11-13 updates the unavailable zlib pin to
   `1.4-r0`, confirmed in the signed Alpine v3.24 package index. The image
   retains the security floor `1.3.2-r1` for CVE-2026-85091; it does not fall

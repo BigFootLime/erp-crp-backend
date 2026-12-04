@@ -1253,7 +1253,10 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
          CASE WHEN $2::boolean THEN COALESCE(to_jsonb(fc)->'price_tiers','[]'::jsonb) ELSE '[]'::jsonb END AS price_tiers,
          fc.conditions,
          (app.preferred_catalogue_id = fc.id) AS preferred,
-         fc.actif AS active
+         fc.actif AS active,
+         (fc.actif IS TRUE AND f.actif IS NOT FALSE AND COALESCE(f.status,'') NOT IN ('archive','inactif')
+          AND (fc.valid_from IS NULL OR fc.valid_from<=current_date)
+          AND (fc.valid_to IS NULL OR fc.valid_to>=current_date)) AS available_for_purchase
        FROM public.fournisseur_catalogue fc
        JOIN public.fournisseurs f ON f.id = fc.fournisseur_id
        LEFT JOIN public.article_procurement_profile app ON app.article_id = fc.article_id

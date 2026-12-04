@@ -285,7 +285,7 @@ describe("/api/v1/production machine intelligence", () => {
     mocks.clientQuery
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
-        rows: [{ id: machineId, machine_model_id: modelId, archived_at: null, updated_at: "2026-06-15T08:00:00.000Z" }],
+        rows: [{ id: machineId, machine_model_id: modelId, archived_at: null, version_matches: true, updated_at: "2026-06-15T08:00:00.000Z" }],
       })
       .mockResolvedValueOnce({
         rows: [

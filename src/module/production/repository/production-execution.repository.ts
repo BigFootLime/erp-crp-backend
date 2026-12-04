@@ -20,6 +20,7 @@ import pool from "../../../config/database";
 import {assertMaintenanceMachineUnblockedTx} from "./operator-maintenance-read.repository";
 import {PLANNED_OPERATION_DURATION_MINUTES_SQL} from '../domain/planned-operation-duration';
 import {assertMaterialOperationStartTx,usesOperationReadiness,lockMaterialExecutionTx,assertMaterialQuantityTx,syncMaterialOfQuantitiesTx} from "./operation-readiness.repository";
+import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 import {workshopQuantityTolerance} from '../domain/operation-readiness';
 import {readWipOpeningCheckpointForOperationTx} from "../wip-opening/wip-opening-read.repository";
 import { HttpError } from "../../../utils/httpError";
@@ -74,6 +75,9 @@ export async function repoCompensateQuantity(params:{id:string;reason:string;ide
     if(!hint)throw new HttpError(404,'PRODUCTION_QUANTITY_NOT_FOUND','Déclaration introuvable.');
     const material=await lockMaterialExecutionTx(client,Number(hint.of_id));
     await client.query('SELECT id FROM public.ordres_fabrication WHERE id=$1 FOR UPDATE',[hint.of_id]);
+    const split = await readSymmetricOfMemberTx(client, Number(hint.of_id));
+    if (split?.member_role === "COMMON" && split.released_quantity !== null)
+      throw new HttpError(409, "SYMMETRIC_SPLIT_SOURCE_LOCKED", "Les deux références utilisent déjà les quantités de cet OF commun.");
     if(hint.operation_id)await client.query('SELECT id FROM public.of_operations WHERE id=$1 FOR UPDATE',[hint.operation_id]);
     const original=(await client.query<{id:string;pointage_id:string|null;compensates_id:string|null;non_conformity_id:string|null}>(
       'SELECT id,pointage_id,compensates_id,non_conformity_id FROM public.production_quantity_declarations WHERE id=$1 FOR UPDATE',[params.id])).rows[0];
@@ -1749,7 +1753,7 @@ export async function repoTransitionSegment(params: {
 
 export type FinishOperationPreview = {
   of: { id: number; numero: string; quantite_lancee: number; quantite_bonne: number; quantite_rebut: number };
-  operation: { id: string; phase: number; designation: string; status: string; temps_total_real: number };
+  operation: { id: string; phase: number; designation: string; status: string; temps_total_real: number; target_quantity: number };
   active_segment: { id: string; elapsed_minutes: number } | null;
   declared: { qty_good: number; qty_scrap: number; qty_rework: number; qty_pending_control: number };
   already_declared: { qty_good: number; qty_scrap: number; qty_rework: number; qty_pending_control: number };
@@ -1759,6 +1763,7 @@ export type FinishOperationPreview = {
   will_stop_segment: boolean;
   will_complete_operation: boolean;
   final_operation: boolean;
+  stock_receipt_allowed?: false;
   requires_quality_decision: boolean;
   warnings: string[];
   /** Empreinte de l'aperçu : la confirmation doit la présenter à l'identique. */
@@ -1882,7 +1887,8 @@ async function buildFinishPreview(
   }
   const authorization=guarded?await assertMaterialQuantityTx(tx,params.body.of_id,params.body.operation_id,declared):null;
   assertOperationQuantityTotal(params.body, authorization?.operation, Object.values(declared).some(quantity => quantity > 0));
-  const remainingBefore = Number(of.quantite_lancee) - already.qty_good - already.qty_scrap-(guarded?already.qty_rework+already.qty_pending_control:0);
+  const operationTarget = authorization?.operation?.targetQuantity ?? Number(of.quantite_lancee);
+  const remainingBefore = operationTarget - already.qty_good - already.qty_scrap-(guarded?already.qty_rework+already.qty_pending_control:0);
   const remainingAfter = remainingBefore - declared.qty_good - declared.qty_scrap-(guarded?declared.qty_rework+declared.qty_pending_control:0);
 
   const warnings: string[] = [];
@@ -1896,16 +1902,21 @@ async function buildFinishPreview(
   }
   if (remainingAfter < 0 && Object.values(declared).some(value => value > 0)) {
     assertWithinRemaining({
-      declared:remainingBefore-remainingAfter, alreadyDeclared:Number(of.quantite_lancee)-remainingBefore,
-      quantityTarget:Number(of.quantite_lancee), overproductionTolerance:workshopQuantityTolerance(Number(of.quantite_lancee)),
+      declared:remainingBefore-remainingAfter, alreadyDeclared:operationTarget-remainingBefore,
+      quantityTarget:operationTarget, overproductionTolerance:workshopQuantityTolerance(operationTarget),
       reason: "Tolérance atelier de 10 %",
     });
     warnings.push(`La production dépasse la quantité lancée de ${-remainingAfter} pièce(s), dans la tolérance atelier de 10 %.`);
   }
   const finalOperation = Boolean(params.body.complete_operation && operation.final_operation);
-  warnings.push(finalOperation
-    ? "Après validation de l’opération, la réception des pièces bonnes s’ouvre."
-    : "Aucune entrée en stock n'est créée : la mise en stock passe par la réception de production.");
+  const commonSplitOutput = finalOperation && (await readSymmetricOfMemberTx(tx, params.body.of_id))?.member_role === "COMMON";
+  if (commonSplitOutput) {
+    warnings.push("Confirmez la séparation depuis le dossier de l’OF commun.");
+  } else {
+    warnings.push(finalOperation
+      ? "Après validation de l’opération, la réception des pièces bonnes s’ouvre."
+      : "Aucune entrée en stock n'est créée : la mise en stock passe par la réception de production.");
+  }
 
   const preview = {
     of: {
@@ -1921,6 +1932,7 @@ async function buildFinishPreview(
       designation: operation.designation as string,
       status: operation.status as string,
       temps_total_real: Number(operation.temps_total_real),
+      target_quantity: operationTarget,
     },
     active_segment: activeRes.rows[0]
       ? { id: activeRes.rows[0].id as string, elapsed_minutes: Number(activeRes.rows[0].elapsed_minutes) }
@@ -1933,6 +1945,7 @@ async function buildFinishPreview(
     will_stop_segment: Boolean(params.body.stop_active_segment) && Boolean(activeRes.rows[0]),
     will_complete_operation: Boolean(params.body.complete_operation),
     final_operation: finalOperation,
+    ...(commonSplitOutput ? { stock_receipt_allowed: false as const } : {}),
     requires_quality_decision: declared.qty_scrap > 0 || declared.qty_pending_control > 0,
     warnings,
   };
@@ -1948,6 +1961,7 @@ async function buildFinishPreview(
     active_segment_id: preview.active_segment?.id ?? null,
     will_complete_operation: preview.will_complete_operation,
     ...(preview.final_operation ? { final_operation: true } : {}),
+    ...(preview.stock_receipt_allowed === false ? { stock_receipt_allowed: false } : {}),
     ...(authorization?{authorization_version:authorization.version}:{}),
   });
 
@@ -2059,8 +2073,8 @@ export async function repoFinishOperation(params: {
     if (delta.qty_good + delta.qty_scrap > 0) assertWithinRemaining({
       declared: delta.qty_good + delta.qty_scrap,
       alreadyDeclared: preview.already_declared.qty_good + preview.already_declared.qty_scrap,
-      quantityTarget: preview.of.quantite_lancee,
-      overproductionTolerance: workshopQuantityTolerance(preview.of.quantite_lancee),
+      quantityTarget: preview.operation.target_quantity,
+      overproductionTolerance: workshopQuantityTolerance(preview.operation.target_quantity),
       reason: params.body.overproduction_reason ?? "Tolérance atelier de 10 %",
     });
 
@@ -2201,7 +2215,7 @@ export async function repoFinishOperation(params: {
         ...delta,
         ...(preview.qty_good_total === undefined ? {} : { qty_good_total: preview.qty_good_total }),
         completed: params.body.complete_operation ?? false,
-        ...(preview.remaining_after < 0 && declarationId ? {overrun: -preview.remaining_after, planned:preview.of.quantite_lancee} : {}),
+        ...(preview.remaining_after < 0 && declarationId ? {overrun: -preview.remaining_after, planned:preview.operation.target_quantity} : {}),
         note: params.body.note ?? null,
         requires_quality_decision: preview.requires_quality_decision,
         // Traçabilité explicite de ce qui N'A PAS été fait : aucune entrée en
@@ -2437,7 +2451,7 @@ export async function repoDeclareQuantity(params: DeclareQuantityParams): Promis
 
     const alreadyDeclared = alreadyGood + Number(declaredRes.rows[0]?.qty_scrap ?? 0);
     const declared=delta.qty_good+delta.qty_scrap;
-    const quantityTarget=Number(of.quantite_lancee);
+    const quantityTarget=authorization?.operation?.targetQuantity ?? Number(of.quantite_lancee);
     assertWithinRemaining({
       declared,
       alreadyDeclared,

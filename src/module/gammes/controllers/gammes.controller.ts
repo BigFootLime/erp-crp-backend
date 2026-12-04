@@ -186,7 +186,7 @@ export const reorderGammeOperations: RequestHandler = async (req, res, next) => 
   try {
     const audit = buildAuditContext(req)
     const body = reorderOperationsSchema.parse({ body: req.body }).body
-    const out = await reorderGammeOperationsSVC(parseUuidRouteParam(req.params, "gammeId"), body.order, audit)
+    const out = await reorderGammeOperationsSVC(parseUuidRouteParam(req.params, "gammeId"), body, audit)
     res.json(out)
   } catch (err) {
     next(err)

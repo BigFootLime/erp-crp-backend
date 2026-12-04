@@ -5,6 +5,7 @@ import { readStockLaneRoutingTx } from "../../stock/repository/stock-lane-routin
 import { readOfDeliveryAffairs, readOfDocumentCommercial } from "./of-document-commercial.repository";
 import type { OfDeliveryAffair } from "../types/production.types";
 import { HttpError } from "../../../utils/httpError";
+import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 
 export type OfReceiptContext = {
   of: {
@@ -209,7 +210,9 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
   );
 
   const receivedQty = outputLotsRes.rows.reduce((acc, r) => acc + (Number.isFinite(r.qty_ok) ? r.qty_ok : 0), 0);
-  const qtyOkReceivable = Math.max(0, Number(ofRow.quantite_bonne) - receivedQty);
+  const member = await readSymmetricOfMemberTx(pool, params.of_id);
+  const splitCeiling = member ? (member.member_role === "COMMON" ? 0 : member.released_quantity ?? 0) : Infinity;
+  const qtyOkReceivable = Math.max(0, Math.min(Number(ofRow.quantite_bonne), splitCeiling) - receivedQty);
 
   const defaultSetting = await pool.query<{ value_text: string | null }>(
     `SELECT value_text FROM public.erp_settings WHERE key = 'stock.default_receipt_location' LIMIT 1`

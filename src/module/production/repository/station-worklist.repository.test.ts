@@ -10,6 +10,8 @@ vi.mock("../../../config/database", () => ({
 
 import { repoResolveScan, repoWorklist } from "./station.repository";
 import { dossierSourceHash } from "../domain/of-dossier";
+import { svcWorklist } from "../services/station.service";
+import type { StationContext } from "../middlewares/station-authorization.middleware";
 
 describe("repoWorklist", () => {
   beforeEach(() => {
@@ -27,7 +29,7 @@ describe("repoWorklist", () => {
     });
 
     const [sql, values] = mocks.query.mock.calls.at(-1)! as [string, unknown[]];
-    expect(values).toEqual([null, null, null, false, false]);
+    expect(values).toEqual([null, null, null, false, false, null]);
     expect(sql).toContain("$1::uuid");
     expect(sql).toContain("$2::text");
     expect(sql).toContain("$3::text");
@@ -35,6 +37,14 @@ describe("repoWorklist", () => {
     expect(sql).toContain("LIMIT 500");
     expect(sql).toContain('$5::boolean');
   });
+  it.each([["0016", "16"], ["OF-16", null], ["9999999999999999999999", null]])(
+    "adds the exact internal OF id for numeric searches without losing the free text %s", async (q, id) => {
+      await repoWorklist({machineId:null,workshopZone:null,q,machineOnly:false,includeBlocked:true,materialOnly:true,limit:30});
+      const [sql, values] = mocks.query.mock.calls.at(-1)!;
+      expect(values).toEqual([null, q, null, false, true, id]);
+      expect(sql).toContain("o.id = $6::bigint");
+    },
+  );
   it('applies the prepared material operation filter before the candidate limit',async()=>{
     await repoWorklist({machineId:null,workshopZone:null,q:null,machineOnly:false,includeBlocked:true,materialOnly:true,limit:30});
     const [sql,values]=mocks.query.mock.calls.at(-1)! as [string,unknown[]];
@@ -47,6 +57,49 @@ describe("repoWorklist", () => {
     expect(values).toEqual(['OF-2026-0007', null, null, true]);
     expect(sql.match(/mn\.technical_version_id=o\.piece_technique_version_id/g)).toHaveLength(2);
     expect(sql.match(/NOT \$4::boolean/g)).toHaveLength(2);
+  });
+  it.each([
+    ["OF-2026-0007/30", "OF-2026-0007", 30, null],
+    ["https://atelier.invalid/ofs/OF-2026-0007/30", "OF-2026-0007", 30, null],
+    ["16/30", "16", 30, "16"],
+    ["https://atelier.invalid/ofs/16", "16", null, "16"],
+    ["/ordres-fabrication/16", "16", null, "16"],
+    ["/ofs/OF-ATELIER-A/30?source=scan", "OF-ATELIER-A", 30, null],
+    ["https://atelier.invalid/ofs/16/30", "16", 30, "16"],
+  ])("preserves the OF and optional phase from %s", async (code, numero, phase, id) => {
+    await repoResolveScan(code, true);
+    expect(mocks.query.mock.calls[0][1]).toEqual([numero, phase, id, true]);
+  });
+  it("does not resolve an invalid phase as a different OF", async () => {
+    expect(await repoResolveScan("16/99999999999999999999", true)).toBeNull();
+    expect(mocks.query).not.toHaveBeenCalled();
+  });
+  it("keeps an exact numeric search ahead of incidental text matches", async () => {
+    const rows = [116, 16].map(of_id => ({
+      of_id, of_numero: of_id === 16 ? "OF-ATELIER-A" : "OF-116", of_statut: "EN_COURS",
+      operation_id: "op-" + of_id, phase: 10, operation_status: "TODO",
+      machine_is_available: true, has_technical_snapshot: true, has_plan_document: true,
+      operation_remaining: 1, quantite_lancee: 1, active_by_user_id: null,
+    }));
+    mocks.query.mockResolvedValueOnce({rows: []}).mockResolvedValueOnce({rows});
+    const station = { user: { id: 17 }, machine_id: null, device_zone: null } as StationContext;
+    const result = await svcWorklist({station, query: {q: "16", limit: 1, material_only: true, machine_only: false, include_blocked: true}});
+    expect(result).toMatchObject({total: 1, items: [{operation_id: "op-16"}]});
+  });
+  it("filters blocked operations and prioritises mine before applying the requested page size", async () => {
+    const rows = Array.from({length: 33}, (_, index) => ({
+      of_id: index + 1, of_numero: "OF-" + (index + 1), of_statut: "EN_COURS",
+      operation_id: "op-" + (index + 1), phase: 10, operation_status: "TODO",
+      machine_is_available: index >= 30, has_technical_snapshot: true, has_plan_document: true,
+      operation_remaining: 1, quantite_lancee: 1, active_by_user_id: index === 32 ? 17 : null,
+    }));
+    const station = { user: { id: 17 }, machine_id: null, device_zone: null } as StationContext;
+    for (const include_blocked of [false, true]) {
+      mocks.query.mockResolvedValueOnce({rows: []}).mockResolvedValueOnce({rows});
+      const result = await svcWorklist({station, query: {limit: 2, material_only: true, machine_only: false, include_blocked}});
+      expect(result).toMatchObject({total: 2, recommended_operation_id: "op-33",
+        items: [{operation_id: "op-33"}, {operation_id: "op-31"}]});
+    }
   });
   it("verifies a prepared OF against its current full route and quantity before limiting results", async () => {
     const operations = [

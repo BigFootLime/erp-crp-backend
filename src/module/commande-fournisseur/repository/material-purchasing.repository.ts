@@ -195,7 +195,7 @@ export async function assertPurchaseNeedsCurrent(tx: PoolClient, rows: Awaited<R
 
 export function materialNeedToOrderLine(
   need: MaterialPurchaseNeedInput, supplierId: string, offer?: {
-    quantity: number; price: number; delay: number; supplierReference: string; due: string | null; currency: string;
+    quantity: number; price: number; delay: number; supplierReference: string; deliveryDate: string; due: string | null; currency: string;
   },
 ): MaterialDraftLine {
   const sameSupplier = supplierId === need.supplierId;
@@ -206,8 +206,9 @@ export function materialNeedToOrderLine(
     currency: offer?.currency ?? (sameSupplier ? need.currency : "EUR"),
     price: offer?.price ?? (sameSupplier ? need.price : null),
     due: offer ? offer.due : need.due,
+    deliveryDate: offer?.deliveryDate ?? null,
     delay: offer?.delay ?? (sameSupplier ? need.delay : null),
-    supplierReference: offer?.supplierReference ?? (sameSupplier ? need.supplierReference : null),
+    supplierReference: offer ? offer.supplierReference || null : (sameSupplier ? need.supplierReference : null),
     catalogueId: !offer && sameSupplier ? need.catalogueId : null,
     allocations: assigned > 0 ? [{ needId: need.needId, sourceRef: need.sourceRef, ofId: need.ofId, assigned }] : [],
   };

@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { HttpError } from "../../utils/httpError";
+import { SUBCONTRACT_ISSUE_SCOPE } from "./subcontract-issue-scope";
 import { qualitySha256 } from "../qualite/domain/quality-policy";
 import { readSubcontractPredecessorsTx } from "../commande-fournisseur/repository/subcontract-purchase.repository";
 import {
@@ -41,7 +42,9 @@ async function getMachiningProofRoute(tx: Db, ofId: number, operationId: string)
       frontier.push(...predecessors.map(operation => operation.id));
     }
   }
-  return { planned, paper };
+  const routeKnown = byId.get(operationId)?.kind === "SOUS_TRAITANCE"
+    && [...seen].every(id => Boolean(byId.get(id)?.kind?.trim()));
+  return { planned, paper, routeKnown };
 }
 
 export async function getPaperSubcontractAttestationOptions(tx: Db, operationId: string) {
@@ -78,7 +81,7 @@ export async function bindSubcontractIssueAutocontrol(
   },
   actor: QualityActor,
 ) {
-  const { planned, paper } = await getMachiningProofRoute(tx, input.ofId, input.operationId);
+  const { planned, paper, routeKnown } = await getMachiningProofRoute(tx, input.ofId, input.operationId);
   const attestations = input.paperAttestations ?? [];
   const proofHash = hashPaperSubcontractAttestations(attestations);
   if (!paper.length && proofHash) {
@@ -86,6 +89,23 @@ export async function bindSubcontractIssueAutocontrol(
   }
   if (paper.length && !proofHash) {
     throw new HttpError(422, "SUBCONTRACT_PAPER_FORM_REQUIRED", "Attestez une fiche manuscrite pour chaque opération d’usinage sans plan figé.");
+  }
+  // Paper departures already use the issue ID for their pinned evidence. For other
+  // treatments, persist the decision at departure, never infer it from a later route.
+  if (!paper.length && (planned.length || routeKnown)) {
+    const scope = {
+      lotId: input.lotId, operationId: input.operationId, quantity: input.quantity, unit: input.unit,
+      proofScope: planned.length ? "REQUIRED" : "NOT_APPLICABLE",
+      machiningOperationIds: planned.map(op => op.id),
+    };
+    await tx.query(`INSERT INTO public.consumable_commands(idempotency_key,actor_id,of_id,command_type,request_hash,response)
+      SELECT i.id,$2,$3,$4,$5,$6::jsonb FROM public.subcontract_work_package_ledger i
+      JOIN public.subcontract_work_packages p ON p.id=i.package_id
+      JOIN public.commande_fournisseur_ligne cl ON cl.id=p.supplier_order_line_id
+      WHERE i.id=$1::uuid AND i.event_type='ISSUE' AND p.of_operation_id=$7::uuid AND i.lot_id=$8::uuid
+        AND EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=cl.article_id)`,
+    [input.issueId, actor.user_id, input.ofId, SUBCONTRACT_ISSUE_SCOPE, qualitySha256(scope),
+      JSON.stringify(scope), input.operationId, input.lotId]);
   }
   if (!planned.length && !paper.length) return [];
 

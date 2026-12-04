@@ -30,16 +30,16 @@ RUN printf '%s\n' \
       "https://dl-cdn.alpinelinux.org/alpine/v3.24/community" \
       > /etc/apk/repositories \
   && apk add --no-cache \
-    "libcrypto3=3.5.9-r0" \
-    "libssl3=3.5.9-r0" \
+    "libcrypto3=3.5.10-r0" \
+    "libssl3=3.5.10-r0" \
     "zlib=1.4-r0" \
     "curl=8.23.0-r0" \
     "tini=0.19.0-r3" \
     "su-exec=0.3-r0" \
-    "clamav=1.4.6-r0" \
-    "clamav-daemon=1.4.6-r0" \
-    "clamav-clamdscan=1.4.6-r0" \
-    "freshclam=1.4.6-r0" \
+    "clamav=1.4.7-r0" \
+    "clamav-daemon=1.4.7-r0" \
+    "clamav-clamdscan=1.4.7-r0" \
+    "freshclam=1.4.7-r0" \
   && addgroup node clamav
 
 COPY docker/clamd.conf /etc/clamav/clamd.conf

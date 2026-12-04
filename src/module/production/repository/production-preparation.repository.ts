@@ -414,6 +414,7 @@ export async function evaluateOfPreparation(tx: Db, id: number) {
     manufacturing_mode: sources.version?.manufacturing_mode ?? "SIMPLE",
     decisions,
     purchases: sources.purchases,
+    operations: sources.operations,
     client_plan_count: sources.documents.filter((d) =>
       ["PLAN_CLIENT", "PLAN", "TECHNICAL_DRAWING"].includes(d.role),
     ).length,

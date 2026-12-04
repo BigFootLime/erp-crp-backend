@@ -31,7 +31,7 @@ const API_WEBHOOKS_PATCH = "20260814_api_contract_webhooks_sol28.sql";
 const MFA_POLICY_PATCH = "20260816_mfa_policy_and_device_labels.sql";
 const DEVIS_AUDIT_GRANTS_PATCH = "20260819_devis_preparation_idempotency_grants_002_003.sql";
 const SOL06_SUPPORT = path.join(SUPPORT_DIR, "20260810_system_reference_data_readiness");
-const POSTGRES_IMAGE = "postgres@sha256:16bc17c64a573ef34162af9298258d1aec548232985b33ed7b1eac33ba35c229";
+const POSTGRES_IMAGE = "postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9";
 const DEFAULT_REPORT_DIR = path.join(ROOT, "docs", "release");
 const KNOWN_EXTERNAL_APPLIED_PATCHES = Object.freeze({
   "20260731_ged_fiches_360.sql": "bae97fdcb9629c67078cc3ff8da25bc84fa4d2749ee682678519992bea403ee3",
@@ -834,15 +834,34 @@ async function rehearse(options = {}) {
       // ledger. The disposable source stops before this table exists, so its
       // legacy grant must be restored after migration, before role verification.
       await verifyClient.query("GRANT SELECT ON public.article_category_referential TO cerp_app");
+      const { rows: [rates] } = await verifyClient.query(
+        `SELECT actual_value FROM public.fn_business_prerequisite_status('PRODUCTION')
+          WHERE prerequisite_code='CURRENT_COST_CENTER_RATES'`,
+      );
+      const { seedWorkshopFixtureRates } = require("../e2e/seed-isolated");
+      report.workshop_rate_fixture = {
+        missing_before_fixture: rates?.actual_value?.active_cost_centers_without_rate ?? null,
+        inserted: await seedWorkshopFixtureRates(verifyClient),
+      };
+      const failures = [];
       for (const patch of expectedPending) {
         const verifySql = patchSupportSql(patch, "verify");
         if (verifySql) {
-          await runSqlFile(verifyClient, verifySql);
-          if (patch === "20261008_stock_value_adjustments_1007.sql") {
-            report.stock_value_uniqueness = await verifyStockValueUniqueness(verifyClient, verifySql,
-              patchSupportSql(STOCK_INVOICE_RECONCILIATIONS_PATCH, "rollback"));
+          try {
+            await runSqlFile(verifyClient, verifySql);
+            if (patch === "20261008_stock_value_adjustments_1007.sql") {
+              report.stock_value_uniqueness = await verifyStockValueUniqueness(verifyClient, verifySql,
+                patchSupportSql(STOCK_INVOICE_RECONCILIATIONS_PATCH, "rollback"));
+            }
+          } catch (error) {
+            failures.push({ patch, code: error.code ?? null, message: error.message });
+            await verifyClient.query("ROLLBACK");
           }
         }
+      }
+      if (failures.length) {
+        report.verify_failures = failures;
+        fail(failures.map(({ patch, message }) => `${patch}: ${message}`).join("\n"));
       }
     } finally {
       await verifyClient.end();

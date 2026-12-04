@@ -74,6 +74,7 @@ export type PreparationFacts = {
   client_plan_count: number;
   manufacturing_plan_count: number;
   required_documents_missing: number;
+  operations?: readonly { type_operation?: string | null; programmation_minutes?: number | null; numero_programme?: string | null }[];
   routing_count: number;
   invalid_operations: number;
   operation_issues?: string[];
@@ -182,6 +183,12 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
     f.required_documents_missing === 0,
     "Exigences documentaires de la révision.",
   );
+  // Use the selected routing (or its frozen copy). No synthetic decisions are
+  // written to the shared profile when the parent only assembles subcomponents.
+  const assembly = !legacy && f.manufacturing_mode === "ASSEMBLY"
+    && (f.operations?.length ?? 0) > 0 && f.operations?.every(op => Boolean(op.type_operation));
+  const hasCut = f.operations?.some(op => op.type_operation === "DECOUPE");
+  const hasExternal = f.operations?.some(op => op.type_operation === "SOUS_TRAITANCE");
   for (const [key, label, category] of [
     ["material", "Matière première", "MATIERE"],
     ["treatment", "Procédés spéciaux", "TRAITEMENT"],
@@ -193,11 +200,13 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
         p.type_achat === category &&
         p.piece_technique_version_id === f.version_id,
     );
-    const notRequired =
+    const absentFromAssembly = assembly && !decision && rows.length === 0
+      && (key === "material" ? !hasCut : !hasExternal);
+    const notRequired = absentFromAssembly || (
       (legacy || key !== "material" || f.manufacturing_mode === "ASSEMBLY") &&
       decision?.mode === "NOT_REQUIRED" &&
       (decision.reason?.trim().length ?? 0) >= 3 &&
-      rows.length === 0;
+      rows.length === 0);
     const missing = rows.flatMap(p => {
       const fields = [
         ...(!p.article_id ? ["article"] : []),
@@ -213,7 +222,8 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
       key,
       label,
       complete,
-      notRequired ? decision!.reason!
+      absentFromAssembly ? "Aucun besoin de cette catégorie sur la gamme de cet assemblage."
+        : notRequired ? decision!.reason!
         : missing.length ? missing.join(" · ")
         : complete ? "Lignes d’achat complètes pour cet indice."
         : "Aucune ligne d’achat applicable à cet indice et à la gamme de cet OF.",
@@ -266,6 +276,13 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
     Boolean(programReady),
     "Décider : sans programme, programme référencé, ou tâche affectée et estimée.",
   );
+  if (assembly && !p && !f.operations?.some(op =>
+    op.programmation_minutes != null || op.numero_programme?.trim()
+      || ["TOURNAGE", "FRAISAGE", "REPRISE"].includes(op.type_operation ?? ""))) {
+    const programming = items[items.length - 1];
+    programming.status = "NOT_REQUIRED";
+    programming.detail = "Aucune programmation définie pour les opérations de cet assemblage.";
+  }
   add(
     "stock_compatibility",
     "Stock et anciens indices",

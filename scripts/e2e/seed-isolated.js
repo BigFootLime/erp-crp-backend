@@ -9,6 +9,24 @@ const PASSWORD_HASH = "$2b$10$M6.b9HVIHwTCt3xOYQ9uJeIFFOSM5tkLY8m9pfHCUiMZDu9Fqi
 const FINANCE_ISSUER_ID = "b7c1e5a2-3f4d-4e8b-9a06-380569012000";
 const FINANCE_YEAR = new Date().getUTCFullYear();
 const REFERENCE_PERIOD_START = `${FINANCE_YEAR}-01-01`;
+const WORKSHOP_CENTER_CODES = [
+  "CF-FRAISAGE", "CF-FRAISAGE-TRAD", "CF-TOURNAGE", "CF-TOURNAGE-TRAD",
+  "CF-DECOUPE", "CF-MAIN-OEUVRE", "CF-PROGRAMMATION",
+];
+
+async function seedWorkshopFixtureRates(client) {
+  const { rowCount } = await client.query(
+    `INSERT INTO public.production_cost_center_rates
+       (cf_id,taux_horaire,devise,date_effet,source,commentaire,created_by)
+     SELECT cf.id,50,'EUR',$2::date,'Fixture atelier isolée',
+            'Taux synthétique réservé aux tests', (SELECT id FROM public.users WHERE username='KEENAN')
+       FROM public.centres_frais cf
+       WHERE cf.code=ANY($1::text[]) AND cf.statut='ACTIF' AND cf.archived_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM public.production_cost_center_rates rate WHERE rate.cf_id=cf.id)`,
+    [WORKSHOP_CENTER_CODES, REFERENCE_PERIOD_START],
+  );
+  return rowCount;
+}
 const STOCK_VALUATION_POLICY = {
   method: "WEIGHTED_AVERAGE",
   definition: "Coût moyen pondéré recalculé à chaque entrée valorisée dans la fixture isolée SOL-06.",
@@ -208,6 +226,8 @@ async function main() {
          date_fin=NULL,source=EXCLUDED.source,commentaire=EXCLUDED.commentaire`,
       [REFERENCE_PERIOD_START]
     );
+
+    await seedWorkshopFixtureRates(client);
 
     await client.query(
       `INSERT INTO public.clients (client_id,client_code,company_name,status,document_policy)
@@ -886,7 +906,10 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  process.stderr.write(`${error.stack || error.message}\n`);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((error) => {
+    process.stderr.write(`${error.stack || error.message}\n`);
+    process.exitCode = 1;
+  });
+}
+module.exports = { seedWorkshopFixtureRates };

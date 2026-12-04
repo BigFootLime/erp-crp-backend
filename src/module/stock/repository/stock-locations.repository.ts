@@ -510,7 +510,7 @@ export async function repoCreateEmplacement(
 
     let warehouseId = base.warehouse_id ?? (
       await client.query<{ id: string }>(
-        `SELECT id::text AS id FROM public.warehouses WHERE code = $1::citext LIMIT 1`,
+        `SELECT id::text AS id FROM public.warehouses WHERE code = $1 LIMIT 1`,
         [warehouseCode]
       )
     ).rows[0]?.id;
@@ -519,7 +519,7 @@ export async function repoCreateEmplacement(
       try {
         warehouseId = (
           await client.query<{ id: string }>(
-            `INSERT INTO public.warehouses (code, name) VALUES ($1::citext,$2) RETURNING id::text AS id`,
+            `INSERT INTO public.warehouses (code, name) VALUES ($1,$2) RETURNING id::text AS id`,
             [warehouseCode, warehouseName]
           )
         ).rows[0]?.id;
@@ -527,7 +527,7 @@ export async function repoCreateEmplacement(
         if (isPgUniqueViolation(err)) {
           warehouseId = (
             await client.query<{ id: string }>(
-              `SELECT id::text AS id FROM public.warehouses WHERE code = $1::citext LIMIT 1`,
+            `SELECT id::text AS id FROM public.warehouses WHERE code = $1 LIMIT 1`,
               [warehouseCode]
             )
           ).rows[0]?.id;
@@ -548,7 +548,7 @@ export async function repoCreateEmplacement(
     const locationCode = `${warehouseCode}-${body.code}`;
     let locationId = (
       await client.query<{ id: string }>(
-        `SELECT id::text AS id FROM public.locations WHERE warehouse_id = $1::uuid AND code = $2::citext LIMIT 1`,
+        `SELECT id::text AS id FROM public.locations WHERE warehouse_id = $1::uuid AND code = $2 LIMIT 1`,
         [warehouseId, locationCode]
       )
     ).rows[0]?.id;
@@ -559,7 +559,7 @@ export async function repoCreateEmplacement(
           await client.query<{ id: string }>(
             `
               INSERT INTO public.locations (warehouse_id, code, description)
-              VALUES ($1::uuid,$2::citext,$3)
+              VALUES ($1::uuid,$2,$3)
               RETURNING id::text AS id
             `,
             [warehouseId, locationCode, `Emplacement ${body.code}`]
@@ -569,7 +569,7 @@ export async function repoCreateEmplacement(
         if (isPgUniqueViolation(err)) {
           locationId = (
             await client.query<{ id: string }>(
-              `SELECT id::text AS id FROM public.locations WHERE warehouse_id = $1::uuid AND code = $2::citext LIMIT 1`,
+              `SELECT id::text AS id FROM public.locations WHERE warehouse_id = $1::uuid AND code = $2 LIMIT 1`,
               [warehouseId, locationCode]
             )
           ).rows[0]?.id;

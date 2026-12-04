@@ -4,6 +4,14 @@ import { effectivePreparationVersionSql } from "./effective-preparation-version.
 import { committedOperationSql } from "../../planning/repository/committed-operation.sql";
 import { CLIENT_CODE_ORDER_SQL } from "../../client/repository/client-code.sql";
 
+// The producer can be outside the current search. Apply the same readiness
+// rule to it without looking it up in the filtered population.
+function worklistReadiness(alias: "o" | "owner") {
+  return `CASE WHEN ${alias}.statut='BROUILLON' AND ${alias}.technical_readiness='VALIDATED' AND ${alias}.preparation_rules_version>=2
+    AND NOT EXISTS (SELECT 1 FROM public.of_dossier_validations v WHERE v.of_id=${alias}.id AND v.invalidated_at IS NULL)
+    THEN 'INCOMPLETE' ELSE ${alias}.technical_readiness END`;
+}
+
 /** One SQL statement gives counters, page and clock the same MVCC snapshot. */
 export async function repoProductionWorklist(input: WorklistQuery) {
   const result = await pool.query<{ payload: Record<string, unknown> }>(
@@ -16,9 +24,7 @@ export async function repoProductionWorklist(input: WorklistQuery) {
       WHERE EXISTS(SELECT 1 FROM public.ordres_fabrication active WHERE active.commande_id=cc.id AND active.statut NOT IN('ANNULE','TERMINE','CLOTURE'))
     ), base AS (
       SELECT o.id::bigint::int AS id,o.numero,o.priority::text,o.statut::text,
-         CASE WHEN o.statut='BROUILLON' AND o.technical_readiness='VALIDATED' AND o.preparation_rules_version>=2
-           AND NOT EXISTS (SELECT 1 FROM public.of_dossier_validations v WHERE v.of_id=o.id AND v.invalidated_at IS NULL)
-           THEN 'INCOMPLETE' ELSE o.technical_readiness END AS technical_readiness,
+         ${worklistReadiness("o")} AS technical_readiness,
          o.piece_technique_id::text,o.piece_technique_version_id::text,o.article_id::text,o.technical_snapshot_sha256,
          pt.code_piece AS piece_code,pt.designation AS piece_designation,
         o.client_id,c.company_name AS client_company_name,
@@ -34,7 +40,26 @@ export async function repoProductionWorklist(input: WorklistQuery) {
         COALESCE(op.total,0)::int AS total_operations,COALESCE(op.planned,0)::int AS planned_operations,
         CASE WHEN op.total>0 AND op.planned>=op.total THEN 'COMPLETE' WHEN op.planned>0 THEN 'PARTIAL' ELSE 'NONE' END AS planning_state,
         coverage.consolidation_id::text AS covered_by_group_id,producer.producer_of_id::bigint::int AS covered_by_of_id,
+        owner.numero AS covered_by_of_numero,${worklistReadiness("owner")}='VALIDATED' AS covered_by_validated,
         own_group.id::text AS consolidation_id,
+        clock.material_enabled AND EXISTS (
+          SELECT 1 FROM public.material_purchase_needs request
+          WHERE request.of_id=o.id AND request.status IN ('OPEN','RFQ')
+            AND (request.snapshot->>'technicalVersion' IS NULL OR request.snapshot->>'technicalVersion'=v.id::text)
+            AND NOT EXISTS (SELECT 1 FROM public.of_material_needs old_need
+              WHERE old_need.id=request.need_id AND old_need.superseded_at IS NOT NULL)
+        ) AS material_purchase_requested,
+        COALESCE(material.order_pending,false) OR (clock.material_enabled AND EXISTS (
+          -- A cut-plan request can become an order before its canonical need exists.
+          SELECT 1 FROM public.material_purchase_needs request
+          JOIN public.commande_fournisseur c ON c.id=request.order_id AND c.statut NOT IN ('ANNULEE','CLOTUREE')
+          JOIN public.commande_fournisseur_ligne l ON l.commande_id=c.id AND l.statut_ligne='ACTIVE' AND l.article_id=request.article_id
+          JOIN public.commande_fournisseur_ligne_besoin b ON b.ligne_id=l.id AND b.besoin_of_id=request.of_id
+            AND b.besoin_ref=request.source_ref::text AND b.besoin_type='OF_MATERIAL' AND NOT b.annule
+          WHERE request.of_id=o.id AND request.status='ORDERED' AND request.snapshot->>'technicalVersion'=v.id::text
+            AND b.material_need_id IS NULL AND b.quantite_couverte>0
+        )) AS material_order_pending,
+        COALESCE(material.customer_pending,false) AS material_customer_pending,
         CASE
           WHEN NOT clock.material_enabled OR o.technical_snapshot_sha256 IS NULL THEN 'NONE'
           WHEN material.configured < material_definitions.total THEN 'TO_SUPPLY'
@@ -55,6 +80,7 @@ export async function repoProductionWorklist(input: WorklistQuery) {
       LEFT JOIN public.piece_technique_versions v ON v.id=${effectivePreparationVersionSql("o")}
       LEFT JOIN public.production_consolidation_allocations coverage ON coverage.source_of_id=o.id AND coverage.state='ACTIVE'
       LEFT JOIN public.production_consolidations producer ON producer.id=coverage.consolidation_id
+      LEFT JOIN public.ordres_fabrication owner ON owner.id=producer.producer_of_id
       LEFT JOIN public.production_consolidations own_group ON own_group.producer_of_id=o.id AND own_group.state='ACTIVE'
       LEFT JOIN LATERAL (SELECT min(d.created_at) AS created_at,min(d.deadline) AS deadline FROM order_deadlines d
         WHERE d.id=o.commande_id OR EXISTS(SELECT 1 FROM public.production_consolidation_allocations a
@@ -76,8 +102,10 @@ export async function repoProductionWorklist(input: WorklistQuery) {
       ) material_definitions ON clock.material_enabled AND o.technical_snapshot_sha256 IS NOT NULL
       LEFT JOIN LATERAL (
         SELECT count(*) AS configured,
-          count(*) FILTER(WHERE coverage.qty + incoming.qty < n.required_qty) AS uncovered,
-          count(*) FILTER(WHERE coverage.qty < n.required_qty AND coverage.qty + incoming.qty >= n.required_qty) AS waiting
+          bool_or(incoming.supplier_qty > 0) AS order_pending,
+          bool_or(incoming.customer_qty > 0) AS customer_pending,
+          count(*) FILTER(WHERE coverage.qty + incoming.supplier_qty + incoming.customer_qty < n.required_qty) AS uncovered,
+          count(*) FILTER(WHERE coverage.qty < n.required_qty AND coverage.qty + incoming.supplier_qty + incoming.customer_qty >= n.required_qty) AS waiting
         FROM public.of_material_needs n
         CROSS JOIN LATERAL (
           SELECT COALESCE(sum(CASE WHEN r.status='CONSUMED' THEN r.qty_reserved
@@ -97,12 +125,12 @@ export async function repoProductionWorklist(input: WorklistQuery) {
             LEFT JOIN LATERAL (SELECT sum(r.qty_reserved) AS qty FROM public.of_material_receipt_transfers t
               JOIN public.stock_reservations r ON r.id=t.reservation_id WHERE t.purchase_need_id=b.id) transfers ON true
             WHERE b.material_need_id=n.id AND NOT b.annule
-          ),0) + COALESCE((
+          ),0) AS supplier_qty, COALESCE((
             SELECT sum(GREATEST(0,c.quantity-COALESCE(transfers.qty,0))) FROM public.of_customer_material_calls c
             LEFT JOIN LATERAL (SELECT sum(r.qty_reserved) AS qty FROM public.of_customer_material_receipt_transfers t
               JOIN public.stock_reservations r ON r.id=t.reservation_id WHERE t.call_id=c.id) transfers ON true
             WHERE c.need_id=n.id AND c.status IN ('SENT','ANNOUNCED')
-          ),0) AS qty
+          ),0) AS customer_qty
         ) incoming
         WHERE n.of_id=o.id AND n.need_kind='MATIERE' AND n.superseded_at IS NULL AND n.technical_hash=o.technical_snapshot_sha256
       ) material ON clock.material_enabled AND o.technical_snapshot_sha256 IS NOT NULL
@@ -123,9 +151,7 @@ export async function repoProductionWorklist(input: WorklistQuery) {
       OR ($4='MATERIAL_TO_SUPPLY' AND technical_readiness='VALIDATED' AND queue NOT IN ('COVERED','RUNNING') AND material_state='TO_SUPPLY')
       OR ($4='MATERIAL_WAITING' AND technical_readiness='VALIDATED' AND queue NOT IN ('COVERED','RUNNING') AND material_state='WAITING')
       OR ($4='RUNNING' AND queue='PLANNED' AND material_state='AVAILABLE')),
-    page AS (SELECT filtered.*,
-      (SELECT owner.technical_readiness='VALIDATED' FROM base owner WHERE owner.id=filtered.covered_by_of_id)
-        AS covered_by_validated FROM filtered ORDER BY overdue DESC,CASE priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,planning_wait_started_at ASC NULLS LAST,date_fin_prevue ASC NULLS LAST,id LIMIT $5 OFFSET $6)
+    page AS (SELECT filtered.* FROM filtered ORDER BY overdue DESC,CASE priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,planning_wait_started_at ASC NULLS LAST,date_fin_prevue ASC NULLS LAST,id LIMIT $5 OFFSET $6)
     SELECT jsonb_build_object('items',COALESCE((SELECT jsonb_agg(to_jsonb(p)) FROM page p),'[]'::jsonb),
       'total',(SELECT count(*) FROM filtered),'server_time',clock.now,
       'clients',(SELECT COALESCE(jsonb_agg(jsonb_build_object('value',c.client_id,'label',c.company_name)

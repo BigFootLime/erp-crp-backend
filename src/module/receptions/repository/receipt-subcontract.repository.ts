@@ -16,12 +16,13 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
       line_id: string | null;
       supplier_material: boolean;
       has_dispatch: boolean;
+      order_id: string | null;
       order_code: string | null;
       canonical_of_id: number | null;
       canonical_phase: number | null;
       supplier_accepted: boolean;
     }>(
-      `SELECT ${subcontractReturnOrderLineSql("cl")} AS tracked_return,l.lot_id::text,cl.id::text AS line_id,co.code AS order_code,
+      `SELECT ${subcontractReturnOrderLineSql("cl")} AS tracked_return,l.lot_id::text,cl.id::text AS line_id,co.id::text AS order_id,co.code AS order_code,
        origin.of_id::int AS canonical_of_id,op.phase::int AS canonical_phase,
        EXISTS(SELECT 1 FROM public.subcontract_work_packages p
          JOIN public.subcontract_work_package_ledger e ON e.package_id=p.id AND e.event_type='ISSUE'
@@ -38,7 +39,8 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
     )
   ).rows[0];
   if (!context?.tracked_return) return null;
-  if (context.supplier_material) return {required:true,linked:context.supplier_accepted,
+  const order = context.order_id ? { orderId: context.order_id } : {};
+  if (context.supplier_material) return {...order,required:true,linked:context.supplier_accepted,
     supplierMaterial:true as const,links:[],options:[],returns:[]};
   const links = (
     await tx.query(
@@ -77,7 +79,7 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
       [context.line_id],
     )
   ).rows.filter((event) => event.available > 0);
-  return { required: true, linked: links.length > 0, links, options, returns, supplierMaterial:undefined,
+  return { ...order, required: true, linked: links.length > 0, links, options, returns, supplierMaterial:undefined,
     ...(!context.has_dispatch && !links.length ? { missingDispatch: {
       orderCode: context.order_code, ofId: context.canonical_of_id, phase: context.canonical_phase,
     } } : {}) };

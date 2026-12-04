@@ -232,6 +232,46 @@ describe("Source-backed production preparation", () => {
     expect(items.filter(i=>i.required).map(i=>i.key)).toEqual(["plan","material","routing"]);
     expect(isPreparationReady(evaluatePreparation({...f,routing_count:1,invalid_operations:0}))).toBe(true);
   });
+  it("does not invent material, services or programming for an assembly of subcomponents with consumables", () => {
+    const f = complete();
+    f.manufacturing_mode = "ASSEMBLY";
+    f.component_count = 2;
+    f.decisions = {};
+    f.operations = ["AUTRE", "ASSEMBLAGE", "CONTROLE", "EMBALLAGE"].map(type_operation => ({ type_operation }));
+    f.purchases = [{ ...f.purchases[0], type_achat:"CONSOMMABLE", designation:"Colle",
+      article_policy:{ stock_managed:true, consumption_mode:"GLOBAL_PACK", receipt_quality_required:false, unit:"tube", consumable:true } }];
+    const items = evaluatePreparation(f);
+    expect(isPreparationReady(items)).toBe(true);
+    for (const key of ["material", "treatment", "subcontract", "programming"]) {
+      expect(items.find(i => i.key === key)).toMatchObject({ status:"NOT_REQUIRED", required:false });
+    }
+    expect(items.find(i => i.key === "consumables")?.status).toBe("READY");
+    expect(items.find(i => i.key === "structure")?.status).toBe("READY");
+    expect(isPreparationReady(evaluatePreparation(f, 1))).toBe(false);
+    expect(isPreparationReady(evaluatePreparation({ ...f, manufacturing_mode:"SIMPLE" }))).toBe(false);
+    expect(isPreparationReady(evaluatePreparation({ ...f, client_plan_count:0 }))).toBe(false);
+    expect(isPreparationReady(evaluatePreparation({ ...f, invalid_operations:1 }))).toBe(false);
+  });
+  it("preserves declared assembly requirements, external phases and cutting operations", () => {
+    const f = complete();
+    f.manufacturing_mode = "ASSEMBLY";
+    f.component_count = 2;
+    f.decisions = {};
+    f.purchases = [];
+    f.operations = [{ type_operation:"ASSEMBLAGE" }];
+    for (const key of ["material", "treatment", "subcontract"] as const) {
+      const items = evaluatePreparation({ ...f, decisions:{ [key]:{mode:"REQUIRED"} } });
+      expect(items.find(i => i.key === key)).toMatchObject({ required:true, status:"MISSING" });
+    }
+    for (const [type_operation, key] of [["DECOUPE","material"],["SOUS_TRAITANCE","subcontract"],["FRAISAGE","programming"]]) {
+      const items = evaluatePreparation({ ...f, operations:[...f.operations, { type_operation }] });
+      expect(items.find(i => i.key === key)?.status).toBe("MISSING");
+    }
+    const purchase = { ...complete().purchases[0], type_achat:"TRAITEMENT", gamme_operation_id:"external" };
+    const treatment = evaluatePreparation({ ...f, purchases:[purchase] }).find(i => i.key === "treatment");
+    expect(treatment).toMatchObject({ status:"MISSING", required:true, detail:expect.stringContaining("fournisseur") });
+    expect(evaluatePreparation({ ...f, decisions:{programming:{mode:"TASK"}} }).find(i=>i.key==="programming")?.status).toBe("MISSING");
+  });
   it("accepts no direct material only for a justified assembly without material purchases", () => {
     const f = complete();
     f.purchases=[];

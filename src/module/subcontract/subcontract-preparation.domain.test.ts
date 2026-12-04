@@ -15,6 +15,26 @@ const source = (): ServicePreparationSource => ({
 const selections = ['coat', 'polish'].map(purchaseId => ({ purchaseId, operationId: 'op', catalogueId: purchaseId, destinationId: null, due: null }));
 
 describe('independent purchasing needs for services on one phase', () => {
+    it("prefers the article tariff for an unsaved service without overriding a designated supplier or saved choice", () => {
+        const value = source();
+        value.purchases[0].type_achat = 'SOUS_TRAITANCE';
+        value.offers.push({ ...value.offers[0], id:'preferred', supplierId:'preferred-supplier', preferred:true });
+        expect(servicePurchasePreparations(value, [])[0]).toMatchObject({supplierId:'preferred-supplier', service:{ selection:{ catalogueId:'preferred' }}});
+        expect(servicePurchasePreparations(value, selections)[0].supplierId).toBe('supplier');
+        expect(servicePurchasePreparations(value, [{...selections[0],catalogueId:null}])[0].supplierId).toBeNull();
+        value.purchases[0].fournisseur_id = 'supplier';
+        expect(servicePurchasePreparations(value, [])[0].supplierId).toBe('supplier');
+        value.purchases[0].fournisseur_id = 'missing';
+        expect(servicePurchasePreparations(value, [])[0].supplierId).toBeNull();
+    });
+    it("does not guess between multiple tariffs or use an incompatible unit", () => {
+        const value = source();
+        value.purchases[0].type_achat = 'SOUS_TRAITANCE';
+        value.offers.push({ ...value.offers[0], id:'second', supplierId:'other' });
+        expect(servicePurchasePreparations(value, [])[0].supplierId).toBeNull();
+        value.offers[2].unit = 'KG';
+        expect(servicePurchasePreparations(value, [])[0].supplierId).toBe('supplier');
+    });
     it('prepares only the missing ten pieces of coating and keeps polishing covered', () => {
         const [coat, polish] = servicePurchasePreparations(source(), selections);
         expect(coat).toMatchObject({ missing: 10, ordered: 10, service: { existingQuantity: 100, realQuantity: 110 },

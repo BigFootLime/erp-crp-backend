@@ -4,14 +4,9 @@ import { readCommercialEmailSetting } from "../../../shared/email/commercial-ema
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
 import { HttpError } from "../../../utils/httpError";
 import { insertAuditLog, type AuditContext } from "./commande-fournisseur.repository";
-import { lockRfqTx, materialRfqSupplierEmail } from "./material-rfq.repository";
+import { lockRfqTx, materialRfqSupplierEmails, normalizeRfqEmail, resolveRfqSupplierEmail } from "./material-rfq.repository";
 
 type Db = Pick<PoolClient, "query">;
-const validEmail = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
-const normalizeEmail = (email: string | null) => {
-  const clean = email?.trim().toLowerCase();
-  return clean && clean.length <= 254 && validEmail.test(clean) ? clean : null;
-};
 
 export async function readFrozenMaterialRfqPdf(id: string, tx: Db = pool) {
   const { rows: [header] } = await tx.query<{ pdf: Buffer | null }>(
@@ -51,10 +46,10 @@ export async function claimMaterialRfqDispatch(id: string, supplierId: string, a
     const setting = await readCommercialEmailSetting(tx);
     if (!setting.value_json.enabled) return null;
     const { rows: [row] } = await tx.query<{
-      state: string; supplierEmail: string | null; actorEmail: string | null; active: boolean; blocked: boolean;
+      state: string; supplierEmail: string | null; primaryEmail: string | null; actorEmail: string | null; active: boolean; blocked: boolean;
       busy: boolean; expired: boolean; mode: "test" | "production" | null; originalRecipient: string | null;
     }>(
-      `SELECT s.send_status AS state,${materialRfqSupplierEmail} AS "supplierEmail",
+      `SELECT s.send_status AS state,${materialRfqSupplierEmails},
         CASE WHEN u.directory_profile_id IS NOT NULL THEN u.directory_email ELSE u.email END AS "actorEmail",
         f.actif IS NOT FALSE AND COALESCE(f.status,'') NOT IN ('archive','inactif') AS active,
         s.dispatch_mode AS mode,s.dispatch_recipient AS "originalRecipient",
@@ -67,11 +62,11 @@ export async function claimMaterialRfqDispatch(id: string, supplierId: string, a
       [id, supplierId, audit.user_id, setting.mode],
     );
     if (!row || row.state === "SENT" || row.busy) return null;
-    const supplierEmail = normalizeEmail(row.supplierEmail);
+    const supplierEmail = resolveRfqSupplierEmail(row.supplierEmail, row.primaryEmail);
     const sink = process.env.CERP_E2E_ISOLATED === "1" && process.env.CERP_E2E_MANAGED_STACK === "1" &&
       process.env.CERP_E2E_EMAIL_SINK === "1";
     const recipient = row.originalRecipient ??
-      (setting.mode === "test" && !sink ? normalizeEmail(row.actorEmail) : supplierEmail);
+      (setting.mode === "test" && !sink ? normalizeRfqEmail(row.actorEmail) : supplierEmail);
     const issue = !row.active ? "Fournisseur inactif." :
       row.blocked || row.expired ? "Vérifiez la remise du précédent envoi avant de relancer." :
       !supplierEmail ? "Renseignez une adresse valide dans la fiche fournisseur ou désignez un contact principal avec une adresse." :

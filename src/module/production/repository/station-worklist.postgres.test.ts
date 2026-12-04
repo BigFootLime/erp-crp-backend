@@ -3,7 +3,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pool from "../../../config/database";
 import { dossierSourceHash } from "../domain/of-dossier";
-import { repoWorklist } from "./station.repository";
+import { repoResolveScan, repoWorklist } from "./station.repository";
 
 const dbName = "cerp_station_worklist_fixture";
 const appUrl = new URL(process.env.DATABASE_URL ?? "postgresql://127.0.0.1/off");
@@ -146,5 +146,18 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
     expect(cutting.map(row => row.of_id).sort((a,b)=>a-b)).toEqual([1,11,13]);
     expect((await repoWorklist({...filters,q:"OF-STATION-5",limit:1}))).toEqual([]);
     expect((await owner.query("SELECT statut FROM ordres_fabrication WHERE id=1")).rows).toEqual([{statut:"BROUILLON"}]);
+  });
+
+  it("retrouve un OF par son id interne et ne confond jamais sa phase avec un autre OF", async () => {
+    await seed(16, { machineId: otherMachine, secondOperation: true });
+    await seed(30, { machineId: otherMachine });
+    await owner.query("UPDATE ordres_fabrication SET numero='OF-ATELIER-A' WHERE id=16");
+    const filters = {machineId:null,workshopZone:"USINAGE",q:"16",machineOnly:false,materialOnly:true,includeBlocked:true,limit:1};
+    const rows = await repoWorklist(filters);
+    expect(rows).toMatchObject([{of_id:16, of_numero:"OF-ATELIER-A",phase:10}]);
+    expect(await repoResolveScan("16/10",true)).toMatchObject({of_id:16,phase:10,operation_id:rows[0].operation_id});
+    expect(await repoResolveScan("16/30",true)).toMatchObject({of_id:16,phase:null,operation_id:null});
+    expect(await repoResolveScan("OF-ATELIER-A/20",true)).toMatchObject({of_id:16,operation_id:null});
+    expect(await repoResolveScan("OF-ATELIER-A/20",false)).toMatchObject({of_id:16,phase:20});
   });
 });

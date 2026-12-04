@@ -10,6 +10,7 @@ import {
 import { repoCreateEmplacement } from "../../stock/repository/stock-locations.repository";
 import { issueLabel, resolveIdentification, printLabel } from '../../identification/identification.service';
 import { readMaterialBarInventoryTx } from '../../stock/repository/material-bar-inventory.repository';
+import { readMaterialBarCoverageTx } from '../../production/repository/material-bar-coverage.repository';
 import { allocateReceivedBarCodesTx } from '../../stock/repository/material-bar-receipt-code.repository';
 import { generateStockLotCode } from '../../../shared/codes/stock-lot-code.service';
 import { prepareGroupedReceipt,confirmGroupedReceipt } from './grouped-receipts.repository';
@@ -913,6 +914,9 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     expect(inventory.bars.map(bar => [bar.code, bar.lengthMm])).toEqual([
       [`${secondLotCode}-1`, 1500], [`${secondLotCode}-2`, 1500],
     ]);
+    const coverage = await readMaterialBarCoverageTx(pool, [bars[1].batch_id]);
+    expect(coverage[bars[1].batch_id].bars.map(bar => [bar.id, bar.code, bar.lengthMm]))
+      .toEqual(inventory.bars.map(bar => [bar.id, bar.code, bar.lengthMm]));
     const actor = { ...audit(), role: "Directeur", request_id: null, correlation_id: null };
     const issued = await issueLabel({ body: { entity_type: "STOCK_MATERIAL_BAR", entity_id: bars[2].id },
       actor, idempotencyKey: randomUUID() });
@@ -1235,7 +1239,8 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
         let reachedLotLock = false;
         for (let attempt = 0; attempt < 100 && !reachedLotLock; attempt++) {
           reachedLotLock = (await existingLotDecision.query(
-            "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory'",
+            // pg_stat_activity can cache the first snapshot for the entire transaction.
+            "SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))",
           )).rowCount === 1;
           if (!reachedLotLock) await new Promise(resolve => setTimeout(resolve, 10));
         }
@@ -1363,8 +1368,12 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
   it.skipIf(!externalEnabled)(
     "caps external WIP, rejects concurrent over-allocation and replays one transfer without stock duplication",
     async () => {
-      const f = await subcontractFixture(),
+      const f = await subcontractFixture(true, { operations: [
+        { phase: 10, type_operation: "SOUS_TRAITANCE" }, { phase: 20, type_operation: "USINAGE" },
+      ] }),
         next = randomUUID();
+      // Planning only reads committed preparations or validated historical frozen routes.
+      await pool.query("UPDATE public.ordres_fabrication SET technical_readiness='VALIDATED',preparation_rules_version=1 WHERE id=$1", [f.ofId]);
       await pool.query(
         "UPDATE public.of_revisions SET statut='ACTIVE' WHERE of_id=$1",
         [f.ofId],
@@ -1426,7 +1435,9 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       });
       const processing = await readProcessingLine(pool, f.line);
       expect(processing.transferred).toBe(40);
-      expect(processing.queues.TO_PACK).toBe(20);
+      expect(processing.queues.TO_PACK).toBe(0);
+      expect(processing.stocked).toBe(0);
+      expect((await getSubcontractFlow(f.packageId)).flow!.returns[0].transferable).toBe(20);
       expect(
         Number(
           (
@@ -1448,7 +1459,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       ).rejects.toMatchObject({
         code: "SUBCONTRACT_TRANSFER_QUANTITY_EXCEEDED",
       });
-      await packReceipt(
+      await expect(packReceipt(
         f.receipt,
         f.line,
         {
@@ -1459,16 +1470,19 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
           packageCount: 1,
         },
         audit(),
-      );
-      await repoCreateStockReceipt(
+      )).rejects.toMatchObject({ code: "SUBCONTRACT_MATERIAL_STOCK_FORBIDDEN" });
+      await expect(repoCreateStockReceipt(
         f.receipt,
         f.line,
         { qty: 20, dst_magasin_id: warehouse, dst_emplacement_id: place },
         audit(),
         randomUUID(),
-      );
+      )).rejects.toMatchObject({ code: "SUBCONTRACT_MATERIAL_STOCK_FORBIDDEN" });
+      // The remaining 20 released pieces must follow the route, never raw-material stock.
+      await transferSubcontractReturn(f.packageId, { ...body, quantity: 20, expected_version: current.version }, audit(), randomUUID());
       const shared = (await getSubcontractFlow(f.packageId)).flow!;
-      expect(shared).toMatchObject({ released: 40, transferred: 40 });
+      expect(shared).toMatchObject({ released: 60, transferred: 60 });
+      expect(await readProcessingLine(pool, f.line)).toMatchObject({ packed: 0, stocked: 0, transferred: 60 });
       expect(shared.returns[0].transferable).toBe(0);
       await expect(
         transferSubcontractReturn(
@@ -1486,7 +1500,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       );
       expect((await getSubcontractFlow(f.packageId)).flow).toMatchObject({
         released: 0,
-        transferred: 40,
+        transferred: 60,
       });
       await expect(
         transferSubcontractReturn(
@@ -1502,7 +1516,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
         {
           ...body,
           action: "RETURN",
-          quantity: 40,
+          quantity: 60,
           expected_version: changed.version,
         },
         audit(),
@@ -1519,7 +1533,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
         true,
       );
       const task = snapshot.tasks.find((t) => t.operationId === f.operationId)!;
-      task.view = "external";
+      expect(task.view).toBe("external");
       await hydrateExternalPlanning(
         pool,
         [task],
@@ -1553,6 +1567,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
         }),
         from = new Date().toISOString(),
         to = new Date(Date.now() + 30 * 86400000).toISOString();
+      await pool.query("UPDATE public.ordres_fabrication SET technical_readiness='VALIDATED',preparation_rules_version=1 WHERE id=$1", [f.ofId]);
       await pool.query(
         "UPDATE public.commande_fournisseur_ligne SET date_promesse=CURRENT_DATE+10 WHERE id=(SELECT supplier_order_line_id FROM public.subcontract_work_packages WHERE id=$1)",
         [f.packageId],
@@ -1834,10 +1849,26 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
   });
   it("rejects manual receipt-lot stock entry through the common posting service", async () => {
     const f = await fixture(60);
-    const movement = await repoCreateMovement(manualMovement(f), audit());
-    await expect(
-      repoPostMovement(movement.movement.id, {}, audit(), randomUUID()),
-    ).rejects.toMatchObject({ code: "RECEIPT_PACKAGING_REQUIRED" });
+    await expect(repoCreateMovement(manualMovement(f), audit()))
+      .rejects.toMatchObject({ status: 422, code: "STOCK_ENTRY_SOURCE_REQUIRED" });
+    expect((await pool.query("SELECT 1 FROM public.stock_movement_lines WHERE lot_id=$1", [f.lot])).rows).toHaveLength(0);
+    // An existing draft from an internal flow cannot be posted manually either.
+    const draft = await repoCreateMovement(manualMovement(f), audit(), { trusted_source_flow: true });
+    await expect(repoPostMovement(draft.movement.id, {}, audit(), randomUUID()))
+      .rejects.toMatchObject({ status: 422, code: "STOCK_ENTRY_SOURCE_REQUIRED" });
+    // Even the owning stock transaction must enforce the receipt's packaging policy.
+    const tx = await pool.connect();
+    try {
+      await tx.query("BEGIN");
+      await expect(repoPostMovement(draft.movement.id, {}, audit(), randomUUID(), tx))
+        .rejects.toMatchObject({ status: 409, code: "RECEIPT_PACKAGING_REQUIRED" });
+    } finally {
+      await tx.query("ROLLBACK");
+      tx.release();
+    }
+    expect((await pool.query("SELECT status FROM public.stock_movements WHERE id=$1", [draft.movement.id])).rows)
+      .toEqual([{ status: "DRAFT" }]);
+    expect((await readProcessingLine(pool, f.line)).stocked).toBe(0);
   });
   it("guards an importer that inserts a posted header before attaching its receipt lot", async () => {
     const f = await fixture(60),
@@ -1846,6 +1877,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       await tx.query("BEGIN");
       const movement = await repoCreateMovement(manualMovement(f), audit(), {
         client: tx,
+        trusted_source_flow: true,
       });
       const saved = await tx.query(
         "DELETE FROM public.stock_movement_lines WHERE movement_id=$1::uuid RETURNING *",
@@ -2056,7 +2088,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       tx.release();
     }
   });
-  it("links a subcontract return to its dispatched lot, OF and operation before MP stocking", async () => {
+  it("links a subcontract return to its dispatched lot, OF and operation and refuses raw-material stocking", async () => {
     const f = await subcontractFixture();
     expect((await readProcessingLine(pool, f.line)).subcontract?.linked).toBe(
       false,
@@ -2081,27 +2113,15 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       "UPDATE public.lots SET lot_status='LIBERE' WHERE id=$1::uuid",
       [f.lot],
     );
-    await packReceipt(
-      f.receipt,
-      f.line,
-      {
-        idempotencyKey: randomUUID(),
-        expectedVersion: 2,
-        quantity: 50,
-        packaging: "Bac",
-        packageCount: 1,
-      },
-      audit(),
-    );
-    await repoCreateStockReceipt(
-      f.receipt,
-      f.line,
-      body(50),
-      audit(),
-      randomUUID(),
-    );
+    const before = await readProcessingLine(pool, f.line);
+    await expect(packReceipt(f.receipt, f.line, {
+      idempotencyKey: randomUUID(), expectedVersion: before.version, quantity: 50, packaging: "Bac", packageCount: 1,
+    }, audit())).rejects.toMatchObject({ status: 409, code: "SUBCONTRACT_MATERIAL_STOCK_FORBIDDEN" });
+    await expect(repoCreateStockReceipt(f.receipt, f.line, body(50), audit(), randomUUID()))
+      .rejects.toMatchObject({ status: 409, code: "SUBCONTRACT_MATERIAL_STOCK_FORBIDDEN" });
     const line = await readProcessingLine(pool, f.line);
-    expect(line.stocked).toBe(50);
+    expect(line).toMatchObject({ version: before.version, packed: 0, stocked: 0, transferred: 0 });
+    expect(line.subcontract?.links).toHaveLength(1);
     expect(line.subcontract?.links[0]).toMatchObject({
       source_lot_id: f.sourceLot,
       of_operation_id: f.operationId,

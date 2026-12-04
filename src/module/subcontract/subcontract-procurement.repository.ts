@@ -102,6 +102,7 @@ export async function readSubcontractProcurementTx(tx: Db, ofId: number, selecti
         articleId: string;
         supplierId: string;
         supplierName: string;
+        preferred: boolean;
         unit: string;
         price: number | null;
         currency: string;
@@ -112,9 +113,12 @@ export async function readSubcontractProcurementTx(tx: Db, ofId: number, selecti
         minimumQuantity: number | null;
     }>(`
     SELECT c.id::text,c.article_id::text AS "articleId",c.fournisseur_id::text AS "supplierId",COALESCE(f.nom,f.raison_sociale) AS "supplierName",
+      (profile.preferred_catalogue_id IS NOT DISTINCT FROM c.id) AS preferred,
       c.unite AS unit,c.prix_unitaire::float8 AS price,c.devise AS currency,c.delai_jours AS delay,c.reference_fournisseur AS reference,
       c.forfait_ht::float8 AS forfait,c.minimum_facturation_ht::float8 AS "minimumInvoice",c.moq::float8 AS "minimumQuantity"
-    FROM public.fournisseur_catalogue c JOIN public.fournisseurs f ON f.id=c.fournisseur_id WHERE c.article_id=ANY($1::uuid[]) AND c.actif AND f.actif IS NOT FALSE
+    FROM public.fournisseur_catalogue c JOIN public.fournisseurs f ON f.id=c.fournisseur_id
+    LEFT JOIN public.article_procurement_profile profile ON profile.article_id=c.article_id
+    WHERE c.article_id=ANY($1::uuid[]) AND c.actif AND f.actif IS NOT FALSE AND COALESCE(f.status,'') NOT IN ('archive','inactif')
       AND(c.valid_from IS NULL OR c.valid_from<=current_date) AND(c.valid_to IS NULL OR c.valid_to>=current_date) ORDER BY 4,c.id`, [purchases.flatMap(p => p.article_id ? [p.article_id] : [])])).rows;
     const drafts = (await tx.query<{
         forecastOnly:boolean;
