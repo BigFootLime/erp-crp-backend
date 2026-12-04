@@ -39,7 +39,7 @@ export async function listPortalCarcoDeposits(
     async (tx) =>
       (
         await tx.query(
-          `SELECT r.id,r.external_site,r.source_version,r.received_at,r.source_as_of,
+          `SELECT r.id,r.external_site,r.source_version,r.received_at,r.source_as_of,r.preview->'workbook_selection' AS workbook_selection,
       EXISTS (SELECT 1 FROM public.demand_pilot_imports i WHERE i.carco_review_id=r.id) AS processed,
       NOT EXISTS (SELECT 1 FROM public.carco_reviews n WHERE n.client_id=r.client_id
         AND n.external_site=r.external_site AND n.source_as_of>r.source_as_of) AS latest
@@ -54,10 +54,10 @@ export async function listPortalCarcoDeposits(
   );
 }
 
-export async function portalCarcoDepositSite(clientId: string, accountId: string, id: string) {
+export async function portalCarcoReceipt(clientId: string, accountId: string, id: string) {
   return industrialTx(async (tx) => {
-    const { rows } = await tx.query<{ external_site: string }>(
-      `SELECT r.external_site
+    const { rows } = await tx.query<{ id: string; source_version: string; external_site: string; workbook_selection: DemandImportResult["workbook_selection"] | null }>(
+      `SELECT r.id, r.source_version, r.external_site, r.preview->'workbook_selection' AS workbook_selection
        FROM public.carco_reviews r
        JOIN public.client_portal_accounts a ON a.id=r.received_portal_account_id AND a.client_id=r.client_id
        JOIN public.client_portal_demand_sites s ON s.portal_account_id=a.id AND s.external_site=r.external_site
@@ -65,7 +65,7 @@ export async function portalCarcoDepositSite(clientId: string, accountId: string
       [id, clientId, accountId],
     );
     if (!rows[0]) throw new HttpError(404, "CARCO_NOT_FOUND", "Relevé introuvable.");
-    return rows[0].external_site;
+    return rows[0];
   });
 }
 export async function portalCarcoSites(clientId: string, accountId: string) {
@@ -127,10 +127,12 @@ export async function recordCarco(
   complete: boolean,
   file: Express.Multer.File,
   actor: number | { portalAccountId: string },
+  sheetName?: string,
 ) {
   const parsed = parseDemandImportFile({
     source: "VISION_SYSTEMS",
     preferSharedWorkbook: true,
+    sheet_name: sheetName,
     file,
     defaults: {
       external_site: scope.site,
@@ -139,7 +141,7 @@ export async function recordCarco(
     },
   });
   // These formats carry selected requests. Missing rows have no meaning.
-  const fullSnapshot = !parsed.format && complete;
+  const fullSnapshot = !parsed.format && !parsed.selected_rows_only && !parsed.workbook_selection?.excluded_sheets.length && complete;
   if (!parsed.summary.total || parsed.summary.total > 5000)
     throw new HttpError(
       422,
@@ -181,6 +183,8 @@ export async function recordCarco(
       if (
         (typeof actor !== "number" && previousVersion.received_portal_account_id !== actor.portalAccountId) ||
         previousVersion.content_sha256 !== hash ||
+        ((previousVersion.preview.workbook_selection || sheetName !== undefined) &&
+          previousVersion.preview.workbook_selection?.sheet_name !== parsed.workbook_selection?.sheet_name) ||
         previousVersion.complete_snapshot !== fullSnapshot ||
         +previousVersion.source_as_of !== Date.parse(asOf)
       )
@@ -451,6 +455,7 @@ export async function getCarco(scope: Scope, id?: string) {
     complete: review.complete_snapshot,
     latest: isLatest,
     file: review.source_file_name,
+    workbook_selection: preview.workbook_selection ?? null,
     format: preview.format ?? null,
     summary: qualified.summary,
     lines: qualified.preview_rows,

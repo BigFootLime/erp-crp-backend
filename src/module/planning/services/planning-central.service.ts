@@ -71,7 +71,7 @@ export function assertCentralActivation(actual: CentralSnapshot["activation"], r
 }
 function stale() { return new HttpError(409,"PLANNING_SIMULATION_OBSOLETE",
   "Les données ont changé. Recalculez la simulation avant de l'appliquer.",{recalculate:true}); }
-type SimulationInput = CentralSimulationInput & { cuttingSurplus?: CuttingSurplusIntent };
+type SimulationInput = CentralSimulationInput & { cuttingSurplus?: CuttingSurplusIntent; planningScopeVersion?: 1 };
 async function assertCuttingSurplusInput(input: SimulationInput, tx: PoolClient) {
   if (!input.cuttingSurplus) return [];
   const { ofId, token, debitIds } = input.cuttingSurplus;
@@ -85,7 +85,15 @@ async function assertCuttingSurplusInput(input: SimulationInput, tx: PoolClient)
 async function simulationSnapshot(input:SimulationInput,tx:PoolClient) {
   const dependencies=await readCentralDependencies(tx);
   let included: Set<string>;
-  try { included=dependencyClosure(dependencies,input.changes.map(c=>c.taskId),'both'); }
+  try {
+    const ids = input.changes.map(change => change.taskId);
+    included = dependencyClosure(dependencies,ids,input.limitToRequestedTasks ? 'upstream' : 'both');
+    if (input.limitToRequestedTasks) {
+      // Preserve commitments on other resources that directly depend on a requested step.
+      const requested = new Set(ids);
+      for (const edge of dependencies) if (requested.has(edge.predecessorId)) included.add(edge.successorId);
+    }
+  }
   catch { throw new HttpError(422,'PLANNING_CHAIN_TOO_DENSE','Cette chaîne dépasse 10 000 opérations.'); }
   const query={from:input.from,to:input.to,limit:10000,includeTaskIds:[...included]};
   const selected=await readCentralSnapshot({...query,taskIdsOnly:true},tx,false);
@@ -100,7 +108,7 @@ async function simulationSnapshot(input:SimulationInput,tx:PoolClient) {
   // all competing reservations, and the complete dependency closure.
   const capacities=new Set(selected.resources.filter(r=>ids.has(r.id)).map(r=>r.capacityId??r.id));
   const capacityResourceIds=selected.resources.filter(r=>ids.has(r.id)||capacities.has(r.capacityId??r.id)).map(r=>r.id);
-  const snapshot=await scopeClientUrgency(await readCentralSnapshot({...query,capacityResourceIds},tx,false),input,tx);
+  const snapshot=await scopeClientUrgency(await readCentralSnapshot({...query,capacityResourceIds,committedCapacityOnly:input.limitToRequestedTasks},tx,false),input,tx);
   if(input.preserveCommitted)for(const task of snapshot.tasks)if(task.committed)task.locked=true;
   if (input.cuttingSurplus) {
     attachCuttingSurplus(snapshot.tasks, await assertCuttingSurplusInput(input, tx), input.cuttingSurplus);
@@ -164,11 +172,11 @@ async function createCentralSimulationTx(input: SimulationInput, audit: AuditCon
       if(!task || task.version!==change.expectedVersion)throw stale();
     }
     const result = snapshot ? assertUrgencyResult(commandResult(await computeSchedule({tasks:snapshot.tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,
-      from:input.from,requested:input.changes,reserveOperationMargin:true})),snapshot,input) : noSlotChanges();
+      from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks})),snapshot,input) : noSlotChanges();
     const latest=(await tx.query<{revision:string}>('SELECT revision::text FROM public.planning_central_settings WHERE singleton FOR SHARE')).rows[0];
     if(latest.revision!==input.revision)throw stale();
     const {rows}=await tx.query<{id:string}>(`INSERT INTO public.planning_simulations(created_by,base_revision,request,result)
-      VALUES($1,$2,$3::jsonb,$4::jsonb) RETURNING id::text`,[audit.user_id,input.revision,JSON.stringify(input),JSON.stringify(result)]);
+      VALUES($1,$2,$3::jsonb,$4::jsonb) RETURNING id::text`,[audit.user_id,input.revision,JSON.stringify(input.preserveCommitted ? {...input,planningScopeVersion:1} : input),JSON.stringify(result)]);
     return {id:rows[0].id,revision:input.revision,result};
 }
 export async function getCentralSimulation(id:string,audit:AuditContext) {
@@ -197,12 +205,14 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
     if(states[0].revision!==revision || simulation.base_revision!==revision)throw stale();
     if(!simulation.result.feasible)throw new HttpError(409,"PLANNING_SIMULATION_INFEASIBLE","Résolvez les conflits de la simulation.");
     const input=simulation.request;
+    // Older whole-OF previews could include work exclusively owned by another OF.
+    if (input.preserveCommitted && input.planningScopeVersion !== 1) throw stale();
     if (input.cuttingSurplus && (Date.now() >= Date.parse(input.cuttingSurplus.expiresAt) ||
         simulation.result.changes.some(change => Date.parse(change.after.start) < Date.now()))) throw stale();
     const current = input.cuttingSurplus && !input.changes.length ? null : await simulationSnapshot(input, tx);
     if (!current) await assertCuttingSurplusInput(input, tx);
     // Recompute from canonical state, never trust a client-supplied or outdated schedule result.
-    const result = current ? assertUrgencyResult(commandResult(await computeSchedule({tasks:current.tasks,resources:current.resources,dependencies:current.dependencies,from:input.from,requested:input.changes,reserveOperationMargin:true})),current,input)
+    const result = current ? assertUrgencyResult(commandResult(await computeSchedule({tasks:current.tasks,resources:current.resources,dependencies:current.dependencies,from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks})),current,input)
       : noSlotChanges();
     if(!result.feasible || centralCanonicalJson(result.changes)!==centralCanonicalJson(simulation.result.changes))throw stale();
     // Batch moves can exchange slots; exclusions are checked against the final transaction state.
@@ -293,11 +303,13 @@ export async function createOfAutoSimulation(ofId:number,earliestStart:string,au
  const tx=await pool.connect();let tasks:CentralSnapshot['tasks'];let revision:string;
  try{
   await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-  const own=await readCentralSnapshot({from,to,of_id:ofId,limit:10000},tx,false);
+  const own=await readCentralSnapshot({from,to,of_id:ofId,completeOf:true,limit:10000},tx,false);
   if(!own.tasks.length)throw new HttpError(409,'PLANNING_OF_NOT_READY','Cet OF ne possède pas de dossier validé à planifier.');
   if(own.nextCursor)throw new HttpError(422,'PLANNING_CHAIN_TOO_DENSE','Cet OF dépasse la capacité du calcul.');
-  const linked=dependencyClosure(await readCentralDependencies(tx),own.tasks.map(t=>t.id),'both');
-  const complete=await readCentralSnapshot({from,to,includeTaskIds:[...linked],limit:10000},tx,false);
+  let linked:Set<string>;
+ try { linked=dependencyClosure(await readCentralDependencies(tx),own.tasks.map(t=>t.id),'upstream'); }
+ catch { throw new HttpError(422,'PLANNING_CHAIN_TOO_DENSE','La chaîne de cet OF dépasse la capacité du calcul.'); }
+  const complete=await readCentralSnapshot({from,to,includeTaskIds:[...linked],taskIdsOnly:true,limit:10000},tx,false);
   if(complete.nextCursor)throw new HttpError(422,'PLANNING_CHAIN_TOO_DENSE','La chaîne de cet OF dépasse la capacité du calcul.');
   tasks=complete.tasks.filter(t=>t.ofId===ofId||t.source==='PROGRAMMING'&&linked.has(t.id));revision=complete.revision;
   await tx.query('COMMIT');
@@ -305,7 +317,7 @@ export async function createOfAutoSimulation(ofId:number,earliestStart:string,au
  const changes=tasks.filter(t=>!t.committed&&!t.locked&&t.commitment!=='DONE'&&t.commitment!=='STARTED').map(t=>({taskId:t.id,expectedVersion:t.version,earliestStart,autoAssign:autoAssign&&t.source==='OPERATION'}));
  if(!changes.length)throw new HttpError(409,'PLANNING_OF_ALREADY_PLACED','Les opérations de cet OF sont déjà engagées ou démarrées.');
  if(changes.length>100)throw new HttpError(422,'PLANNING_OF_TOO_DENSE','Cet OF dépasse 100 opérations. Préparez son découpage avec le planificateur.');
- const intent={revision,from,to,changes,preserveCommitted:true};
+ const intent={revision,from,to,changes,preserveCommitted:true,limitToRequestedTasks:true as const};
  return {...await createCentralSimulation(intent,audit,key),intent,tasks};
 }
 

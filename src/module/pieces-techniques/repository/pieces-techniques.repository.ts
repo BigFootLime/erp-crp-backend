@@ -2533,7 +2533,8 @@ export async function activatePreparedPieceTx(tx: PoolClient, id: string, audit:
   if (row.statut === 'OBSOLETE') throw new HttpError(409,'PIECE_OBSOLETE','Une pièce obsolète ne peut pas être activée par la préparation.');
   if (row.statut !== 'DRAFT') return;
   const commentaire='Activation lors de la validation du dossier de préparation OF.';
-  await tx.query(`UPDATE public.pieces_techniques SET statut='ACTIVE',en_fabrication=0,updated_by=$2,updated_at=now()
+  // PostgreSQL infers the target type for the literal on both boolean and historical numeric columns.
+  await tx.query(`UPDATE public.pieces_techniques SET statut='ACTIVE',en_fabrication='0',updated_by=$2,updated_at=now()
     WHERE id=$1::uuid`,[id,audit.user_id]);
   await tx.query(`INSERT INTO public.pieces_techniques_historique(piece_technique_id,user_id,ancien_statut,nouveau_statut,commentaire)
     VALUES($1::uuid,$2,'DRAFT','ACTIVE',$3)`,[id,audit.user_id,commentaire]);

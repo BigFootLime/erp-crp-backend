@@ -44,6 +44,7 @@ router.post(
       .extend({
         source_version: z.string().trim().min(1).max(160),
         source_as_of: z.string().datetime({ offset: true }),
+        sheet_name: z.string().min(1).max(31).optional(),
         complete_snapshot: z.enum(["true", "false"]).default("false"),
       })
       .parse(req.body);
@@ -61,6 +62,7 @@ router.post(
       input.complete_snapshot === "true",
       req.file,
       req.user!.id,
+      input.sheet_name,
     );
     res.json(await getCarco(s, id));
   }),

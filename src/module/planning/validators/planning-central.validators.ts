@@ -19,6 +19,7 @@ export const centralWindowSchema = z.object({
   { message: "La fenêtre doit couvrir entre un instant et douze mois." });
 export const centralSimulationSchema = z.object({
   preserveCommitted:z.boolean().optional(),
+  limitToRequestedTasks:z.literal(true).optional(),
   revision: z.string().regex(/^\d+$/), from: instant, to: instant,
   urgency: z.object({client_id:z.string().trim().min(1).max(100),promise_event_id:z.string().guid()}).strict().optional(),
   changes: z.array(z.object({ taskId: z.string().min(1).max(100), expectedVersion: z.string().min(1).max(200),
@@ -27,6 +28,7 @@ export const centralSimulationSchema = z.object({
   }).refine(change => !change.autoAssign || !change.resourceIds, { message: "Choisissez une affectation automatique ou une ressource explicite." })).min(1).max(100),
 }).refine(q => Date.parse(q.to) > Date.parse(q.from) && Date.parse(q.to) - Date.parse(q.from) <= 367 * 86400000,
   { message: "Fenêtre de simulation invalide." })
+  .refine(q => !q.limitToRequestedTasks || q.preserveCommitted, { message: "Une simulation ciblée doit conserver les engagements." })
   .refine(q => new Set(q.changes.map(c => c.taskId)).size === q.changes.length, { message: "Une opération ne peut être déplacée deux fois." });
 export const centralApplySchema = z.object({ revision: z.string().regex(/^\d+$/) });
 export const centralUnplanSchema = z.object({

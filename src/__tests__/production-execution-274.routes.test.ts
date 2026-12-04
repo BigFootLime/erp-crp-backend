@@ -680,6 +680,36 @@ describe("#274 anti-IDOR", () => {
     expect(res.status).toBe(403);
   });
 
+  it.each([OPERATOR, CHEF])("renvoie tous les pointages actifs du compte connecté au planning (%s)", async role => {
+    const nextOperation = "44444444-4444-4444-8444-444444444444";
+    const nextMachine = "55555555-5555-4555-8555-555555555555";
+    mocks.poolQuery.mockImplementation((sql: string, values: unknown[]) => {
+      if (sql.includes("WHERE p.operator_user_id = $1::int AND p.status = 'RUNNING'")) {
+        expect(values).toEqual([7]);
+        expect(sql).not.toMatch(/\bLIMIT\b/i);
+        return { rows: [
+          executionRow({ of_id: "10" }),
+          executionRow({
+            id: "66666666-6666-4666-8666-666666666666", time_type: "MACHINE",
+            of_id: "11", of_numero: "OF-2026-0011", operation_id: nextOperation,
+            operation_phase: 20, machine_id: nextMachine, machine_code: "TOUR-02",
+          }),
+        ] };
+      }
+      return { rows: [] };
+    });
+    const response = await request(app).get(`${BASE}/operator-board?limit=1`)
+      .set("x-test-role", role).set("x-test-user-id", "7").expect(200);
+    expect(response.body).toMatchObject({
+      operator_user_id: 7,
+      active: [
+        { operator: { id: 7 }, of: { id: 10 }, operation: { id: OP_ID, phase: 10 }, machine: { id: MACHINE_ID } },
+        { operator: { id: 7 }, of: { id: 11 }, operation: { id: nextOperation, phase: 20 }, machine: { id: nextMachine } },
+      ],
+      paused: [],
+    });
+  });
+
   it("ne propose au poste opérateur que des OF libérés ou en pause", async () => {
     let candidateSql = "";
     mocks.poolQuery.mockImplementation((sql: string) => {

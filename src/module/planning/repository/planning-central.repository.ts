@@ -142,11 +142,12 @@ SELECT tasks.*,owner.client_id,customer.company_name AS client_name,
    AND ($5::text IS NULL OR resource_id=$5 OR (committed_start IS NULL AND $5=ANY(forecast_resource_ids)))
   AND ($12::text IS NULL OR owner.client_id=$12)
   AND (NOT $10::boolean OR tasks.id=ANY($8::text[]))
+  AND (NOT $15::boolean OR committed_start IS NOT NULL OR tasks.id=ANY($8::text[]))
   AND ($11::text[] IS NULL OR resource_id=ANY($11::text[]) OR tasks.id=ANY($8::text[])
     OR (committed_start IS NULL AND forecast_resource_ids && $11::text[]))
  AND ($9::text IS NULL OR $9='all' OR ($9='backlog' AND committed_start IS NULL)
       OR ($9='placed' AND (committed_start IS NOT NULL OR forecast_start IS NOT NULL)))
-  AND ($9='backlog' OR tasks.id=ANY($8::text[]) OR COALESCE(forecast_start,committed_start) IS NULL OR
+  AND (($14::boolean AND tasks.of_id=$3) OR $9='backlog' OR tasks.id=ANY($8::text[]) OR COALESCE(forecast_start,committed_start) IS NULL OR
       (committed_start<$2::timestamptz AND committed_end>$1::timestamptz) OR
       (forecast_start<$2::timestamptz AND forecast_end>$1::timestamptz))
 )
@@ -328,6 +329,7 @@ export async function readCentralDependencies(tx: CentralQuery): Promise<Depende
 
 export async function readCentralSnapshot(query: Omit<CentralWindow,'include_coverage'> & {
   includeTaskIds?: string[]; include_coverage?: boolean; taskIdsOnly?:boolean; capacityResourceIds?:string[];
+  completeOf?: boolean; committedCapacityOnly?: boolean;
   includeResourceAvailability?: boolean
 }, tx?: CentralQuery, includeCoverage = true): Promise<CentralSnapshot> {
   if (!tx) {
@@ -344,7 +346,7 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
   const eligibleOfIds = await readPlanningEligibleOfIds(tx, query.of_id ? [query.of_id] : undefined);
   const { rows } = await tx.query<Row>(TASK_QUERY,[query.from,query.to,query.of_id ?? null,query.search ?? null,
     query.resource_id ?? null,query.cursor ?? null,query.limit+1,query.includeTaskIds ?? [],query.placement ?? null,
-    query.taskIdsOnly??false,query.capacityResourceIds??null,query.client_id??null,eligibleOfIds]);
+    query.taskIdsOnly??false,query.capacityResourceIds??null,query.client_id??null,eligibleOfIds,query.completeOf??false,query.committedCapacityOnly??false]);
   const more = rows.length > query.limit;
   const visible = more ? rows.slice(0,query.limit) : rows;
   const targets=await readReplenishmentPlanningTargets(tx,visible.flatMap(row=>row.of_id==null?[]:[num(row.of_id)]));

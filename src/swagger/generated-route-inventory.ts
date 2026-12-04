@@ -8,7 +8,7 @@ export type GeneratedRouteContract = {
   rbac: readonly string[];
 };
 
-export const GENERATED_ROUTE_SOURCE_SHA256 = "2b0da452e2d89d16a1f6d0f33f55313cec83f48d80bd92264fc8b34e24e00cd1";
+export const GENERATED_ROUTE_SOURCE_SHA256 = "48a73b431449c60b0b3a2aa2cd309e90886c2095c744f3a0741c0b48158f96aa";
 export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
@@ -3638,7 +3638,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/client-portal/demand",
-    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:77",
+    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:75",
     "middleware": [
       "anonymous",
       "authenticateClientPortal",
@@ -3653,7 +3653,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/client-portal/demand/{id}",
-    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:81",
+    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:79",
     "middleware": [
       "anonymous",
       "authenticateClientPortal",
@@ -3668,7 +3668,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/client-portal/demand/{id}/response",
-    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:82",
+    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:80",
     "middleware": [
       "anonymous",
       "authenticateClientPortal",
@@ -3714,7 +3714,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/client-portal/demand/carco/{id}/return",
-    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:66",
+    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:64",
     "middleware": [
       "anonymous",
       "authenticateClientPortal",
@@ -3729,7 +3729,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/client-portal/demand/imports",
-    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:79",
+    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:77",
     "middleware": [
       "anonymous",
       "authenticateClientPortal",
@@ -3744,7 +3744,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/client-portal/demand/manual",
-    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:80",
+    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:78",
     "middleware": [
       "anonymous",
       "authenticateClientPortal",
@@ -3759,7 +3759,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/client-portal/demand/preview",
-    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:78",
+    "source": "src/module/demand-pilot/routes/demand-pilot-portal.routes.ts:76",
     "middleware": [
       "anonymous",
       "authenticateClientPortal",
@@ -7295,7 +7295,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/demand-pilot/carco/{id}/bind",
-    "source": "src/module/demand-pilot/routes/carco.routes.ts:125",
+    "source": "src/module/demand-pilot/routes/carco.routes.ts:127",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -7310,7 +7310,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/demand-pilot/carco/{id}/contract",
-    "source": "src/module/demand-pilot/routes/carco.routes.ts:68",
+    "source": "src/module/demand-pilot/routes/carco.routes.ts:70",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -7325,7 +7325,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/demand-pilot/carco/{id}/qualification",
-    "source": "src/module/demand-pilot/routes/carco.routes.ts:82",
+    "source": "src/module/demand-pilot/routes/carco.routes.ts:84",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -7340,7 +7340,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/demand-pilot/carco/{id}/return.csv",
-    "source": "src/module/demand-pilot/routes/carco.routes.ts:111",
+    "source": "src/module/demand-pilot/routes/carco.routes.ts:113",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -7355,7 +7355,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/demand-pilot/carco/{id}/submit",
-    "source": "src/module/demand-pilot/routes/carco.routes.ts:140",
+    "source": "src/module/demand-pilot/routes/carco.routes.ts:142",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -7370,7 +7370,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/demand-pilot/carco/latest",
-    "source": "src/module/demand-pilot/routes/carco.routes.ts:105",
+    "source": "src/module/demand-pilot/routes/carco.routes.ts:107",
     "middleware": [
       "anonymous",
       "authenticateToken",

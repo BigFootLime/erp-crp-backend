@@ -32,6 +32,7 @@ const materialArticle = randomUUID();
 let actor = 0, secretaryActor = 0, technicalActor = 0, due = "";
 let materialStock: Awaited<ReturnType<typeof seedWorkbenchStock>>;
 let productTechnical!: { piece: string; version: string };
+const finishingMachine = randomUUID();
 let beforePlanning: { activation: string; workshop_calendar_id: string | null };
 let beforeMaterialWorkflow = false;
 let beforeProductionWorkbench = false;
@@ -89,6 +90,9 @@ describe.skipIf(!isolated)("firm demand to technically validated OF", () => {
       await tx.query("INSERT INTO public.planning_resource_calendars(resource_id,machine_id,calendar_id) VALUES($1,$2,$3)", ["machine:" + machine, machine, calendar]);
       await tx.query("INSERT INTO public.gammes(id,piece_technique_version_id,code,designation,statut,is_current,created_by,updated_by) VALUES($1,$2,$3,'Vision isolé','APPLICABLE',true,$4,$4)", [gamme, technical.version, "VSG-" + suffix, actor]);
       await tx.query("INSERT INTO public.pieces_techniques_operations(piece_technique_id,gamme_id,phase,ordre,designation,type_operation,cf_id,machine_id,machine_family_code,coef,tp,tf_unit,qte,temps_fabrication,temps_total) VALUES($1,$2,10,10,'Usinage','FRAISAGE',$3,$4,'VSM',1,0.01,0.001,1,0.001,0.011)", [technical.piece, gamme, centre, machine]);
+      await tx.query("INSERT INTO public.machines(id,code,name,type,status,is_available,machine_family_code,created_by,updated_by) VALUES($1,$2,'Finition isolée','MILLING','ACTIVE',true,'VSM',$3,$3)", [finishingMachine, "VSF-"+suffix, actor]);
+      await tx.query("INSERT INTO public.planning_resource_calendars(resource_id,machine_id,calendar_id) VALUES($1,$2,$3)", ["machine:"+finishingMachine, finishingMachine, calendar]);
+      await tx.query("INSERT INTO public.pieces_techniques_operations(piece_technique_id,gamme_id,phase,ordre,designation,type_operation,cf_id,machine_ids,machine_family_code,coef,tp,tf_unit,qte,temps_fabrication,temps_total) VALUES($1,$2,20,20,'Finition','FRAISAGE',$3,ARRAY[$4::uuid],'VSM',1,0.01,0.001,1,0.001,0.011)", [technical.piece, gamme, centre, finishingMachine]);
       await tx.query("INSERT INTO public.pieces_techniques_achats(piece_technique_id,piece_technique_version_id,phase,nom,designation,type_achat,article_id,quantite,unite_prix) VALUES($1,$2,10,'Brut Vision','Brut Vision','MATIERE',$3,1,'PCE')", [technical.piece, technical.version, materialArticle]);
       await tx.query("INSERT INTO public.ged_document_links(document_id,entity_type,entity_id,link_role,created_by) VALUES('92000000-0000-4000-8000-000000000005','PIECE_TECHNIQUE_VERSION',$1,'PLAN_CLIENT',$2)", [technical.version, actor]);
       await tx.query("INSERT INTO public.quality_control_plan(id,code,label,status,trigger_type,piece_version_id,sampling_rule,created_by,updated_by) VALUES($1,$2,'Contrôle Vision isolé','DRAFT','FINAL',$3,'ALL',$4,$4)", [qualityPlan, "VQP-" + suffix, technical.version, actor]);
@@ -199,6 +203,9 @@ describe.skipIf(!isolated)("firm demand to technically validated OF", () => {
     });
     expect(reserved.material_required).toBe(true);
     const placement = ready.result.placements.find((item: { article_id: string; requested: string; operations: unknown[] }) => item.article_id === article && item.requested === due)!;
+    expect(placement.operations).toMatchObject([{phase:10},{phase:20,resource:"machine:"+finishingMachine}]);
+    expect(placement.operations[0].resource).not.toBe(placement.operations[1].resource);
+    expect(Date.parse(placement.operations[1].start)).toBeGreaterThanOrEqual(Date.parse(placement.operations[0].end));
     await expect(releasePilotOf(ofId, actor, placement.operations)).resolves.toMatchObject({ statut: "EN_COURS", releases: 1 });
     const queuedAgain = await enqueueIndustrialRun({ client_id: client, start, label: "Vision firm MAKE replay", capacity_percent: 100, months: 18, weeks: 26 }, actor);
     const recalculated = await waitRun(queuedAgain.id);
