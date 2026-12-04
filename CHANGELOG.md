@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.46
+
+- Le planning peut lire les états machines C-Pulse avec la session et le contexte d’entreprise CERP. Activation par environnement, sans migration PostgreSQL.
+
 ## CERP 2.1.45 · candidat API
 
 - Le planning peut repérer les pointages ouverts du compte connecté via le tableau opérateur existant. Chaque segment garde ses identifiants d’OF, d’opération et de machine. La limite sur les suggestions ne restreint pas les pointages en cours.
