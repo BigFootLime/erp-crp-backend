@@ -182,6 +182,8 @@ export type PieceTechnique = {
   code_piece: string
   designation: string
   designation_2: string | null
+  designation_t1?: string | null
+  designation_t2?: string | null
   prix_unitaire: number
   statut: PieceTechniqueStatut
   en_fabrication: boolean
@@ -218,6 +220,8 @@ export type CreatePieceTechniqueInput = {
   code_piece: string
   designation: string
   designation_2?: string | null
+  designation_t1?: string | null
+  designation_t2?: string | null
   prix_unitaire: number
   statut?: PieceTechniqueStatut
   en_fabrication?: boolean

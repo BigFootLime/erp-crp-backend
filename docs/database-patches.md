@@ -3,6 +3,8 @@
 CERP stores SQL patch files in `db/patches/`. The local-first production
 database is PostgreSQL on HYPERBOX2, database `cerp_prod`.
 
+`20261204_piece_typed_designations.sql` ajoute deux colonnes facultatives aux pièces techniques. L’ajout sans valeur par défaut conserve les lignes existantes sans réécriture. Appliquer avant l’API qui lit les désignations T1 et T2. En cas de retour applicatif, conserver les colonnes pour préserver les désignations saisies.
+
 ## Montage et reliquats de fin de production
 
 Les deux patchs du 2 décembre 2026 conservent les lignes existantes. Montage

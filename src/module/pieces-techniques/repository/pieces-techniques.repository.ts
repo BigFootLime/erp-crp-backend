@@ -133,6 +133,8 @@ function mapCoreRow(row: PieceTechniqueCoreRow): PieceTechnique {
     code_piece: row.code_piece,
     designation: row.designation,
     designation_2: row.designation_2,
+    designation_t1: row.designation_t1,
+    designation_t2: row.designation_t2,
     prix_unitaire: row.prix_unitaire,
     statut: row.statut,
     en_fabrication: (row.en_fabrication ?? 0) === 1,
@@ -167,6 +169,8 @@ type PieceTechniqueCoreRow = {
   code_piece: string;
   designation: string;
   designation_2: string | null;
+  designation_t1: string | null;
+  designation_t2: string | null;
   prix_unitaire: number;
   statut: PieceTechniqueStatut;
   en_fabrication: number;
@@ -258,6 +262,8 @@ function buildListWhere(filters: ListPiecesTechniquesQueryDTO) {
       p.code_piece ILIKE ${p}
       OR p.designation ILIKE ${p}
       OR p.designation_2 ILIKE ${p}
+      OR p.designation_t1 ILIKE ${p}
+      OR p.designation_t2 ILIKE ${p}
       OR p.name_piece ILIKE ${p}
       OR p.client_name ILIKE ${p}
       OR p.code_client ILIKE ${p}
@@ -593,6 +599,8 @@ export async function repoGetPieceTechnique(id: string, includes: Set<string>): 
       p.code_piece,
       p.designation,
       p.designation_2,
+      p.designation_t1,
+      p.designation_t2,
       p.prix_unitaire::float8 AS prix_unitaire,
       p.statut::text AS statut,
       p.en_fabrication::int AS en_fabrication,
@@ -1859,14 +1867,14 @@ export async function repoCreatePieceTechnique(
         famille_id, name_piece, code_piece, designation, designation_2,
         prix_unitaire, statut, en_fabrication, cycle, cycle_fabrication,
         code_client, client_name, ensemble, quality_levels, piece_critique,
-        commercial_scope, crp_plan_reference
+        commercial_scope, crp_plan_reference, designation_t1, designation_t2
       )
       VALUES (
         $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5,
         $6, $7, $8, $9,
         $10, $11, $12, $13,
         $14, $15, $16, $17, $18,
-        $19, $20, $21, $22::text[], $23, $24, $25
+        $19, $20, $21, $22::text[], $23, $24, $25, $26, $27
       )
       RETURNING
         id::text AS id,
@@ -1885,6 +1893,8 @@ export async function repoCreatePieceTechnique(
         code_piece,
         designation,
         designation_2,
+        designation_t1,
+        designation_t2,
         prix_unitaire::float8 AS prix_unitaire,
         statut::text AS statut,
         en_fabrication::int AS en_fabrication,
@@ -1922,6 +1932,8 @@ export async function repoCreatePieceTechnique(
       body.piece_critique ?? false,
       scope,
       crpReference,
+      body.designation_t1 || null,
+      body.designation_t2 || null,
     ];
 
     const mainRes = await client.query<PieceTechniqueCoreRow>(insertMainSQL, mainParams);
@@ -2363,6 +2375,8 @@ export async function repoUpdatePieceTechnique(
   if (patch.name_piece !== undefined) sets.push(`name_piece = ${push(patch.name_piece)}`);
   if (patch.designation !== undefined) sets.push(`designation = ${push(patch.designation)}`);
   if (patch.designation_2 !== undefined) sets.push(`designation_2 = ${push(patch.designation_2)}`);
+  if (patch.designation_t1 !== undefined) sets.push(`designation_t1 = ${push(patch.designation_t1 || null)}`);
+  if (patch.designation_t2 !== undefined) sets.push(`designation_t2 = ${push(patch.designation_t2 || null)}`);
   if (patch.prix_unitaire !== undefined) sets.push(`prix_unitaire = ${push(patch.prix_unitaire)}`);
   if (patch.cycle !== undefined) sets.push(`cycle = ${push(patch.cycle)}`);
   if (patch.cycle_fabrication !== undefined) sets.push(`cycle_fabrication = ${push(patch.cycle_fabrication)}`);
