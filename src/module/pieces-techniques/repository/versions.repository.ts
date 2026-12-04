@@ -133,8 +133,8 @@ async function resolveVersionIdentity(
   planReference: string | null | undefined,
   indiceExterne: string
 ) {
-  const piece = await tx.query<{ client_id: string | null; code_client: string | null; crp_plan_reference: string | null }>(
-    `SELECT client_id::text AS client_id, code_client, crp_plan_reference
+  const piece = await tx.query<{ client_id: string | null; code_client: string | null; crp_plan_reference: string | null; code_piece: string }>(
+    `SELECT client_id::text AS client_id, code_client, crp_plan_reference, code_piece
        FROM public.pieces_techniques
       WHERE id = $1 AND deleted_at IS NULL
       LIMIT 1`,
@@ -160,6 +160,7 @@ async function resolveVersionIdentity(
     clientCode: source.code_client,
     planReference,
     indiceExterne,
+    existingPieceCode: source.code_piece,
   })
   return { planReference, code, isCrp: false }
 }

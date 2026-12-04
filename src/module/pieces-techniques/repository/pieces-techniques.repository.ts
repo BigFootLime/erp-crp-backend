@@ -1818,7 +1818,7 @@ export async function repoCreatePieceTechnique(
     if (inherited && (!inherited.plan_reference || !inherited.code_piece)) {
       throw new HttpError(422, "PARENT_REFERENCE_REQUIRED", "Renseignez la référence plan de la pièce mère.");
     }
-    const suffix = subPiece?.same_reference ? " REP " + String(subPiece.repere).padStart(2, "0") : "";
+    const suffix = subPiece?.same_reference ? ` R${subPiece.repere}` : "";
     const actorUserId = audit.user_id;
     const createdBy = actorUserId;
     const updatedBy = actorUserId;

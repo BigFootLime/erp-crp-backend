@@ -55,7 +55,7 @@ describe.skipIf(!enabled)("Sous-rangs et assemblage — PostgreSQL jetable", () 
         same_reference: true, rang: 31, repere: 7, quantite: 2.5 } };
       const key = randomUUID();
       const { piece: child } = await create(payload, key);
-      expect(child).toMatchObject({ code_piece: parent.code_piece + " REP 07", plan_reference: parent.plan_reference + " REP 07" });
+      expect(child).toMatchObject({ code_piece: parent.code_piece + " R7", plan_reference: parent.plan_reference + " R7" });
       const childTree = await repoGetFabricationTree(child.id);
       expect(childTree?.root.indice).toBe("B");
       expect((await create(payload, key)).replayed).toBe(true);

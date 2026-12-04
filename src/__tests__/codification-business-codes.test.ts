@@ -42,6 +42,15 @@ describe("Codification métier centralisée", () => {
     })).toBe("001-170-25464-001-A");
   });
 
+  it("conserve les repères hérités à la révision et lit toujours les anciennes références", () => {
+    const identity = { clientCode: "001", indiceExterne: "B" };
+    expect(previewPieceTechniqueCode({ ...identity, planReference: "170 R7" })).toBe("001-170-R7-B");
+    expect(previewPieceTechniqueCode({ ...identity, planReference: "170 R7", existingPieceCode: "001-170-A R7" })).toBe("001-170-B R7");
+    expect(previewPieceTechniqueCode({ ...identity, planReference: "170 REP 07 R3", existingPieceCode: "001-170-A REP 07 R3" }))
+      .toBe("001-170-B REP 07 R3");
+    expect(previewPieceTechniqueCode({ ...identity, planReference: "170 REP 07" })).toBe("001-170-B REP 07");
+  });
+
   it("réserve la séquence article dans PostgreSQL et ne reçoit pas le code final du client", async () => {
     const { tx, calls } = sequenceTx(42);
     await expect(generateArticleBusinessCode(tx as never, "usinage")).resolves.toBe("ART-USINAGE-000042");
