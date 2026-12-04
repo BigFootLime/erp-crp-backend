@@ -29,6 +29,19 @@ describe('Test de l\'application Express CERP', () => {
         expect(String(res.headers['vary'] ?? '')).toContain('Origin')
     })
 
+    it('accepte la session tablette uniquement depuis une origine autorisée', async () => {
+        const path = '/api/v1/production/station/bootstrap'
+        const preflight = (origin: string) => request(app).options(path).set('Origin', origin)
+            .set('Access-Control-Request-Method', 'GET')
+            .set('Access-Control-Request-Headers', 'authorization,x-station-session')
+
+        const allowed = await preflight('http://localhost:5173')
+        expect(allowed.status).toBe(204)
+        expect(allowed.headers['access-control-allow-headers'].toLowerCase().split(',')).toContain('x-station-session')
+        const blocked = await preflight('https://unrelated.example.invalid')
+        expect(blocked.headers).not.toHaveProperty('access-control-allow-origin')
+    })
+
     it('🪪 Vérifie les en-têtes sécurisés de Helmet', async () => {
         const res = await request(app).get('/')
         expect(res.headers).toHaveProperty('x-dns-prefetch-control')
