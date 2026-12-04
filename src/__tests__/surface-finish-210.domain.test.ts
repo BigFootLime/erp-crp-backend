@@ -4,7 +4,7 @@
 // cycle de vie ne dépendent d'aucune base : ils sont testés seuls, y compris
 // par propriétés et par matrice de spécifications.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { HttpError } from "../utils/httpError";
 import {
@@ -121,20 +121,14 @@ describe("#1830/1832 références de procédés spéciaux", () => {
   });
 
   it("sérialise l'allocation et ne réutilise jamais un code archivé ou déjà émis", async () => {
-    const calls: Array<{ sql: string; values?: unknown[] }> = [];
-    const tx = {
-      query: async (sql: string, values?: unknown[]) => {
-        calls.push({ sql, values });
-        if (sql.includes("FROM public.articles")) {
-          return { rows: [{ code: "PS-ANO-PLAN-42-A" }, { code: "PS-ANO-PLAN-42-A-02" }] };
-        }
-        return { rows: [] };
-      },
-    };
+    const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ code: "PS-ANO-PLAN-42-A" }, { code: "PS-ANO-PLAN-42-A-02" }] });
 
-    await expect(allocateSpecialProcessArticleCode(tx, "ANO", "PLAN-42-A")).resolves.toBe("PS-ANO-PLAN-42-A-03");
-    expect(calls[0]?.sql).toContain("pg_advisory_xact_lock");
-    expect(calls[1]?.sql).toContain("FROM public.articles");
+    await expect(allocateSpecialProcessArticleCode({ query }, "ANO", "PLAN-42-A")).resolves.toBe("PS-ANO-PLAN-42-A-03");
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenNthCalledWith(1, expect.stringContaining("pg_advisory_xact_lock"), ["special-process-code:PS-ANO-PLAN-42-A"]);
+    expect(query).toHaveBeenNthCalledWith(2, expect.stringContaining("FROM public.articles"), ["PS-ANO-PLAN-42-A"]);
   });
 });
 
@@ -997,9 +991,9 @@ describe("#210 taxonomie CAT", () => {
     expect(GENERATED_ARTICLE_TAXONOMY.default_family_code).toBe("TRT");
   });
 
-  it("ne gère ni stock ni lot sur la prestation elle-même", () => {
+  it("trace le lot du traitement sans gérer de stock pour la prestation", () => {
     expect(GENERATED_ARTICLE_TAXONOMY.stock_managed).toBe(false);
-    expect(GENERATED_ARTICLE_TAXONOMY.lot_tracking).toBe(false);
+    expect(GENERATED_ARTICLE_TAXONOMY.lot_tracking).toBe(true);
   });
 
   it("distingue la ligne d'achat pièce et la catégorie du catalogue fournisseur", () => {

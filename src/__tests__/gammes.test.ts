@@ -78,6 +78,7 @@ describe("Gammes — opérations", () => {
       "DECOUPE",
       "REPRISE",
       "ASSEMBLAGE",
+      "MONTAGE",
       "CONTROLE",
       "LAVAGE",
       "SOUS_TRAITANCE",

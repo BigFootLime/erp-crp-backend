@@ -85,6 +85,8 @@ describe("autonomous ClamAV Docker contract", () => {
     expect(freshclamConfig).not.toMatch(/^Checks\s+/m);
     expect(entrypoint).toContain("--checks=12");
     expect(freshclamConfig).toMatch(/NotifyClamd\s+\/etc\/clamav\/clamd\.conf/);
+    expect(scannerSmoke).toContain('infected.status !== "infected" || infected.mode !== "enforce"');
+    expect(scannerSmoke).toContain("EICAR scan failed");
     expect(scannerSmoke).toContain("nestedArchive(20)");
     expect(scannerSmoke).toContain('exceeded.status !== "infected"');
   });

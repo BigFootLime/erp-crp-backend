@@ -98,7 +98,11 @@ describe("OpenAPI ordered-route parser", () => {
       encoding: "utf8",
     });
 
-    expect(output).toContain("1759 operations");
+    const coverage = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "docs/http/openapi-route-coverage.json"), "utf8"));
+    expect(coverage.discovered_operations).toBeGreaterThanOrEqual(1806);
+    expect(coverage.documented_operations).toBe(coverage.discovered_operations);
+    expect(coverage.coverage_percent).toBe(100);
+    expect(output).toContain(`${coverage.documented_operations} operations`);
   });
 
   it("accepts literal ordered mounts", () => {
