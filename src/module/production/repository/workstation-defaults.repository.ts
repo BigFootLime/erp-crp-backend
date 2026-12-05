@@ -4,11 +4,11 @@ import { HttpError } from "../../../utils/httpError";
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import { PROGRAMMING_ASSIGNEE_PREDICATE_SQL } from "./programming-assignee.sql";
-import { isWorkstationType, resolveDefaultPoste, workstationDefaultsSchema, WORKSTATION_SETTING, WORKSTATION_TYPES, WORKSTATION_LABELS, type Workstation, type WorkstationDefaults } from "../domain/workstation-defaults";
+import { isManualPreparationPosteType, isWorkstationType, listManualPreparationPostes, MANUAL_PREPARATION_POSTE_TYPES, resolveDefaultPoste, workstationDefaultsSchema, WORKSTATION_SETTING, WORKSTATION_TYPES, WORKSTATION_LABELS, type ManualPreparationPosteType, type Workstation, type WorkstationDefaults } from "../domain/workstation-defaults";
 
 type Query = Pick<PoolClient, "query">;
 type ResourceOperation = {id:string;designation:string;phase?:number|null;type_operation?:string|null;machine_id?:string|null;machine_ids?:string[]|null;poste_id?:string|null;machine_family_code:string|null};
-export type PreparedManualPostes = Record<string,{poste_id:string;version_id:string}>;
+export type PreparedManualPostes = Record<string,{poste_id:string;version_id:string;type_operation?:ManualPreparationPosteType}>;
 export async function prepareOperationResources(tx:Query, operations:readonly ResourceOperation[], ofId:number, allowHistoricalPhaseMatch = true,
   prepared: PreparedManualPostes = {}, versionId?: string | null) {
   const setup=await readWorkstationDefaults(tx);
@@ -22,7 +22,8 @@ export async function prepareOperationResources(tx:Query, operations:readonly Re
     const assigned=assignments.find(row=>row.source_id===operation.id)
       ?? (allowHistoricalPhaseMatch ? assignments.find(row=>operation.phase!=null&&row.phase===operation.phase) : undefined);
     const choice = prepared[operation.id];
-    const preparedId = choice && choice.version_id === versionId ? choice.poste_id : null;
+    const preparedId = choice && choice.version_id === versionId && (choice.type_operation ?? 'AUTRE') === operation.type_operation
+      ? choice.poste_id : null;
     const posteId=preparedId??assigned?.poste_id??operation.poste_id;
     const machineId=assigned?.machine_id??operation.machine_id;
     if(operation.type_operation==='SOUS_TRAITANCE')return {operation_id:operation.id,phase:operation.phase??null,label:operation.designation,resource:'Fournisseur de la prestation',source:'EXTERNAL',issue:null};
@@ -41,12 +42,11 @@ export async function prepareOperationResources(tx:Query, operations:readonly Re
     }
     if(manual&&!posteId){const usual=resolveDefaultPoste(operation.type_operation as keyof typeof WORKSTATION_LABELS,setup.defaults,setup.postes);if(usual)return {operation_id:operation.id,phase:operation.phase??null,label:operation.designation,resource:usual.label,source:'DEFAULT',issue:null};}
     const eligible=machines.filter(machine => (!!operation.machine_ids?.length || !!operation.machine_family_code) && isEligible(machine));
-    const manualPostes = operation.type_operation === 'AUTRE'
-      ? setup.postes.filter(row => row.is_active && !row.archived_at && !row.machine_id &&
-          (['AUTRE','MAIN_OEUVRE'].includes(row.code.trim().toUpperCase()) || row.id === setup.defaults.postes.AUTRE))
+    const manualPostes = isManualPreparationPosteType(operation.type_operation)
+      ? listManualPreparationPostes(operation.type_operation, setup.defaults, setup.postes)
       : [];
     return {operation_id:operation.id,phase:operation.phase??null,label:operation.designation,
-      ...(operation.type_operation === 'AUTRE' && !machineId ? {manual_postes:manualPostes.map(row=>({id:row.id,label:row.label}))} : {}),
+      ...(manualPostes.length || operation.type_operation === 'AUTRE' ? {manual_postes:manualPostes.map(row=>({id:row.id,label:row.label}))} : {}),
       resource:eligible.length ? operation.machine_ids?.length ? eligible.map(machine=>machine.name).join(', ') : `${eligible.length} machine(s) compatible(s)` : null,source:'FAMILY',
       issue:posteId?'Le poste affecté est inactif, archivé ou incompatible avec cette opération.':eligible.length?null:manual?`Aucun poste de travail configuré pour ${WORKSTATION_LABELS[operation.type_operation as keyof typeof WORKSTATION_LABELS]}.`:'Aucune machine active qualifiée pour la famille de cette opération.'};
   });
@@ -60,7 +60,8 @@ export async function assignGeneratedWorkstationDefaults(tx:Query,ofId:number) {
     FROM public.pieces_techniques_operations source
     CROSS JOIN public.ordres_fabrication ord
     CROSS JOIN LATERAL (
-      SELECT CASE WHEN source.type_operation::text='AUTRE'
+      SELECT CASE WHEN source.type_operation::text=ANY($3::text[])
+        AND COALESCE(ord.technical_preparation #>> ARRAY['manual_postes',source.id::text,'type_operation'],'AUTRE')=source.type_operation::text
         AND (ord.technical_preparation #>> ARRAY['manual_postes',source.id::text,'version_id']) =
           COALESCE(NULLIF(ord.technical_preparation->>'selected_version_id',''),
             NULLIF(ord.technical_preparation->>'selected_draft_version_id',''),ord.piece_technique_version_id::text)
@@ -72,7 +73,7 @@ export async function assignGeneratedWorkstationDefaults(tx:Query,ofId:number) {
       AND (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE'))
       AND (op.poste_id IS NULL OR chosen.poste_id IS NOT NULL)
       AND p.id=COALESCE(chosen.poste_id,($2::jsonb->>source.type_operation::text)::uuid)
-      AND p.is_active AND p.archived_at IS NULL AND p.machine_id IS NULL`,[ofId,JSON.stringify(defaults)]);
+      AND p.is_active AND p.archived_at IS NULL AND p.machine_id IS NULL`,[ofId,JSON.stringify(defaults),MANUAL_PREPARATION_POSTE_TYPES]);
 }
 export async function readWorkstationDefaults(tx: Query = pool) {
   const { rows } = await tx.query<{value_json: unknown; updated_at: string}>(
