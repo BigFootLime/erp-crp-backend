@@ -51,9 +51,50 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
     const tx=await pool.connect();
     try {
       await tx.query("BEGIN");
+      await tx.query(`UPDATE public.ordres_fabrication SET technical_preparation=technical_preparation #- ARRAY['manual_postes',$2,'type_operation'] WHERE id=$1`, [id, source]);
+      expect((await evaluateOfPreparation(tx,id)).resource_preparation).toContainEqual(expect.objectContaining({operation_id:source,resource:"Main-d’œuvre",issue:null}));
       expect(await copyPieceOperationsToOf(tx,{of_id:id,piece_technique_id:f.piece,gamme_id:f.gamme})).toBeGreaterThan(0);
       expect((await tx.query("SELECT poste_id::text FROM public.of_operations WHERE of_id=$1 AND source_piece_operation_id=$2",[id,source])).rows[0].poste_id).toBe(poste);
       expect((await tx.query("SELECT poste_id::text FROM public.pieces_techniques_operations WHERE id=$1",[source])).rows[0].poste_id).toBeNull();
+    } finally { await tx.query("ROLLBACK"); tx.release(); }
+  });
+
+  it.each(["ASSEMBLAGE", "MONTAGE"] as const)("affecte le même établi à une phase %s sans changer les postes habituels", async (type) => {
+    const f = await seedProductionWorkbenchFixture();
+    const [id, otherId] = f.ids;
+    const source = (await pool.query(`UPDATE public.pieces_techniques_operations SET type_operation=$2,
+      machine_family_code=NULL,machine_id=NULL,poste_id=NULL WHERE gamme_id=$1 RETURNING id::text`, [f.gamme, type])).rows[0].id;
+    const poste = (await pool.query(`INSERT INTO public.postes(code,label,is_active)
+      VALUES('ASSEMBLAGE','Établi de recette',true) ON CONFLICT(code) DO UPDATE SET is_active=true
+      RETURNING id::text,label`)).rows[0];
+    const unrelated = (await pool.query(`INSERT INTO public.postes(code,label,is_active)
+      VALUES($1,'Poste témoin sans qualification',true) RETURNING id::text`, [`OTHER-${f.code}`])).rows[0].id;
+    await pool.query(`INSERT INTO public.erp_settings(key,value_json) VALUES('production.workstation_defaults',
+      '{"postes":{"ASSEMBLAGE":null,"MONTAGE":null,"LAVAGE":null},"programmer_user_ids":[]}'::jsonb) ON CONFLICT(key) DO UPDATE SET value_json=
+      jsonb_set(public.erp_settings.value_json,'{postes}',(public.erp_settings.value_json->'postes')||(excluded.value_json->'postes'))`);
+
+    const draft = await evaluateOfPreparation(pool, id);
+    expect(draft.resource_preparation).toContainEqual(expect.objectContaining({operation_id: source, issue: expect.any(String),
+      manual_postes: expect.arrayContaining([poste])}));
+    const input = {operation_id: source, version_id: f.version, expected_updated_at: draft.of.updated_at, poste_id: poste.id};
+    await expect(repoAssignPreparationPoste(id, {...input, poste_id: unrelated}, f.audit)).rejects.toMatchObject({code: "POSTE_INCOMPATIBLE"});
+    const result = await repoAssignPreparationPoste(id, input, f.audit);
+    expect(result.resource_preparation).toContainEqual(expect.objectContaining({operation_id: source, resource: poste.label, issue: null}));
+    expect((await evaluateOfPreparation(pool, otherId)).resource_preparation).toContainEqual(expect.objectContaining({operation_id: source, issue: expect.any(String)}));
+    expect((await readWorkstationDefaults()).defaults.postes[type]).toBeNull();
+
+    const tx = await pool.connect();
+    try {
+      await tx.query("BEGIN");
+      await tx.query("SAVEPOINT before_copy");
+      await copyPieceOperationsToOf(tx, {of_id: id, piece_technique_id: f.piece, gamme_id: f.gamme});
+      expect((await tx.query("SELECT poste_id::text FROM public.of_operations WHERE of_id=$1 AND source_piece_operation_id=$2", [id, source])).rows[0].poste_id).toBe(poste.id);
+      await tx.query("ROLLBACK TO SAVEPOINT before_copy");
+      await tx.query("UPDATE public.pieces_techniques_operations SET type_operation='LAVAGE' WHERE id=$1", [source]);
+      const changed = await evaluateOfPreparation(tx, id);
+      expect(changed.resource_preparation).toContainEqual(expect.objectContaining({operation_id: source, issue: expect.stringContaining("Lavage")}));
+      await copyPieceOperationsToOf(tx, {of_id: id, piece_technique_id: f.piece, gamme_id: f.gamme});
+      expect((await tx.query("SELECT poste_id::text FROM public.of_operations WHERE of_id=$1 AND source_piece_operation_id=$2", [id, source])).rows[0].poste_id).toBeNull();
     } finally { await tx.query("ROLLBACK"); tx.release(); }
   });
 

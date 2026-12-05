@@ -1,5 +1,6 @@
 import { programmingDecisionDefined, type PreparationDecisions } from "../domain/preparation-rules";
 import { programmingProgress } from '../domain/programming-progress';
+import { isManualPreparationPosteType } from '../domain/workstation-defaults';
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
@@ -49,17 +50,18 @@ export async function repoAssignPreparationPoste(id: number, input: z.infer<type
     if (order.rows[0]?.ar_sent_at) throw new HttpError(409,'OF_OPERATION_LOCKED_AFTER_AR','Le poste est figé après envoi de l’AR.');
     const evaluation = await evaluateOfPreparation(tx,id);
     const operation = evaluation.resource_preparation.find(row=>row.operation_id===input.operation_id);
-    if (!operation || !('manual_postes' in operation) || !operation.manual_postes || !operation.issue)
+    const type = evaluation.sources.operations.find(row=>row.id===input.operation_id)?.type_operation;
+    if (!isManualPreparationPosteType(type) || !operation || !('manual_postes' in operation) || !operation.manual_postes || !operation.issue)
       throw new HttpError(409,'MANUAL_POSTE_NOT_REQUIRED','Cette phase ne demande plus de poste manuel. Rechargez la préparation.');
     const posteId = input.poste_id;
     if (!operation.manual_postes.some(row=>row.id===posteId))
-      throw new HttpError(422,'POSTE_INCOMPATIBLE','Sélectionnez un poste de main-d’œuvre proposé pour cette phase.');
+      throw new HttpError(422,'POSTE_INCOMPATIBLE','Sélectionnez un poste de travail proposé pour cette phase.');
     const selected=await tx.query(`SELECT id FROM public.postes WHERE id=$1 AND is_active AND archived_at IS NULL AND machine_id IS NULL FOR SHARE`,[posteId]);
     if (!selected.rowCount) throw new HttpError(409,'POSTE_CHANGED','Ce poste n’est plus disponible.');
     await tx.query(`UPDATE public.ordres_fabrication SET updated_at=now(),updated_by=$2,
       technical_preparation=COALESCE(technical_preparation,'{}'::jsonb)||jsonb_build_object('manual_postes',
         COALESCE(technical_preparation->'manual_postes','{}'::jsonb)||jsonb_build_object($3::text,$4::jsonb)) WHERE id=$1`,
-      [id,audit.user_id,input.operation_id,JSON.stringify({version_id:of.version_id,poste_id:posteId})]);
+      [id,audit.user_id,input.operation_id,JSON.stringify({version_id:of.version_id,poste_id:posteId,type_operation:type})]);
     await tx.query(`UPDATE public.of_operations op SET poste_id=$3,updated_at=now() WHERE of_id=$1
       AND source_piece_operation_id=$2 AND machine_id IS NULL AND status::text='TODO'
       AND (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE'))`,[id,input.operation_id,posteId]);
