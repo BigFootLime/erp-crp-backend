@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
-export const PREPARATION_RULES_VERSION = 2;
+const SUPPLIER_MATERIAL_RULES_VERSION = 3;
+export const PREPARATION_RULES_VERSION = SUPPLIER_MATERIAL_RULES_VERSION;
 /** Unfrozen drafts adopt the current policy at review; frozen evidence keeps
  * the policy under which it was approved, even before production starts. */
 export function preparationRulesVersion(order: {
@@ -74,7 +75,13 @@ export type PreparationFacts = {
   client_plan_count: number;
   manufacturing_plan_count: number;
   required_documents_missing: number;
-  operations?: readonly { type_operation?: string | null; programmation_minutes?: number | null; numero_programme?: string | null }[];
+  operations?: readonly {
+    id?: string;
+    phase?: number | null;
+    type_operation?: string | null;
+    programmation_minutes?: number | null;
+    numero_programme?: string | null;
+  }[];
   routing_count: number;
   invalid_operations: number;
   operation_issues?: string[];
@@ -129,6 +136,31 @@ export function sourceHash(value: unknown): string {
   return createHash("sha256")
     .update(JSON.stringify(canonical(value)))
     .digest("hex");
+}
+
+function missingPurchaseFields(purchase: PurchaseEvidence, supplierRequired: boolean): string[] {
+  return [
+    ...(!purchase.article_id ? ["article"] : []),
+    ...(!(purchase.quantite > 0) ? ["quantité"] : []),
+    ...(!purchase.unite_prix?.trim() ? ["unité"] : []),
+    ...(!purchase.designation?.trim() ? ["désignation"] : []),
+    ...(supplierRequired && !purchase.fournisseur_id ? ["fournisseur"] : []),
+  ];
+}
+
+function hasSupplierProvidedBlank(facts: PreparationFacts): boolean {
+  if (!facts.version_id || facts.manufacturing_mode !== "SIMPLE" || facts.component_count !== 0 ||
+      facts.decisions.material?.mode === "REQUIRED") return false;
+  const operations = [...(facts.operations ?? [])].sort((a, b) => (a.phase ?? 0) - (b.phase ?? 0));
+  const [first, next] = operations;
+  if (!first?.id || first.phase == null || first.phase === next?.phase ||
+      first.type_operation !== "SOUS_TRAITANCE") return false;
+
+  const purchases = facts.purchases.filter(purchase =>
+    purchase.type_achat === "SOUS_TRAITANCE" && purchase.supplier_material &&
+    purchase.piece_technique_version_id === facts.version_id && purchase.gamme_operation_id === first.id,
+  );
+  return purchases.length === 1 && missingPurchaseFields(purchases[0], true).length === 0;
 }
 
 export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARATION_RULES_VERSION): PreparationItem[] {
@@ -202,19 +234,15 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
     );
     const absentFromAssembly = assembly && !decision && rows.length === 0
       && (key === "material" ? !hasCut : !hasExternal);
-    const notRequired = absentFromAssembly || (
+    const suppliedWithBlank = key === "material" && rulesVersion >= SUPPLIER_MATERIAL_RULES_VERSION
+      && rows.length === 0 && hasSupplierProvidedBlank(f);
+    const notRequired = absentFromAssembly || suppliedWithBlank || (
       (legacy || key !== "material" || f.manufacturing_mode === "ASSEMBLY") &&
       decision?.mode === "NOT_REQUIRED" &&
       (decision.reason?.trim().length ?? 0) >= 3 &&
       rows.length === 0);
     const missing = rows.flatMap(p => {
-      const fields = [
-        ...(!p.article_id ? ["article"] : []),
-        ...(!(p.quantite > 0) ? ["quantité"] : []),
-        ...(!p.unite_prix?.trim() ? ["unité"] : []),
-        ...(!p.designation?.trim() ? ["désignation"] : []),
-        ...(category !== "MATIERE" && !p.fournisseur_id ? ["fournisseur"] : []),
-      ];
+      const fields = missingPurchaseFields(p, category !== "MATIERE");
       return fields.length ? [`${p.designation?.trim() || "Ligne d’achat"} — ${fields.join(", ")} à renseigner`] : [];
     });
     const complete = rows.length > 0 && missing.length === 0;
@@ -222,7 +250,8 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
       key,
       label,
       complete,
-      absentFromAssembly ? "Aucun besoin de cette catégorie sur la gamme de cet assemblage."
+      suppliedWithBlank ? "Le fournisseur apporte la matière de l’ébauche lors de la première phase sous-traitée."
+        : absentFromAssembly ? "Aucun besoin de cette catégorie sur la gamme de cet assemblage."
         : notRequired ? decision!.reason!
         : missing.length ? missing.join(" · ")
         : complete ? "Lignes d’achat complètes pour cet indice."
