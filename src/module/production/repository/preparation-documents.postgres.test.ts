@@ -26,25 +26,28 @@ const managed = process.env.CERP_E2E_ISOLATED === "1" && process.env.CERP_E2E_MA
 describe.skipIf(!managed)("PT documents in a managed disposable workbench", () => {
   afterAll(() => pool.end());
 
-  it("affecte un poste Main-d’œuvre à une phase avant de générer les opérations de cet OF", async () => {
+  it.each([
+    { code: "MAIN_OEUVRE", label: "Main-d’œuvre" },
+    { code: "FRAISAGE-CONVENTIONNEL-RECETTE", label: "Fraisage conventionnel de recette" },
+  ])("affecte le poste autonome $label à une phase manuelle de cet OF", async ({ code, label }) => {
     const f = await seedProductionWorkbenchFixture();
     const [id, otherId] = f.ids;
     const source = (await pool.query(`UPDATE public.pieces_techniques_operations SET type_operation='AUTRE',
       machine_family_code=NULL,machine_id=NULL,poste_id=NULL WHERE gamme_id=$1 RETURNING id::text`,[f.gamme])).rows[0].id;
     const poste = (await pool.query(`INSERT INTO public.postes(code,label,is_active)
-      VALUES('MAIN_OEUVRE','Main-d’œuvre',true) ON CONFLICT(code) DO UPDATE SET is_active=true
-      RETURNING id::text`)).rows[0].id;
+      VALUES($1,$2,true) ON CONFLICT(code) DO UPDATE SET is_active=true
+      RETURNING id::text`, [code, label])).rows[0].id;
     await pool.query(`INSERT INTO public.erp_settings(key,value_json) VALUES('production.workstation_defaults',
       '{"postes":{"AUTRE":null},"programmer_user_ids":[]}'::jsonb) ON CONFLICT(key) DO UPDATE SET value_json=
       jsonb_set(public.erp_settings.value_json,'{postes,AUTRE}','null'::jsonb,true)`);
     const draft = await evaluateOfPreparation(pool,id);
     expect(draft.resource_preparation).toContainEqual(expect.objectContaining({operation_id:source,issue:expect.any(String),
-      manual_postes:expect.arrayContaining([{id:poste,label:"Main-d’œuvre"}])}));
+      manual_postes:expect.arrayContaining([{id:poste,label}])}));
     expect((await pool.query("SELECT count(*)::int AS count FROM public.of_operations WHERE of_id=$1",[id])).rows[0].count).toBe(0);
     const input={operation_id:source,version_id:f.version,expected_updated_at:draft.of.updated_at,poste_id:poste};
     await expect(repoAssignPreparationPoste(id,{...input,poste_id:randomUUID()},f.audit)).rejects.toMatchObject({code:"POSTE_INCOMPATIBLE"});
     const result=await repoAssignPreparationPoste(id,input,f.audit);
-    expect(result.resource_preparation).toContainEqual(expect.objectContaining({operation_id:source,resource:"Main-d’œuvre",issue:null}));
+    expect(result.resource_preparation).toContainEqual(expect.objectContaining({operation_id:source,resource:label,issue:null}));
     await expect(repoAssignPreparationPoste(id,input,f.audit)).rejects.toMatchObject({code:"CONCURRENT_MODIFICATION"});
     const other=await evaluateOfPreparation(pool,otherId);
     expect(other.resource_preparation).toContainEqual(expect.objectContaining({operation_id:source,issue:expect.any(String)}));
@@ -52,7 +55,7 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
     try {
       await tx.query("BEGIN");
       await tx.query(`UPDATE public.ordres_fabrication SET technical_preparation=technical_preparation #- ARRAY['manual_postes',$2,'type_operation'] WHERE id=$1`, [id, source]);
-      expect((await evaluateOfPreparation(tx,id)).resource_preparation).toContainEqual(expect.objectContaining({operation_id:source,resource:"Main-d’œuvre",issue:null}));
+      expect((await evaluateOfPreparation(tx,id)).resource_preparation).toContainEqual(expect.objectContaining({operation_id:source,resource:label,issue:null}));
       expect(await copyPieceOperationsToOf(tx,{of_id:id,piece_technique_id:f.piece,gamme_id:f.gamme})).toBeGreaterThan(0);
       expect((await tx.query("SELECT poste_id::text FROM public.of_operations WHERE of_id=$1 AND source_piece_operation_id=$2",[id,source])).rows[0].poste_id).toBe(poste);
       expect((await tx.query("SELECT poste_id::text FROM public.pieces_techniques_operations WHERE id=$1",[source])).rows[0].poste_id).toBeNull();
