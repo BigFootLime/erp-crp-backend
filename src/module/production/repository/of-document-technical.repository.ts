@@ -1,6 +1,6 @@
 import type { DbQueryer, OfRevisionRow } from "./of-versioning.repository";
 import {
-  documentUuid, ofDocumentComponent, ofDocumentExecution, ofDocumentFrozenDocuments, ofDocumentFrozenMaterialExemption, ofDocumentMaterialCutting,
+  documentUuid, ofDocumentCommonMachiningOf, ofDocumentComponent, ofDocumentExecution, ofDocumentFrozenDocuments, ofDocumentFrozenMaterialExemption, ofDocumentMaterialCutting,
   ofDocumentFrozenNomenclature, ofDocumentFrozenPurchases,
   resolveOfDocumentTechnicalSource, type WorkshopDocumentMaterial, type WorkshopDocumentMaterialDebit, type WorkshopDocumentTechnicalEvidence,
 } from "../domain/of-document-technical-source";
@@ -101,9 +101,11 @@ export async function readOfDocumentTechnical(tx: DbQueryer, ofId: number, revis
   const correctionCount = Number((await tx.query<{ count: number }>(
     `SELECT count(*)::int AS count FROM public.production_material_debits d JOIN public.of_operations op ON op.id=d.operation_id
       WHERE d.of_id=$1 AND op.of_id=$1 AND op.revision_id=$2::uuid AND d.compensates_id IS NOT NULL`, [ofId, revision.id])).rows[0]?.count ?? 0);
+  const decoupeNotRequired = ofDocumentFrozenMaterialExemption(source);
+  const commonMachiningOf = decoupeNotRequired ? ofDocumentCommonMachiningOf(source) : undefined;
   const evidence: WorkshopDocumentTechnicalEvidence = {
     source: { kind: source.kind, hash: source.hash, technicalVersionId: source.technicalVersionId }, materials, debits, correctionCount,
-    materialNotRequired: ofDocumentFrozenMaterialExemption(source), nomenclature,
+    materialNotRequired: decoupeNotRequired, ...(commonMachiningOf ? {commonMachiningOf} : {}), nomenclature,
     documents: ofDocumentFrozenDocuments(source),
     purchases: purchases.filter(purchase => purchase.type_achat !== "MATIERE").map(purchase => ({
       type: String(purchase.type_achat ?? "ACHAT"), designation: String(purchase.designation ?? purchase.nom ?? "Prestation à compléter"),
@@ -112,5 +114,5 @@ export async function readOfDocumentTechnical(tx: DbQueryer, ofId: number, revis
       unit: typeof purchase.unite_prix === "string" ? purchase.unite_prix : null,
     })),
   };
-  return { source, evidence, executions, decoupeNotRequired: ofDocumentFrozenMaterialExemption(source) };
+  return { source, evidence, executions, decoupeNotRequired };
 }

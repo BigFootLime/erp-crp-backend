@@ -14,6 +14,7 @@ import { assertOperationResourceCompatible, assertResourceSchedulable, repoArchi
 import type { CentralSimulationInput, CentralUnplanInput } from "../validators/planning-central.validators";
 import type { CentralSnapshot, ScheduleResult } from "../types/planning-central.types";
 import { PROGRAMMING_ASSIGNEE_PREDICATE_SQL } from "../../production/repository/production-preparation.repository";
+import { readSymmetricOfMemberTx } from "../../production/repository/symmetric-of-split.repository";
 import {scopeClientUrgency,assertUrgencyResult} from './client-urgency-scope';
 import { isPendingRecoveryPlanningTx } from '../repository/recovery-planning-permission.repository';
 
@@ -311,7 +312,9 @@ export async function createOfAutoSimulation(ofId:number,earliestStart:string,au
  catch { throw new HttpError(422,'PLANNING_CHAIN_TOO_DENSE','La chaîne de cet OF dépasse la capacité du calcul.'); }
   const complete=await readCentralSnapshot({from,to,includeTaskIds:[...linked],taskIdsOnly:true,limit:10000},tx,false);
   if(complete.nextCursor)throw new HttpError(422,'PLANNING_CHAIN_TOO_DENSE','La chaîne de cet OF dépasse la capacité du calcul.');
-  tasks=complete.tasks.filter(t=>t.ofId===ofId||t.source==='PROGRAMMING'&&linked.has(t.id));revision=complete.revision;
+  const member=await readSymmetricOfMemberTx(tx,ofId);
+  const commonOfId=member && member.member_role!=="COMMON" ? member.common_of_id : undefined;
+  tasks=complete.tasks.filter(t=>t.ofId===ofId||t.ofId===commonOfId||t.source==='PROGRAMMING'&&linked.has(t.id));revision=complete.revision;
   await tx.query('COMMIT');
  }catch(e){await tx.query('ROLLBACK');throw e;}finally{tx.release();}
  const changes=tasks.filter(t=>!t.committed&&!t.locked&&t.commitment!=='DONE'&&t.commitment!=='STARTED').map(t=>({taskId:t.id,expectedVersion:t.version,earliestStart,autoAssign:autoAssign&&t.source==='OPERATION'}));

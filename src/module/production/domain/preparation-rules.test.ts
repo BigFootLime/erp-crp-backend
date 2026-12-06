@@ -327,6 +327,23 @@ describe("Source-backed production preparation", () => {
     expect(sourceHash([1, 2])).not.toBe(sourceHash([2, 1]));
   });
 });
+describe("finition issue d’un usinage commun", () => {
+  const material = (facts: PreparationFacts) => evaluatePreparation(facts).find(item => item.key === "material");
+  const bare = {...complete(), purchases: [], operations: [{id:"finish", phase:20, type_operation:"CONTROLE"}]};
+  const linked = {...bare, symmetric_finishing:{common_number:"OF-COMMUN",route_current:true}};
+
+  it("dispense uniquement l’OF de finition rattaché d’acheter le brut", () => {
+    expect(material(bare)).toMatchObject({status:"MISSING",required:true});
+    expect(material(linked)).toMatchObject({status:"NOT_REQUIRED",required:false,scope:"OF",detail:expect.stringContaining("OF-COMMUN")});
+  });
+
+  it("bloque le dossier si la gamme commune change ou si le brut est ajouté en double", () => {
+    expect(material({...linked, symmetric_finishing:{...linked.symmetric_finishing,route_current:false}})?.status).toBe("BLOCKED");
+    expect(material({...linked, purchases:complete().purchases})?.status).toBe("BLOCKED");
+    expect(material({...linked, operations:[{id:"cut",phase:10,type_operation:"DECOUPE"}]})?.status).toBe("BLOCKED");
+  });
+});
+
 describe("48 elapsed hours, using the production clock", () => {
   const base = {
     waitStartedAt: "2026-10-24T12:00:00+02:00",

@@ -2,6 +2,7 @@ import {readProcurementWarningsTx} from '../../planning/repository/planning-proc
 import { applicableBomScopeSql } from "../../pieces-techniques/repository/bom-version-scope.sql";
 import { prepareOperationResources } from './workstation-defaults.repository';
 import { projectSupplierManufacturingPreparation } from '../domain/supplier-manufacturing-preparation';
+import { readSymmetricOfMemberTx } from './symmetric-of-split.repository';
 import { readGammePublicationBlockersTx } from "../../gammes/repository/gamme-operations.repository";
 import { needsProgramming, programmingPreparationCurrent, type ProgrammingPreparation } from '../domain/operation-programming';
 import { effectivePreparationVersionSql } from "./effective-preparation-version.sql";
@@ -101,6 +102,7 @@ export const TECHNICAL_PURCHASE_SNAPSHOT_SQL = `
 
 type TechnicalSources = {
   supplier_manufacturing_exclusions?: {purchases:string[];operations:string[]};
+  symmetric_finishing?: { common_of_id:number; common_number:string };
   improvement_returns?: number;
   version: {
     id: string;
@@ -354,6 +356,10 @@ export async function evaluateOfPreparation(tx: Db, id: number) {
   );
   const improvementReturns = await readImprovementReturns(tx, id);
   const frozenSources = of.technical_snapshot?.preparation_evidence;
+  const member = !frozenSources || frozenSources.symmetric_finishing ? await readSymmetricOfMemberTx(tx, id) : null;
+  const finishing = member && member.member_role !== "COMMON" ? {
+    common_of_id:member.common_of_id, common_number:member.common_number,
+  } : frozenSources?.symmetric_finishing;
   const rulesVersion = preparationRulesVersion(of);
   const sources = frozenSources && !frozenSources.quality_plan
     ? {...frozenSources, ...(of.technical_preparation?.execution_quality ?? {
@@ -361,9 +367,10 @@ export async function evaluateOfPreparation(tx: Db, id: number) {
         characteristics: rows[0].sources.characteristics,
       })}
     : frozenSources ?? projectSupplierManufacturingPreparation(rows[0].sources);
+  const {symmetric_finishing: _frozenFinishing, ...sharedSources} = sources;
   const sharedHash = sourceHash({
     rules: rulesVersion,
-    sources,
+    sources: sharedSources,
     // Programme completion does not invalidate a quantity-specific inspection PDF.
     decisions: frozenDecisions,
   });
@@ -412,6 +419,7 @@ export async function evaluateOfPreparation(tx: Db, id: number) {
       sources.version?.is_current && sources.version.effective !== false,
     ),
     manufacturing_mode: sources.version?.manufacturing_mode ?? "SIMPLE",
+    symmetric_finishing: finishing && {...finishing, route_current:member?.common_route_current === true},
     decisions,
     purchases: sources.purchases,
     operations: sources.operations,
@@ -611,7 +619,7 @@ export async function evaluateOfPreparation(tx: Db, id: number) {
     imported_inspection: importedSheet,
     inspection_conflict: inspectionConflict,
     improvement_returns: improvementReturns,
-    sources,
+    sources: finishing ? {...sources, symmetric_finishing:finishing} : sources,
     programming_task: programmingTask,
     programming_assignment_allowed: Boolean(of.technical_snapshot_sha256 && !programmingDecisionDefined(decisions.programming)
       && ['BROUILLON','PLANIFIE','EN_COURS','EN_PAUSE'].includes(of.statut)),
