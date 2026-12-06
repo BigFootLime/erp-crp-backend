@@ -5,6 +5,8 @@ import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime
 import { assertWorkshopPaperScan, listWorkshopPaperScans } from "../../subcontract/subcontract-paper-proof.repository";
 import { assertNoActiveMachiningGroups } from "./machining-group-guards.repository";
 import { insertAuditLog, type AuditContext } from "./production.repository";
+import { evaluateOfPreparation } from "./production-preparation.repository";
+import { suitableSymmetricFinishingRoute } from "../domain/preparation-rules";
 
 type Db = Pick<PoolClient, "query">;
 type MemberRole = "COMMON" | "LEFT" | "RIGHT";
@@ -23,12 +25,13 @@ type Candidate = {
   finished: boolean;
   has_material: boolean;
   order_matches_reference: boolean;
+  preparation_mutable: boolean;
 };
 
 type SplitMember = {
   of_id: number;
   number: string;
-  operation_id: string;
+  operation_id: string | null;
   member_role: MemberRole;
 };
 
@@ -75,11 +78,18 @@ export async function repoGetSymmetricOfSplit(ofId: number) {
 export async function readSymmetricOfMemberTx(db: Db, ofId: number) {
   if (!await symmetricSplitInstalled(db)) return null;
   const { rows } = await db.query<{
-    member_role: MemberRole; operation_id: string; released_quantity: number | null;
-    common_of_id: number; common_number: string;
+    member_role: MemberRole; operation_id: string | null; released_quantity: number | null;
+    common_of_id: number; common_number: string; common_route_current: boolean;
   }>(`
     SELECT member.member_role, member.operation_id, release.quantity AS released_quantity,
-      source.of_id::int AS common_of_id, base.numero AS common_number
+      source.of_id::int AS common_of_id, base.numero AS common_number,
+      COALESCE(base.statut::text NOT IN ('ANNULE') AND source.operation_id = (
+        SELECT op.id FROM public.of_operations op
+        LEFT JOIN public.of_revisions revision ON revision.id=op.revision_id
+        WHERE op.of_id=base.id AND op.status::text<>'CANCELLED'
+          AND (op.revision_id IS NULL OR revision.statut='ACTIVE')
+        ORDER BY op.phase DESC,op.id DESC LIMIT 1
+      ),false) AS common_route_current
     FROM public.of_symmetric_split_members member
     JOIN public.of_symmetric_split_members source ON source.split_id=member.split_id AND source.member_role='COMMON'
     JOIN public.ordres_fabrication base ON base.id=source.of_id
@@ -92,6 +102,14 @@ async function lockPlanning(db: Db) {
   await db.query("SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE");
 }
 
+async function invalidateSplitPlanning(db: Db, operationIds: string[]) {
+  await db.query(`WITH settings AS (
+    UPDATE public.planning_central_settings SET revision=revision+1,updated_at=clock_timestamp()
+    WHERE singleton RETURNING revision
+  ) INSERT INTO public.planning_recalculation_jobs(entity_table,entity_id,source_revision)
+    SELECT 'planning_tasks','op:'||unnest($1::text[]),revision FROM settings`, [operationIds]);
+}
+
 async function lockCandidates(db: Db, ids: number[]) {
   await db.query("SELECT id FROM public.ordres_fabrication WHERE id=ANY($1::bigint[]) ORDER BY id FOR UPDATE", [ids]);
   return (await db.query<Candidate>(`
@@ -100,6 +118,8 @@ async function lockCandidates(db: Db, ids: number[]) {
       owner.quantite_lancee::float8 AS quantity, owner.statut::text AS status,
       route.first_operation, route.last_operation, COALESCE(route.started,false) AS started,
       COALESCE(route.finished,false) AS finished,
+      (owner.statut::text='BROUILLON' AND owner.technical_snapshot_sha256 IS NULL
+        AND owner.technical_readiness IS DISTINCT FROM 'VALIDATED') AS preparation_mutable,
       COALESCE(CASE
         WHEN owner.commande_id IS NULL THEN owner.commande_ligne_id IS NULL
         WHEN customer_order.order_type='INTERNE' THEN owner.commande_ligne_id IS NULL
@@ -133,6 +153,36 @@ async function lockCandidates(db: Db, ids: number[]) {
         AND (op.revision_id IS NULL OR rev.statut='ACTIVE')
     ) route ON true
     WHERE owner.id=ANY($1::bigint[])`, [ids])).rows;
+}
+
+export async function registerSymmetricFinishingOperationTx(db: Db, ofId: number) {
+  const member = await readSymmetricOfMemberTx(db, ofId);
+  if (!member || member.member_role === "COMMON" || member.operation_id) return;
+  const first = (await db.query<{ id: string }>(`
+    SELECT op.id::text FROM public.of_operations op
+    LEFT JOIN public.of_revisions revision ON revision.id=op.revision_id
+    WHERE op.of_id=$1 AND op.status::text<>'CANCELLED'
+      AND (op.revision_id IS NULL OR revision.statut='ACTIVE')
+    ORDER BY op.phase,op.id LIMIT 1`, [ofId])).rows[0];
+  if (!first || !member.common_route_current)
+    throw new HttpError(409, "SYMMETRIC_SPLIT_ROUTE_CHANGED", "Vérifiez la gamme commune et les phases de finition.");
+  await db.query(`UPDATE public.of_symmetric_split_members
+    SET operation_id=$2::uuid WHERE of_id=$1 AND operation_id IS NULL`, [ofId, first.id]);
+  await invalidateSplitPlanning(db, [first.id]);
+}
+
+export async function readSymmetricPlanningLinksTx(db: Db) {
+  if (!await symmetricSplitInstalled(db)) return [];
+  return (await db.query<{predecessor:string; successor:string; quantity:number; released:number}>(`
+    SELECT source.operation_id::text AS predecessor,finish.operation_id::text AS successor,
+      target.quantite_lancee::float8 AS quantity,COALESCE(release.quantity,0)::float8 AS released
+    FROM public.of_symmetric_split_members finish
+    JOIN public.ordres_fabrication target ON target.id=finish.of_id AND target.statut::text<>'ANNULE'
+    JOIN public.of_operations op ON op.id=finish.operation_id AND op.status::text<>'CANCELLED'
+    LEFT JOIN public.of_revisions revision ON revision.id=op.revision_id
+    JOIN public.of_symmetric_split_members source ON source.split_id=finish.split_id AND source.member_role='COMMON'
+    LEFT JOIN public.of_symmetric_split_releases release ON release.split_id=finish.split_id
+    WHERE finish.member_role IN ('LEFT','RIGHT') AND (op.revision_id IS NULL OR revision.statut='ACTIVE')`)).rows;
 }
 
 export async function repoBindSymmetricOfSplit(
@@ -173,14 +223,30 @@ export async function repoBindSymmetricOfSplit(
     if (!Number.isSafeInteger(common.quantity) || common.quantity <= 0
       || candidates.some(row => row.quantity !== common.quantity))
       throw new HttpError(422, "SYMMETRIC_SPLIT_QUANTITY", "Prévoyez la même quantité entière sur les trois OF.");
-    if (candidates.some(row => row.started || !["BROUILLON", "PLANIFIE"].includes(row.status))
-      || !common.last_operation || !left.first_operation || !right.first_operation)
-      throw new HttpError(409, "SYMMETRIC_SPLIT_ROUTE", "Préparez les gammes des trois OF avant de démarrer la fabrication.");
+    if (candidates.some(row => row.started || !["BROUILLON", "PLANIFIE"].includes(row.status)) || !common.last_operation)
+      throw new HttpError(409, "SYMMETRIC_SPLIT_ROUTE", "Validez la gamme de l’OF commun et liez la paire avant de démarrer la fabrication.");
     if (left.has_material || right.has_material)
       throw new HttpError(409, "SYMMETRIC_SPLIT_DUPLICATE_MATERIAL", "Rattachez la matière et la découpe à l’OF commun.");
     if ((await tx.query("SELECT 1 FROM public.of_symmetric_split_members WHERE of_id=ANY($1::bigint[])", [ids])).rowCount)
       throw new HttpError(409, "SYMMETRIC_SPLIT_ALREADY_LINKED", "Un de ces OF appartient déjà à une paire.");
     await assertNoActiveMachiningGroups(tx, ids);
+
+    for (const finishing of [left, right]) {
+      if (finishing.first_operation) continue;
+      if (!finishing.preparation_mutable)
+        throw new HttpError(409, "SYMMETRIC_SPLIT_ROUTE", "Choisissez un OF de finition en préparation ou avec une gamme déjà générée.");
+      const { sources, decisions } = await evaluateOfPreparation(tx, finishing.id);
+      if (!sources.version || !suitableSymmetricFinishingRoute({
+        manufacturing_mode:sources.version.manufacturing_mode, component_count:sources.components.length,
+        operations:sources.operations, purchases:sources.purchases, decisions,
+      }))
+        throw new HttpError(409, "SYMMETRIC_SPLIT_DUPLICATE_MATERIAL", "Choisissez une gamme de finition alimentée par l’OF commun, sans brut, débit ou assemblage.");
+    }
+
+    if ((!left.first_operation || !right.first_operation) && !(await tx.query<{ accepts_drafts:boolean }>(`
+      SELECT NOT attnotnull AS accepts_drafts FROM pg_attribute
+      WHERE attrelid='public.of_symmetric_split_members'::regclass AND attname='operation_id'`, [])).rows[0]?.accepts_drafts)
+      throw new HttpError(409, "SYMMETRIC_SPLIT_PREPARATION_NOT_INSTALLED", "La préparation gauche/droite doit être mise à jour sur cette base.");
 
     const { rows: [split] } = await tx.query<{ id: string }>(`
       INSERT INTO public.of_symmetric_splits (idempotency_key, created_by)
@@ -189,6 +255,8 @@ export async function repoBindSymmetricOfSplit(
       INSERT INTO public.of_symmetric_split_members (split_id, member_role, of_id, operation_id)
       VALUES ($1,'COMMON',$2,$3), ($1,'LEFT',$4,$5), ($1,'RIGHT',$6,$7)`,
       [split.id, commonId, common.last_operation, left.id, left.first_operation, right.id, right.first_operation]);
+    await invalidateSplitPlanning(tx, [common.last_operation, left.first_operation, right.first_operation]
+      .filter((id): id is string => id !== null));
     await insertAuditLog(tx, audit, {
       action: "production.symmetric-split.link", entity_type: "of_symmetric_splits", entity_id: split.id,
       details: { commonId, leftOfId: left.id, rightOfId: right.id },
@@ -211,9 +279,9 @@ export async function repoReleaseSymmetricOfSplit(commonId: number, inspectionVe
 
     const orders = await lockCandidates(tx, split.members.map(m => m.of_id));
     const common = orders.find(o => o.id === commonId);
-    if (!common || common.last_operation !== source.operation_id
+    if (!common || !source.operation_id || common.last_operation !== source.operation_id
       || split.members.some(m => m.member_role !== "COMMON" && !orders.some(o =>
-        o.id === m.of_id && o.first_operation === m.operation_id && !o.started
+        o.id === m.of_id && m.operation_id !== null && o.first_operation === m.operation_id && !o.started
         && ["BROUILLON", "PLANIFIE"].includes(o.status) && o.quantity === common.quantity && !o.has_material && o.order_matches_reference)))
       throw new HttpError(409, "SYMMETRIC_SPLIT_ROUTE_CHANGED", "Vérifiez les phases et quantités des trois OF.");
     if (!common.finished || !["EN_COURS", "EN_PAUSE", "TERMINE"].includes(common.status))
@@ -229,6 +297,7 @@ export async function repoReleaseSymmetricOfSplit(commonId: number, inspectionVe
     await tx.query(`
       INSERT INTO public.of_symmetric_split_releases (split_id, quantity, inspection_version_id, created_by)
       VALUES ($1, $2, $3, $4)`, [split.id, done.good, inspectionVersionId, audit.user_id]);
+    await invalidateSplitPlanning(tx, split.members.flatMap(member => member.operation_id ? [member.operation_id] : []));
     await insertAuditLog(tx, audit, {
       action: "production.symmetric-split.release", entity_type: "of_symmetric_splits", entity_id: split.id,
       details: { quantity: done.good, inspectionVersionId, commonId, members: split.members },

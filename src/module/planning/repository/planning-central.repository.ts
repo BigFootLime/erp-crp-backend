@@ -13,6 +13,7 @@ import { expandCalendar, type CalendarDefinition } from "../domain/central-calen
 import type { CentralSnapshot, CentralTask, Dependency, Resource } from "../types/planning-central.types";
 import type { CentralWindow } from "../validators/planning-central.validators";
 import {readForecastState} from './planning-forecast.repository';
+import {readSymmetricPlanningLinksTx} from '../../production/repository/symmetric-of-split.repository';
 import {hydrateDurationEstimates,readLearningState} from './duration-learning.repository';
 import {readPlanningCoverageTx} from './planning-coverage.repository';
 import {emptyPlanningCoverage} from '../domain/planning-material-coverage';
@@ -322,9 +323,20 @@ export async function readCentralDependencies(tx: CentralQuery): Promise<Depende
       AND(op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'))
       AND EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'operations','[]')) value
       WHERE value->>'phase'=op.phase::text AND value->>'type_operation' IN ('FRAISAGE','TOURNAGE','REPRISE'))`);
-  return rows.map(r => ({ predecessorId:String(r.predecessor_id),successorId:String(r.successor_id),
+  const dependencies = rows.map(r => ({ predecessorId:String(r.predecessor_id),successorId:String(r.successor_id),
     transferQuantity:r.transfer_quantity == null ? null : num(r.transfer_quantity),
     releasedQuantity:num(r.released_quantity),lagMinutes:num(r.lag_minutes) }));
+  const symmetric = await readSymmetricPlanningLinksTx(tx);
+  if (!symmetric.length) return dependencies;
+  const indexByPair = new Map(dependencies.map((link,index)=>[`${link.predecessorId}/${link.successorId}`,index]));
+  for (const {predecessor, successor, quantity, released} of symmetric) {
+    const predecessorId = `op:${predecessor}`, successorId = `op:${successor}`;
+    const previous = indexByPair.get(`${predecessorId}/${successorId}`);
+    const link = {predecessorId, successorId, transferQuantity:quantity, releasedQuantity:released, lagMinutes:0};
+    if (previous === undefined) dependencies.push(link);
+    else dependencies[previous] = link;
+  }
+  return dependencies;
 }
 
 export async function readCentralSnapshot(query: Omit<CentralWindow,'include_coverage'> & {

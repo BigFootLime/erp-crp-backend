@@ -607,7 +607,9 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
   // La méthode est imprimée sous le tableau : un magasinier doit pouvoir refaire
   // le calcul, pas le croire sur parole.
   const methodeCalcul = input.decoupeNotRequired === true
-    ? "Non applicable : montage sans matière première directe."
+    ? input.technicalEvidence?.commonMachiningOf
+      ? `Pièce fournie par l’usinage commun ${input.technicalEvidence.commonMachiningOf}.`
+      : "Non applicable : montage sans matière première directe."
     : input.decoupe.methodeCalcul ??
     (input.decoupe.longueurTotaleMm !== null && input.decoupe.longueurTotaleMm !== undefined
       ? "Longueur totale fournie par la définition matière."

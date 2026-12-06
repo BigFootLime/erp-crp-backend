@@ -22,7 +22,8 @@ export const getSymmetricOfSplit = asyncHandler(async (req, res) => {
   const granted = requestHasGrantedAccountModuleAccess(req);
   res.json({ ...state,
     can_bind: state.enabled && (granted || roleHasOfCapability(req.user?.role, "generate")),
-    can_release: state.enabled && (granted || roleHasOfCapability(req.user?.role, "operate")),
+    can_release: state.enabled && state.split?.members.every(member => member.operation_id !== null) === true
+      && (granted || roleHasOfCapability(req.user?.role, "operate")),
   });
 });
 
