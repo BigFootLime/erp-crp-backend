@@ -70,6 +70,7 @@ export type PreparationFacts = {
   version_status: string | null;
   version_current: boolean;
   manufacturing_mode: string;
+  symmetric_finishing?: { common_number: string; route_current: boolean };
   decisions: PreparationDecisions;
   purchases: PurchaseEvidence[];
   client_plan_count: number;
@@ -163,6 +164,15 @@ function hasSupplierProvidedBlank(facts: PreparationFacts): boolean {
   return purchases.length === 1 && missingPurchaseFields(purchases[0], true).length === 0;
 }
 
+export function suitableSymmetricFinishingRoute(facts: Pick<PreparationFacts,
+  "manufacturing_mode" | "component_count" | "operations" | "purchases" | "decisions">): boolean {
+  return facts.manufacturing_mode === "SIMPLE" && facts.component_count === 0
+    && Boolean(facts.operations?.length && facts.operations.every(op => op.type_operation
+      && !["DECOUPE", "ASSEMBLAGE"].includes(op.type_operation)))
+    && !facts.purchases.some(p => p.type_achat === "MATIERE" || p.supplier_material)
+    && facts.decisions.material?.mode !== "REQUIRED";
+}
+
 export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARATION_RULES_VERSION): PreparationItem[] {
   const legacy = rulesVersion < 2;
   const items: PreparationItem[] = [];
@@ -236,6 +246,14 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
       && (key === "material" ? !hasCut : !hasExternal);
     const suppliedWithBlank = key === "material" && rulesVersion >= SUPPLIER_MATERIAL_RULES_VERSION
       && rows.length === 0 && hasSupplierProvidedBlank(f);
+    const finishing = key === "material" ? f.symmetric_finishing : undefined;
+    if (finishing) {
+      const compatible = finishing.route_current && suitableSymmetricFinishingRoute(f);
+      items.push({key, label, scope:"OF", required:!compatible, status:compatible?"NOT_REQUIRED":"BLOCKED",
+        detail:compatible ? `Pièce issue de l’usinage commun ${finishing.common_number}.`
+          : `Vérifiez la gamme commune ${finishing.common_number} et retirez le brut, le débit ou l’assemblage de la gamme de finition.`});
+      continue;
+    }
     const notRequired = absentFromAssembly || suppliedWithBlank || (
       (legacy || key !== "material" || f.manufacturing_mode === "ASSEMBLY") &&
       decision?.mode === "NOT_REQUIRED" &&

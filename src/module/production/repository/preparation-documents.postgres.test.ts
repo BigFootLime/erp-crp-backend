@@ -14,17 +14,120 @@ import { repoCreateGammeOperation, repoListGammeOperations, repoPublishGamme, re
 import { readOperationQualifications } from "../../planning/repository/planning-operation-resources.repository";
 import { assertOperationResourceCompatible } from "../../planning/repository/planning.repository";
 import { readPlanningProcurementTx } from "../../planning/repository/planning-procurement.repository";
-import { readCentralSnapshot } from "../../planning/repository/planning-central.repository";
+import { readCentralDependencies, readCentralSnapshot } from "../../planning/repository/planning-central.repository";
 import { addAchatSVC, updateAchatSVC } from "../../pieces-techniques/services/pieces-techniques.service";
 import { addAchatSchema } from "../../pieces-techniques/validators/pieces-techniques.validators";
 import { confirmStockFinishArticleSVC, previewStockFinishArticleSVC } from "../../surface-finish/services/surface-finish.service";
 import { stockArticleFinishConfirmBodySchema, stockArticleFinishPreviewBodySchema } from "../../surface-finish/validators/surface-finish.validators";
 import { repoValidateArticle } from "../../stock/repository/stock-article-lifecycle.repository";
+import { repoBindSymmetricOfSplit, repoGetSymmetricOfSplit, repoReleaseSymmetricOfSplit } from "./symmetric-of-split.repository";
 
 const managed = process.env.CERP_E2E_ISOLATED === "1" && process.env.CERP_E2E_MANAGED_STACK === "1";
 
 describe.skipIf(!managed)("PT documents in a managed disposable workbench", () => {
   afterAll(() => pool.end());
+
+  it("lie deux OF de finition en préparation puis projette l’usinage commun une seule fois", async () => {
+    const {applyCentralSimulation,createOfAutoSimulation}=await import("../../planning/services/planning-central.service");
+    const {buildDocumentPayload}=await import("../services/of-versioning.service");
+    const common = await seedProductionWorkbenchFixture();
+    const left = await seedProductionWorkbenchFixture();
+    const right = await seedProductionWorkbenchFixture();
+    const [commonId, leftId, rightId] = [common.ids[0], left.ids[0], right.ids[0]];
+    const machine = randomUUID(), calendar = randomUUID();
+    await pool.query(`INSERT INTO public.machines(id,code,name,type,status,is_available,machine_family_code,created_by,updated_by)
+      VALUES($1,$2,'Machine paire gauche-droite','MILLING','ACTIVE',true,'F',$3,$3)`,[machine,`QA-PAIRE-${machine.slice(0,8)}`,common.audit.user_id]);
+    await pool.query(`INSERT INTO public.programmation_calendars(id,code,label,timezone,working_days,day_start,day_end)
+      VALUES($1,$2,'Calendrier paire gauche-droite','Europe/Paris',ARRAY[1,2,3,4,5],'07:00','19:00')`,[calendar,`QA-PAIRE-${calendar.slice(0,8)}`]);
+    await pool.query(`INSERT INTO public.planning_resource_calendars(resource_id,machine_id,calendar_id) VALUES($1,$2,$3)`,[`machine:${machine}`,machine,calendar]);
+    await pool.query(`UPDATE public.pieces_techniques_operations SET machine_id=$1 WHERE gamme_id=ANY($2::uuid[])`,[machine,[common.gamme,left.gamme,right.gamme]]);
+    const approveWithoutExternalWork = async (fixture: typeof common, id: number) => {
+      const before = await evaluateOfPreparation(pool, id);
+      return repoSavePreparationDecisions(id, {
+        version_id: fixture.version, expected_version: before.profile_version, expected_updated_at: before.of.updated_at,
+        decisions: {
+          treatment: {mode:"NOT_REQUIRED",reason:"Aucune finition externe sur ce dossier fictif"},
+          subcontract: {mode:"NOT_REQUIRED",reason:"Phases réalisées en interne"},
+        },
+      }, fixture.audit);
+    };
+    const commonPrep = await approveWithoutExternalWork(common, commonId);
+    await repoValidateOfTechnicalPreparation({id:commonId,body:{expected_updated_at:commonPrep.of.updated_at},audit:common.audit});
+    const input = {leftOfId:leftId,rightOfId:rightId,idempotencyKey:randomUUID()};
+    await expect(repoBindSymmetricOfSplit(commonId,input,common.audit)).rejects.toMatchObject({code:"SYMMETRIC_SPLIT_DUPLICATE_MATERIAL"});
+    for (const fixture of [left,right]) {
+      await pool.query(`DELETE FROM public.pieces_techniques_achats
+        WHERE piece_technique_version_id=$1 AND type_achat='MATIERE'`,[fixture.version]);
+      await approveWithoutExternalWork(fixture,fixture.ids[0]);
+    }
+    expect((await evaluateOfPreparation(pool,leftId)).items.find(item=>item.key==='material')?.status).toBe('MISSING');
+
+    const {split} = await repoBindSymmetricOfSplit(commonId,input,common.audit);
+    expect(split?.members.map(member=>[member.member_role,Boolean(member.operation_id)]))
+      .toEqual([["COMMON",true],["LEFT",false],["RIGHT",false]]);
+    expect((await repoBindSymmetricOfSplit(commonId,input,common.audit)).split?.id).toBe(split?.id);
+    await expect(repoReleaseSymmetricOfSplit(commonId,randomUUID(),common.audit)).rejects.toMatchObject({code:"SYMMETRIC_SPLIT_ROUTE_CHANGED"});
+    await expect(pool.query(`INSERT INTO public.of_symmetric_split_releases(split_id,quantity,inspection_version_id,created_by)
+      SELECT $1,1,current_version_id,$2 FROM public.ged_documents WHERE id='92000000-0000-4000-8000-000000000005'`,
+      [split!.id,common.audit.user_id])).rejects.toMatchObject({code:"23514"});
+    for (const fixture of [left,right]) {
+      const id = fixture.ids[0];
+      const prepared = await evaluateOfPreparation(pool,id);
+      expect(prepared.items.find(item=>item.key==='material')).toMatchObject({status:"NOT_REQUIRED",scope:"OF"});
+      expect(prepared.ready).toBe(true);
+      await repoValidateOfTechnicalPreparation({id,body:{expected_updated_at:prepared.of.updated_at},audit:fixture.audit});
+      const frozen = await evaluateOfPreparation(pool,id);
+      expect(frozen.sources.symmetric_finishing?.common_of_id).toBe(commonId);
+      expect(frozen.items.find(item=>item.key==='material')?.status).toBe('NOT_REQUIRED');
+      const {payload}=await buildDocumentPayload(id,{documentStatut:"BROUILLON",generatedAt:new Date().toISOString(),auteur:null});
+      expect(payload.technicalEvidence).toMatchObject({materialNotRequired:true,commonMachiningOf:commonPrep.of.numero});
+      expect(payload.decoupe.methodeCalcul).toContain(commonPrep.of.numero);
+      const sibling = await evaluateOfPreparation(pool,fixture.ids[1]);
+      expect(sibling.items.find(item=>item.key==='material')?.status).toBe('MISSING');
+    }
+    const placed = (await repoGetSymmetricOfSplit(commonId)).split!.members;
+    const predecessor = `op:${placed.find(member=>member.member_role==='COMMON')!.operation_id}`;
+    const links=(await readCentralDependencies(pool)).filter(link=>link.predecessorId===predecessor);
+    expect(links).toHaveLength(2);
+    expect(links).toEqual(expect.arrayContaining(placed.filter(member=>member.member_role!=='COMMON').map(member=>({
+      predecessorId:predecessor,successorId:`op:${member.operation_id}`,transferQuantity:10,releasedQuantity:0,lagMinutes:0,
+    }))));
+
+    const previousActivation=(await pool.query(`SELECT activation FROM public.planning_central_settings WHERE singleton`)).rows[0].activation;
+    onTestFinished(async()=>{ await pool.query(`UPDATE public.planning_central_settings SET activation=$1 WHERE singleton`,[previousActivation]); });
+    await pool.query(`UPDATE public.planning_central_settings SET activation='COMMIT' WHERE singleton`);
+    const planningDay=new Date(Date.now()+48*3600_000);
+    planningDay.setUTCHours(8,0,0,0);
+    while([0,6].includes(planningDay.getUTCDay())) planningDay.setUTCDate(planningDay.getUTCDate()+1);
+    const start=planningDay.toISOString();
+    const leftPreview=await createOfAutoSimulation(leftId,start,false,left.audit,randomUUID());
+    expect(leftPreview.result.conflicts.filter(conflict=>conflict.blocking!==false)).toEqual([]);
+    const leftTask=`op:${placed.find(member=>member.member_role==='LEFT')!.operation_id}`;
+    const rightTask=`op:${placed.find(member=>member.member_role==='RIGHT')!.operation_id}`;
+    expect(leftPreview.result.changes.map(change=>change.taskId).sort()).toEqual([predecessor,leftTask].sort());
+    const leftResult=await applyCentralSimulation(leftPreview.id,leftPreview.revision,left.audit,randomUUID());
+    const rightPreview=await createOfAutoSimulation(rightId,start,false,right.audit,randomUUID());
+    expect(rightPreview.result.conflicts.filter(conflict=>conflict.blocking!==false)).toEqual([]);
+    expect(rightPreview.result.changes.map(change=>change.taskId)).toEqual([rightTask]);
+    const rightResult=await applyCentralSimulation(rightPreview.id,rightPreview.revision,right.audit,randomUUID());
+    expect(leftResult.result.feasible).toBe(true);
+    expect(rightResult.result.feasible).toBe(true);
+    const commitments=(await pool.query<{of_id:number;segments:number;starts:string;ends:string}>(`
+      SELECT of_id::int,count(*)::int AS segments,min(start_ts)::text AS starts,max(end_ts)::text AS ends
+      FROM public.planning_events WHERE of_id=ANY($1::bigint[]) AND archived_at IS NULL AND status='PLANNED'
+      GROUP BY of_id`,[[commonId,leftId,rightId]])).rows;
+    const commonSlot=commitments.find(commitment=>commitment.of_id===commonId);
+    expect(commonSlot?.segments).toBe(1);
+    expect(commitments).toHaveLength(3);
+    for (const finishing of commitments.filter(row=>row.of_id!==commonId)) {
+      expect(Date.parse(finishing.starts)).toBeGreaterThanOrEqual(Date.parse(commonSlot!.ends));
+    }
+    const {readOperationReadinessTx}=await import("./operation-readiness.repository");
+    for (const id of [leftId,rightId]) {
+      const readiness=await readOperationReadinessTx(pool,id);
+      expect(readiness.operations[0]?.blockers).toContainEqual(expect.objectContaining({code:"SYMMETRIC_SPLIT_WAITING"}));
+    }
+  });
 
   it.each([
     { code: "MAIN_OEUVRE", label: "Main-d’œuvre" },

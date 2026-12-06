@@ -59,6 +59,7 @@ export type WorkshopDocumentTechnicalEvidence = {
   materials: WorkshopDocumentMaterial[]; debits: WorkshopDocumentMaterialDebit[];
   purchases: WorkshopDocumentPurchase[]; documents: string[]; correctionCount: number;
   materialNotRequired: boolean;
+  commonMachiningOf?: string;
   nomenclature?: WorkshopDocumentComponent[];
 };
 
@@ -73,14 +74,21 @@ export function ofDocumentTechnicalIdentity(source: OfDocumentTechnicalSource) {
   };
 }
 
+export function ofDocumentCommonMachiningOf(source: OfDocumentTechnicalSource): string | undefined {
+  const preparation = object(source.snapshot.preparation_evidence);
+  const common = object(preparation.symmetric_finishing);
+  if (source.kind === "LEGACY_REVISION" || !numeric(common.common_of_id)) return undefined;
+  return text(common.common_number) ?? undefined;
+}
+
 export function ofDocumentFrozenMaterialExemption(source: OfDocumentTechnicalSource): boolean {
   const preparation = object(source.snapshot.preparation_evidence), decisions = object(source.snapshot.preparation_decisions);
-  return source.kind !== "LEGACY_REVISION"
-    && (text(object(source.snapshot.version).manufacturing_mode) ?? text(object(preparation.version).manufacturing_mode)) === "ASSEMBLY"
+  if (source.kind === "LEGACY_REVISION" || !Array.isArray(preparation.purchases)
+    || list(preparation.purchases).some(value => object(value).type_achat === "MATIERE")) return false;
+  if (ofDocumentCommonMachiningOf(source)) return true;
+  return (text(object(source.snapshot.version).manufacturing_mode) ?? text(object(preparation.version).manufacturing_mode)) === "ASSEMBLY"
     && object(decisions.material).mode === "NOT_REQUIRED"
-    && (text(object(decisions.material).reason)?.length ?? 0) >= 3
-    && Array.isArray(preparation.purchases)
-    && !list(preparation.purchases).some(value => object(value).type_achat === "MATIERE");
+    && (text(object(decisions.material).reason)?.length ?? 0) >= 3;
 }
 
 export function ofDocumentFrozenPurchases(source: OfDocumentTechnicalSource): JsonRecord[] {

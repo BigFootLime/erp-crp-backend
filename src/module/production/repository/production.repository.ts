@@ -86,7 +86,7 @@ import {assertMaterialOperationStartTx,usesOperationReadiness,lockMaterialExecut
 import { releasePrelaunchPurchaseAllocationsTx } from "./of-prelaunch-cancellation.repository";
 import {assertUrgencyRecoveryStartTx} from './urgency-recovery-gate.repository';
 import { assertMachiningGroupAdditionalQuantityEditable } from './machining-group-guards.repository';
-import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
+import { readSymmetricOfMemberTx, registerSymmetricFinishingOperationTx } from "./symmetric-of-split.repository";
 
 export type AuditContext = {
   user_id: number;
@@ -4756,6 +4756,7 @@ export async function repoValidateOfTechnicalPreparation(params: {
       throw new HttpError(409, "OF_TECHNICAL_PREPARATION_LOCKED", "La préparation technique de cet OF est verrouillée.");
     }
     const finishValidation = async () => {
+      await registerSymmetricFinishingOperationTx(tx, params.id);
       const state = (await tx.query<{statut:string}>('SELECT statut::text FROM public.ordres_fabrication WHERE id=$1',[params.id])).rows[0];
       if (state?.statut === 'BROUILLON' && await usesPreparationRules(tx,params.id))
         await completePreparedDossierTx(tx,params.id,params.audit);

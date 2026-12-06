@@ -11,6 +11,9 @@ const executionStates: Record<string, string> = { DONE: "Terminée", RUNNING: "E
 
 function materialHeader(payload: OfDocumentPayload): WorkshopFieldBox {
   const evidence = payload.technicalEvidence;
+  if (evidence?.commonMachiningOf) return { title: "Matière et débit", fields: [
+    { label: "Provenance de la pièce à finir", value: `Usinage commun ${evidence.commonMachiningOf}` },
+  ] };
   if (evidence?.materialNotRequired) return { title: "Matière et débit", fields: [
     { label: "Matière première directe", value: "Non applicable — montage" },
     { label: "Composants", value: evidence.nomenclature?.map(item => `${item.reference ?? item.repere ?? "À compléter"} : ${componentQuantity(item.requiredQuantity, item.unit)}`).join("\n") || "Voir nomenclature" },
