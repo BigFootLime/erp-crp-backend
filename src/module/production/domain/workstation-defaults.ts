@@ -14,12 +14,11 @@ export type WorkstationDefaults = z.infer<typeof workstationDefaultsSchema>;
 export type Workstation = { id: string; code: string; label: string; machine_id: string | null; is_active: boolean; archived_at: string | null };
 
 const preparationPosteCodes = {
-  AUTRE: ['AUTRE', 'MAIN_OEUVRE'],
   ASSEMBLAGE: ['ASSEMBLAGE'],
   MONTAGE: ['MONTAGE', 'ASSEMBLAGE'],
 };
-export type ManualPreparationPosteType = keyof typeof preparationPosteCodes;
-export const MANUAL_PREPARATION_POSTE_TYPES = Object.keys(preparationPosteCodes);
+export type ManualPreparationPosteType = 'AUTRE' | keyof typeof preparationPosteCodes;
+export const MANUAL_PREPARATION_POSTE_TYPES = ['AUTRE', ...Object.keys(preparationPosteCodes)];
 
 export function isWorkstationType(type: string | null | undefined): type is WorkstationType {
   return WORKSTATION_TYPES.includes(type as WorkstationType);
@@ -30,9 +29,10 @@ export function isManualPreparationPosteType(type: string | null | undefined): t
 }
 
 export function listManualPreparationPostes(type: ManualPreparationPosteType, defaults: WorkstationDefaults, postes: readonly Workstation[]) {
+  const standalone = postes.filter(poste => poste.is_active && !poste.archived_at && !poste.machine_id);
+  if (type === 'AUTRE') return standalone;
   const defaultId = type === 'MONTAGE' ? defaults.postes.ASSEMBLAGE : defaults.postes[type];
-  return postes.filter(poste => poste.is_active && !poste.archived_at && !poste.machine_id
-    && (poste.id === defaultId || preparationPosteCodes[type].includes(poste.code.trim().toUpperCase())));
+  return standalone.filter(poste => poste.id === defaultId || preparationPosteCodes[type].includes(poste.code.trim().toUpperCase()));
 }
 
 /** Explicit settings win. Canonical codes retain compatibility with existing ERP setups. */
