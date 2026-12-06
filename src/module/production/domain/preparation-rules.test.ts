@@ -284,6 +284,42 @@ describe("Source-backed production preparation", () => {
     f.purchases[0].quantite=0;
     expect(isPreparationReady(evaluatePreparation(f))).toBe(false);
   });
+  it("recognises the blank from the supplier linked to the first phase without another material purchase", () => {
+    const f = complete();
+    delete f.decisions.subcontract;
+    f.operations = [
+      { id: "finish", phase: 30, type_operation: "TOURNAGE" },
+      { id: "blank", phase: 20, type_operation: "SOUS_TRAITANCE" },
+    ];
+    f.purchases = [{
+      ...f.purchases[0], type_achat: "SOUS_TRAITANCE", supplier_material: true,
+      fournisseur_id: "supplier", gamme_operation_id: "blank", designation: "Ébauche avec matière",
+    }];
+
+    expect(evaluatePreparation(f).find(item => item.key === "material")).toMatchObject({
+      required: false, status: "NOT_REQUIRED", detail: expect.stringContaining("fournisseur"),
+    });
+    expect(isPreparationReady(evaluatePreparation(f))).toBe(true);
+    expect(isPreparationReady(evaluatePreparation(f, 2))).toBe(false);
+    expect(isPreparationReady(evaluatePreparation({ ...f, client_plan_count: 0 }))).toBe(false);
+
+    const [blank] = f.purchases;
+    for (const candidate of [
+      { ...blank, supplier_material: false },
+      { ...blank, gamme_operation_id: null },
+      { ...blank, fournisseur_id: null },
+      { ...blank, piece_technique_version_id: "other-version" },
+    ]) {
+      expect(evaluatePreparation({ ...f, purchases: [candidate] }).find(item => item.key === "material"))
+        .toMatchObject({ required: true, status: "MISSING" });
+    }
+
+    const earlierCut = { id: "cut", phase: 10, type_operation: "DECOUPE" };
+    expect(isPreparationReady(evaluatePreparation({ ...f, operations: [...f.operations, earlierCut] }))).toBe(false);
+    expect(isPreparationReady(evaluatePreparation({
+      ...f, decisions: { ...f.decisions, material: { mode: "REQUIRED" } },
+    }))).toBe(false);
+  });
   it("hashes field order identically, while preserving phase order and changes", () => {
     expect(sourceHash({ b: 2, a: { x: 1, y: 2 } })).toBe(
       sourceHash({ a: { y: 2, x: 1 }, b: 2 }),

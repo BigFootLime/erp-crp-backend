@@ -132,6 +132,56 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
     } finally { await tx.query("ROLLBACK"); tx.release(); }
   });
 
+  it("valide et génère la reprise interne après une ébauche fournie sans créer de besoin de brut", async () => {
+    const f = await seedProductionWorkbenchFixture();
+    const [id] = f.ids;
+    await pool.query("DELETE FROM public.pieces_techniques_achats WHERE piece_technique_version_id=$1", [f.version]);
+    await pool.query("UPDATE public.pieces_techniques_operations SET numero_programme='QA-REPRISE' WHERE gamme_id=$1", [f.gamme]);
+    const article = randomUUID();
+    await pool.query(`INSERT INTO public.articles(id,code,designation,article_type,unite,lot_tracking,is_active,article_category,
+      stock_managed,family_code,root_article_id,version_number,plan_index,status,is_sold,row_version)
+      VALUES($1,$2,'Ébauche synthétique','PURCHASED','u',true,true,'achat',true,'PIECE_COMMERCE',$1,1,1,'VALIDE',false,1)`,
+      [article, `ST-PIECE-COMMERCE-${f.code}-A`]);
+    await pool.query("INSERT INTO public.article_category_link(article_id,category_code) VALUES($1,'sous_traitance')", [article]);
+    await pool.query(`INSERT INTO public.article_subcontract_definition(article_id,piece_technique_id,piece_technique_version_id,
+      family_label,description,material_provider,plan_reference)
+      VALUES($1,$2,$3,'Pièce commerce','Ébauche synthétique','SUPPLIER','PLAN-ST-FIXTURE')`, [article, f.piece, f.version]);
+
+    const { gamme } = await repoCreateGammeRevision(f.gamme, {}, f.audit, randomUUID());
+    const external = await repoCreateGammeOperation(gamme.id, {
+      numero_operation: 5, designation: "Ébauche avec matière fournisseur", type_operation: "SOUS_TRAITANCE",
+      temps_unitaire_minutes: 0,
+    }, f.audit);
+    const original = await evaluateOfPreparation(pool, id);
+    const decisions = await repoSavePreparationDecisions(id, {
+      version_id: f.version, expected_version: original.profile_version, expected_updated_at: original.of.updated_at,
+      decisions: { treatment: { mode: "NOT_REQUIRED", reason: "Aucun traitement selon le plan synthétique" } },
+    }, f.audit);
+    expect(decisions.items.find(item => item.key === "material")?.status).toBe("MISSING");
+    const purchase = await addAchatSVC(f.piece, addAchatSchema.parse({ body: {
+      type_achat: "SOUS_TRAITANCE", article_id: article, piece_technique_version_id: f.version,
+      designation: "Ébauche synthétique", quantite: 1, unite_prix: "u", gamme_operation_id: external.id,
+      fournisseur_id: "50000000-0000-4000-8000-000000000001",
+      preparation_of: { id, expected_updated_at: decisions.of.updated_at },
+    } }).body, f.audit);
+    expect(purchase).toMatchObject({ gamme_operation_id: external.id, phase: 5 });
+    const ready = await evaluateOfPreparation(pool, id);
+    expect(ready.items.find(item => item.key === "material")).toMatchObject({ status: "NOT_REQUIRED", required: false });
+    expect(ready.items.filter(item => item.required && item.status !== "READY")).toEqual([]);
+    expect(ready.ready).toBe(true);
+
+    await repoValidateOfTechnicalPreparation({ id, body: { expected_updated_at: ready.of.updated_at }, audit: f.audit });
+    const frozen = await evaluateOfPreparation(pool, id);
+    expect(frozen.of.technical_snapshot_sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(frozen.items.find(item => item.key === "material")?.status).toBe("NOT_REQUIRED");
+    expect((await readMaterialTx(pool, id)).needs).toHaveLength(0);
+    const operations = (await pool.query("SELECT id::text, phase FROM public.of_operations WHERE of_id=$1 ORDER BY phase", [id])).rows;
+    expect(operations.map(operation => operation.phase)).toEqual([5, 10]);
+    expect((await readPlanningProcurementTx(pool, id)).entries).toContainEqual(expect.objectContaining({
+      kind: "PRESTATION", articleId: article, operationId: operations[0].id,
+    }));
+  });
+
   it("reuses unchanged no-programming and no-stock decisions and preserves them through OF validation", async () => {
     const f = await seedProductionWorkbenchFixture();
     const [originalId, repeatId, reviewId, newIndexId] = f.ids;

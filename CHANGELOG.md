@@ -1,5 +1,9 @@
 # Changelog
 
+## Non publié
+
+- Préparation des OF. Une ébauche fournie avec sa matière par le sous-traitant couvre le besoin de brut lorsqu’elle est rattachée à la première phase sous-traitée de l’indice. Les matières ajoutées à la gamme gardent leurs propres contrôles. Les dossiers déjà figés conservent leurs règles de validation.
+
 ## 2.1.46
 
 - Le planning peut lire les états machines C-Pulse avec la session et le contexte d’entreprise CERP. Activation par environnement, sans migration PostgreSQL.
