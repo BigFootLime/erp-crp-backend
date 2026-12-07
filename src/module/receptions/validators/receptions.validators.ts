@@ -1,3 +1,4 @@
+import { traceabilitySchema } from '../../stock/validators/traceability'
 import { z } from "zod"
 import { receivedMaterialBarsSchema } from '../../stock/validators/material-bars.validators';
 
@@ -97,6 +98,7 @@ export type CreateLineBodyDTO = z.infer<typeof createLineSchema>["body"]
 export const createLotForLineSchema = z.object({
   body: z
     .object({
+      traceability: traceabilitySchema.optional(),
       lot_code: z.string().trim().min(1).max(80).optional().nullable(),
       supplier_lot_code: z.string().trim().min(1).max(120).optional().nullable(),
       received_at: isoDate.optional().nullable(),

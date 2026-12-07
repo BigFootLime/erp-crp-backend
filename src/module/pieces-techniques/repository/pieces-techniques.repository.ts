@@ -1609,7 +1609,15 @@ async function repoListOperations(pieceTechniqueId: string): Promise<Operation[]
   }));
 }
 
+function purchaseAlternativeError(error: unknown) {
+  if ((error as { constraint?: string })?.constraint === "pt_achats_material_alternatives_ck")
+    return new HttpError(422, "MATERIAL_ALTERNATIVES_INVALID", "Choisissez des matières actives distinctes, de même unité et de même propriétaire.");
+  return error;
+}
+
 type AchatRow = {
+  alternative_article_ids: string[];
+  traceability: Achat["traceability"];
   gamme_operation_id?: string | null;
   piece_technique_version_id: string | null;
   article_id: string | null;
@@ -1648,7 +1656,8 @@ async function repoListAchats(pieceTechniqueId: string,queryer:Pick<PoolClient,"
       gamme_operation_id::text AS gamme_operation_id,
       phase,
       type_achat,
-      article_id::text AS article_id,
+      article_id::text AS article_id, alternative_article_ids,
+      (SELECT art.traceability FROM public.articles art WHERE art.id=pieces_techniques_achats.article_id) AS traceability,
       piece_technique_version_id::text AS piece_technique_version_id,
       famille_piece_id::text AS famille_piece_id,
       nom,
@@ -1684,6 +1693,8 @@ async function repoListAchats(pieceTechniqueId: string,queryer:Pick<PoolClient,"
     phase: r.phase,
     type_achat: (r.type_achat as TypeAchat) ?? "DIVERS",
     article_id: r.article_id,
+    alternative_article_ids: r.alternative_article_ids,
+    traceability: r.traceability,
     piece_technique_version_id: r.piece_technique_version_id,
     famille_piece_id: r.famille_piece_id,
     nom: r.nom,
@@ -2261,15 +2272,16 @@ async function insertAchats(
           total_achat_ttc,
           designation,
           designation_2,
-          designation_3, forfait_ht, minimum_facturation_ht, type_achat
+          designation_3, forfait_ht, minimum_facturation_ht, type_achat, article_id, alternative_article_ids
         )
         VALUES (
           $1::uuid,$2,$3::uuid,$4,$5::uuid,$6,$7,$8,
-          $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26
+          $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27::uuid,$28::uuid[]
         )
         RETURNING
           id::text AS id,
-          type_achat,
+          type_achat, article_id, alternative_article_ids,
+          (SELECT art.traceability FROM public.articles art WHERE art.id=pieces_techniques_achats.article_id) AS traceability,
           phase,
           famille_piece_id::text AS famille_piece_id,
           nom,
@@ -2322,12 +2334,17 @@ async function insertAchats(
         a.forfait_ht ?? null,
         a.minimum_facturation_ht ?? null,
         a.type_achat ?? 'DIVERS',
+        a.article_id ?? null,
+        a.alternative_article_ids ?? [],
       ]
     );
     const r = res.rows[0];
     out.push({
       id: r.id,
       type_achat: (r.type_achat as TypeAchat) ?? 'DIVERS',
+      article_id: r.article_id,
+      alternative_article_ids: r.alternative_article_ids,
+      traceability: r.traceability,
       phase: r.phase,
       famille_piece_id: r.famille_piece_id,
       nom: r.nom,
@@ -2706,7 +2723,8 @@ export async function repoDuplicatePieceTechnique(id: string, userId: number | n
       `
         SELECT
           id::text AS id,
-          type_achat,
+          type_achat, article_id, alternative_article_ids,
+          (SELECT art.traceability FROM public.articles art WHERE art.id=pieces_techniques_achats.article_id) AS traceability,
           phase,
           famille_piece_id::text AS famille_piece_id,
           nom,
@@ -2895,11 +2913,11 @@ export async function repoDuplicatePieceTechnique(id: string, userId: number | n
               total_achat_ttc,
               designation,
               designation_2,
-              designation_3, forfait_ht, minimum_facturation_ht, type_achat
+              designation_3, forfait_ht, minimum_facturation_ht, type_achat, article_id, alternative_article_ids
             )
             VALUES (
               $1::uuid,$2,$3::uuid,$4,$5::uuid,$6,$7,$8,
-              $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26
+              $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27::uuid,$28::uuid[]
             )
           `,
           [
@@ -2929,6 +2947,8 @@ export async function repoDuplicatePieceTechnique(id: string, userId: number | n
             a.forfait_ht ?? null,
             a.minimum_facturation_ht ?? null,
             a.type_achat ?? 'DIVERS',
+            a.article_id ?? null,
+            a.alternative_article_ids ?? [],
           ]
         );
       }
@@ -3531,15 +3551,16 @@ export async function repoAddAchat(
         designation_3,
         type_achat,
         article_id,
-        piece_technique_version_id, forfait_ht, minimum_facturation_ht
+        piece_technique_version_id, forfait_ht, minimum_facturation_ht, alternative_article_ids
       )
       VALUES (
         $1::uuid,$2,$3::uuid,$4,$5::uuid,$6,$7,$8,
-        $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::uuid,$26::uuid,$27,$28
+        $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::uuid,$26::uuid,$27,$28,$29::uuid[]
       )
       RETURNING
         id::text AS id,
-        article_id::text AS article_id,
+        article_id::text AS article_id, alternative_article_ids,
+        (SELECT art.traceability FROM public.articles art WHERE art.id=pieces_techniques_achats.article_id) AS traceability,
         piece_technique_version_id::text AS piece_technique_version_id,
         phase,
         famille_piece_id::text AS famille_piece_id,
@@ -3596,6 +3617,7 @@ export async function repoAddAchat(
       body.piece_technique_version_id ?? null,
       body.forfait_ht ?? null,
       body.minimum_facturation_ht ?? null,
+      body.alternative_article_ids ?? [],
     ]
   );
 
@@ -3603,6 +3625,8 @@ export async function repoAddAchat(
   const saved:Achat = {
     id: r.id,
     article_id: r.article_id,
+    alternative_article_ids: r.alternative_article_ids,
+    traceability: r.traceability,
     piece_technique_version_id: r.piece_technique_version_id,
     phase: r.phase,
     type_achat: (r.type_achat as TypeAchat) ?? "DIVERS",
@@ -3637,7 +3661,7 @@ export async function repoAddAchat(
     saved.phase=binding.phase ?? saved.phase;
   }
   await client.query('COMMIT');return saved;
-  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+  }catch(error){await client.query('ROLLBACK');throw purchaseAlternativeError(error);}finally{client.release();}
 }
 
 export async function repoLinkExistingPurchaseOperation(pieceId:string,lineId:string,operationId:string|null,audit:AuditContext,preparation?:PurchasePreparationOf):Promise<Achat|null>{
@@ -3665,6 +3689,7 @@ export async function repoUpdateAchat(
 
   if (body.phase !== undefined) sets.push(`phase = ${push(body.phase)}`);
   if (body.type_achat !== undefined) sets.push(`type_achat = ${push(body.type_achat)}`);
+  if (body.alternative_article_ids !== undefined) sets.push(`alternative_article_ids = ${push(body.alternative_article_ids)}::uuid[]`);
   if (body.article_id !== undefined) sets.push(`article_id = ${push(body.article_id)}::uuid`);
   if (body.piece_technique_version_id !== undefined) sets.push(`piece_technique_version_id = ${push(body.piece_technique_version_id)}::uuid`);
   if (body.famille_piece_id !== undefined) sets.push(`famille_piece_id = ${push(body.famille_piece_id)}::uuid`);
@@ -3705,7 +3730,8 @@ export async function repoUpdateAchat(
     RETURNING
       id::text AS id,
       type_achat,
-      article_id::text AS article_id,
+      article_id::text AS article_id, alternative_article_ids,
+      (SELECT art.traceability FROM public.articles art WHERE art.id=pieces_techniques_achats.article_id) AS traceability,
       piece_technique_version_id::text AS piece_technique_version_id,
       phase,
       famille_piece_id::text AS famille_piece_id,
@@ -3735,7 +3761,7 @@ export async function repoUpdateAchat(
   const res = await db.query<AchatRow>(sql, values).catch((error: { constraint?: string }) => {
     if (error.constraint === "pt_achats_traitement_facturation_ck")
       throw new HttpError(422, "PURCHASE_PRICING_INVALID", "Vérifiez le forfait, le prix unitaire et le minimum de facturation.");
-    throw error;
+    throw purchaseAlternativeError(error);
   });
   const r = res.rows[0];
   if (!r) return null;
@@ -3743,6 +3769,8 @@ export async function repoUpdateAchat(
     id: r.id,
     type_achat: r.type_achat as TypeAchat,
     article_id: r.article_id,
+    alternative_article_ids: r.alternative_article_ids,
+    traceability: r.traceability,
     piece_technique_version_id: r.piece_technique_version_id,
     phase: r.phase,
     famille_piece_id: r.famille_piece_id,

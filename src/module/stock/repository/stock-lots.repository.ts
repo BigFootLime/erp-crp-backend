@@ -1,3 +1,4 @@
+import { lotProperties } from './heat-lot'
 import type { PoolClient } from "pg";import db from "../../../config/database";import { generateStockLotCode } from "../../../shared/codes/stock-lot-code.service";import { HttpError } from "../../../utils/httpError";import type { Paginated, StockLotDetail, StockLotGenealogy, StockLotGenealogyEdge, StockLotListItem } from "../types/stock.types";import type { CreateLotBodyDTO, CreateLotGenealogyBodyDTO, ListLotsQueryDTO, UpdateLotBodyDTO, UpdateLotQualityBodyDTO } from "../validators/stock.validators";import { normalizeLikeQuery, sortDirection } from "./stock-query.repository";import { beginStockCommand, completeStockCommand, insertAuditLog, isPgUniqueViolation, type AuditContext } from "./stock-movement-core.repository";import { lockStockLaneTopology } from "./stock-lane-routing.repository";import { reconcileReleasedConsolidationLot } from "../../production/repository/production-receipt-lot-reconciliation.repository";import { tableColumnExists } from "./stock-schema.repository";
 
 
@@ -38,6 +39,8 @@ export async function repoListLots(filters: ListLotsQueryDTO): Promise<Paginated
     where.push(
       `(
         l.lot_code ILIKE ${p}
+        OR l.material_properties->>'crp_lot_code' ILIKE ${p}
+        OR l.material_properties#>>'{traceability,heat_number}' ILIKE ${p}
         OR COALESCE(l.supplier_lot_code, '') ILIKE ${p}
         OR a.code ILIKE ${p}
         OR a.designation ILIKE ${p}
@@ -61,7 +64,7 @@ export async function repoListLots(filters: ListLotsQueryDTO): Promise<Paginated
       l.article_id::text AS article_id,
       a.code AS article_code,
       a.designation AS article_designation,
-      l.lot_code,
+      l.lot_code, l.material_properties->>'crp_lot_code' AS crp_lot_code,
       l.lot_status,
       l.lot_status_note,
       l.supplier_lot_code,
@@ -97,6 +100,19 @@ export async function repoGetLot(id: string): Promise<StockLotDetail | null> {
         l.client_proprietaire_id::text AS client_proprietaire_id,
         c.company_name AS owner_client_name,
         COALESCE(l.material_properties, '{}'::jsonb) AS material_properties,
+        COALESCE((
+          SELECT jsonb_agg(jsonb_build_object(
+            'order_code',c.code,'quantity',rl.qty_received,'unit',COALESCE(rl.unite,''),
+            'receipt_no',rf.reception_no,'certificate_reference',rl.traceability->>'certificate_reference'
+          ) ORDER BY rf.reception_date,rf.reception_no,rl.line_no)
+          FROM public.reception_fournisseur_lignes rl
+          JOIN public.receptions_fournisseurs rf ON rf.id=rl.reception_id
+          JOIN public.lots received ON received.id=rl.lot_id
+          LEFT JOIN public.commande_fournisseur_ligne cl ON cl.id=rl.commande_fournisseur_ligne_id
+          JOIN public.commande_fournisseur c ON c.id=COALESCE(cl.commande_id,rf.commande_fournisseur_id)
+          WHERE rl.article_id=l.article_id AND received.client_proprietaire_id IS NOT DISTINCT FROM l.client_proprietaire_id
+            AND (rl.lot_id=l.id OR rl.crp_lot_code=l.material_properties->>'crp_lot_code')
+        ), '[]'::jsonb) AS supplier_receipts,
         (SELECT COALESCE(sum(b.qty_total),0)::float8 FROM public.stock_batches b WHERE b.lot_id=l.id) AS quantity_on_hand,
         (SELECT COALESCE(sum(b.qty_reserved),0)::float8 FROM public.stock_batches b WHERE b.lot_id=l.id) AS quantity_reserved,
         l.lot_code,
@@ -134,14 +150,18 @@ export async function repoCreateLot(body: CreateLotBodyDTO, audit: AuditContext)
       [body.article_id]
     );
     const lotCode = await generateStockLotCode(client, article.rows[0]?.article_category);
+    const owner = article.rows[0]?.article_category === 'matiere'
+      ? (await client.query<{id:string|null}>('SELECT client_proprietaire_id AS id FROM public.articles_matiere WHERE article_id=$1::uuid',[body.article_id])).rows[0]?.id ?? null
+      : null
+    const properties = await lotProperties(client, body.article_id, article.rows[0]?.article_category ?? '', owner, lotCode, body.traceability)
     const res = await client.query<{ id: string }>(
       `
         INSERT INTO public.lots (
           article_id, lot_code, supplier_lot_code,
           received_at, manufactured_at, expiry_at,
-          notes, created_by, updated_by
+          notes, created_by, updated_by, client_proprietaire_id, material_properties
         )
-        VALUES ($1::uuid,$2,$3,$4::date,$5::date,$6::date,$7,$8,$8)
+        VALUES ($1::uuid,$2,$3,$4::date,$5::date,$6::date,$7,$8,$8,$9,$10::jsonb)
         RETURNING id::text AS id
       `,
       [
@@ -152,7 +172,7 @@ export async function repoCreateLot(body: CreateLotBodyDTO, audit: AuditContext)
         body.manufactured_at ?? null,
         body.expiry_at ?? null,
         body.notes ?? null,
-        audit.user_id,
+        audit.user_id, owner, JSON.stringify(properties),
       ]
     );
     const id = res.rows[0]?.id;

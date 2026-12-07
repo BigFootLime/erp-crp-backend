@@ -33,7 +33,7 @@ const validCases = [
     label: "matière première",
     body: {
       designation: "Rond acier",
-      article_category: "matiere" as const,
+      traceability: { no_certificate: true, no_heat_number: true }, article_category: "matiere" as const,
       article_categories: ["matiere_premiere" as const],
       family_code: "RO",
       article_matiere: {},
@@ -43,7 +43,7 @@ const validCases = [
     label: "traitement de surface",
     body: {
       designation: "Anodisation noire",
-      article_category: "traitement" as const,
+      traceability: { no_certificate: true }, article_category: "traitement" as const,
       article_categories: ["traitement_surface" as const],
       family_code: "TRT",
     },

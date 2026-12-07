@@ -36,7 +36,7 @@ export async function commandCustomerMaterial(ofId:number,body:CustomerMaterialC
         const need=current.needs.find(n=>n.id===call.need_id)??(retained?{supplyMode:retained.supply_mode,requirements:retained.requirements,articleId:retained.article_id,designation:retained.designation}:undefined);
         if(!need||need.supplyMode!=='CUSTOMER'||need.requirements.ownerClientId!==call.client_id)
           throw new HttpError(409,'CUSTOMER_MATERIAL_REVISION_CHANGED','Le besoin a changé : rapprochez la révision et le client propriétaire avant réception.');
-        reception=await createCustomerMaterialReceiptTx(tx,{callId:call.id,clientId:call.client_id,articleId:need.articleId!,designation:need.designation,quantity:body.quantity,unit:call.unit,date:body.date,reference:body.reference,note:body.note},audit);
+        reception=await createCustomerMaterialReceiptTx(tx,{traceability:body.traceability,callId:call.id,clientId:call.client_id,articleId:need.articleId!,designation:need.designation,quantity:body.quantity,unit:call.unit,date:body.date,reference:body.reference,note:body.note},audit);
       }
       await tx.query('UPDATE public.of_customer_material_calls SET row_version=row_version+1,updated_at=now(),updated_by=$2 WHERE id=$1::uuid',[call.id,audit.user_id]);
     }
