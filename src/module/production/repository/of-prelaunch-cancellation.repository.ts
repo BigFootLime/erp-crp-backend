@@ -1,13 +1,41 @@
+import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
+import { repoReleaseUnconsumedStockReservationTx } from "../../stock/repository/stock-reservation.repository";
+import type { AuditContext } from "./production.repository";
 
 type Db = Pick<PoolClient, "query">;
 type Commitments = { started: boolean; stock: boolean; planning: boolean; grouped: boolean; children: boolean };
 
-/** Caller holds the planning/OF locks and supplies the existing audited cancellation transaction. */
-export async function releasePrelaunchPurchaseAllocationsTx(tx: Db, ofId: number) {
-  await assertOfPrelaunchCancellationTx(tx, ofId);
-  return releaseOfPurchaseAllocationsTx(tx, ofId);
+/** The OF is locked. The stock command locks each lot before its reservation and checks the version again. */
+export async function releaseOfCancellationCommitmentsTx(tx: PoolClient, ofId: number, prelaunch: boolean, audit: AuditContext) {
+  if (prelaunch) await assertOfPrelaunchCancellationTx(tx, ofId);
+  const { rows } = await tx.query<{ id: string; version: number; exclusive: boolean; used: boolean }>(`
+    SELECT r.id::text, r.row_version::int AS version, r.qty_consumed>0 OR r.qty_prepared>0 AS used,
+      r.source_type='OF' AND r.source_id=$1::text AND (r.of_id IS NULL OR r.of_id=$1::bigint)
+      AND r.commande_ligne_affaire_allocation_id IS NULL AND r.of_component_requirement_id IS NULL
+      AND ((n.need_kind='MATIERE' AND n.of_id=$1::bigint) OR (r.material_need_id IS NULL AND m.article_id IS NOT NULL))
+      AND NOT EXISTS(SELECT 1 FROM public.of_customer_material_receipt_transfers t WHERE t.reservation_id=r.id)
+      AND NOT EXISTS(SELECT 1 FROM public.production_consolidation_material_holds h WHERE h.producer_reservation_id=r.id)
+      AND NOT EXISTS(SELECT 1 FROM public.production_consolidation_material_transfers t WHERE t.reservation_id=r.id) AS exclusive
+    FROM public.stock_reservations r
+    LEFT JOIN public.of_material_needs n ON n.id=r.material_need_id
+    LEFT JOIN public.articles_matiere m ON m.article_id=r.article_id
+    WHERE (r.of_id=$1::bigint OR (r.source_type='OF' AND r.source_id=$1::text)) AND r.status='ACTIVE'
+      AND ($2::boolean OR n.need_kind='MATIERE' OR (r.material_need_id IS NULL AND m.article_id IS NOT NULL))
+    ORDER BY r.lot_id NULLS LAST,r.id`, [ofId, prelaunch]);
+  if (rows.some(row => row.used))
+    throw new HttpError(409, "OF_CANCELLATION_COMMITMENTS", "Une réservation est déjà préparée ou partiellement consommée. Vérifiez les sorties de stock avant d’annuler l’OF.");
+  if (rows.some(row => !row.exclusive))
+    throw new HttpError(409, "OF_CANCELLATION_COMMITMENTS", "Une réservation liée à un autre engagement nécessite une vérification dans le stock avant d’annuler l’OF.");
+  for (const row of rows) {
+    const key = createHash("sha256").update(`of-cancel:${ofId}:${row.id}:${row.version}`).digest("hex");
+    const released = await repoReleaseUnconsumedStockReservationTx(tx, row.id, {
+      expected_version: row.version, reason: "Annulation de l’OF",
+    }, audit, key);
+    if (!released) throw new HttpError(409, "OF_RESERVATION_CHANGED", "Une réservation a changé. Rechargez l’OF avant de réessayer.");
+  }
+  return { reservationIds: rows.map(row => row.id), allocations: prelaunch ? await releaseOfPurchaseAllocationsTx(tx, ofId) : [] };
 }
 
 export async function assertOfPrelaunchCancellationTx(tx: Db, ofId: number, cancellingOfIds: number[] | null = null) {
@@ -28,7 +56,7 @@ export async function assertOfPrelaunchCancellationTx(tx: Db, ofId: number, canc
       OR EXISTS(SELECT 1 FROM public.production_material_debits d WHERE d.of_id=$1) AS started,
       EXISTS(SELECT 1 FROM public.stock_reservations r WHERE
         (r.of_id=$1 OR (r.source_type='OF' AND r.source_id=$1::text)) AND
-        ((r.status='ACTIVE' AND r.qty_reserved>r.qty_consumed) OR r.qty_consumed>0)) AS stock,
+        (r.status='CONSUMED' OR r.qty_consumed>0)) AS stock,
       EXISTS(SELECT 1 FROM public.planning_events e WHERE
         (e.of_id=$1 OR e.of_operation_id IN(SELECT id FROM public.of_operations WHERE of_id=$1))
         AND e.archived_at IS NULL AND e.status<>'CANCELLED') AS planning,
@@ -39,7 +67,7 @@ export async function assertOfPrelaunchCancellationTx(tx: Db, ofId: number, canc
   `, [ofId, cancellingOfIds])).rows[0];
   if (!state || [state.started, state.stock, state.planning, state.grouped, state.children].some(value => typeof value !== "boolean"))
     throw new HttpError(409, "OF_CANCELLATION_CHECK_UNAVAILABLE", "Les engagements de cet OF doivent être vérifiés avant son annulation.");
-  const blockers = [state.started && "Fabrication ou pointage déjà enregistré", !cancellingOfIds && state.stock && "Réservation matière à libérer",
+  const blockers = [state.started && "Fabrication ou pointage déjà enregistré", !cancellingOfIds && state.stock && "Matière déjà consommée",
     !cancellingOfIds && state.planning && "Créneaux à retirer du planning", state.grouped && "Regroupement à traiter", state.children && "Sous-OF actifs à traiter"].filter(Boolean);
   if (blockers.length) throw new HttpError(409, "OF_CANCELLATION_COMMITMENTS", blockers.join(". ") + ".", { of_id: ofId, blockers });
 }

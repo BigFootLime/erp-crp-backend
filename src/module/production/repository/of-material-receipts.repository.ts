@@ -67,6 +67,11 @@ export async function transferMaterialReceiptTx(
       throw new HttpError(409, "MATERIAL_RECEIPT_LOCATION_MISSING", "Le lot ou l’emplacement de la réception n’est pas renseigné.");
     try{await assertMaterialReservationOriginTx(tx,Number(allocation.of_id),allocation.material_need_id,receipt.lot_id);}
     catch(error){
+      if(!selection && error instanceof HttpError && error.code==='MATERIAL_OF_CLOSED'){
+        await preparationAudit(tx,audit,Number(allocation.of_id),'production.of.material.receipt_of_closed',
+          {receiptId,purchaseNeedId:allocation.id,lotId:receipt.lot_id,quantity:qty,statut:error.details.statut});
+        continue;
+      }
       if(!(error instanceof HttpError)||error.code!=='MATERIAL_LOT_LIMIT')throw error;
       await preparationAudit(tx,audit,Number(allocation.of_id),'production.of.material.receipt_origin_limit',
         {receiptId,purchaseNeedId:allocation.id,lotId:receipt.lot_id,quantity:qty,maximum:error.details});

@@ -6,12 +6,23 @@ vi.mock('./production-preparation.repository',()=>({preparationAudit:m.audit}));
 import {transferCustomerMaterialReceiptTx} from './customer-material-receipts.repository';
 const audit={user_id:1} as never;
 function receipt(){return {call_id:'call',client_id:'client',need_id:'need',of_id:19,unit:'u',article_id:'article',superseded_at:null as string|null,status:'POSTED',qty:15,unite:'u',received_article:'article',dst_magasin_id:'store',dst_emplacement_id:1,lot_id:'lot',client_proprietaire_id:'client'};}
-let row:ReturnType<typeof receipt>,replayed:boolean,tx:{query:ReturnType<typeof vi.fn>};
+let row:ReturnType<typeof receipt>,replayed:boolean,tx:{query:ReturnType<typeof vi.fn>},ofStatus:string;
 beforeEach(()=>{
   vi.resetAllMocks();row=receipt();replayed=false;m.reserve.mockResolvedValue({reservation:{id:'reservation'}});
-  tx={query:vi.fn(async(sql:string,params:unknown[]=[])=>materialOriginQueryFixture(sql,params,{need:19})??(sql.startsWith('SELECT c.id')?{rows:[row]}:sql.startsWith('SELECT 1 FROM public.of_customer_material_receipt_transfers')?{rowCount:replayed?1:0,rows:[]}:{rows:[]}))};
+  ofStatus="BROUILLON";
+  tx={query:vi.fn(async(sql:string,params:unknown[]=[])=>{
+    if(sql.startsWith('SELECT statut FROM public.ordres_fabrication'))return {rows:[{statut:ofStatus}]};
+    return materialOriginQueryFixture(sql,params,{need:19})??(sql.startsWith('SELECT c.id')?{rows:[row]}:sql.startsWith('SELECT 1 FROM public.of_customer_material_receipt_transfers')?{rowCount:replayed?1:0,rows:[]}:{rows:[]});
+  })};
 });
 describe('customer receipt allocation',()=>{
+  it.each(["ANNULE","TERMINE","CLOTURE"])("keeps the receipt in client-owned stock when the OF is %s",async statut=>{
+    ofStatus=statut;
+    expect(await transferCustomerMaterialReceiptTx(tx as never,'receipt',audit)).toEqual([]);
+    expect(m.reserve).not.toHaveBeenCalled();
+    expect(m.audit).toHaveBeenCalledWith(tx,audit,19,'production.of.material.receipt_of_closed',
+      {receiptId:'receipt',callId:'call',lotId:'lot',quantity:15,statut});
+  });
   it('keeps a separately retained receipt in client-owned stock without a new reservation',async()=>{
     Object.assign(row,{superseded_at:'2026-09-08',kept_separate:true});
     expect(await transferCustomerMaterialReceiptTx(tx as never,'receipt',audit)).toEqual([]);expect(m.reserve).not.toHaveBeenCalled();
