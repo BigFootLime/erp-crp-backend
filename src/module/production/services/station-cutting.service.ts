@@ -59,7 +59,7 @@ export async function readStationCutting(
       "STATION_CUTTING_UNAVAILABLE",
       "La préparation matière n’est pas disponible.",
     );
-  return { material: operatorMaterial(material), operation };
+  return { material: operatorMaterial(material), operation, readinessVersion: readiness.enabled ? readiness.version : undefined };
 }
 export async function debitStationCutting(
   station: StationContext,

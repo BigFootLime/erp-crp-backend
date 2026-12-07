@@ -58,6 +58,14 @@ describe("autorisation par opération et quantité",()=>{
     expect(readiness).toMatchObject({canStart:true,availableQuantity:0,warnings:[expect.objectContaining({code:'PREDECESSOR_PARTIAL:cut'})]});
     expect(()=>assertOperationQuantityCeiling({executionStatus:'EN_COURS',operationStatus:'RUNNING',available:readiness.availableQuantity,consumedAvailable:null,good:1,scrap:0,pending:0,rework:0})).toThrow('dépasse');
   });
+  it("64 bonnes sur 65 après un rebut déclaré passent sans confirmation et sans créer la 65e pièce",()=>{
+    const phase={id:"mill",label:"Fraisage",done:true,good:64,transferred:0,partial:false,minimum:65};
+    const result=(accountedForByScrap:boolean)=>evaluateOperationReadiness({...base,targetQuantity:65,materials:[],
+      predecessors:[{...phase,accountedForByScrap}]});
+    expect(result(true)).toMatchObject({canStart:true,availableQuantity:64,declarableQuantity:64,warnings:[]});
+    expect(result(false).warnings).toMatchObject([{code:"PREDECESSOR_PARTIAL:mill"}]);
+  });
+
   it("conserve le manque de pièces après une opération achevée avec rebut",()=>expect(evaluateOperationReadiness({...base,materials:[],predecessors:[{id:"cut",label:"Découpe",good:90,done:true,transferred:0,partial:false,minimum:100}]})).toMatchObject({availableQuantity:90,partial:true}));
   it.each(["ANNULE","CLOTURE","TERMINE"])("refuse le démarrage de l’OF %s",executionStatus=>expect(evaluateOperationReadiness({...base,executionStatus}).canStart).toBe(false));
   it("refuse le dossier à revalider et une simple simulation",()=>expect(evaluateOperationReadiness({...base,dossierComplete:false,planned:false}).blockers.map(b=>b.code)).toEqual(expect.arrayContaining(["DOSSIER_INCOMPLETE","OPERATION_NOT_PLANNED"])));

@@ -1012,14 +1012,14 @@ async function lockExecutionContext(
   // Verrou sur les segments actifs de l'opérateur : deux onglets ne peuvent pas
   // démarrer simultanément.
   await tx.query(
-    `SELECT id FROM public.production_pointages WHERE operator_user_id = $1::int AND status = 'RUNNING' FOR UPDATE`,
-    [params.operator_user_id]
+    `SELECT id FROM public.production_pointages WHERE operator_user_id = $1::int AND of_id=$2 AND status = 'RUNNING' FOR UPDATE`,
+    [params.operator_user_id,params.of_id]
   );
 
   if (params.machine_id) {
     await tx.query(
-      `SELECT id FROM public.production_pointages WHERE machine_id = $1::uuid AND status = 'RUNNING' FOR UPDATE`,
-      [params.machine_id]
+      `SELECT id FROM public.production_pointages WHERE machine_id = $1::uuid AND of_id=$2 AND status = 'RUNNING' FOR UPDATE`,
+      [params.machine_id,params.of_id]
     );
   }
 
@@ -1148,16 +1148,25 @@ export async function repoStartExecution(params: {
       return existing;
     }
 
-    const materialAuthorization = await assertMaterialOperationStartTx(client,params.body.of_id,params.body.operation_id,params.body.expected_readiness_version,params.body.machine_id,params.body.acknowledged_warning_codes??[]);
+    const reopen = params.body.reopen_empty_operation === true;
+    if (reopen && (params.body.activity_code !== "PRODUCTION" || params.body.start_ts))
+      throw new HttpError(409, "OPERATION_REOPEN_UNAVAILABLE", "Reprenez cette découpe en production à l’heure actuelle.");
+    const materialAuthorization = await assertMaterialOperationStartTx(client,params.body.of_id,params.body.operation_id,
+      params.body.expected_readiness_version,params.body.machine_id,params.body.acknowledged_warning_codes??[],reopen);
+    const assignedMachine = params.body.machine_id ?? materialAuthorization?.operation.machineId ?? null;
+    if (reopen && !materialAuthorization)
+      throw new HttpError(409, "OPERATION_REOPEN_UNAVAILABLE", "La disponibilité de cette découpe doit être vérifiée.");
     const { of, operation } = await lockExecutionContext(client, {
       of_id: params.body.of_id,
       operation_id: params.body.operation_id ?? null,
       operator_user_id: params.operatorUserId,
-      machine_id: params.body.machine_id ?? null,
+      machine_id: assignedMachine,
     });
 
     if (!materialAuthorization) assertOfExecutable(of.statut);
-    assertOperationExecutable(operation);
+    if (reopen && operation?.status !== "DONE")
+      throw new HttpError(409, "OPERATION_REOPEN_UNAVAILABLE", "Cette découpe a déjà changé d’état.");
+    if (!reopen) assertOperationExecutable(operation);
     await assertMachineAvailable(client, params.body.machine_id??operation?.machine_id);
 
     const activity = await loadActivity(client, params.body.activity_code);
@@ -1229,7 +1238,7 @@ export async function repoStartExecution(params: {
       [
         params.body.of_id,
         params.body.operation_id ?? null,
-        params.body.machine_id ?? null,
+        assignedMachine,
         params.body.poste_id ?? null,
         params.operatorUserId,
         timeType,
@@ -1260,7 +1269,7 @@ export async function repoStartExecution(params: {
       new_values: {
         of_id: params.body.of_id,
         operation_id: params.body.operation_id ?? null,
-        machine_id: params.body.machine_id ?? null,
+        machine_id: assignedMachine,
         activity_code: activity.code,
         operator_user_id: params.operatorUserId,
         is_retroactive: isRetroactive,
@@ -1292,6 +1301,7 @@ export async function repoStartExecution(params: {
           UPDATE public.of_operations
           SET status = 'RUNNING'::of_operation_status,
               started_at = COALESCE(started_at, now()),
+              ended_at = NULL,
               updated_at = now()
           WHERE id = $1::uuid
         `,
@@ -1306,10 +1316,11 @@ export async function repoStartExecution(params: {
       details: {
         of_id: params.body.of_id,
         operation_id: params.body.operation_id ?? null,
-        machine_id: params.body.machine_id ?? null,
+        machine_id: assignedMachine,
         activity_code: activity.code,
         operator_user_id: params.operatorUserId,
         on_behalf: params.operatorUserId !== params.audit.user_id,
+        ...(reopen ? { reopened_empty_cut: true, previous_status: "DONE" } : {}),
       },
     });
 
@@ -1658,8 +1669,8 @@ export async function repoTransitionSegment(params: {
 
       // Verrou sur le nouvel opérateur/nouvelle machine avant insertion.
       await client.query(
-        `SELECT id FROM public.production_pointages WHERE operator_user_id = $1::int AND status = 'RUNNING' FOR UPDATE`,
-        [nextOperator]
+        `SELECT id FROM public.production_pointages WHERE operator_user_id = $1::int AND of_id=$2 AND status = 'RUNNING' FOR UPDATE`,
+        [nextOperator,current.of_id]
       );
 
       const ins = await client.query<{ id: string }>(
@@ -1887,6 +1898,11 @@ async function buildFinishPreview(
   }
   const authorization=guarded?await assertMaterialQuantityTx(tx,params.body.of_id,params.body.operation_id,declared):null;
   assertOperationQuantityTotal(params.body, authorization?.operation, Object.values(declared).some(quantity => quantity > 0));
+  if (params.body.complete_operation && authorization?.operation?.cuttingOperation
+      && authorization.operation.processedQuantity === 0 && !Object.values(declared).some(qty => qty > 0)) {
+    throw new HttpError(409, "CUTTING_QUANTITY_REQUIRED",
+      "Déclarez les bruts bons ou rebutés avant de terminer la découpe. Pour interrompre le travail, utilisez Pause.");
+  }
   const operationTarget = authorization?.operation?.targetQuantity ?? Number(of.quantite_lancee);
   const remainingBefore = operationTarget - already.qty_good - already.qty_scrap-(guarded?already.qty_rework+already.qty_pending_control:0);
   const remainingAfter = remainingBefore - declared.qty_good - declared.qty_scrap-(guarded?declared.qty_rework+declared.qty_pending_control:0);

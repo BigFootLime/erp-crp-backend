@@ -19,7 +19,7 @@ import { readOfDossierTx } from "./of-dossier.repository";
 import { debitOfMaterial } from "./of-material-debit.repository";
 import { commandMaterialTransfer } from "./material-transfer.repository";
 import { configureOfMaterial, readMaterialTx } from "./of-material.repository";
-import { repoStartExecution, repoPreviewFinishOperation, repoFinishOperation } from "./production-execution.repository";
+import { repoStartExecution, repoPreviewFinishOperation, repoFinishOperation, repoTransitionSegment } from "./production-execution.repository";
 import type { AuditContext } from "./production.repository";
 
 const database = "cerp_reception_of_2134_fixture";
@@ -86,7 +86,7 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
     await pool.end();
   });
 
-  async function seed(finished: number, perBlank: number) {
+  async function seed(finished: number, perBlank: number, withMilling = false) {
     return transaction(owner, async tx => {
       const supplier = randomUUID(), raw = randomUUID(), receipt = randomUUID(), line = randomUUID(), lot = randomUUID();
       const order = randomUUID(), orderLine = randomUUID(), location = randomUUID();
@@ -121,6 +121,7 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
         RETURNING magasin_id::text AS magasin,id::int AS emplacement`, [location, code])).rows[0];
       expect(place).toBeDefined();
 
+      const milling = withMilling ? randomUUID() : null;
       const turning = randomUUID(), output = randomUUID(), operation = randomUUID(), source = randomUUID(), revision = randomUUID();
       const client = await createPilotFixtureClient(tx, "Y", code);
       const tech = await createPilotFixtureArticle(tx, client, actor, output, `PT-${code}`);
@@ -128,6 +129,7 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
         piece: { id: tech.piece, code },
         version: { id: tech.version, manufacturing_mode: "SIMPLE" },
         operations: [{ id: operation, phase: 10, type_operation: "DECOUPE", tp: 0, tf_unit: 0.01, qte: 1, coef: 1 },
+          ...(milling ? [{id:milling,phase:15,type_operation:"FRAISAGE",numero_programme:"TEST",tp:0,tf_unit:0.01,qte:1,coef:1}] : []),
           { id: turning, phase: 20, type_operation: "TOURNAGE", numero_programme:"TEST", tp: 0, tf_unit: 0.01, qte: 1, coef: 1 }],
         preparation_evidence: { purchases: [{ id: source, article_id: raw, type_achat: "MATIERE", designation, quantite: 1,
           unite_prix: "mm", phase: 10, quantite_pieces: perBlank, longueur_mm: blankLength, pu_achat: 1 }] },
@@ -157,10 +159,18 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
         (id,of_id,of_operation_id,poste_id,status,title,start_ts,end_ts,created_by,updated_by)
         VALUES(gen_random_uuid(),$1,$2,$3,'PLANNED','Tournage fictif',now()+interval '26 hours',now()+interval '27 hours',$4,$4)`,
       [ofId, turning, poste, actor]);
+      if (milling) {
+        await tx.query(`INSERT INTO public.of_operations(id,of_id,revision_id,phase,designation,status)
+          VALUES($1,$2,$3,15,'Fraisage de recette','TODO')`, [milling,ofId,revision]);
+        await tx.query(`INSERT INTO public.planning_events
+          (id,of_id,of_operation_id,poste_id,status,title,start_ts,end_ts,created_by,updated_by)
+          VALUES(gen_random_uuid(),$1,$2,$3,'PLANNED','Fraisage fictif',now()+interval '25 hours',now()+interval '26 hours',$4,$4)`,
+          [ofId,milling,poste,actor]);
+      }
       const dossier = await readOfDossierTx(tx, ofId);
       await tx.query(`INSERT INTO public.of_dossier_validations(of_id,source_hash,planning_revision,evidence,decided_by)
         SELECT $1,$2,revision,'{}'::jsonb,$3 FROM public.planning_central_settings WHERE singleton`, [ofId, dossier.sourceHash, actor]);
-      return { turning, ofId, raw, lot, receipt, line, source, operation, place, code, piece: tech.piece };
+      return { milling, turning, ofId, raw, lot, receipt, line, source, operation, place, code, piece: tech.piece };
     }, true);
   }
 
@@ -187,8 +197,8 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
   }
 
 
-  async function prepare(finished: number, perBlank: number, blanks: number) {
-      const f = await seed(finished, perBlank);
+  async function prepare(finished: number, perBlank: number, blanks: number, withMilling = false) {
+      const f = await seed(finished, perBlank, withMilling);
       await attachMaterialDocuments(f);
       const line = await readProcessingLine(pool, f.line, f.receipt);
       const control = await recordReceiptOperatorControl(f.receipt, f.line, operatorControlSchema.parse({
@@ -234,6 +244,90 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
       operatorUserId: actor, idempotencyKey: randomUUID(), audit, source: "ADAPTER" }))
       .rejects.toMatchObject({ code: "OPERATION_NOT_READY" });
   }, 45_000);
+
+  it("pointe plusieurs OF, refuse un doublon et reprend une découpe terminée sans déclaration", async () => {
+    const machine=randomUUID();
+    await owner.query(`INSERT INTO public.machines(id,code,name,type,status,is_available,machine_family_code,created_by,updated_by)
+      VALUES($1,$2,'Machine de recette','MILLING','ACTIVE',true,'F',$3,$3)`,[machine,`QA-OF-${machine.slice(0,8)}`,actor]);
+    const start = async (activity="PRODUCTION") => {
+      const { f, request } = await prepare(140, 35, 4);
+      await confirmOfMaterial(f.ofId,request,audit,true);
+      await transaction(pool, tx=>confirmOfScheduleTx(tx,f.ofId,actor),true);
+      await owner.query("UPDATE of_operations SET machine_id=$2 WHERE id=$1",[f.operation,machine]);
+      const body = {of_id:f.ofId,operation_id:f.operation,activity_code:activity,machine_id:machine};
+      const pointage = await repoStartExecution({body,operatorUserId:actor,idempotencyKey:randomUUID(),audit,source:"ADAPTER"});
+      return {f,body,pointage};
+    };
+    const a = await start(), b = await start("SETUP"), c = await start("CONTROL");
+    const otherActor=(await owner.query("SELECT id FROM users WHERE id<>$1 AND status='Active' LIMIT 1",[actor])).rows[0].id;
+    const other=await seed(140,35);
+    await expect(owner.query(`INSERT INTO production_pointages(of_id,operation_id,operator_user_id,machine_id,time_type,activity_code,start_ts,created_by,updated_by)
+      VALUES($1,$2,$3,$4,'OPERATEUR','PRODUCTION',now(),$3,$3)`,[other.ofId,other.operation,otherActor,machine]))
+      .rejects.toMatchObject({code:"23P01",constraint:"production_pointages_machine_operator_no_overlap"});
+    const active = async () => (await pool.query("SELECT id FROM production_pointages WHERE operator_user_id=$1 AND status='RUNNING'",[actor])).rows.map(r=>r.id);
+    expect(await active()).toEqual(expect.arrayContaining([a.pointage.id,b.pointage.id,c.pointage.id]));
+    await expect(repoStartExecution({body:b.body,operatorUserId:actor,idempotencyKey:randomUUID(),audit,source:"ADAPTER"}))
+      .rejects.toMatchObject({status:409});
+    const finish=finishOperationPreviewSchema.parse({body:{...a.body,stop_active_segment:true,complete_operation:true}}).body;
+    await expect(repoPreviewFinishOperation({body:finish,operatorUserId:actor})).rejects.toMatchObject({code:"CUTTING_QUANTITY_REQUIRED"});
+    expect(await active()).toContain(a.pointage.id);
+    // Simulate the old empty finish without creating material or quantity evidence.
+    await owner.query("UPDATE production_pointages SET end_ts=now(),status='DONE' WHERE id=$1",[a.pointage.id]);
+    await owner.query("UPDATE of_operations SET status='DONE',ended_at=now() WHERE id=$1",[a.f.operation]);
+    const ready=await readOperationReadinessTx(pool,a.f.ofId);
+    expect(ready.operations.find(o=>o.id===a.f.operation)).toMatchObject({canReopenEmpty:true,canStart:false});
+    const body={...a.body,reopen_empty_operation:true,expected_readiness_version:ready.version};
+    const key=randomUUID();
+    const restart=()=>repoStartExecution({body,operatorUserId:actor,idempotencyKey:key,audit,source:"ADAPTER"});
+    const resumed=await restart();
+    expect((await restart()).id).toBe(resumed.id);
+    expect((await pool.query("SELECT status,ended_at FROM of_operations WHERE id=$1",[a.f.operation])).rows[0])
+      .toEqual({status:"RUNNING",ended_at:null});
+    expect(await active()).toEqual(expect.arrayContaining([resumed.id,b.pointage.id,c.pointage.id]));
+    expect((await pool.query("SELECT 1 FROM production_quantity_declarations WHERE operation_id=$1",[a.f.operation])).rowCount).toBe(0);
+    await repoTransitionSegment({id:b.pointage.id,kind:"PAUSE",body:{},audit,actorRole:audit.user_role,idempotencyKey:randomUUID()});
+    expect(await active()).not.toContain(b.pointage.id);
+    const incident=await repoTransitionSegment({id:c.pointage.id,kind:"INCIDENT",body:{activity_code:"WAIT_MATERIAL",
+      reason:"Attente de la matière de recette",stops_machine:false},audit,actorRole:audit.user_role,idempotencyKey:randomUUID()});
+    const resumedB=await repoTransitionSegment({id:b.pointage.id,kind:"RESUME",body:{activity_code:"PRODUCTION"},audit,
+      actorRole:audit.user_role,idempotencyKey:randomUUID()});
+    expect(await active()).toEqual(expect.arrayContaining([resumed.id,resumedB.id,incident.id]));
+  }, 45_000);
+
+  it("démarre le tournage sans confirmation après 64 bonnes et 1 rebut de fraisage sur 65", async()=>{
+    const {f,request,batchId}=await prepare(65,65,1,true);
+    await confirmOfMaterial(f.ofId,request,audit,true);
+    await transaction(pool, tx=>confirmOfScheduleTx(tx,f.ofId,actor),true);
+    const start=(operation_id:string)=>repoStartExecution({
+      body:{of_id:f.ofId,operation_id,activity_code:"PRODUCTION"},operatorUserId:actor,idempotencyKey:randomUUID(),audit,source:"ADAPTER"});
+    const finish=async(operation_id:string,qty_good=0,qty_scrap=0)=>{
+      const body=finishOperationPreviewSchema.parse({body:{of_id:f.ofId,operation_id,qty_good,qty_scrap,
+        scrap_reason_code:qty_scrap?"COTES_HORS_TOLERANCE":null,complete_operation:true}}).body;
+      const preview=await repoPreviewFinishOperation({body,operatorUserId:actor});
+      await repoFinishOperation({body:{...body,preview_hash:preview.preview_hash},operatorUserId:actor,
+        idempotencyKey:randomUUID(),actorRole:audit.user_role,audit});
+    };
+    const cut=await start(f.operation);
+    const current=await readMaterialTx(pool,f.ofId);
+    const active=current.needs[0].reservations[0];
+    const bar=current.needs[0].barInventories![batchId].bars[0];
+    await debitOfMaterial(f.ofId,materialDebitSchema.parse({
+      expectedVersion:current.version,idempotencyKey:randomUUID(),operationId:f.operation,pointageId:cut.id,good:1,scrap:0,scrapReason:null,note:"Débit de la barre à fraiser.",
+      sources:[{reservationId:active.id,expectedVersion:active.row_version,quantity:blankLength,
+        yield:{good:1,scrap:0},bars:[{barId:bar.id,expectedVersion:bar.version,quantity:blankLength,yield:{good:1,scrap:0}}]}],
+      successorOperationId:f.milling,
+    }),audit);
+    await finish(f.operation);
+    await start(f.milling!);
+    await finish(f.milling!,64,1);
+    const next=(await readOperationReadinessTx(pool,f.ofId)).operations.find(o=>o.id===f.turning);
+    expect(next).toMatchObject({canStart:true,warnings:[],availableQuantity:64,declarableQuantity:64});
+    await start(f.turning);
+    await expect(finish(f.turning,65)).rejects.toMatchObject({code:"OPERATION_QUANTITY_UNAVAILABLE"});
+    await finish(f.turning,64);
+    expect((await pool.query("SELECT good::int,scrap::int FROM production_operation_quantities WHERE operation_id=$1",[f.milling])).rows[0])
+      .toEqual({good:64,scrap:1});
+  },45_000);
 
   it.each([[140, 35, 4, 0, 140], [5, 35, 1, 0, 5], [50, 200, 1, 0, 55], [140, 35, 4, 1, 105]])(
     "OF de %i pièces à %i par brut, débit de %i dont %i rebuté, plafond %i", async (finished, perBlank, blanks, scrap, ceiling) => {
@@ -284,6 +378,8 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
       expect(done).toMatchObject({declaration_id:null,operation_status:"DONE"});
       const after=await readOperationReadinessTx(pool,f.ofId);
       const turning=after.operations.find(o=>o.id===f.turning)!;
+      expect(turning.warnings).toEqual([]);
+      expect(after.operations.find(o=>o.id===f.operation)?.canReopenEmpty).toBe(false);
       expect(turning).toMatchObject({targetQuantity:finished,availableQuantity:Math.min(finished, good*perBlank),declarableQuantity:ceiling,canStart:true});
       const record=(await pool.query(`SELECT o.quantite_bonne::float8 AS finished, o.quantite_rebut::float8 AS scrap,
         b.remaining_length_mm::float8 AS remaining, r.qty_consumed::float8 AS consumed,

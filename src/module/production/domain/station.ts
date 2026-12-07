@@ -582,6 +582,7 @@ export type WorklistSignals = {
   material_preparation_required?: boolean;
   prepared_prelaunch?: boolean;
   operation_status: string;
+  empty_cut_candidate?: boolean;
   has_pending_predecessor: boolean;
   has_active_execution_by_other: boolean;
   machine_matches: boolean;
@@ -643,7 +644,13 @@ export function assessOperationReadiness(signals: WorklistSignals): ReadinessAss
   }
 
   const opStatus = (signals.operation_status ?? "").toUpperCase();
-  if (opStatus === "DONE" || opStatus === "CANCELLED") {
+  if (opStatus === "DONE" && signals.empty_cut_candidate) {
+    reasons.push({
+      code: "EMPTY_CUT",
+      label: "Découpe terminée sans quantité. Ouvrez le dossier pour vérifier si elle peut être reprise.",
+      severity: "WARNING",
+    });
+  } else if (opStatus === "DONE" || opStatus === "CANCELLED") {
     reasons.push({
       code: "OPERATION_CLOSED",
       label: "Opération déjà clôturée.",

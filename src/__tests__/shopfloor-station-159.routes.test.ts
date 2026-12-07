@@ -792,21 +792,21 @@ describe("#159 — file de travail", () => {
     expect(normal.status).toBe(200);
     expect(normal.body.items).toEqual([]);
     expect(mocks.poolQuery.mock.calls.find(([sql]) => /WITH candidate_ops AS/i.test(sql))?.[1])
-      .toEqual([MACHINE_ID,null,"USINAGE",false,false,null]);
+      .toEqual([MACHINE_ID,null,"USINAGE",false,false,null,false]);
 
     mocks.poolQuery.mockClear();
     const defaults = await station(request(app).get(`${BASE}/worklist`));
     expect(defaults.status).toBe(200);
     expect(defaults.body.items).toEqual([]);
     expect(mocks.poolQuery.mock.calls.find(([sql]) => /WITH candidate_ops AS/i.test(sql))?.[1])
-      .toEqual([MACHINE_ID,null,"USINAGE",true,false,null]);
+      .toEqual([MACHINE_ID,null,"USINAGE",true,false,null,false]);
 
     mocks.poolQuery.mockClear();
     const cutting = await station(request(app).get(`${BASE}/worklist?include_blocked=true&machine_only=true&material_only=true`));
     expect(cutting.status).toBe(200);
     expect(cutting.body.items).toHaveLength(1);
     expect(mocks.poolQuery.mock.calls.find(([sql]) => /WITH candidate_ops AS/i.test(sql))?.[1])
-      .toEqual([null,null,"USINAGE",false,true,null]);
+      .toEqual([null,null,"USINAGE",false,true,null,true]);
 
     const invalid = await station(request(app).get(`${BASE}/worklist?include_blocked=maybe`));
     expect(invalid.status).toBe(400);
@@ -817,7 +817,7 @@ describe("#159 — file de travail", () => {
     const res = await station(request(app).get(`${BASE}/worklist?q=42`));
     expect(res.status).toBe(200);
     expect(mocks.poolQuery.mock.calls.find(([sql]) => /WITH candidate_ops AS/i.test(sql))?.[1])
-      .toEqual([MACHINE_ID,"42","USINAGE",true,false,"42"]);
+      .toEqual([MACHINE_ID,"42","USINAGE",true,false,"42",false]);
   });
 
   it("rend consultable une opération préparée et planifiée sans annoncer qu'elle peut démarrer", async () => {
