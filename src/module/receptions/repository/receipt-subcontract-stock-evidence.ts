@@ -32,6 +32,7 @@ export async function readSubcontractFinishedLotEvidence(tx: Pick<PoolClient, "q
     `SELECT edge.parent_lot_id::text AS source_lot_id,e.receipt_line_id::text,edge.qty_contributed::float8 AS quantity,edge.unit_code AS unit,
       (SELECT COALESCE(sum(abs(l.qty)),0)::float8 FROM public.stock_movement_lines l JOIN public.stock_movements m ON m.id=l.movement_id
         WHERE l.lot_id=edge.child_lot_id AND m.status='POSTED' AND m.movement_type='OUT'
+          AND m.doc_type IS DISTINCT FROM 'STOCK_TRANSFER_INTERNAL'
           AND NOT EXISTS(SELECT 1 FROM public.stock_reservations reserved WHERE reserved.consumed_stock_movement_id=m.id AND reserved.lot_id=l.lot_id)
           AND NOT EXISTS(SELECT 1 FROM public.of_material_consumptions used WHERE used.stock_movement_line_id=l.id AND used.reservation_id IS NOT NULL)) AS direct_consumed
       FROM public.stock_lot_genealogy_edges edge

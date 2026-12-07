@@ -1,3 +1,4 @@
+import { isInvoiceIssuedForSettlement } from "../domain/finance-policy";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { getOfficialDocumentGenerationEnvelope, getOfficialPdfDto, readOfficialPdfBytes, recordOfficialPdfPrintIntent } from "../../../shared/authoritative-documents/authoritative-document.service";
@@ -10,9 +11,16 @@ const config = (kind: FinanceLegalKind) => kind === "FACTURE"
 
 async function entityUuid(kind: FinanceLegalKind, id: number): Promise<string> {
   const c = config(kind);
-  const row = await pool.query<{ uuid: string; statut: string }>(`SELECT uuid::text, statut FROM public.${c.table} WHERE id = $1`, [id]);
+  const row = await pool.query<{ uuid: string; statut: string; document_status: string | null }>(
+    `SELECT uuid::text, statut, ${kind === "FACTURE" ? "document_status" : "NULL::text"} AS document_status
+     FROM public.${c.table} WHERE id = $1`, [id]
+  );
   if (!row.rows[0]) throw new HttpError(404, "FINANCE_DOCUMENT_NOT_FOUND", "Document Finance introuvable.");
-  if (row.rows[0].statut !== "ISSUED") throw new HttpError(409, "OFFICIAL_DOCUMENT_NOT_ISSUED", "Le document légal n'est pas encore émis.");
+  const document = row.rows[0];
+  const issued = kind === "FACTURE"
+    ? isInvoiceIssuedForSettlement({ documentStatus: document.document_status ?? document.statut, legacyStatus: document.statut })
+    : document.statut === "ISSUED";
+  if (!issued) throw new HttpError(409, "OFFICIAL_DOCUMENT_NOT_ISSUED", "Le document légal n'est pas encore émis.");
   return row.rows[0].uuid;
 }
 

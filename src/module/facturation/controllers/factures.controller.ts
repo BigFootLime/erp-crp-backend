@@ -7,6 +7,7 @@ import { hasActiveSensitiveMfaAssurance } from "../../access-control/middlewares
 import { repoAccountSensitiveCapabilities } from "../../access-control/repository/sensitive-capabilities.repository";
 import { getDocumentStoragePath } from "../../../utils/cerpStorage";
 import { sendSecureStoredFile } from "../../../shared/uploads/secure-download";
+import { isInvoiceIssuedForSettlement } from "../domain/finance-policy";
 import { readLatestFinanceLegalArchive } from "../services/finance-legal-archive.service";
 import {
   createFactureBodySchema,
@@ -162,8 +163,10 @@ export const getFacturePdf: RequestHandler = async (req, res, next) => {
 
     // Legal issuance is archive-backed. A missing/degraded GED archive is a
     // visible retryable condition, never permission to regenerate changed data.
-    const issued = await db.query<{ statut: string }>(`SELECT statut FROM public.facture WHERE id = $1`, [id]);
-    if (issued.rows[0]?.statut === "ISSUED") {
+    const invoice = (await db.query<{ statut: string; document_status: string | null }>(
+      "SELECT statut, document_status FROM public.facture WHERE id = $1", [id]
+    )).rows[0];
+    if (invoice && isInvoiceIssuedForSettlement({ documentStatus: invoice.document_status ?? invoice.statut, legacyStatus: invoice.statut })) {
       const actorId = req.user?.id;
       if (typeof actorId !== "number") throw new HttpError(401, "UNAUTHORIZED", "Authentification requise.");
       const official = await readLatestFinanceLegalArchive("FACTURE", id, actorId, download ? "AUTHORITATIVE_PDF_DOWNLOADED" : "AUTHORITATIVE_PDF_PREVIEWED");

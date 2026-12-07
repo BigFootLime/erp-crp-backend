@@ -579,6 +579,7 @@ export type ReadinessLevel = (typeof READINESS_LEVELS)[number];
 
 export type WorklistSignals = {
   of_statut: string;
+  material_preparation_required?: boolean;
   prepared_prelaunch?: boolean;
   operation_status: string;
   has_pending_predecessor: boolean;
@@ -625,7 +626,13 @@ export function assessOperationReadiness(signals: WorklistSignals): ReadinessAss
     });
   }
 
-  if (signals.prepared_prelaunch || statut === "PLANIFIE") {
+  if (signals.material_preparation_required) {
+    reasons.unshift({
+      code: "MATERIAL_PREPARATION_REQUIRED",
+      label: "Dans l’OF, ouvrez « Matière et achats » puis « Confirmer la matière » pour cette phase de découpe.",
+      severity: "BLOCKING",
+    });
+  } else if (signals.prepared_prelaunch || statut === "PLANIFIE") {
     reasons.push({
       code: "CHECK_EXECUTION_READINESS",
       label: signals.prepared_prelaunch

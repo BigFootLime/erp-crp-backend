@@ -15,7 +15,7 @@ const tx={query:vi.fn(),release:vi.fn()};
 beforeEach(()=>{vi.clearAllMocks();disposition='CARRY';m.connect.mockResolvedValue(tx);
   const base={article_id:'article',operation_id:'cut',unit:'u',supply_mode:'PURCHASE',requirements,debit_rule:rule,required_qty:100,specification_reviewed_at:'reviewed',technical_hash:'hash',row_version:1,designation:'Plat alu',supplier_id:'supplier',allow_partial:true,destination_id:null};
   tx.query.mockImplementation(async(sql:string,params:unknown[]=[])=>materialOriginQueryFixture(sql,params,{old:19,current:19},['material-lot'])??({rows:
-    sql.includes('AS purchases')?[{revision:'new-revision',hash:'hash',client_id:null,purchases:[{id:'new-source',article_id:'article',type_achat:'MATIERE',quantite:1,unite_prix:'u',fournisseur_id:'supplier',pu_achat:2}]}]:
+    sql.includes('AS purchases')?[{revision:'new-revision',hash:'hash',frozen_operations:[{phase:10,type_operation:'DECOUPE'}],client_id:null,purchases:[{id:'new-source',article_id:'article',type_achat:'MATIERE',quantite:1,unite_prix:'u',fournisseur_id:'supplier',pu_achat:2}]}]:
     sql.startsWith('SELECT * FROM public.of_material_needs')?[{...base,id:'old',source_ref:'old-source',technical_version_id:'old-revision'},{...base,id:'current',source_ref:'new-source',technical_version_id:'new-revision'}]:
     sql.includes('FROM public.v_of_material_need_destinations')?[{source_need_id:'old',target_need_id:disposition==='CARRY'?'current':'old'},{source_need_id:'current',target_need_id:'current'}]:
     sql.includes('FROM public.of_material_revision_resolutions r')?[{id:'resolution',previous_need_id:'old',target_need_id:disposition==='CARRY'?'current':null,disposition}]:
@@ -60,10 +60,37 @@ it('prévisualise le brut et la phase de la PT avant la création des opération
   tx.query.mockImplementation(async(sql:string,params:unknown[]=[])=>materialOriginQueryFixture(sql,params,{current:19},[])??({rows:
     sql.includes('AS purchases')?[{revision:'draft-version',hash:null,client_id:null,purchases:[
       {id:'source',article_id:'article',type_achat:'MATIERE',quantite:1,unite_prix:'u',gamme_operation_id:'source-cut',fournisseur_id:null}
-    ]}]:sql.includes('FROM public.pieces_techniques_operations p')?[{id:'source-cut',phase:10,label:'Débit',sourceId:'source-cut'}]:
+    ]}]:sql.includes('FROM public.pieces_techniques_operations p')?[{id:'source-cut',phase:10,label:'Débit',sourceId:'source-cut',type_operation:'DECOUPE'}]:
     sql.startsWith('SELECT a.id::text,a.code,a.unite')?[{id:'article',code:'ALU',unite:'u',grade:'7075'}]:[]
   }));
   const data=await readMaterialTx(tx as never,19,true);
+  expect(data.cuttingOperationIds).toEqual(['source-cut']);
   expect(data.needs[0]).toMatchObject({id:null,operationId:'source-cut',operationLabel:'Débit',unit:'u',required:100,purchaseMissing:100,
     reviewed:false,debitRule:{form:'UNIT'},requirements:{grade:'7075'}});
+});
+
+it.each([false, 'launch-quantity'] as const)('rattache la seule découpe figée même sans rattachement PT (aperçu %s)',async preview=>{
+  const original=tx.query.getMockImplementation()!;
+  tx.query.mockImplementation(async(sql:string,params:unknown[]=[])=>sql.startsWith('SELECT * FROM public.of_material_needs')
+    ? {rows:[]} : original(sql,params));
+  const data=await readMaterialTx(tx as never,19,preview);
+  expect(data.cuttingOperationIds).toEqual(['cut']);
+  expect(data.needs[0]).toMatchObject({operationId:'cut',reviewed:false,configurationProposal:{operationId:'cut'}});
+});
+
+it.each(['TOURNAGE',null])('refuse une nouvelle matière sur une phase nommée Découpe de type %s',async kind=>{
+  const original=tx.query.getMockImplementation()!;
+  tx.query.mockImplementation(async(sql:string,params:unknown[]=[])=>{
+    if(sql.startsWith('SELECT * FROM public.of_material_needs'))return {rows:[]};
+    const result=await original(sql,params);
+    if(sql.includes('AS purchases'))result.rows[0].frozen_operations=[{phase:10,type_operation:kind}];
+    return result;
+  });
+  const data=await readMaterialTx(tx as never,19);
+  expect(data.cuttingOperationIds).toEqual([]);
+  expect(data.needs[0].configurationProposal.operationId).toBeNull();
+  await expect(configureOfMaterial(19,'new-source',{expectedVersion:data.version,idempotencyKey:'key',
+    configuration:{operationId:'cut',requirements,supplyMode:'PURCHASE',debitRule:rule,allowPartial:false,supplierId:null,destinationId:null}},
+    {user_id:1} as never)).rejects.toMatchObject({code:'MATERIAL_CUTTING_OPERATION_REQUIRED'});
+  expect(tx.query.mock.calls.some(c=>c[0].startsWith('INSERT INTO public.of_material_needs'))).toBe(false);
 });

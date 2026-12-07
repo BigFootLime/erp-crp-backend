@@ -3,6 +3,15 @@
 CERP stores SQL patch files in `db/patches/`. The local-first production
 database is PostgreSQL on HYPERBOX2, database `cerp_prod`.
 
+`20261207_avoir_documents.sql` ajoute la liaison entre avoirs et documents
+si elle manque. Vérifier les clés de `avoir` et `documents_clients`, puis
+les droits de lecture et d’insertion de `cerp_app`. Aucun historique n’est
+reconstitué. Les clés étrangères verrouillent brièvement les tables parentes.
+Sur une table de liaison existante, vérifier le volume avant la création des
+index qui bloque les écritures pendant sa durée. La limite d’attente de verrou
+est de cinq secondes. Contrôler le lien PDF après émission et conserver la
+table et ses données en cas de retour applicatif.
+
 `20261204_piece_typed_designations.sql` ajoute deux colonnes facultatives aux pièces techniques. L’ajout sans valeur par défaut conserve les lignes existantes sans réécriture. Appliquer avant l’API qui lit les désignations T1 et T2. En cas de retour applicatif, conserver les colonnes pour préserver les désignations saisies.
 
 Les deux patchs `20261204_operation_physical_conversion*` ajoutent et valident les quantités d’entrée et de sortie des conversions de phase. Les colonnes restent nulles pour les gammes et OF existants. La validation des contraintes se fait séparément pour limiter le verrou exclusif de l’ajout. Après une déclaration sur un OF converti, garder un lecteur compatible pendant un retour applicatif et conserver les colonnes.

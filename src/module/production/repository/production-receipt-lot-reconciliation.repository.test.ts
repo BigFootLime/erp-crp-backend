@@ -34,6 +34,29 @@ describe("reconcileReleasedConsolidationLot", () => {
     expect(query.mock.calls.map(([sql]) => String(sql))).not.toContain("ROLLBACK");
   });
 
+  it("holds two draft pieces on the delivery batch while reserving the other three for the order", async () => {
+    quality.assert.mockResolvedValue({ target: { qty_released: 5, qty_consumed: 0 }, already_committed_qty: 0 });
+    lane.snapshot.mockResolvedValue(new Map());
+    lane.route.mockResolvedValue({ physical_routing_applied: true, destinations: [
+      { lane: "DELIVERY", location_id: "delivery", stock_level_id: "target", stock_batch_id: "batch2" },
+    ] });
+    sideEffects.reserve.mockResolvedValueOnce({ qty_reserved: 3, reservation_ids: ["source"] })
+      .mockResolvedValueOnce({ qty_reserved: 2, reservation_id: "hold", reservation_ids: ["hold"] });
+    sideEffects.audit.mockResolvedValue({ id: "audit", created_at: "now" });
+    const receipt = { receipt_id: "receipt", of_id: 3, article_id: "article", location_id: "control",
+      stock_level_id: "level", stock_batch_id: "batch", movement_id: "movement", remaining: "5",
+      order_type: "CLIENT", commande_ligne_id: 9, livraison_affaire_id: 7, of_status: "TERMINE" };
+    const rows = [[], [receipt], [{ quantity: "0" }], [{ available: "5" }],
+      [{ id: "draft", delivery_id: "bl", line_id: 9, affair_id: 7, quantity: "2" }]];
+    const query = vi.fn(async (_sql: string, _values?: unknown[]) => ({ rows: rows.shift() ?? [], rowCount: 1 }));
+    await reconcileReleasedConsolidationLot({ query } as never, "lot", 7);
+    expect(sideEffects.reserve).toHaveBeenNthCalledWith(1, expect.anything(), expect.objectContaining({ qty_ok: 3 }));
+    expect(sideEffects.reserve).toHaveBeenNthCalledWith(2, expect.anything(), expect.objectContaining({
+      qty_ok: 2, converting_draft_id: "draft", stock_batch_id: "batch2", livraison_affaire_id: 7,
+    }));
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("qty_prepared=qty_prepared+"), ["hold", "2", 7, "draft"]);
+  });
+
   it("allocates a released receipt through the supplied transaction and records audit/outbox", async () => {
     quality.assert.mockResolvedValue({ target: { qty_released: 5, qty_consumed: 0 }, already_committed_qty: 0 });
     lane.snapshot.mockResolvedValue([]); lane.calculate.mockResolvedValue({}); lane.route.mockResolvedValue({ assigned_qty: 5 });

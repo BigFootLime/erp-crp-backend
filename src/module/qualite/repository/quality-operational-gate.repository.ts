@@ -102,6 +102,20 @@ async function inspectOperationalLotQualityEligibility(params: {
       WHERE (qc.lot_id = $1::uuid
          OR (qc.source_type = 'LOT' AND qc.source_id = $1::text))
         AND qc.status::text <> 'CANCELLED'
+        -- A fully conforming BL check covers its allocation only. It cannot
+        -- replace the lot-wide entitlement or erase a pending/adverse check.
+        AND NOT COALESCE((
+          qc.trigger_type = 'LOT_RELEASE' AND qc.delivery_allocation_id IS NOT NULL
+          AND qc.status::text = 'VALIDATED' AND qc.validation_date IS NOT NULL
+          AND qc.verdict = 'CONFORME' AND qc.qty_released = qc.qty_population
+          AND qc.qty_held = 0 AND qc.qty_consumed = 0
+          AND EXISTS (
+            SELECT 1 FROM public.quality_control whole
+            WHERE whole.lot_id = $1::uuid AND whole.delivery_allocation_id IS NULL
+              AND whole.status::text <> 'CANCELLED' AND whole.unite = qc.unite
+              AND (whole.control_date, whole.id) < (qc.control_date, qc.id)
+          )
+        ), false)
       ORDER BY qc.control_date DESC, qc.id DESC
       LIMIT 1
       ${params.lockRows ? "FOR UPDATE" : ""}
@@ -109,7 +123,7 @@ async function inspectOperationalLotQualityEligibility(params: {
     [params.lotId]
   );
   // One lot release is an entitlement, not an additive vote. Use the newest
-  // control exactly as the delivery-release aggregate does; summing historical
+  // applicable control. Summing historical
   // controls for the same population would over-authorize physical stock.
   const controlIds = controls.rows.map((row) => row.id);
   // A received MP sub-lot inherits the actual source control, bounded by the
@@ -120,6 +134,7 @@ async function inspectOperationalLotQualityEligibility(params: {
       (SELECT sum(p2.stock_quantity) FROM public.reception_stock_portions p2 JOIN public.stock_movements m2 ON m2.id=p2.stock_movement_id WHERE p2.receipt_line_id=p.receipt_line_id AND m2.status='POSTED')::float8 AS admitted_quantity,
       COALESCE((SELECT sum(abs(sl.qty)) FROM public.stock_movement_lines sl JOIN public.stock_movements sm ON sm.id=sl.movement_id
         WHERE sl.lot_id=p.stock_lot_id AND sm.status='POSTED' AND sm.movement_type='OUT'
+        AND sm.doc_type IS DISTINCT FROM 'STOCK_TRANSFER_INTERNAL'
         AND NOT EXISTS(SELECT 1 FROM public.of_material_consumptions mc WHERE mc.stock_movement_line_id=sl.id AND mc.reservation_id IS NOT NULL)),0)::float8 AS direct_consumed
     FROM public.reception_stock_portions p JOIN public.stock_movements m ON m.id=p.stock_movement_id
     JOIN public.reception_fournisseur_lignes l ON l.id=p.receipt_line_id JOIN public.reception_packaging k ON k.id=p.packaging_id
@@ -136,6 +151,7 @@ async function inspectOperationalLotQualityEligibility(params: {
     SELECT d.id::text,d.quantity::float8,d.unit,d.receipt_line_id::text,
       COALESCE((SELECT sum(abs(sl.qty)) FROM public.stock_movement_lines sl JOIN public.stock_movements sm ON sm.id=sl.movement_id
         WHERE sl.lot_id=d.lot_id AND sm.status='POSTED' AND sm.movement_type='OUT'
+          AND sm.doc_type IS DISTINCT FROM 'STOCK_TRANSFER_INTERNAL'
           AND NOT EXISTS(SELECT 1 FROM public.of_material_consumptions mc WHERE mc.stock_movement_line_id=sl.id AND mc.reservation_id IS NOT NULL)),0)::float8 AS direct_consumed
     FROM public.consumable_receipt_admissions d JOIN public.reception_fournisseur_lignes rl ON rl.id=d.receipt_line_id
     WHERE d.lot_id=$1::uuid AND rl.lot_id=d.lot_id AND NOT rl.receipt_quality_required`,[params.lotId])).rows[0]:null;

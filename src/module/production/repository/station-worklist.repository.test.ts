@@ -10,7 +10,7 @@ vi.mock("../../../config/database", () => ({
 
 import { repoResolveScan, repoWorklist } from "./station.repository";
 import { dossierSourceHash } from "../domain/of-dossier";
-import { svcWorklist } from "../services/station.service";
+import { svcScan, svcWorklist } from "../services/station.service";
 import type { StationContext } from "../middlewares/station-authorization.middleware";
 
 describe("repoWorklist", () => {
@@ -29,7 +29,7 @@ describe("repoWorklist", () => {
     });
 
     const [sql, values] = mocks.query.mock.calls.at(-1)! as [string, unknown[]];
-    expect(values).toEqual([null, null, null, false, false, null]);
+    expect(values).toEqual([null, null, null, false, false, null, true]);
     expect(sql).toContain("$1::uuid");
     expect(sql).toContain("$2::text");
     expect(sql).toContain("$3::text");
@@ -41,7 +41,7 @@ describe("repoWorklist", () => {
     "adds the exact internal OF id for numeric searches without losing the free text %s", async (q, id) => {
       await repoWorklist({machineId:null,workshopZone:null,q,machineOnly:false,includeBlocked:true,materialOnly:true,limit:30});
       const [sql, values] = mocks.query.mock.calls.at(-1)!;
-      expect(values).toEqual([null, q, null, false, true, id]);
+      expect(values).toEqual([null, q, null, false, true, id, true]);
       expect(sql).toContain("o.id = $6::bigint");
     },
   );
@@ -85,6 +85,28 @@ describe("repoWorklist", () => {
     const station = { user: { id: 17 }, machine_id: null, device_zone: null } as StationContext;
     const result = await svcWorklist({station, query: {q: "16", limit: 1, material_only: true, machine_only: false, include_blocked: true}});
     expect(result).toMatchObject({total: 1, items: [{operation_id: "op-16"}]});
+  });
+  it("affiche la phase sans préparation comme bloquée et ne la recommande jamais", async () => {
+    const station = {user:{id:17},machine_id:null,device_zone:null} as StationContext;
+    const query = {limit:5,material_only:true,machine_only:false,include_blocked:true};
+    const row = {of_id:41,of_numero:"OF-41",of_statut:"EN_COURS",operation_id:"cut",phase:10,
+      operation_status:"TODO",machine_is_available:true,has_technical_snapshot:true,has_plan_document:true,
+      operation_remaining:10,quantite_lancee:10,active_by_user_id:17,material_preparation_required:true,
+      prepared_operations:[],prepared_source_hash:dossierSourceHash({technicalHash:"hash",revision:"v",quantity:10,operations:[]}),
+      technical_snapshot_sha256:"hash",piece_technique_version_id:"v"};
+    mocks.query.mockResolvedValueOnce({rows:[]}).mockResolvedValueOnce({rows:[row]});
+    expect(await svcWorklist({station,query})).toMatchObject({recommended_operation_id:null,items:[{
+      material_preparation_required:true,readiness:"BLOCKED",work_state:"BLOCKED",mine:false,
+      readiness_headline:expect.stringContaining("Confirmer la matière"),
+      readiness_reasons:expect.arrayContaining([expect.objectContaining({code:"MATERIAL_PREPARATION_REQUIRED",severity:"BLOCKING"})]),
+    }]});
+    mocks.query.mockResolvedValueOnce({rows:[]}).mockResolvedValueOnce({rows:[row]});
+    expect(await svcWorklist({station,query:{...query,include_blocked:false}})).toMatchObject({items:[]});
+  });
+  it("oriente vers la préparation de l’OF si le scan ne trouve aucune découpe ouverte", async () => {
+    mocks.query.mockResolvedValueOnce({rows:[{id:41,numero:"OF-41",operation_id:null,phase:null}]});
+    await expect(svcScan({station:{} as StationContext,body:{code:"41",material_only:true}}))
+      .rejects.toMatchObject({code:"STATION_SCAN_NO_OPEN_OPERATION",message:expect.stringContaining("Matière et achats")});
   });
   it("filters blocked operations and prioritises mine before applying the requested page size", async () => {
     const rows = Array.from({length: 33}, (_, index) => ({

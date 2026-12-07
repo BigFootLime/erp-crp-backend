@@ -38,6 +38,10 @@ export const financeLegacyIdParamsSchema = z
   })
   .strict();
 
+export const financeArchiveParamsSchema = financeLegacyIdParamsSchema.extend({
+  documentId: z.string().uuid(),
+});
+
 export const eligibleSourcesQuerySchema = z
   .object({
     q: z.string().trim().max(120).optional(),

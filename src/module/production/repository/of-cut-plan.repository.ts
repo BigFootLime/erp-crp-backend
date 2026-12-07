@@ -42,8 +42,12 @@ export async function saveCutPlanTx(
   const seenNeeds = new Set<string>();
   const seenBars = new Set<string>();
   for (const line of plan.lines) {
+    const linkedNeed = current.needs.find(item => item.key === line.needKey);
+    if (line.bars.length && current.technicalHash && linkedNeed &&
+        (!linkedNeed.operationId || !current.cuttingOperationIds.includes(linkedNeed.operationId)))
+      throw changed('Dans « Matière et achats », rattachez la matière à une opération de type Découpe avant de réserver les barres.');
     if (line.replaceReservationId) {
-      const sourceNeed = current.needs.find(item => item.key === line.needKey);
+      const sourceNeed = linkedNeed;
       const source = sourceNeed?.reservations.find(r => r.id === line.replaceReservationId);
       const cutStep = sourceNeed && barBlankStep(sourceNeed);
       if (!source?.replaceable || source.status !== 'ACTIVE' || !source.unexpired || !cutStep ||

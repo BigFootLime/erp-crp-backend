@@ -86,6 +86,7 @@ export const COMMANDE_WORKFLOW_TRANSITION_CAUSES = [
   "production_sync",
   "quality_sync",
   "ar_send",
+  "urgent_stock_shipment",
   "shipment_sync",
   "supplier_shipment_sync",
   "invoice_sync",
@@ -170,6 +171,8 @@ export const COMMANDE_WORKFLOW_TRANSITIONS: readonly CommandeWorkflowTransitionR
   // Le flux 100 % stock n'a ni OF ni contrôle de fin de fabrication. Une fois
   // l'AR effectivement envoyé, la livraison préparée devient exploitable.
   { from: "AR_ENVOYE", to: "PRET_LIVRAISON", cause: "ar_send" },
+  { from: "AR_ENVOYE", to: "PRET_LIVRAISON", cause: "urgent_stock_shipment" },
+  { from: "EN_PRODUCTION", to: "PRET_LIVRAISON", cause: "urgent_stock_shipment" },
   { from: "PRET_LIVRAISON", to: "LIVRE", cause: "shipment_sync" },
   { from: "LIVRE", to: "FACTURE", cause: "invoice_sync" },
 ];

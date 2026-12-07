@@ -23,7 +23,7 @@ describe('urgency donor preview #1033', () => {
   });
   it.each([
     {client_id:'other'}, {allocation_id:1}, {article_id:'other'}, {lane:'ASSEMBLY'}, {lane:'FREE'},
-    {version_compatible:false}, {protected_due_date:null}, {protected_due_date:'2026-10-11'}, {blocker:'Non-conformité ouverte'},
+    {version_compatible:false}, {protected_due_date:null}, {protected_due_date:'2026-10-11'}, {protected_due_date:'2026-10-12'}, {blocker:'Non-conformité ouverte'},
   ])('excludes a donor that cannot protect the original affair: %j', patch => {
     const result=plan([donor(patch)]); expect(result.recovery_quantity).toBe('0'); expect(result.rows[0].blocker).toBeTruthy();
   });
