@@ -16,6 +16,7 @@
 
 import type { PoolClient } from "pg";
 
+import { EMPTY_CUT_CANDIDATE_SQL } from "./empty-cut.sql";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { frozenStationPlansSql } from "./station-plan.sql";
@@ -1200,7 +1201,8 @@ export async function repoWorklist(params: {
            LIMIT 1
         ) validation ON true
        WHERE o.statut::text NOT IN ('ANNULE', 'TERMINE')
-         AND op.status::text NOT IN ('DONE', 'CANCELLED')
+         AND (op.status::text NOT IN ('DONE', 'CANCELLED')
+           OR ($5::boolean AND material.prepared IS TRUE AND ${EMPTY_CUT_CANDIDATE_SQL}))
          AND ($3::text IS NULL OR scoped_machine.workshop_zone IS NULL OR scoped_machine.workshop_zone=$3)
          AND (
            ((NOT $5::boolean OR material.prepared IS TRUE) AND (
@@ -1732,7 +1734,7 @@ export async function repoResolveScan(code: string, materialOnly = false): Promi
             (SELECT op.id FROM public.of_operations op
               WHERE op.of_id = o.id
                 AND ($2::int IS NULL OR op.phase = $2)
-                 AND op.status::text NOT IN ('DONE','CANCELLED')
+                 AND (op.status::text NOT IN ('DONE','CANCELLED') OR ($4::boolean AND ${EMPTY_CUT_CANDIDATE_SQL}))
                  AND (NOT $4::boolean OR EXISTS (
                    SELECT 1 FROM public.of_material_needs mn
                     WHERE mn.operation_id=op.id AND mn.of_id=o.id
@@ -1742,7 +1744,7 @@ export async function repoResolveScan(code: string, materialOnly = false): Promi
             (SELECT op.phase FROM public.of_operations op
               WHERE op.of_id = o.id
                 AND ($2::int IS NULL OR op.phase = $2)
-                 AND op.status::text NOT IN ('DONE','CANCELLED')
+                 AND (op.status::text NOT IN ('DONE','CANCELLED') OR ($4::boolean AND ${EMPTY_CUT_CANDIDATE_SQL}))
                  AND (NOT $4::boolean OR EXISTS (
                    SELECT 1 FROM public.of_material_needs mn
                     WHERE mn.operation_id=op.id AND mn.of_id=o.id

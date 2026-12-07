@@ -1,5 +1,13 @@
 # OF dossier completion and material coverage
 
+## Exécution de plusieurs OF et reprise d’une découpe vide
+
+Un même opérateur peut démarrer plusieurs OF distincts, y compris sur une machine commune, pour les activités de production, réglage, contrôle et automatique. Les segments suivants de ces sessions, dont les aléas, gardent ce périmètre. Chaque OF conserve son temps écoulé et son journal. Les durées additionnées des OF simultanés peuvent dépasser le temps de présence. La pause d’un pointage ne met pas les autres en pause.
+
+Après une phase interne terminée, si les rebuts expliquent le manque, l’opération suivante démarre sans confirmation supplémentaire. Seules les bonnes pièces disponibles comptent. Les confirmations restent applicables aux phases inachevées, aux manques inexpliqués et aux retours externes partiels. Les transferts physiques et la libération qualité restent nécessaires.
+
+Terminer une découpe sans aucune quantité renvoie `CUTTING_QUANTITY_REQUIRED`. Une ancienne découpe terminée à vide peut apparaître dans la recherche et le scan de la tablette. Consulter `operation.canReopenEmpty` et la version du dossier (`readinessVersion` sur le poste, `version` sur la disponibilité de l’OF). Envoyer la commande de démarrage PRODUCTION avec `reopen_empty_operation: true` et `expected_readiness_version`. L’OF doit être ouvert, sans déclaration ni transfert sur la découpe, sans réception et sans utilisation ultérieure. Les contrôles habituels restent actifs. L’API ouvre un nouveau pointage et conserve celui d’origine. Saisir ensuite le débit réel avant de terminer.
+
 ## Rendement d’une barre avant usinage
 
 Sans conversion explicite dans la gamme, une unique découpe directement suivie d’un tournage, fraisage ou d’une reprise peut utiliser le rendement commun des barres de la phase. Il faut une liaison unique dans les deux sens et un nombre entier de pièces par brut supérieur à un. Le calcul se fait à la lecture, y compris sur les OF existants. Il ne confirme ni les exigences ni les lots.

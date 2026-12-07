@@ -1,5 +1,6 @@
 import { programmingPreparationCurrent, type ProgrammingPreparation } from "../domain/operation-programming";
 import type {PoolClient} from "pg";
+import { EMPTY_CUT_CANDIDATE_SQL } from "./empty-cut.sql";
 import pool from "../../../config/database";
 import {HttpError} from "../../../utils/httpError";
 import {readMaterialTx} from "./of-material.repository";
@@ -20,7 +21,7 @@ import { OPERATION_DEPENDENCY_EDGES, readOperationProgress } from "./of-operatio
 import { barMachiningYield, physicalOperationTargets, physicalOutputForInput } from "../domain/physical-operation-quantities";
 import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 
-type OperationRow = {source_operation:object|null;version_id:string|null;programming_preparation?:ProgrammingPreparation;id:string;kind:string|null;machine_id:string|null;machine_status:string|null;machine_unavailable:boolean;good:number;scrap:number;pending:number;rework:number;updated_at:string;program_required:boolean;program_ready:boolean;quality_blocked:boolean;inspection_missing:boolean;conversion_input_qty:number|null;conversion_output_qty:number|null};
+type OperationRow = {unused_cut:boolean;source_operation:object|null;version_id:string|null;programming_preparation?:ProgrammingPreparation;id:string;kind:string|null;machine_id:string|null;machine_status:string|null;machine_unavailable:boolean;good:number;scrap:number;pending:number;rework:number;updated_at:string;program_required:boolean;program_ready:boolean;quality_blocked:boolean;inspection_missing:boolean;conversion_input_qty:number|null;conversion_output_qty:number|null};
 type DependencyRow = {successor:string;predecessor:string;label:string;status:string;good:number;transferred:number;minimum:number|null;partial:boolean};
 
 export async function usesOperationReadiness(tx:DossierDb,ofId:number){
@@ -58,6 +59,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
   const operations=(await tx.query<OperationRow>(`
     SELECT prep_source.value AS source_operation,o.piece_technique_version_id::text AS version_id,
       o.technical_preparation->'operation_programming'->(prep_source.value->>'id') AS programming_preparation,op.id::text,frozen.value->>'type_operation' AS kind,op.machine_id::text,m.status::text AS machine_status,op.updated_at::text,
+      ${EMPTY_CUT_CANDIDATE_SQL} AS unused_cut,
       (to_jsonb(op)->>'conversion_input_qty')::integer AS conversion_input_qty,
       (to_jsonb(op)->>'conversion_output_qty')::integer AS conversion_output_qty,
       (m.archived_at IS NOT NULL OR m.is_available IS FALSE OR EXISTS(SELECT 1 FROM public.production_maintenance_holds h WHERE h.machine_id=m.id AND h.resolved_at IS NULL) OR EXISTS(SELECT 1 FROM public.production_machine_unavailability u JOIN public.planning_events e ON e.id=u.planning_event_id WHERE u.machine_id=m.id AND u.archived_at IS NULL AND e.archived_at IS NULL AND e.status NOT IN ('DONE','CANCELLED') AND e.start_ts<=statement_timestamp() AND e.end_ts>statement_timestamp())) AS machine_unavailable,
@@ -134,6 +136,8 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     materialFacts.set(need.operationId,[...(materialFacts.get(need.operationId)??[]),entry]);
   }
   const statuses=['HORS_SERVICE','OUT_OF_SERVICE','MAINTENANCE','EN_MAINTENANCE','IN_MAINTENANCE','INDISPONIBLE'];
+  // Carry explained scrap through consecutive phases without changing the nominal target.
+  const scrapAdjustedTargets = new Map<string, number>();
   const results=dossier.operations.map(op=>{
     const row=rowsById.get(op.id);
     const targetQuantity = physicalTargets.get(op.id) ?? finishingQuantity;
@@ -184,7 +188,15 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
         const done=d.status==='DONE'||openingPredecessor?.status==='COMPLETED';
         const materialPredecessor=coverage.needs.some(need=>need.operationId===d.predecessor&&need.debitRule?.form!=='UNIT');
         const transferred=conversion&&done&&!materialPredecessor ? good : Math.min(good,d.transferred+openingGood);
-        return {id:d.predecessor,label:d.label,done,good:physicalOutputForInput(good,conversion),transferred:physicalOutputForInput(transferred,conversion),partial:d.partial,minimum:d.minimum??1,requireTransfer:conversion?'conversion' as const:undefined,origin:openingPredecessor?'CUTOVER_OPENING' as const:undefined};
+        const upstream = rowsById.get(d.predecessor);
+        const nominal = physicalTargets.get(d.predecessor) ?? finishingQuantity;
+        const expected = scrapAdjustedTargets.get(d.predecessor) ?? nominal;
+        const scrap = Number(upstream?.scrap ?? 0) + (openingPredecessor?.quantityScrap ?? 0);
+        const output = physicalOutputForInput(good,conversion);
+        const accountedForByScrap = done && good > 0 && good < nominal && good + scrap >= expected
+          && (!conversion || transferred >= good);
+        if (accountedForByScrap && predecessorEdges.length === 1) scrapAdjustedTargets.set(op.id, Math.min(output,targetQuantity));
+        return {id:d.predecessor,label:d.label,done,good:output,accountedForByScrap,transferred:physicalOutputForInput(transferred,conversion),partial:d.partial,minimum:d.minimum??1,requireTransfer:conversion?'conversion' as const:undefined,origin:openingPredecessor?'CUTOVER_OPENING' as const:undefined};
       })};
     const firstMachining=operations.find(o=>['TOURNAGE','FRAISAGE','REPRISE'].includes(o.kind??''));
     const operationNeeds=coverage.needs.filter(n=>n.operationId===op.id);
@@ -194,7 +206,11 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     const barSurplusAllowed=row?.kind==='DECOUPE'&&operationNeeds.length>0
       &&operationNeeds.every(n=>n.debitRule?.form==='BAR'&&n.unit?.trim().toLowerCase()==='mm')
       &&dependencies.some(edge=>edge.predecessor===op.id&&dossier.operations.some(next=>next.id===edge.successor&&next.phase>op.phase&&next.status!=='CANCELLED'));
-    return {...evaluateOperationReadiness(facts),machineId:row?.machine_id??null,materialOperation:operationNeeds.some(n=>n.debitRule?.form!=='UNIT'||n.consumed<n.required),
+    const readiness = evaluateOperationReadiness(facts);
+    const canReopenEmpty = Boolean(row?.unused_cut && !opening && op.status === 'DONE' && !facts.processedQuantity
+      && ['EN_COURS','EN_PAUSE'].includes(dossier.executionStatus)
+      && readiness.blockers.every(b => b.code === 'OPERATION_UNAVAILABLE'));
+    return {...readiness,canReopenEmpty,cuttingOperation:row?.kind==='DECOUPE',machineId:row?.machine_id??null,materialOperation:operationNeeds.some(n=>n.debitRule?.form!=='UNIT'||n.consumed<n.required),
       ...(barYield?.cutId === op.id ? {piecesPerBlank: barYield.conversion.output} : {}),
       assemblyOperation:row?.kind==='ASSEMBLAGE',quantityKind,barSurplusAllowed,
       ...(opening?{openingCheckpoint:{...opening}}:{}),
@@ -217,7 +233,7 @@ export async function getOperationReadiness(ofId:number){
 
 /** Called before OF/pointage locks. The canonical gate rechecks quality under
  * lot locks so a concurrent quarantine cannot race a successful start. */
-export async function assertMaterialOperationStartTx(tx:PoolClient,ofId:number,operationId:string|null|undefined,expectedVersion?:string,machineId?:string|null,acknowledgedWarnings?:string[]){
+export async function assertMaterialOperationStartTx(tx:PoolClient,ofId:number,operationId:string|null|undefined,expectedVersion?:string,machineId?:string|null,acknowledgedWarnings?:string[],reopenEmpty=false){
   if(!await usesOperationReadiness(tx,ofId))return null;
   await tx.query('SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE');
   await assertUrgencyRecoveryStartTx(tx,ofId);
@@ -253,10 +269,12 @@ export async function assertMaterialOperationStartTx(tx:PoolClient,ofId:number,o
   const operation=current.operations.find(o=>o.id===operationId);
   if(!operation)throw new HttpError(404,'OF_OPERATION_NOT_FOUND','Opération introuvable dans cet OF.');
   if(machineId&&machineId!==operation.machineId)throw new HttpError(409,'OPERATION_RESOURCE_CHANGED','Cette machine ne correspond pas à l’affectation de l’opération. Faites valider sa réaffectation dans le planning.');
-  if(!operation.canStart)throw new HttpError(409,'OPERATION_NOT_READY','Cette opération ne peut pas encore démarrer.',{operation});
+  if (reopenEmpty && (!expectedVersion || !operation.canReopenEmpty))
+    throw new HttpError(409,'OPERATION_REOPEN_UNAVAILABLE','Cette découpe ne peut plus être reprise. Actualisez le dossier et vérifiez les déclarations et les opérations suivantes.');
+  if(!operation.canStart && !reopenEmpty)throw new HttpError(409,'OPERATION_NOT_READY','Cette opération ne peut pas encore démarrer.',{operation});
   if(acknowledgedWarnings!==undefined && operation.warnings.some(w=>!acknowledgedWarnings.includes(w.code)))
     throw new HttpError(409,'OPERATION_WARNINGS_REQUIRED','Prenez connaissance des alertes de passage partiel avant de démarrer.',{operation});
-  return {version:current.version,operation,acknowledgedWarnings:acknowledgedWarnings??[]};
+  return {version:current.version,operation,acknowledgedWarnings:acknowledgedWarnings??[],reopenEmpty};
 }
 
 /** Lock before execution context, including for offline replay. Recording actual
