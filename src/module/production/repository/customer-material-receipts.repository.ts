@@ -24,6 +24,11 @@ export async function transferCustomerMaterialReceiptTx(tx:PoolClient,receiptId:
   if(r.kept_separate)return [];
   try{await assertMaterialReservationOriginTx(tx,Number(r.of_id),r.need_id,r.lot_id);}
   catch(error){
+    if(error instanceof HttpError && error.code==='MATERIAL_OF_CLOSED'){
+      await preparationAudit(tx,audit,Number(r.of_id),'production.of.material.receipt_of_closed',
+        {receiptId,callId:r.call_id,lotId:r.lot_id,quantity:r.qty,statut:error.details.statut});
+      return [];
+    }
     if(!(error instanceof HttpError)||error.code!=='MATERIAL_LOT_LIMIT')throw error;
     await preparationAudit(tx,audit,Number(r.of_id),'production.of.material.receipt_origin_limit',
       {receiptId,callId:r.call_id,lotId:r.lot_id,quantity:r.qty,maximum:error.details});
