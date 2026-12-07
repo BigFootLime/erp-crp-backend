@@ -1,6 +1,6 @@
 import type { RequestHandler } from "express";
 import { HttpError } from "../../../utils/httpError";
-import { financeLegacyIdParamsSchema } from "../validators/workflow.validators";
+import { financeArchiveParamsSchema, financeLegacyIdParamsSchema } from "../validators/workflow.validators";
 import { getFinanceLegalArchive, listFinanceLegalArchive, printFinanceLegalArchive, readFinanceLegalArchive } from "../services/finance-legal-archive.service";
 
 type Kind = "FACTURE" | "AVOIR";
@@ -12,12 +12,39 @@ const send = (res: Parameters<RequestHandler>[1], bytes: Buffer, filename: strin
   res.setHeader("Content-Type", "application/pdf"); res.setHeader("Content-Length", String(bytes.byteLength));
   res.setHeader("Content-Disposition", `${disposition}; filename=\"${filename.replace(/[\\\"\r\n]/g, "_")}\"`); res.send(bytes);
 };
-const handlers = (kind: Kind) => ({
-  list: (async (req, res, next) => { try { const { id } = financeLegacyIdParamsSchema.parse(req.params); actor(req); res.json(await listFinanceLegalArchive(kind, id)); } catch (e) { next(e); } }) as RequestHandler,
-  get: (async (req, res, next) => { try { const { id } = financeLegacyIdParamsSchema.parse(req.params); const archiveId = String(req.params.documentId ?? ""); actor(req); const out = await getFinanceLegalArchive(kind, id, archiveId); if (!out) throw new HttpError(404, "OFFICIAL_DOCUMENT_NOT_FOUND", "Document officiel introuvable."); res.json(out); } catch (e) { next(e); } }) as RequestHandler,
-  preview: (async (req, res, next) => { try { const { id } = financeLegacyIdParamsSchema.parse(req.params); const out = await readFinanceLegalArchive(kind, id, String(req.params.documentId ?? ""), actor(req), "AUTHORITATIVE_PDF_PREVIEWED"); send(res, out.bytes, out.filename, "inline"); } catch (e) { next(e); } }) as RequestHandler,
-  download: (async (req, res, next) => { try { const { id } = financeLegacyIdParamsSchema.parse(req.params); const out = await readFinanceLegalArchive(kind, id, String(req.params.documentId ?? ""), actor(req), "AUTHORITATIVE_PDF_DOWNLOADED"); send(res, out.bytes, out.filename, "attachment"); } catch (e) { next(e); } }) as RequestHandler,
-  print: (async (req, res, next) => { try { const { id } = financeLegacyIdParamsSchema.parse(req.params); await printFinanceLegalArchive(kind, id, String(req.params.documentId ?? ""), actor(req)); res.status(204).send(); } catch (e) { next(e); } }) as RequestHandler,
-});
+const handlers = (kind: Kind) => {
+  const list: RequestHandler = async (req, res, next) => {
+    try {
+      const { id } = financeLegacyIdParamsSchema.parse(req.params);
+      actor(req);
+      res.json(await listFinanceLegalArchive(kind, id));
+    } catch (error) { next(error); }
+  };
+  const get: RequestHandler = async (req, res, next) => {
+    try {
+      const { id, documentId } = financeArchiveParamsSchema.parse(req.params);
+      actor(req);
+      const document = await getFinanceLegalArchive(kind, id, documentId);
+      if (!document) throw new HttpError(404, "OFFICIAL_DOCUMENT_NOT_FOUND", "Document officiel introuvable.");
+      res.json(document);
+    } catch (error) { next(error); }
+  };
+  const read = (disposition: "inline" | "attachment"): RequestHandler => async (req, res, next) => {
+    try {
+      const { id, documentId } = financeArchiveParamsSchema.parse(req.params);
+      const event = disposition === "inline" ? "AUTHORITATIVE_PDF_PREVIEWED" : "AUTHORITATIVE_PDF_DOWNLOADED";
+      const document = await readFinanceLegalArchive(kind, id, documentId, actor(req), event);
+      send(res, document.bytes, document.filename, disposition);
+    } catch (error) { next(error); }
+  };
+  const print: RequestHandler = async (req, res, next) => {
+    try {
+      const { id, documentId } = financeArchiveParamsSchema.parse(req.params);
+      await printFinanceLegalArchive(kind, id, documentId, actor(req));
+      res.status(204).send();
+    } catch (error) { next(error); }
+  };
+  return { list, get, preview: read("inline"), download: read("attachment"), print };
+};
 export const factureLegalArchive = handlers("FACTURE");
 export const avoirLegalArchive = handlers("AVOIR");

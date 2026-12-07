@@ -1,3 +1,4 @@
+import { noOpenDeliveryProduction, WITHDRAWN_URGENT_RESERVATION_SQL } from "./urgent-reservation.sql"
 import { stockLotTraceReferenceValuesSql } from "../../../shared/provenance/stock-lot-trace.sql";
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -14,7 +15,7 @@ import { ensureDocumentStoragePath } from "../../../utils/cerpStorage"
 import { HttpError } from "../../../utils/httpError"
 import { syncCommandesAfterShipment } from "../../commande-client/repository/commande-fulfillment.repository"
 import { queueCreationPdfArchive } from "../../../shared/authoritative-documents/authoritative-document.service"
-import { buildDeliveryCreationSnapshotInput } from "../services/delivery-authoritative-document"
+import { buildDeliveryCreationSnapshotInput, buildShippedDeliveryArtifactInput } from "../services/delivery-authoritative-document"
 import { normalizeCommandeWorkflowStatus } from "../../commande-client/workflow/commande-client-workflow.definition"
 import { createRecursiveOrdresFabrication } from "../../production/domain/of-generation"
 import { queueRootOfCreationPdf } from "../../production/domain/of-creation-pdf"
@@ -2208,8 +2209,7 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
     "af.is_principal = false",
     `(af.delivery_readiness_state = 'READY_FOR_BL' OR (
       af.delivery_readiness_state = 'WAITING_STOCK'
-      AND NOT EXISTS (SELECT 1 FROM public.ordres_fabrication production
-        WHERE production.commande_id=cc.id AND production.statut::text NOT IN ('ANNULE','TERMINE','CLOTURE'))
+      AND (${WITHDRAWN_URGENT_RESERVATION_SQL} OR ${noOpenDeliveryProduction("cc")})
     ))`,
   ]
   const values: unknown[] = []
@@ -3951,6 +3951,10 @@ export async function repoCreateLivraisonFromReservations(params: {
       new_values: { reservation_ids: ids, preview_hash: previewHash, statut: "DRAFT" },
     })
 
+    await queueCreationPdfArchive(db, await buildDeliveryCreationSnapshotInput(db, {
+      deliveryId: bonLivraisonId, actorUserId: userId,
+    }))
+
     // The preparation cart only accepts already-active command reservations
     // whose physical lots were verified before this transaction. Reuse the
     // canonical preparation command in the same transaction so the BL opens
@@ -4441,6 +4445,11 @@ export async function repoShipLivraison(params: {
       `,
       [params.bon_livraison_id, params.user_id]
     )
+    await queueCreationPdfArchive(db, await buildShippedDeliveryArtifactInput(db, {
+      deliveryId: params.bon_livraison_id,
+      actorUserId: params.user_id,
+      sourceRevision: `${Number(bl.shipping_version) + 1}:${receiptId}`,
+    }))
     // Promise evidence belongs to the same transaction as stock and shipment.
     await captureShipmentPromises(db, params.bon_livraison_id)
     await syncCommandesAfterShipment(db, params.bon_livraison_id, params.user_id)

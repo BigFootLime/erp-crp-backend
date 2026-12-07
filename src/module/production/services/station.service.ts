@@ -700,6 +700,7 @@ export async function svcWorklist(params: {
     const remaining = row.quantite_lancee - row.quantite_bonne - row.quantite_rebut;
     const readiness = assessOperationReadiness({
       of_statut: row.of_statut,
+      material_preparation_required: row.material_preparation_required,
       prepared_prelaunch: row.prepared_prelaunch,
       operation_status: row.operation_status,
       has_pending_predecessor: row.has_pending_predecessor,
@@ -746,14 +747,15 @@ export async function svcWorklist(params: {
         readiness_headline: readiness.headline,
         readiness_reasons: readiness.reasons,
         qty_pending_control: row.qty_pending_control,
-        work_state: row.active_by_user_id === params.station.user.id
+        ...(row.material_preparation_required ? { material_preparation_required: true } : {}),
+        work_state: row.material_preparation_required ? "BLOCKED" : row.active_by_user_id === params.station.user.id
           ? "IN_PROGRESS"
           : row.qty_pending_control > 0
             ? "PENDING_ENTRY"
             : readiness.level === "READY"
               ? "NEXT_READY"
               : "BLOCKED",
-        next_action: row.active_by_user_id === params.station.user.id
+        next_action: row.material_preparation_required ? readiness.headline : row.active_by_user_id === params.station.user.id
           ? "Reprendre l'exécution en cours et terminer les saisies attendues."
           : row.qty_pending_control > 0
             ? "Faire statuer la Qualité sur les quantités en attente."
@@ -768,7 +770,7 @@ export async function svcWorklist(params: {
         },
         busy_by_other:
           row.active_by_user_id !== null && row.active_by_user_id !== params.station.user.id,
-        mine: row.active_by_user_id === params.station.user.id,
+        mine: !row.material_preparation_required && row.active_by_user_id === params.station.user.id,
       },
       canViewCosts
     );
@@ -821,7 +823,7 @@ export async function svcScan(params: {
       409,
       "STATION_SCAN_NO_OPEN_OPERATION",
       params.body.material_only
-        ? `L'OF ${resolved.of_numero} n'a aucune opération matière ouverte et préparée.`
+        ? `L'OF ${resolved.of_numero} n'a aucune opération matière ouverte et préparée. Si la découpe est prévue, vérifiez sa préparation dans « Matière et achats » sur l’OF.`
         : `L'OF ${resolved.of_numero} n'a aucune opération ouverte.`
     );
   }

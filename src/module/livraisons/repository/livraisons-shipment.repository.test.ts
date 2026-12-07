@@ -206,7 +206,11 @@ describe("internal order delivery gate", () => {
 });
 
 describe("prepareLivraisonInTransaction", () => {
-  it("reuses an active production reservation without reserving stock twice", async () => {
+  it.each([
+    { reserved: 2, consumed: 0, held: false },
+    { reserved: 5, consumed: 0, held: true },
+    { reserved: 5, consumed: 3, held: true },
+  ])("uses the right share of the active reservation without reserving twice ($reserved, $consumed)", async ({ reserved, consumed, held }) => {
     const query = vi.fn(withRealtimeOutboxDbMock(async (rawSql: unknown) => {
       const sql = String(rawSql);
       if (sql.includes("pg_advisory_xact_lock_shared")) return { rows: [] };
@@ -259,7 +263,9 @@ describe("prepareLivraisonInTransaction", () => {
             reservation_status: "ACTIVE",
             commande_ligne_affaire_allocation_id: 91,
             reservation_commande_ligne_affaire_allocation_id: 91,
-            reservation_quantity: 2,
+            reservation_quantity: reserved,
+            reservation_consumed: consumed,
+            reservation_held: held,
             stock_movement_line_id: null,
             quantite: 2,
             unite: "u",

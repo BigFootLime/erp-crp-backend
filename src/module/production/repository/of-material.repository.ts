@@ -22,7 +22,7 @@ import {assertMaterialOriginLimit,missingPhysicalMaterial} from '../domain/of-ma
 import {materialPurchasePreparations} from '../domain/purchase-preparation';
 import {readPurchasePreparationsTx,savePurchasePreparationsTx} from './purchase-preparation.repository';
 import {fetchFournisseurMini,assertFournisseurCommandable} from '../../commande-fournisseur/repository/commande-fournisseur.repository';
-import {proposeMaterialConfiguration} from '../domain/material-configuration-proposal';
+import {frozenCuttingOperations,proposeMaterialConfiguration} from '../domain/material-configuration-proposal';
 import {readMaterialConfigurationDefaults} from './material-configuration-defaults.repository';
 import {readWipMaterialOpeningProjectionTx} from '../wip-material-opening/wip-material-opening.repository';
 import {effectivePreparationVersionSql} from './effective-preparation-version.sql';
@@ -44,6 +44,7 @@ const cuttingForPurchase=(purchase:Purchase,finishedPieces:number)=>{
 export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfiguration: boolean | 'launch-quantity' = false){
   const dossier=await readOfDossierTx(tx,ofId);
   const of=(await tx.query(`SELECT ${effectivePreparationVersionSql("o")}::text AS revision,o.technical_snapshot_sha256 AS hash,o.client_id,o.technical_preparation,
+    o.technical_snapshot->'operations' AS frozen_operations,
     NOT (o.technical_snapshot_sha256 IS NOT NULL) AND EXISTS(
       SELECT 1 FROM public.pieces_techniques_achats purchase
       JOIN public.article_subcontract_definition outsourced ON outsourced.article_id=purchase.article_id
@@ -114,12 +115,16 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
   const articleIds=[...new Set(purchases.flatMap(p=>p.article_id?[p.article_id]:[]))];
   const futureSupplies=await readFutureMaterialSupplyTx(tx,articleIds);
   const defaults=await readMaterialConfigurationDefaults(tx,articleIds,dossier.operations.map(o=>o.id));
-  const draftOperations=previewConfiguration&&!of.hash&&of.revision?(await tx.query<{id:string;phase:number;label:string;sourceId:string}>(
-    `SELECT p.id::text,p.phase,p.designation AS label,p.id::text AS "sourceId"
+  const draftOperations=!of.hash&&of.revision?(await tx.query<{id:string;phase:number;label:string;sourceId:string;type_operation:string|null}>(
+    `SELECT p.id::text,p.phase,p.designation AS label,p.id::text AS "sourceId",p.type_operation
      FROM public.pieces_techniques_operations p WHERE p.gamme_id=(
        SELECT id FROM public.gammes WHERE piece_technique_version_id=$1::uuid AND (id=$2::uuid OR is_current)
        ORDER BY (id=$2::uuid) DESC NULLS LAST,created_at DESC,id LIMIT 1
      ) AND NOT (p.id=ANY($3::uuid[])) ORDER BY p.phase,p.id`,[of.revision,of.technical_preparation?.selected_gamme_id ?? null,exclusions?.operations ?? []])).rows:[];
+  const cuttingOperations=of.hash
+    ? frozenCuttingOperations(dossier.operations,defaults.operations,of.frozen_operations)
+    : draftOperations.filter(op=>op.type_operation==='DECOUPE');
+  const cuttingOperationIds=cuttingOperations.map(op=>op.id);
   const articles=defaults.articles;
   const lots=(await tx.query<Candidate>(`SELECT l.id::text,b.id::text AS "batchId",l.article_id::text AS "articleId",l.lot_code AS code,a.unite AS unit,l.lot_status AS quality,
     GREATEST(0,LEAST(b.qty_total-b.qty_reserved-b.qty_depreciated,s.qty_total-s.qty_reserved-s.qty_depreciated))::float8 AS available,s.id::text AS "stockLevelId",GREATEST(0,s.qty_total-s.qty_reserved-s.qty_depreciated)::float8 AS "levelAvailable",
@@ -166,11 +171,12 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
   const needs=purchases.map(p=>{
     const row=saved.find(n=>n.source_ref===p.id&&n.technical_version_id===of.revision&&!n.superseded_at);
     const article=articles.find(a=>a.id===p.article_id);
-    const configurationProposal=proposeMaterialConfiguration(p,article,draftOperations.length?draftOperations:defaults.operations,of.client_id);
+    const configurationProposal=proposeMaterialConfiguration(p,article,cuttingOperations,of.client_id);
     const proposed=previewConfiguration&&!row&&(configurationProposal.operationId||previewConfiguration==='launch-quantity')&&configurationProposal.debitRule?.form!=='SHEET'?configurationProposal:null;
     const requirements=row?.requirements??proposed?.requirements??emptyRequirements();
     const debitRule=row?.debit_rule??proposed?.debitRule??null;
-    const operation=[...dossier.operations,...draftOperations].find(op=>op.id===(row?.operation_id??proposed?.operationId))??null;
+    const operationId=row?row.operation_id:configurationProposal.operationId;
+    const operation=[...dossier.operations,...draftOperations].find(op=>op.id===operationId)??null;
     const attached=reservations.filter(r=>effectiveNeed(r.material_need_id)===row?.id||!r.material_need_id&&r.article_id===p.article_id&&(r.cut_source_ref ? r.cut_source_ref===p.id&&r.cut_version_id===of.revision : !usedLegacy.has(r.id)));
     attached.filter(r=>!r.material_need_id).forEach(r=>usedLegacy.add(r.id));
     const expected=promises.filter(b=>effectiveNeed(b.material_need_id)===row?.id||!b.material_need_id&&b.besoin_ref===p.id);
@@ -192,7 +198,11 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     const blockers:string[]=[];
     if(!of.hash)blockers.push("Valider et figer la définition technique de cet OF.");
     if(!row?.specification_reviewed_at)blockers.push("Confirmer les exigences et l’opération consommatrice.");
-    if(!operation)blockers.push("Choisir l’opération qui consomme la matière.");
+    if(!operation)blockers.push(cuttingOperationIds.length
+      ?"Choisir l’opération de découpe qui consomme la matière."
+      :"Aucune opération de type Découpe. Vérifier la gamme puis revalider le dossier de l’OF.");
+    else if(row&&consumed===0&&!cuttingOperationIds.includes(operation.id))
+      blockers.push("Rattacher la matière à une opération de type Découpe dans la définition matière de l’OF.");
     if(!need.articleId)blockers.push("Renseigner l’article matière dans la définition technique.");
     if(!need.unit||need.unit.toUpperCase()!==article?.unite?.toUpperCase())blockers.push("Compléter l’unité de stock et la règle de conversion.");
     if(expected.some(p=>p.unite?.trim().toUpperCase()!==need.unit?.trim().toUpperCase()))blockers.push("Vérifier la conversion des approvisionnements déjà affectés à ce besoin.");
@@ -260,7 +270,7 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
   const preparation=await readPurchasePreparationsTx(tx,materialPurchasePreparations({ofId,
     technicalVersion:of.revision as string|null,technicalHash:of.hash as string|null,needs:coverage,previousNeeds,operations:dossier.operations}),ofId,'MATIERE');
   return {enabled:true as const,ofId,number:dossier.number,quantity:dossier.quantity,dossierStatus:dossier.status,executionStatus:dossier.executionStatus,technicalVersion:of.revision as string|null,
-    technicalHash:of.hash as string|null,clientId:of.client_id as string|null,operations:dossier.operations,originPolicy,references:defaults.references,
+    technicalHash:of.hash as string|null,clientId:of.client_id as string|null,operations:dossier.operations,cuttingOperationIds,originPolicy,references:defaults.references,
     version:coverageFingerprint({dossier:dossier.version,...(cutPurchases.length?{cutPurchases}:{}),saved,reservations,promises,lots,checks,catalogs,documents,futureSupplies,customerCalls,debitAdjustments,debits,openingMaterial,destinations,reconciliations,originPolicy,defaults,draftOperations,barInventories}),needs:coverage,customerCalls,debits,
     previousNeeds,purchasePreparations:preparation.items,purchasePreparationsSyncRequired:preparation.requiresSync,
     retainedNeeds:historicalNeeds.filter(n=>reconciliations.some(r=>r.previous_need_id===n.id&&r.disposition==='KEEP_SEPARATE')),reconciliations,
@@ -342,6 +352,8 @@ export async function configureOfMaterial(ofId:number,sourceRef:string,body:{exp
     const hasDebit=need.consumed>0||current.debits.some(d=>d.sources.some((s:{reservationId:string})=>need.reservations.some(r=>r.id===s.reservationId)));
     if(hasDebit&&need.id&&(c.operationId!==need.operationId||materialPropertiesFingerprint(c.debitRule)!==materialPropertiesFingerprint(need.debitRule)||c.supplyMode!==need.supplyMode||materialPropertiesFingerprint(c.requirements)!==materialPropertiesFingerprint(need.requirements)))
       throw new HttpError(409,'MATERIAL_DEBIT_DEFINITION_FROZEN','Un débit est déjà tracé : son opération, sa conversion, ses exigences et son origine sont conservées. Faites traiter la modification des pièces déjà fabriquées par les méthodes et la qualité.');
+    if(!current.cuttingOperationIds.includes(c.operationId)&&!(hasDebit&&need.id&&c.operationId===need.operationId))
+      throw new HttpError(422,'MATERIAL_CUTTING_OPERATION_REQUIRED','Choisissez une opération de type Découpe dans la gamme validée de cet OF.');
     if(current.customerCalls.some(call=>call.need_id===need.id&&call.status!=='CANCELLED')&&(c.supplyMode!=='CUSTOMER'||c.requirements.ownerClientId!==need.requirements.ownerClientId))
       throw new HttpError(409,'CUSTOMER_MATERIAL_CALL_ACTIVE','Un appel client existe : conservez son propriétaire et son origine, ou annulez l’appel non réceptionné avant de modifier la fourniture.');
     if(c.supplyMode==="CUSTOMER"&&(!current.clientId||c.requirements.ownerClientId!==current.clientId))throw new HttpError(422,"MATERIAL_OWNER_REQUIRED","La matière fournie par le client doit conserver ce client propriétaire.");

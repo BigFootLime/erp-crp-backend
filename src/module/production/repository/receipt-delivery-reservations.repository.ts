@@ -10,6 +10,8 @@ export type ProducedDeliveryReservationArgs = {
   of_id?: number | null; quality_gate_already_held?: boolean; livraison_affaire_id?: number | null;
   source_scope?: string;
   reservation_reason?: string;
+  /** A locked draft being converted to a physical hold in this same transaction. */
+  converting_draft_id?: string;
 };
 export type ProducedDeliveryReservation = {
   reservation_id: string;
@@ -61,13 +63,14 @@ export async function reserveProducedDeliveryDemands(
       JOIN public.bon_livraison_ligne bl_line ON bl_line.id=a.bon_livraison_ligne_id
       JOIN public.bon_livraison delivery ON delivery.id=bl_line.bon_livraison_id
       WHERE a.commande_ligne_affaire_allocation_id=allocation.id AND a.reservation_id IS NULL
+        AND a.id IS DISTINCT FROM $2::uuid
         AND delivery.statut NOT IN ('CANCELLED','SHIPPED','DELIVERED')) prepared ON true
     LEFT JOIN LATERAL (SELECT min(part.due_date) AS due_date
       FROM public.delivery_promise_roots root JOIN public.delivery_promise_parts part ON part.root_id=root.id
       WHERE root.allocation_id=allocation.id AND part.retired_at IS NULL
         AND part.quantity>COALESCE((SELECT sum(shipped.quantity) FROM public.delivery_promise_shipments shipped
           WHERE shipped.part_id=part.id),0)) promise ON true
-    WHERE allocation.commande_ligne_id=$1::bigint ORDER BY allocation.id`, [args.commande_ligne_id])).rows;
+    WHERE allocation.commande_ligne_id=$1::bigint ORDER BY allocation.id`, [args.commande_ligne_id, args.converting_draft_id ?? null])).rows;
   if (args.livraison_affaire_id != null && !demands.some(d => d.livraison_affaire_id === args.livraison_affaire_id))
     throw new HttpError(409, "COMMANDE_ALLOCATION_NOT_FOUND", "Cette affaire n'appartient pas à la ligne commandée.");
   const plan = allocateReceiptToDeliveryDemands(String(args.qty_ok), line.ordered, demands, args.livraison_affaire_id ?? null);

@@ -74,7 +74,9 @@ export async function readRecoveryConsolidationContextTx(tx:Db,recoveryId:string
     &&donor.client_id===recovery.clientId&&donor.article_id===recovery.articleId&&donor.piece_id===recovery.pieceId&&donor.version_id===recovery.versionId;
   const issues:RecoveryGroupingIssue[]=sources.filter(s=>!s.active).map(s=>({code:'GROUPING_SOURCE_CANCELLED',of_id:s.id,
     message:`${s.number} : réconciliez la commande ou l’affaire annulée avant cet ajout.`}));
-  const deadlines=[{of_id:recovery.id,label:'Affaire donneuse — AR initial',before:context.initial_before},
+  // The promise in force at request time already includes accepted amendments.
+  // A later change may shorten the window, never extend it.
+  const deadlines=[
     {of_id:recovery.id,label:'Affaire donneuse — engagement protégé',before:context.protected_before},
     {of_id:recovery.id,label:'Affaire donneuse — délai courant',before:donor?.before??null},
     ...sources.filter(s=>s.quantity>s.received).map(s=>({of_id:s.id,label:s.number,before:

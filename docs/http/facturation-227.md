@@ -40,6 +40,12 @@ lettrage d'acompte. Lorsqu'un lettrage existe, il est conservé tel quel dans
 l'instantané et dans l'archive PDF autoritative : aucune valeur `undefined`
 n'est admise par la canonicalisation qui protège cette archive.
 
+Les routes de consultation des PDF officiels de factures et d’avoirs
+valident ensemble le numéro interne et l’UUID du document. Le règlement
+partiel ou complet conserve l’accès au PDF émis. Pour un avoir, la relecture
+du brouillon normalise les identifiants PostgreSQL avant de vérifier
+l’empreinte. L’émission omet les données de TVA d’acompte sans objet.
+
 Statuts : `DRAFT → PENDING_VALIDATION → APPROVED → ISSUED`. Les états de
 paiement sont dérivés des allocations; une facture émise n'est jamais
 réécrite ni supprimée.

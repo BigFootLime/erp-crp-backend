@@ -26,6 +26,7 @@ import type {
   AvoirPreviewLine,
   FinanceCommandResult,
 } from "../types/workflow.types";
+import { avoirPreviewBodySchema } from "../validators/workflow.validators";
 import type {
   AvoirPreviewBodyDTO,
   CreateAvoirDraftBodyDTO,
@@ -582,7 +583,7 @@ async function lockAvoir(client: PoolClient, id: number): Promise<LockedAvoir | 
 
 async function savedAvoirInput(client: PoolClient, avoirId: number): Promise<AvoirPreviewBodyDTO> {
   const header = await client.query<{
-    facture_id: number;
+    facture_id: string;
     reason_code: AvoirPreviewBodyDTO["reason_code"];
     motif: string;
   }>(
@@ -591,7 +592,7 @@ async function savedAvoirInput(client: PoolClient, avoirId: number): Promise<Avo
   );
   const row = header.rows[0];
   if (!row) throw new HttpError(404, "AVOIR_NOT_FOUND", "Avoir introuvable.");
-  const lines = await client.query<{ facture_line_id: number; quantity: string; source_type:string; advance_amount_ex_tax:string|null }>(
+  const lines = await client.query<{ facture_line_id: string; quantity: string; source_type:string; advance_amount_ex_tax:string|null }>(
     `
       SELECT source.facture_ligne_id AS facture_line_id, source.quantity_selected::text AS quantity,
         source.source_type, line.snapshot_json->>'advance_amount_ex_tax' AS advance_amount_ex_tax
@@ -602,14 +603,15 @@ async function savedAvoirInput(client: PoolClient, avoirId: number): Promise<Avo
     `,
     [avoirId]
   );
-  return {
+  // PostgreSQL returns bigint identifiers as strings. Rebuild the same typed input as the HTTP preview.
+  return avoirPreviewBodySchema.parse({
     facture_id: row.facture_id,
     reason_code: row.reason_code,
     reason: row.motif,
     lines: lines.rows.map(line=>line.source_type==="INVOICE_AMOUNT"
       ? {facture_line_id:line.facture_line_id,advance_amount_ex_tax:line.advance_amount_ex_tax ?? ""}
       : {facture_line_id:line.facture_line_id,quantity:line.quantity}),
-  };
+  });
 }
 
 async function transitionAvoir(params: {
@@ -899,6 +901,9 @@ export async function repoIssueAvoir(params: {
       entityCode: avoir.legal_entity_code,
       issueDate,
     });
+    const advanceCreditVat = preview.tax_breakdown
+      ? await freezeAdvanceCreditVat(client, preview.facture_id, preview.tax_breakdown)
+      : undefined;
     const snapshot: AvoirDocumentSnapshot = {
       document_type: "AVOIR",
       uuid: avoir.uuid,
@@ -915,9 +920,11 @@ export async function repoIssueAvoir(params: {
       reason: preview.reason,
       lines: preview.lines,
       totals: preview.totals,
-      tax_breakdown:preview.tax_breakdown,
-      original_global_discount_percent:preview.original_global_discount_percent,
-      advance_credit_vat:preview.tax_breakdown ? await freezeAdvanceCreditVat(client,preview.facture_id,preview.tax_breakdown) : undefined,
+      ...(preview.tax_breakdown && { tax_breakdown: preview.tax_breakdown }),
+      ...(preview.original_global_discount_percent !== undefined && {
+        original_global_discount_percent: preview.original_global_discount_percent,
+      }),
+      ...(advanceCreditVat && { advance_credit_vat: advanceCreditVat }),
     };
     artifact = await params.writeDocument(snapshot);
     // #625: preserve the byte-exact issued credit note for GED retry/reconcile.

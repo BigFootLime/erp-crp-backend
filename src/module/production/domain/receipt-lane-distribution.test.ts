@@ -8,6 +8,16 @@ describe("receipt distribution — combined business acceptance fixtures, not ye
       { lane: "DELIVERY", quantity: "100" }, { lane: "FREE", quantity: "20" },
     ]);
   });
+  it("routes a draft allocation once alongside reserved demand and leaves the surplus free", () => {
+    const result = distributeReceiptToStockLanes("12", [
+      { reservation_id: "other", lane: "DELIVERY", quantity: "3" },
+    ], 5_000_000_000_000n);
+    expect(result.destinations).toEqual([
+      { lane: "DELIVERY", quantity: "8", reservations: [{ reservation_id: "other", lane: "DELIVERY", quantity: "3" }] },
+      { lane: "FREE", quantity: "4", reservations: [] },
+    ]);
+  });
+
   it("does not count a reservation twice or allow received stock to cover excessive demand", () => {
     expect(() => distributeReceiptToStockLanes("120", [{ reservation_id: "same", lane: "DELIVERY", quantity: "100" },
       { reservation_id: "same", lane: "ASSEMBLY", quantity: "20" }])).toThrow(/seule affectation/);

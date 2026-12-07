@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pool from "../../../config/database";
 import { dossierSourceHash } from "../domain/of-dossier";
 import { repoResolveScan, repoWorklist } from "./station.repository";
+import { assertCuttingTarget } from "./station-cutting.repository";
 
 const dbName = "cerp_station_worklist_fixture";
 const appUrl = new URL(process.env.DATABASE_URL ?? "postgresql://127.0.0.1/off");
@@ -146,6 +147,29 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
     expect(cutting.map(row => row.of_id).sort((a,b)=>a-b)).toEqual([1,11,13]);
     expect((await repoWorklist({...filters,q:"OF-STATION-5",limit:1}))).toEqual([]);
     expect((await owner.query("SELECT statut FROM ordres_fabrication WHERE id=1")).rows).toEqual([{statut:"BROUILLON"}]);
+  });
+
+  it("signale la découpe planifiée sans besoin sans autoriser son scan ni son exécution", async () => {
+    for (const [id, options] of [
+      [41, {machineId:null,slot:"poste"}], [42, {slot:"archived"}], [43, {revision:priorRevision}],
+      [44, {validation:"stale"}], [45, {validation:"absent"}], [46, {machineId:remoteMachine}],
+      [47, {slot:"none"}], [48, {}], [49, {validation:"invalidated"}], [50, {slot:"cancelled"}],
+    ] as const) {
+      await seed(id, {status:"PLANIFIE",material:"none",...options});
+      await owner.query("UPDATE ordres_fabrication SET technical_snapshot=$2::jsonb WHERE id=$1",
+        [id,JSON.stringify({operations:[{phase:10,type_operation:id===48?"TOURNAGE":"DECOUPE"}]})]);
+    }
+    const filters = { machineId:null,workshopZone:"USINAGE",q:"OF-STATION-",machineOnly:false,materialOnly:true,includeBlocked:true };
+    const rows = (await repoWorklist(filters)).filter(row => row.of_id >= 41);
+    expect(rows).toMatchObject([{of_id:41,phase:10,material_preparation_required:true}]);
+    expect(await repoWorklist({...filters,q:"41",limit:1})).toMatchObject([{of_id:41,material_preparation_required:true}]);
+    expect(await repoWorklist({...filters,q:"41",includeBlocked:false})).toEqual([]);
+    expect((await repoWorklist({...filters,q:"41",materialOnly:false}))[0]).not.toHaveProperty("material_preparation_required");
+    expect(await repoResolveScan("41/10",true)).toMatchObject({of_id:41,operation_id:null});
+    await expect(assertCuttingTarget(pool,41,rows[0].operation_id)).rejects.toMatchObject({code:"STATION_CUTTING_OPERATION_UNKNOWN"});
+    await owner.query("INSERT INTO of_material_needs VALUES(41,$1,'MATIERE',NULL,$2)",[rows[0].operation_id,technicalVersion]);
+    expect((await repoWorklist({...filters,q:"41"}))[0].material_preparation_required).toBeFalsy();
+    expect(await repoResolveScan("41/10",true)).toMatchObject({operation_id:rows[0].operation_id});
   });
 
   it("retrouve un OF par son id interne et ne confond jamais sa phase avec un autre OF", async () => {

@@ -1,8 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { materialRequirementForPieces } from "./of-material";
-import { proposeMaterialConfiguration } from "./material-configuration-proposal";
+import { frozenCuttingOperations, proposeMaterialConfiguration } from "./material-configuration-proposal";
 
 describe("material cutting proposal", () => {
+  it("ne propose que les phases de découpe de la révision figée et conserve le rattachement valide", () => {
+    const operations = [10,20,30,40,50].map(phase => ({id:String(phase),phase,status:phase===40?"CANCELLED":"TODO"}));
+    const cuts = frozenCuttingOperations(operations,operations.map(op=>({id:op.id,sourceId:"pt-"+op.id})),[
+      {phase:10,type_operation:"TOURNAGE"}, {phase:"20",type_operation:"DECOUPE"},
+      {phase:30,type_operation:"DECOUPE"}, {phase:40,type_operation:"DECOUPE"},
+      {phase:50,type_operation:"DECOUPE"}, {phase:50,type_operation:"FRAISAGE"},
+    ]);
+    expect(cuts.map(op=>op.id)).toEqual(["20","30"]);
+    const proposal = (source:string) => proposeMaterialConfiguration(
+      {quantite:1,unite_prix:"u",gamme_operation_id:source},undefined,cuts,null);
+    expect(proposal("pt-30").operationId).toBe("30");
+    expect(proposal("pt-10").operationId).toBeNull();
+    expect(frozenCuttingOperations(operations,[],null)).toEqual([]);
+  });
   it("keeps a physical 100 mm blank and rounds 101 finished pieces to 51 blanks before confirmation", () => {
     const proposal = proposeMaterialConfiguration(
       { quantite: .5, unite_prix: "mm", longueur_mm: 100, quantite_pieces: 2 },

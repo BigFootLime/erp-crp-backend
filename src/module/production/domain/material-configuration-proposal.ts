@@ -33,6 +33,23 @@ export type MaterialConfigurationProposal = {
     sources: string[];
 };
 const positive = (value: number | null | undefined): number | null => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+
+/** A historical label or a live PT must never redefine a frozen OF phase. */
+export function frozenCuttingOperations(
+    operations: ReadonlyArray<{ id: string; phase: number; status: string }>,
+    sources: ReadonlyArray<{ id: string; sourceId: string | null }>,
+    frozen: unknown,
+) {
+    const phases = new Map<string, string | null>();
+    if (Array.isArray(frozen)) for (const item of frozen) {
+        if (item?.phase == null) continue;
+        const key = String(item.phase);
+        phases.set(key, phases.has(key) ? null : item.type_operation);
+    }
+    const byId = new Map(sources.map(source => [source.id, source.sourceId]));
+    return operations.filter(op => op.status !== 'CANCELLED' && phases.get(String(op.phase)) === 'DECOUPE')
+        .map(op => ({ id: op.id, phase: op.phase, sourceId: byId.get(op.id) ?? null }));
+}
 /** Suggestions do not constitute reviewed technical or quality evidence. */
 export function proposeMaterialConfiguration(purchase: MaterialPurchaseDefaults, article: MaterialArticleDefaults | undefined, operations: Array<{
     id: string;
