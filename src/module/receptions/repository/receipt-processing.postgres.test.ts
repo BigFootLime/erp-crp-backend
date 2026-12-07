@@ -1,3 +1,5 @@
+import { repoDeclareQuantity } from "../../production/repository/production-execution.repository";
+import { declareQuantitySchema } from "../../production/validators/production-execution.validators";
 import {repoGetLot} from '../../stock/repository/stock-lots.repository'
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -371,7 +373,7 @@ async function subcontractFixture(
       "INSERT INTO public.subcontract_work_package_ledger(id,package_id,event_type,lot_id,qty,unit,idempotency_key,created_by) VALUES($1::uuid,$2::uuid,'ISSUE',$3::uuid,100,'u',$4,$5)",
       [issueEventId, packageId, sourceLot, randomUUID(), user],
     );
-  return { ...f, ofId, operationId, packageId, issueEventId, sourceLot };
+  return { ...f, ofId, operationId, orderLineId, packageId, issueEventId, sourceLot };
 }
 const manualMovement = (f: Awaited<ReturnType<typeof fixture>>) => ({
   movement_type: "IN" as const,
@@ -1341,7 +1343,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
   it.skipIf(!externalEnabled)(
     "accumulates small transfers toward a downstream threshold",
     async () => {
-      const f = await subcontractFixture(),
+      const f = await subcontractFixture(true, undefined, 100),
         next = randomUUID();
       await pool.query(
         "UPDATE public.of_revisions SET statut='ACTIVE' WHERE of_id=$1",
@@ -1388,6 +1390,18 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
           total,
         );
       }
+      const partial = (await getSubcontractFlow(f.packageId)).flow!;
+      expect(partial.status).toBe("SENT");
+      const key = randomUUID();
+      const last = { return_id: partial.returns[0].id, successor_operation_id: next, quantity: 80,
+        expected_version: partial.version, reason: "Solde du traitement", action: "RELEASE" as const };
+      const result = await transferSubcontractReturn(f.packageId, last, audit(), key);
+      expect(await transferSubcontractReturn(f.packageId, last, audit(), key)).toEqual(result);
+      expect((await getSubcontractFlow(f.packageId)).flow).toMatchObject({ status: "CLOSED", transferred: 100 });
+      expect((await pool.query(`SELECT op.status, q.good::int AS good,
+          (SELECT count(*)::int FROM public.production_quantity_declarations WHERE operation_id=op.id) AS manual
+        FROM public.of_operations op JOIN public.production_operation_quantities q ON q.operation_id=op.id
+        WHERE op.id=$1`, [f.operationId])).rows).toEqual([{ status: "DONE", good: 100, manual: 0 }]);
     },
   );
   it.skipIf(!externalEnabled)(
@@ -1583,6 +1597,33 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     await expect(
       repoCreateStockReceipt(f.receipt, f.line, body(1), audit(), randomUUID()),
     ).rejects.toMatchObject({ code: "RECEIPT_PACKAGING_REQUIRED" });
+  });
+  it.skipIf(!externalEnabled)("enables a treatment receipt only for the quantity actually dispatched", async () => {
+    const f = await subcontractFixture(false, undefined, 0);
+    await pool.query("UPDATE public.of_revisions SET statut='ACTIVE' WHERE of_id=$1", [f.ofId]);
+    await pool.query("UPDATE public.reception_fournisseur_lignes SET commande_fournisseur_ligne_id=NULL WHERE id=$1", [f.line]);
+    const expected = async () => (await readExpectedReceiptLinesTx(pool, { page: 1, pageSize: 100 }, [f.orderLineId])).items[0];
+    const before = await expected();
+    expect(before).toMatchObject({ treatmentReturn: true, dispatchRequired: true, remaining: 100 });
+    await pool.query(`INSERT INTO public.subcontract_work_package_ledger(package_id,event_type,lot_id,qty,unit,idempotency_key,created_by)
+      VALUES($1,'ISSUE',$2,12,'u',$3,$4)`, [f.packageId, f.sourceLot, randomUUID(), user]);
+    const after = await expected();
+    expect(after).toMatchObject({ treatmentReturn: true, dispatchRequired: false, remaining: 12 });
+    expect(after.version).not.toBe(before.version);
+  });
+  it.skipIf(!externalEnabled)("keeps a legacy treatment on its order and rejects workshop output", async () => {
+    const f = await subcontractFixture(false, { operations: [{ phase: 10 }] });
+    await pool.query("UPDATE public.of_revisions SET statut='ACTIVE' WHERE of_id=$1", [f.ofId]);
+    await pool.query("UPDATE public.ordres_fabrication SET technical_readiness='VALIDATED', preparation_rules_version=1 WHERE id=$1", [f.ofId]);
+    const snapshot = await readCentralSnapshot({ from: new Date().toISOString(),
+      to: new Date(Date.now() + 30 * 86400000).toISOString(), limit: 10000, includeTaskIds: ["op:" + f.operationId] });
+    expect(snapshot.tasks.find(task => task.operationId === f.operationId)).toMatchObject({
+      view: "external", operationType: "SOUS_TRAITANCE",
+    });
+    const body = declareQuantitySchema.shape.body.parse({ of_id: f.ofId, operation_id: f.operationId, qty_good_total: 10 });
+    await expect(repoDeclareQuantity({ body, audit: audit(), idempotencyKey: randomUUID() }))
+      .rejects.toMatchObject({ code: "SUBCONTRACT_ORDER_MANAGED" });
+    expect((await pool.query("SELECT 1 FROM public.production_quantity_declarations WHERE operation_id=$1", [f.operationId])).rowCount).toBe(0);
   });
   it.skipIf(!externalEnabled)(
     "commits an external preview only on human apply and can unplan without creating factory capacity",

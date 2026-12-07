@@ -14,8 +14,7 @@ import { getActiveStockLaneDestinationsTx } from "../../stock/repository/stock-l
 import { repoCreateMovement, repoPostMovement } from "../../stock/repository/stock-movement-core.repository";
 import { readSubcontractSuccessors } from "../../subcontract/subcontract-flow.service";
 import { readSubcontractReturnSources } from "../../subcontract/subcontract-return-proof.repository";
-import { syncClosedSubcontractOperationTx } from "../../subcontract/subcontract-operation-completion.repository";
-import { appendSubcontractAudit } from "../../subcontract/subcontract-audit.repository";
+import { closeDeliveredTreatments } from "../../subcontract/subcontract-operation-completion.repository";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import { assertReceiptProcessingClosed } from "./receipt-processing-guard";
 import { processingEvent } from "./receipt-processing.repository";
@@ -158,7 +157,7 @@ export async function routeConformingSubcontractReturn(tx: PoolClient, input: Re
     quantity: input.quantity, stockMovementId: receipt.stock_movement_id });
   if (!input.acceptedLot && !input.supplierMaterial) {
     await closeTreatmentReception(tx, input.receptionId, input.actor);
-    await closeDeliveredTreatments(tx, input);
+    await closeDeliveredTreatments(tx, input.lineId, input.operationId, input.actor.user_id, "Retour terminal entièrement contrôlé et entré en stock");
   }
   return result;
 }
@@ -284,27 +283,4 @@ export async function closeTreatmentReception(tx: PoolClient, receptionId: strin
   if (closed.rowCount) await repoInsertAuditLog({ tx, ...actor, body: { event_type: 'ACTION',
     action: 'receptions.status.close_after_stock', entity_type: 'RECEPTION_FOURNISSEUR', entity_id: receptionId,
     details: { status: 'CLOSED', reason: 'Retour de traitement intégralement mis en stock' } } });
-}
-
-async function closeDeliveredTreatments(tx: PoolClient, input: ReturnStock) {
-  const packages = (await tx.query<{ id: string; order_line_id: string }>(`
-    SELECT p.id::text,p.supplier_order_line_id::text AS order_line_id FROM public.subcontract_work_packages p
-    CROSS JOIN LATERAL (SELECT COALESCE(sum(qty) FILTER(WHERE event_type='ISSUE'),0) AS issued,
-      COALESCE(sum(qty) FILTER(WHERE event_type='RETURN'),0) AS returned FROM public.subcontract_work_package_ledger
-      WHERE package_id=p.id) cust
-    WHERE p.status='SENT' AND cust.issued=cust.returned AND cust.issued>=p.qty_planned
-      AND EXISTS(SELECT 1 FROM public.reception_subcontract_origins origin WHERE origin.package_id=p.id AND origin.receipt_line_id=$1::uuid)
-    ORDER BY p.id FOR UPDATE OF p`, [input.lineId])).rows;
-  for (const p of packages) {
-    try { await assertReceiptProcessingClosed(tx, { orderLineId: p.order_line_id }); }
-    catch (error) {
-      if (error instanceof HttpError && error.code === "RECEIPT_PROCESSING_OPEN") continue;
-      throw error;
-    }
-    const reason = "Retour terminal entièrement contrôlé et entré en stock";
-    await tx.query(`UPDATE public.subcontract_work_packages SET status='CLOSED',row_version=row_version+1,closed_at=now(),
-      closed_by=$2,close_reason=$3 WHERE id=$1::uuid`, [p.id, input.actor.user_id, reason]);
-    await appendSubcontractAudit(tx, input.actor.user_id, "CLOSED", p.id, { reason });
-  }
-  await syncClosedSubcontractOperationTx(tx, input.operationId, input.actor.user_id);
 }

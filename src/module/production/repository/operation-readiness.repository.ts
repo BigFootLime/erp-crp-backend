@@ -58,7 +58,8 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
   const openingByOperation=new Map(openingCheckpoints.map(checkpoint=>[checkpoint.operationId,checkpoint]));
   const operations=(await tx.query<OperationRow>(`
     SELECT prep_source.value AS source_operation,o.piece_technique_version_id::text AS version_id,
-      o.technical_preparation->'operation_programming'->(prep_source.value->>'id') AS programming_preparation,op.id::text,frozen.value->>'type_operation' AS kind,op.machine_id::text,m.status::text AS machine_status,op.updated_at::text,
+      o.technical_preparation->'operation_programming'->(prep_source.value->>'id') AS programming_preparation,op.id::text,
+      COALESCE(NULLIF(frozen.value->>'type_operation',''),source.type_operation::text) AS kind,op.machine_id::text,m.status::text AS machine_status,op.updated_at::text,
       ${EMPTY_CUT_CANDIDATE_SQL} AS unused_cut,
       (to_jsonb(op)->>'conversion_input_qty')::integer AS conversion_input_qty,
       (to_jsonb(op)->>'conversion_output_qty')::integer AS conversion_output_qty,
@@ -86,6 +87,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
          WHERE s.id::text=o.technical_preparation->>'self_inspection_sheet_id' AND s.of_id=o.id AND s.state='READY'
            AND s.piece_technique_version_id=o.piece_technique_version_id AND (s.snapshot->'of'->>'quantite_lancee')::numeric=o.quantite_lancee)) AS inspection_missing
     FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id LEFT JOIN public.machines m ON m.id=op.machine_id
+     LEFT JOIN public.pieces_techniques_operations source ON source.id=op.source_piece_operation_id AND source.type_operation='SOUS_TRAITANCE'
      LEFT JOIN LATERAL(SELECT value FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'operations','[]')) WHERE value->>'phase'=op.phase::text LIMIT 1) frozen ON true
      LEFT JOIN LATERAL(SELECT value FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'preparation_evidence'->'operations','[]')) WHERE value->>'phase'=op.phase::text LIMIT 1) prep_source ON true
      CROSS JOIN LATERAL(SELECT COALESCE(o.technical_preparation->'execution_programming',o.technical_snapshot->'preparation_decisions'->'programming') AS value) programming

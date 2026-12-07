@@ -42,7 +42,9 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
         technical_readiness text
       );
       CREATE TABLE of_revisions(id uuid PRIMARY KEY, statut text);
+      CREATE TABLE pieces_techniques_operations(id uuid PRIMARY KEY, type_operation text);
       CREATE TABLE of_operations(
+        source_piece_operation_id uuid,
         id uuid PRIMARY KEY, of_id bigint NOT NULL REFERENCES ordres_fabrication(id), phase integer,
         designation text, status text DEFAULT 'TODO', revision_id uuid, machine_id uuid,
         started_at timestamptz, temps_total_planned numeric, temps_total_real numeric, tp numeric, tf_unit numeric, qte numeric, coef numeric

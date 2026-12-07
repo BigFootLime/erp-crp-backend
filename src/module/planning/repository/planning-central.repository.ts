@@ -52,7 +52,7 @@ WITH operation_rows AS (
    t.version,t.envelope_minutes,t.earliest_start,t.forecast_start,t.forecast_end,t.forecast_resource_ids,t.locked,t.blockers,t.configuration_key,
    o.id AS of_id,o.commande_id AS order_id,o.numero AS of_number,pt.code_piece AS reference,
    o.piece_technique_version_id::text AS revision,op.designation AS label,op.phase,
-   CASE frozen.value->>'type_operation' WHEN 'DECOUPE' THEN 'cutting' WHEN 'SOUS_TRAITANCE' THEN 'external' ELSE 'machines' END AS view,
+   CASE routing.kind WHEN 'DECOUPE' THEN 'cutting' WHEN 'SOUS_TRAITANCE' THEN 'external' ELSE 'machines' END AS view,
    cc.order_type='INTERNE' AS internal,cc.internal_order_purpose AS internal_purpose,
    o.quantite_lancee AS quantity,COALESCE(q.good,0) AS good,COALESCE(q.scrap,0) AS scrap,COALESCE(q.rework,0) AS rework,
    0::numeric AS released,
@@ -60,8 +60,8 @@ WITH operation_rows AS (
         WHEN e.poste_id IS NOT NULL THEN 'poste:'||e.poste_id::text
         WHEN op.machine_id IS NOT NULL THEN 'machine:'||op.machine_id::text
         WHEN op.poste_id IS NOT NULL THEN 'poste:'||op.poste_id::text END AS resource_id,
-   COALESCE(e.start_ts,CASE WHEN frozen.value->>'type_operation'='SOUS_TRAITANCE' THEN t.committed_start END) AS committed_start,
-   COALESCE(e.end_ts,CASE WHEN frozen.value->>'type_operation'='SOUS_TRAITANCE' THEN t.committed_end END) AS committed_end,op.started_at AS actual_start,op.ended_at AS actual_end,
+   COALESCE(e.start_ts,CASE WHEN routing.kind='SOUS_TRAITANCE' THEN t.committed_start END) AS committed_start,
+   COALESCE(e.end_ts,CASE WHEN routing.kind='SOUS_TRAITANCE' THEN t.committed_end END) AS committed_end,op.started_at AS actual_start,op.ended_at AS actual_end,
    op.status::text AS status,CASE WHEN o.preparation_rules_version>=2 AND NOT EXISTS(
      SELECT 1 FROM public.of_dossier_validations v WHERE v.of_id=o.id AND v.invalidated_at IS NULL)
      THEN 'INCOMPLETE' ELSE o.technical_readiness END AS readiness,
@@ -73,12 +73,15 @@ WITH operation_rows AS (
  FROM public.planning_tasks t
  JOIN public.of_operations op ON op.id=t.operation_id
  JOIN public.ordres_fabrication o ON o.id=op.of_id
+ LEFT JOIN public.pieces_techniques_operations source ON source.id=op.source_piece_operation_id
  JOIN public.pieces_techniques pt ON pt.id=o.piece_technique_id
  LEFT JOIN public.piece_technique_versions v ON v.id=o.piece_technique_version_id
  LEFT JOIN public.commande_client cc ON cc.id=o.commande_id
  LEFT JOIN public.commande_ligne cl ON cl.id=o.commande_ligne_id
  LEFT JOIN LATERAL (SELECT value FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'operations','[]'::jsonb))
    WHERE value->>'phase'=op.phase::text LIMIT 1) frozen ON true
+ CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(frozen.value->>'type_operation',''),
+   CASE WHEN source.type_operation='SOUS_TRAITANCE' THEN 'SOUS_TRAITANCE' END) AS kind) routing
  LEFT JOIN LATERAL (SELECT * FROM public.planning_events WHERE of_operation_id=op.id AND archived_at IS NULL
    AND status<>'CANCELLED' ORDER BY start_ts,id LIMIT 1) e ON true
  LEFT JOIN public.production_operation_quantities q ON q.operation_id=op.id
@@ -393,7 +396,7 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
       task.version = createHash("sha256").update(task.version+JSON.stringify([task.eligibleResourceIds,task.operationType])).digest("hex");
     }
     for (const task of tasks) if (task.operationId && task.view==='external')
-      task.operationType = str(byId.get(task.operationId)?.operation_type);
+      task.operationType = "SOUS_TRAITANCE";
   }
   const resources = await readCentralResources(tx,query.from,query.to,query.includeResourceAvailability);
   for (const task of tasks) if (task.view!=='external' && task.eligibleResourceIds.length &&
