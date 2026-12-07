@@ -12,6 +12,10 @@ describe('current procurement warnings',()=>{
   const result=await readProcurementWarningsTx(tx as never,3,'v',50,[material]);
   expect(result.get('material')).toEqual(['Aluminium : confirmer les exigences et l’opération consommatrice.','Aluminium : choisir le fournisseur et préparer le brouillon pour le manque.']);
  });
+ it.each([[42,0],[38,1],[0,1]])('compte les bruts nets de la découpe (%i sur 43)',async(good,count)=>{
+  needs=[{source:'material',reviewed:true,mode:'PURCHASE',required:4300,physical:4200,rule:{form:'BAR',piecesPerBlank:2},good}];
+  expect((await readProcurementWarningsTx(tx as never,3,'v',86,[material])).get('material')).toHaveLength(count);
+ });
  it('removes purchase warnings after the physical requirement has been covered',async()=>{
   needs=[{source:'material',reviewed:true,mode:'PURCHASE',required:5550,physical:5550}];
   expect((await readProcurementWarningsTx(tx as never,3,'v',50,[material])).get('material')).toEqual([]);

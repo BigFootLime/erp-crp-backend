@@ -85,7 +85,7 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
         throw new HttpError(409,'MATERIAL_BAR_CLOSURE_WARNING','Le reliquat mesure 150 mm ou plus. Confirmez explicitement son solde ; celui-ci reste possible.');
     }
     const balances=needs.map(need=>({need,balance:actualDebitBalance({rule:need.debitRule!,blanks:body.good+body.scrap,varianceReason:body.varianceReason,
-      sources:sources.filter(s=>s.need.id===need.id).map(s=>({id:s.source.reservationId,quantity:s.source.quantity+discarded(s.source),remnant:remnants.find(r=>r.reservationId===s.source.reservationId)?.quantity??0}))})}));
+      sources:sources.filter(s=>s.need.id===need.id).map(s=>({id:s.source.reservationId,quantity:s.source.quantity,remnant:remnants.find(r=>r.reservationId===s.source.reservationId)?.quantity??0}))})}));
     const yields=needs.flatMap(need=>materialSourceYields({rule:need.debitRule!,good:body.good,scrap:body.scrap,varianceReason:body.varianceReason,requirePhysicalMinimum:surplus>0,
       sources:sources.filter(s=>s.need.id===need.id).map(s=>({id:s.source.reservationId,groupKey:s.candidate.lot.batchId,yield:s.source.yield,bars:s.source.bars,
         quantity:s.source.quantity-(remnants.find(r=>r.reservationId===s.source.reservationId)?.quantity??0)}))}));

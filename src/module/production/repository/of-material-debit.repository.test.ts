@@ -75,7 +75,7 @@ describe('débit matière, déclaration et transfert',()=>{
     m.readiness.mockResolvedValue({operations:[{id:'cut',status:'RUNNING',canStart:true,availableQuantity:60,remainingQuantity:60,maximumActualRemaining:66,declarableQuantity:60}]});
     const auth={reservationId:'reservation',quantityMm:500,extraMm:279,barIds:['bar']},plan={changes:[],batchIds:['batch'],consumptions:new Map([['reservation',auth]])};
     m.barPlan.mockResolvedValue(plan);m.consume.mockResolvedValue({reservationId:'reservation',stockMovementId:'movement',quantity:500,extendedQuantity:279});
-    await debitOfMaterial(19,{...body,good:2,scrap:0,scrapReason:null,successorOperationId:null,varianceReason:'Reliquat écarté après mesure au poste.',sources:[
+    await debitOfMaterial(19,{...body,good:2,scrap:0,scrapReason:null,successorOperationId:null,varianceReason:null,sources:[
       {reservationId:'reservation',quantity:221,expectedVersion:4,bars:[{barId:'bar',quantity:221,expectedVersion:7,
         barClosure:{discardedQuantity:279,acknowledgedLargeRemainder:true}}]}]},audit);
     expect(m.consume).toHaveBeenCalledWith(tx,expect.objectContaining({quantity:500,barDiscardAllowance:279,physicalBarDebit:auth}),audit);

@@ -1,6 +1,18 @@
 import {describe,it,expect} from "vitest";
-import {assertOperationQuantityCeiling,evaluateOperationReadiness,type OperationReadinessFacts} from "./operation-readiness";
+import {cutShortfallWithinTolerance,assertOperationQuantityCeiling,evaluateOperationReadiness,type OperationReadinessFacts} from "./operation-readiness";
 const base:OperationReadinessFacts={id:"cut",label:"Découpe",phase:10,status:"TODO",targetQuantity:100,processedQuantity:0,dossierComplete:true,executionStatus:"BROUILLON",planned:true,machineBlocked:false,preparationMissing:false,programRequired:false,programReady:false,qualityBlocked:false,componentsMissing:false,materials:[{label:"Bruts",availableBlanks:60,allowPartial:true,blockers:[]}],predecessors:[]};
+describe("Tolérance après découpe réelle",()=>{
+  it.each([[42, true], [39, true], [38, false], [0, false], [43, false]] as const)("43 demandés, %i bons débités", (good, expected) => {
+    expect(cutShortfallWithinTolerance(43, good)).toBe(expected);
+  });
+  it("ne crédite ni brut manquant ni quantité supplémentaire",()=>{
+    const result=evaluateOperationReadiness({...base,status:"RUNNING",targetQuantity:43,processedQuantity:42,
+      materials:[{label:"Barre",availableBlanks:42,allowPartial:false,shortfallAccepted:true,blockers:[]}]});
+    expect(result.declarableQuantity).toBe(0);
+    expect(result.blockers).toEqual([expect.objectContaining({code:"QUANTITY_COMPLETE",target:"operations"})]);
+    expect(evaluateOperationReadiness({...base,targetQuantity:43,materials:[{label:"Barre",availableBlanks:42,allowPartial:false,blockers:[]}]}).blockers.map(b=>b.code)).toContain("FULL_MATERIAL_REQUIRED");
+  });
+});
 describe("autorisation par opération et quantité",()=>{
   it("attend la séparation avant la finition et borne chaque côté aux paires conformes", () => {
     const finishing = { ...base, materials: [] };

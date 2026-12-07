@@ -134,7 +134,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     const available=availableReservations.get(need.key)!;
     const reasons=[...need.blockers,...available.blockers],usable=available.usable;
     const perBlank=need.debitRule ? need.debitRule.unitsPerBlank+need.debitRule.kerfPerBlank : 0;
-    const entry={label:need.designation,availableBlanks:perBlank>0?Math.floor((usable+need.consumed-(need.consumptionAdjustment??0))/perBlank+1e-9):0,allowPartial:need.allowPartial,blockers:[...new Set(reasons)]};
+    const entry={label:need.designation,availableBlanks:perBlank>0?Math.floor((usable+need.consumed-(need.consumptionAdjustment??0))/perBlank+1e-9):0,allowPartial:need.allowPartial,shortfallAccepted:need.shortfallAccepted,blockers:[...new Set(reasons)]};
     materialFacts.set(need.operationId,[...(materialFacts.get(need.operationId)??[]),entry]);
   }
   const statuses=['HORS_SERVICE','OUT_OF_SERVICE','MAINTENANCE','EN_MAINTENANCE','IN_MAINTENANCE','INDISPONIBLE'];

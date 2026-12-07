@@ -1,3 +1,4 @@
+import { INDEPENDENT_OF_SQL } from "../../production/repository/independent-of.sql";
 import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
@@ -98,7 +99,7 @@ export async function repoGetPlanningReferenceOf(id: number): Promise<PlanningOf
       FROM public.ordres_fabrication o JOIN public.pieces_techniques pt ON pt.id=o.piece_technique_id
       LEFT JOIN public.clients c ON c.client_id=o.client_id
       LEFT JOIN LATERAL (SELECT count(*) AS total_ops,count(*) FILTER (WHERE status='DONE') AS done_ops FROM public.of_operations op WHERE op.of_id=o.id) ops ON true
-      WHERE o.id=$1::bigint LIMIT 1`, [id],
+      WHERE o.id=$1::bigint AND ${INDEPENDENT_OF_SQL} LIMIT 1`, [id],
   );
   const base = header.rows[0];
   if (!base) return null;
