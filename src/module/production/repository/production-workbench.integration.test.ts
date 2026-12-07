@@ -232,8 +232,34 @@ describe.skipIf(!isolated)(
           material_customer_pending:expected, material_purchase_requested:false, material_order_pending:false})]));
       }
     });
+    it("selects the stocked alternative of a frozen purchase and keeps it after confirmation", async () => {
+      const f=await seedProductionWorkbenchFixture()
+      const id=f.ids[0], alternative=randomUUID()
+      await pool.query(`INSERT INTO public.articles(id,code,designation,article_type,unite,lot_tracking,is_active,article_category,stock_managed,family_code,root_article_id,version_number,plan_index,status,is_sold,row_version,traceability)
+        VALUES($1::uuid,$2,'PL-7075-T651-FT','PURCHASED','kg',true,true,'matiere',true,'matiere_premiere',$1::uuid,1,1,'VALIDE',false,1,'{"no_certificate":true,"no_heat_number":true}')`,[alternative,'FT-'+alternative.slice(0,8)])
+      const primary=(await pool.query("UPDATE public.pieces_techniques_achats SET alternative_article_ids=ARRAY[$2::uuid] WHERE piece_technique_version_id=$1 AND type_achat='MATIERE' RETURNING article_id",[f.version,alternative])).rows[0].article_id
+      await pool.query("UPDATE public.pieces_techniques_operations SET type_operation='DECOUPE',designation='Découpe' WHERE gamme_id=$1",[f.gamme])
+      await prepareFixture(f)
+      const read=async()=>{const data=await getOfMaterial(id);if(!data.enabled)throw Error('Disabled');return data}
+      expect((await read()).needs[0].articleId).toBe(primary)
+      const stock=await seedWorkbenchStock({...f,code:f.code+'-FT'},35,'LIBERE',{articleId:alternative,stockUnit:'kg',warehouseCode:'NEW-MP',technicalVersionId:null})
+      const available=await read()
+      expect(available.needs).toHaveLength(1)
+      expect(available.needs[0]).toMatchObject({articleId:alternative,primaryArticleId:primary,traceability:{no_certificate:true}})
+      const needKey=available.needs[0].key
+      await configureOfMaterial(id,needKey,{expectedVersion:available.version,idempotencyKey:randomUUID(),configuration:{
+        operationId:available.operations[0].id,requirements:{grade:null,condition:null,ownerClientId:null,dimensions:{},certificates:[],manualChecks:[]},
+        supplyMode:'PURCHASE',allowPartial:false,supplierId:null,destinationId:null,
+        debitRule:{form:'UNIT',stockUnit:'kg',unitsPerBlank:1,kerfPerBlank:0,yieldValidated:true}
+      }},f.audit)
+      const configured=await read()
+      await confirmOfMaterial(id,{expectedVersion:configured.version,idempotencyKey:randomUUID(),selections:[{needKey,batchId:stock.batch,quantity:configured.needs[0].required}],futureSelections:[]},f.audit,false)
+      await seedWorkbenchStock({...f,code:f.code+'-LAM'},35,'LIBERE',{articleId:primary,stockUnit:'kg',warehouseCode:'NEW-MP',technicalVersionId:null})
+      expect((await read()).needs[0]).toMatchObject({articleId:alternative,reserved:configured.needs[0].required})
+    })
     it("reserves released customer material from a call exactly once", async () => {
       const fixture = await seedProductionWorkbenchFixture();
+      await pool.query("UPDATE public.pieces_techniques_operations SET type_operation='DECOUPE',designation='Découpe' WHERE gamme_id=$1",[fixture.gamme])
       await prepareFixture(fixture);
       const [ofId, otherOfId] = fixture.ids;
       const material = await getOfMaterial(ofId);
@@ -256,13 +282,13 @@ describe.skipIf(!isolated)(
       }, fixture.audit);
       const callId = prepared.coverage.customerCalls[0].id;
       await expect(commandCustomerMaterial(ofId, {
-        ...key(prepared.coverage.version), callId, action: "RECEIVE", quantity: 2, date, reference: "BL-CLIENT-FICTIF", note,
+        ...key(prepared.coverage.version), callId, traceability:{no_certificate:true,no_heat_number:true}, action: "RECEIVE", quantity: 2, date, reference: "BL-CLIENT-FICTIF", note,
       }, fixture.audit)).rejects.toMatchObject({ code: "CUSTOMER_MATERIAL_SEND_REQUIRED" });
       const sent = await commandCustomerMaterial(ofId, {
         ...key(prepared.coverage.version), callId, action: "SENT", reference: "APPEL-CLIENT-FICTIF", note,
       }, fixture.audit);
       const receive = {
-        ...key(sent.coverage.version), callId, action: "RECEIVE" as const, quantity: 2, date, reference: "BL-CLIENT-FICTIF", note,
+        ...key(sent.coverage.version), callId, traceability:{no_certificate:true,no_heat_number:true}, action: "RECEIVE" as const, quantity: 2, date, reference: "BL-CLIENT-FICTIF", note,
       };
       const { reception, coverage } = await commandCustomerMaterial(ofId, receive, fixture.audit);
       if (!reception) throw new Error("La réception de brut client n’a pas été créée.");

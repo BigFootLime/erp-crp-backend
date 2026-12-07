@@ -5,6 +5,7 @@
 import type { NextFunction, Request, Response } from "express";
 import { z } from "zod";
 
+import { traceabilityError, traceabilitySchema, type MaterialTraceability } from "../../stock/validators/traceability";
 import { HttpError } from "../../../utils/httpError";
 import {
   ARCHIVE_REASON_MIN_LENGTH,
@@ -391,11 +392,21 @@ export const previewFinishBodySchema = z.object({
 });
 export type PreviewFinishBodyDTO = z.infer<typeof previewFinishBodySchema>;
 
+function validateProcessCertificate(body: { decision: string; traceability?: MaterialTraceability }, ctx: z.RefinementCtx) {
+  if (body.decision === "REUSE") {
+    if (body.traceability) ctx.addIssue({ code: "custom", path: ["traceability"], message: "La réutilisation conserve le certificat de l’article existant." });
+    return;
+  }
+  const message = traceabilityError(body.traceability, false);
+  if (message) ctx.addIssue({ code: "custom", path: ["traceability"], message });
+}
+
 export const confirmFinishBodySchema = z.object({
   finish_revision_id: uuid,
   overrides: operationOverridesSchema.optional().default(operationOverridesSchema.parse({})),
   quantite: z.coerce.number().positive().max(1_000_000).optional().default(1),
   decision: articleDecisionSchema,
+  traceability: traceabilitySchema.optional(),
   article_id: z.union([uuid, z.null()]).optional().transform((v) => v ?? null),
   justification: optionalText(1000),
   preview_hash: z.string().regex(/^[0-9a-f]{64}$/, "Aperçu invalide."),
@@ -403,7 +414,7 @@ export const confirmFinishBodySchema = z.object({
   expected_gamme_updated_at: z.string().min(1),
   expected_operation_updated_at: z.union([z.string().min(1), z.null()]).optional().transform((v) => v ?? null),
   expected_finition_updated_at: z.union([z.string().min(1), z.null()]).optional().transform((v) => v ?? null),
-});
+}).superRefine(validateProcessCertificate);
 export type ConfirmFinishBodyDTO = z.infer<typeof confirmFinishBodySchema>;
 
 /**
@@ -423,11 +434,12 @@ export type StockArticleFinishPreviewBodyDTO = z.infer<typeof stockArticleFinish
 
 export const stockArticleFinishConfirmBodySchema = stockArticleFinishPreviewBodySchema.extend({
   decision: articleDecisionSchema,
+  traceability: traceabilitySchema.optional(),
   article_id: z.union([uuid, z.null()]).optional().transform((value) => value ?? null),
   justification: optionalText(1000),
   preview_hash: z.string().regex(/^[0-9a-f]{64}$/, "Aperçu invalide."),
   spec_fingerprint: z.string().regex(/^[0-9a-f]{64}$/, "Empreinte invalide."),
-});
+}).superRefine(validateProcessCertificate);
 export type StockArticleFinishConfirmBodyDTO = z.infer<typeof stockArticleFinishConfirmBodySchema>;
 
 export const detachFinishBodySchema = z.object({

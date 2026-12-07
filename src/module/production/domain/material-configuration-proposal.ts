@@ -1,5 +1,7 @@
 import type { DebitRule, MaterialRequirements } from './of-material';
 export type MaterialArticleDefaults = {
+    traceability?: import("../../stock/validators/traceability").MaterialTraceability | null;
+    active_material?: boolean;
     id: string;
     code: string;
     unite: string | null;

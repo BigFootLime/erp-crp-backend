@@ -31,7 +31,7 @@ function materialBody(profile: typeof profiles[number]) {
   return {
     body: {
       designation: `Matière ${profile}`,
-      article_category: "matiere",
+      traceability: { no_certificate: true, no_heat_number: true }, article_category: "matiere",
       article_categories: ["matiere_premiere"],
       family_code: profile,
       article_matiere: profile === "BRUTCL"

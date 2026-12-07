@@ -155,6 +155,7 @@ const operationInputSchema = z.object({
 })
 
 const achatInputSchema = z.object({
+  alternative_article_ids: z.array(uuid).max(20).optional(),
   gamme_operation_id: uuid.optional().nullable(),
   piece_technique_version_id: uuid.optional().nullable(),
   phase: z.coerce.number().int().optional().nullable(),
@@ -204,7 +205,17 @@ function validateTreatmentPricing(achat: {
   }
 }
 
+function validateMaterialAlternatives(achat: { type_achat?: string; article_id?: string | null; alternative_article_ids?: string[] }, ctx: z.RefinementCtx, path: Array<string | number> = [], partial = false) {
+  const alternatives = achat.alternative_article_ids
+  if (!alternatives?.length) return
+  const ids = [achat.article_id, ...alternatives].filter(Boolean).map(id => id!.toLowerCase())
+  if ((achat.type_achat !== "MATIERE" && (!partial || achat.type_achat !== undefined)) ||
+    (!achat.article_id && (!partial || achat.article_id !== undefined)) || new Set(ids).size !== ids.length)
+    ctx.addIssue({ code: "custom", path: [...path, "alternative_article_ids"], message: "Choisissez une matière principale et des matières de remplacement distinctes." })
+}
+
 function validateMaterialCutting(achat: { type_achat?: string; unite_prix?: string | null; quantite_pieces?: number | null; longueur_mm?: number | null }, ctx: z.RefinementCtx, path: Array<string | number> = []) {
+  validateMaterialAlternatives(achat, ctx, path)
   if (achat.type_achat !== "MATIERE" || achat.quantite_pieces == null) return
   if (!Number.isFinite(achat.quantite_pieces) || achat.quantite_pieces <= 0) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...path, "quantite_pieces"], message: "Le rendement pièces par brut doit être strictement positif." })
@@ -432,6 +443,7 @@ export const updateAchatSchema = z.object({
     tva_achat: z.coerce.number().min(0).max(100).optional(),
     preparation_of: purchasePreparationOf.optional(),
   }).superRefine((achat, ctx) => {
+    validateMaterialAlternatives(achat, ctx, [], true)
     validateTreatmentPricing(achat, ctx, true)
     if (achat.preparation_of && !achat.gamme_operation_id)
       ctx.addIssue({ code: "custom", path: ["gamme_operation_id"], message: "Choisissez l’opération à rattacher à cet OF." })

@@ -130,6 +130,8 @@ export type TypeAchat =
   | "DIVERS"
 
 export type Achat = {
+  alternative_article_ids?: string[]
+  traceability?: import("../../stock/validators/traceability").MaterialTraceability | null
   gamme_operation_id?: string | null
   article_id?: string | null
   piece_technique_version_id?: string | null

@@ -1,3 +1,4 @@
+import { traceabilitySchema } from '../../stock/validators/traceability'
 import { z } from 'zod';
 import { receivedMaterialBarsSchema } from '../../stock/validators/material-bars.validators';
 const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -8,9 +9,9 @@ const quantity=z.number().positive().max(999999999).refine(v=>Math.abs(v*1000-Ma
 const destination=z.object({magasinId:z.string().guid(),emplacementId:z.number().int().positive()});
 export const confirmGroupedReceiptSchema=z.object({idempotencyKey:z.string().guid(),
   evidencePolicy:z.literal(RECEIPT_EVIDENCE_POLICY).optional(),
-  lines:z.array(z.object({lineId:z.string().guid(),expectedVersion:z.string().min(1),quantity,destination:destination.nullable(),supplierLotCode:z.string().trim().max(120).nullable(),
+  lines:z.array(z.object({lineId:z.string().guid(),expectedVersion:z.string().min(1),quantity,destination:destination.nullable(),supplierLotCode:z.string().trim().max(120).nullable(),traceability:traceabilitySchema.optional(),
     materialBars:receivedMaterialBarsSchema.optional(),
-    packs:z.array(z.object({quantity,supplierLotCode:z.string().trim().max(120).nullable(),materialBars:receivedMaterialBarsSchema.optional()}).strict()).max(200).default([]),overReceiptReason:z.string().trim().max(1000).nullable()
+    packs:z.array(z.object({quantity,supplierLotCode:z.string().trim().max(120).nullable(),traceability:traceabilitySchema.optional(),materialBars:receivedMaterialBarsSchema.optional()}).strict()).max(200).default([]),overReceiptReason:z.string().trim().max(1000).nullable()
   }).strict()).min(1).max(100)
 }).strict().superRefine((body,ctx)=>{
   if(new Set(body.lines.map(l=>l.lineId)).size!==body.lines.length)ctx.addIssue({code:'custom',path:['lines'],message:'Une ligne de commande ne peut être sélectionnée deux fois.'});

@@ -6,14 +6,14 @@ export const COPY_VERSION_PURCHASES_SQL = `
   ), inserted AS (
     INSERT INTO public.pieces_techniques_achats (
       id, piece_technique_id, piece_technique_version_id, phase, famille_piece_id,
-      nom, designation, designation_2, designation_3, article_id,
+      nom, designation, designation_2, designation_3, article_id, alternative_article_ids,
       fournisseur_id, fournisseur_nom, fournisseur_code,
       quantite, quantite_brut_mm, longueur_mm, coefficient_chute, quantite_pieces,
       prix_par_quantite, tarif, prix, unite_prix, pu_achat, tva_achat, forfait_ht, minimum_facturation_ht,
       total_achat_ht, total_achat_ttc, type_achat, gamme_id, gamme_operation_id
     )
     SELECT new_id, piece_technique_id, $2::uuid, phase, famille_piece_id,
-           nom, designation, designation_2, designation_3, article_id,
+           nom, designation, designation_2, designation_3, article_id, alternative_article_ids,
            fournisseur_id, fournisseur_nom, fournisseur_code,
            quantite, quantite_brut_mm, longueur_mm, coefficient_chute, quantite_pieces,
            prix_par_quantite, tarif, prix, unite_prix, pu_achat, tva_achat, forfait_ht, minimum_facturation_ht,

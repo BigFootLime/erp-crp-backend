@@ -1,0 +1,301 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Pool, type PoolClient } from "pg";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import pool from "../../../config/database";
+import { createPilotFixtureArticle, createPilotFixtureClient } from "../../../__tests__/fixtures/demand-pilot.fixture";
+import { confirmOfScheduleTx } from "../../planning/repository/planning-confirmation.repository";
+import { confirmOfMaterial } from "./of-material-confirmation.repository";
+import { recordReceiptOperatorControl } from "../../receptions/repository/receipt-operator-control.repository";
+import { readProcessingLine } from "../../receptions/repository/receipt-processing.repository";
+import { repoCreateStockReceipt } from "../../receptions/repository/receptions.repository";
+import { operatorControlSchema } from "../../receptions/validators/receipt-processing.validators";
+import { finishOperationPreviewSchema } from "../validators/production-execution.validators";
+import { materialDebitSchema } from "../validators/of-material.validators";
+import { readOperationReadinessTx } from "./operation-readiness.repository";
+import { readOfDossierTx } from "./of-dossier.repository";
+import { debitOfMaterial } from "./of-material-debit.repository";
+import { commandMaterialTransfer } from "./material-transfer.repository";
+import { configureOfMaterial, readMaterialTx } from "./of-material.repository";
+import { repoStartExecution, repoPreviewFinishOperation, repoFinishOperation } from "./production-execution.repository";
+import type { AuditContext } from "./production.repository";
+
+const database = "cerp_reception_of_2134_fixture";
+function fixtureUrl(value: string | undefined, role: string) {
+  if (!value || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  return ["postgres:", "postgresql:"].includes(url.protocol) && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
+    && url.pathname === `/${database}` && url.username === role && !url.search && !url.hash ? url : null;
+}
+const appUrl = fixtureUrl(process.env.DATABASE_URL, "cerp_app");
+const ownerUrl = fixtureUrl(process.env.CERP_RECEIPT_OF_TEST_OWNER_URL, "cerp_machining_owner");
+const enabled = process.env.CERP_RECEIPT_OF_PROOF_PG_TEST === "1"
+  && process.env.CERP_E2E_ISOLATED === "1"
+  && appUrl !== null && ownerUrl !== null && appUrl.hostname === ownerUrl.hostname && appUrl.port === ownerUrl.port;
+const blankLength = 1000;
+const stockLength = 6000;
+
+async function transaction<T>(databasePool: Pool, work: (tx: PoolClient) => Promise<T>, commit: boolean): Promise<T> {
+  const tx = await databasePool.connect();
+  try {
+    await tx.query("BEGIN");
+    const result = await work(tx);
+    await tx.query(commit ? "COMMIT" : "ROLLBACK");
+    return result;
+  } catch (error) {
+    await tx.query("ROLLBACK");
+    throw error;
+  } finally { tx.release(); }
+}
+
+describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage", () => {
+  let owner: Pool;
+  let actor: number;
+  let audit: AuditContext;
+
+  beforeAll(async () => {
+    owner = new Pool({ connectionString: ownerUrl!.href });
+    const port = Number(appUrl!.port || "5432");
+    for (const [connection, role] of [[owner, "cerp_machining_owner"], [pool, "cerp_app"]] as const) {
+      const { rows: [identity] } = await connection.query(`
+        SELECT current_database() AS database, current_user AS role, inet_server_port() AS port
+      `);
+      expect(identity).toEqual({ database, role, port });
+    }
+    const username = `recipe-${randomUUID().slice(0, 12)}`;
+    actor = (await owner.query(`INSERT INTO public.users(username,password,role,status,email)
+      SELECT $1,'DISABLED_TEST_CREDENTIAL',role,'Active',$2 FROM public.users
+      WHERE is_superadmin AND status='Active' ORDER BY id LIMIT 1 RETURNING id`, [username, `${username}@example.invalid`])).rows[0].id;
+    await owner.query(`INSERT INTO public.user_role_assignments(user_id,role_key,assigned_by)
+      SELECT u.id,r.role_key,u.id FROM public.users u JOIN public.app_roles r ON r.role_key=u.role::text AND r.is_active
+      WHERE u.id=$1 ON CONFLICT DO NOTHING`, [actor]);
+    audit = { user_id: actor, user_role: "Administrateur Systeme et Reseau", ip: null, user_agent: "Recette PostgreSQL isolée",
+      device_type: null, os: null, browser: null, path: "/fixture/of", page_key: "production", client_session_id: null };
+    await owner.query("UPDATE public.app_feature_flags SET enabled=true WHERE key='PRODUCTION_MATERIAL_WORKFLOW'");
+    await owner.query(`INSERT INTO public.production_cost_center_rates(cf_id,taux_horaire,devise,date_effet,source,created_by)
+      SELECT id,50,'EUR',CURRENT_DATE,'Taux fictif de recette',$1 FROM public.centres_frais c
+      WHERE c.statut='ACTIF' AND c.archived_at IS NULL AND NOT EXISTS (
+        SELECT 1 FROM public.production_cost_center_rates r WHERE r.cf_id=c.id AND r.date_effet<=CURRENT_DATE
+          AND (r.date_fin IS NULL OR r.date_fin>=CURRENT_DATE) AND r.taux_horaire>0 AND NULLIF(btrim(r.source),'') IS NOT NULL)`, [actor]);
+    expect((await owner.query("SELECT prerequisite_code FROM public.fn_business_prerequisite_status_v2('PRODUCTION') WHERE NOT ready")).rows).toEqual([]);
+  });
+  afterAll(async () => {
+    await owner?.end();
+    await pool.end();
+  });
+
+  async function seed(finished: number, perBlank: number) {
+    return transaction(owner, async tx => {
+      const supplier = randomUUID(), raw = randomUUID(), receipt = randomUUID(), line = randomUUID(), lot = randomUUID();
+      const order = randomUUID(), orderLine = randomUUID(), location = randomUUID();
+      const code = `REC-CQ-${raw.slice(0, 7)}`, designation = "Rond 5754 diamètre 22 mm de recette";
+      await tx.query("INSERT INTO public.fournisseurs(id,code,nom) VALUES($1,$2,'Fournisseur de recette')", [supplier, code]);
+      await tx.query(`INSERT INTO public.articles(id,root_article_id,version_number,plan_index,code,designation,article_type,unite,article_category,status,
+        commercial_scope,internal_reference,is_sold,stock_managed,lot_tracking,family_code,created_by,updated_by)
+        VALUES($1,$1,1,1,$2,$3,'PURCHASED','mm','matiere','VALIDE','CRP',$2,false,true,true,'matiere_premiere',$4,$4)`,
+      [raw, code, designation, actor]);
+      await tx.query(`INSERT INTO public.stock_nuances(code,norme_usa,designation,designation_principale) VALUES('5754','5754','Aluminium 5754','USA')
+        ON CONFLICT (code) DO NOTHING`);
+      await tx.query(`INSERT INTO public.articles_matiere(article_id,family_code,nuance_id,barre_a_decouper,longueur_barre_source_mm,diametre_mm)
+        SELECT $1,'RO',n.id,true,$2,22 FROM public.stock_nuances n WHERE n.code='5754'`,
+      [raw, stockLength]);
+      await tx.query("INSERT INTO public.receptions_fournisseurs(id,reception_no,fournisseur_id,status,created_by,updated_by) VALUES($1,$2,$3,'OPEN',$4,$4)",
+        [receipt, `RF-${code}`, supplier, actor]);
+      await tx.query("INSERT INTO public.lots(id,article_id,lot_code,lot_status,created_by,updated_by) VALUES($1,$2,$3,'QUARANTAINE',$4,$4)",
+        [lot, raw, `MP-${code}`, actor]);
+      await tx.query("INSERT INTO public.commande_fournisseur(id,code,fournisseur_id,statut) VALUES($1,$2,$3,'ENVOYEE')",
+        [order, `BCF-${code}`, supplier]);
+      await tx.query(`INSERT INTO public.commande_fournisseur_ligne(id,commande_id,type,designation,quantite,article_id,unite,unite_stock,coef_conversion,exigences_qualite)
+        VALUES($1,$2,'MATIERE',$3,6000,$4,'mm','mm',1,$5::jsonb)`,
+      [orderLine, order, designation, raw, JSON.stringify([{ type: "SPECIFICATION", obligatoire: true, valeur: "5754" }])]);
+      await tx.query(`INSERT INTO public.reception_fournisseur_lignes(id,reception_id,line_no,article_id,commande_fournisseur_ligne_id,
+        qty_received,unite,lot_id,stock_unit,stock_conversion_coef,created_by,updated_by,receipt_quality_required,stock_managed,processing_policy)
+        VALUES($1,$2,1,$3,$4,6000,'mm',$5,'mm',1,$6,$6,true,true,'STANDARD')`, [line, receipt, raw, orderLine, lot, actor]);
+      await tx.query(`INSERT INTO public.locations(id,warehouse_id,code,description)
+        SELECT $1,id,$2,'Emplacement temporaire de recette' FROM public.warehouses WHERE code='NEW-MP'`, [location, code]);
+      const place = (await tx.query(`INSERT INTO public.emplacements(magasin_id,code,name,location_id)
+        SELECT m.id,$2,'Emplacement temporaire de recette',l.id FROM public.locations l
+        JOIN public.magasins m ON m.warehouse_id=l.warehouse_id WHERE l.id=$1 AND m.code='NEW-MP'
+        RETURNING magasin_id::text AS magasin,id::int AS emplacement`, [location, code])).rows[0];
+      expect(place).toBeDefined();
+
+      const turning = randomUUID(), output = randomUUID(), operation = randomUUID(), source = randomUUID(), revision = randomUUID();
+      const client = await createPilotFixtureClient(tx, "Y", code);
+      const tech = await createPilotFixtureArticle(tx, client, actor, output, `PT-${code}`);
+      const snapshot = {
+        piece: { id: tech.piece, code },
+        version: { id: tech.version, manufacturing_mode: "SIMPLE" },
+        operations: [{ id: operation, phase: 10, type_operation: "DECOUPE", tp: 0, tf_unit: 0.01, qte: 1, coef: 1 },
+          { id: turning, phase: 20, type_operation: "TOURNAGE", numero_programme:"TEST", tp: 0, tf_unit: 0.01, qte: 1, coef: 1 }],
+        preparation_evidence: { purchases: [{ id: source, article_id: raw, type_achat: "MATIERE", designation, quantite: 1,
+          unite_prix: "mm", phase: 10, quantite_pieces: perBlank, longueur_mm: blankLength, pu_achat: 1 }] },
+      };
+      const snapshotHash = createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+      const ofId = (await tx.query(`INSERT INTO public.ordres_fabrication(numero,client_id,article_id,piece_technique_id,piece_technique_version_id,
+        quantite_lancee,statut,technical_readiness,technical_snapshot,technical_snapshot_sha256,technical_snapshot_at,created_by,updated_by)
+        VALUES($1,$2,$3,$4,$5,$9,'BROUILLON','VALIDATED',$6::jsonb,$7,now(),$8,$8) RETURNING id::int`,
+      [`OF-${code}`, client, output, tech.piece, tech.version, JSON.stringify(snapshot), snapshotHash, actor, finished])).rows[0].id as number;
+      await tx.query("UPDATE public.ordres_fabrication SET root_of_id=id WHERE id=$1", [ofId]);
+      await tx.query(`INSERT INTO public.of_technical_snapshots(of_id,piece_technique_version_id,snapshot,snapshot_sha256,created_by)
+        VALUES($1,$2,$3::jsonb,$4,$5)`, [ofId, tech.version, JSON.stringify(snapshot), snapshotHash, actor]);
+      await tx.query(`INSERT INTO public.of_revisions(id,of_id,revision_rank,revision_code,statut,snapshot,snapshot_sha256,activated_at)
+        VALUES($1,$2,0,'R00','ACTIVE',$3::jsonb,$4,now())`, [revision, ofId, JSON.stringify(snapshot), snapshotHash]);
+      await tx.query(`INSERT INTO public.of_operations(id,of_id,revision_id,phase,designation,status)
+        VALUES($1,$2,$3,10,'Découpe matière de recette','TODO')`, [operation, ofId, revision]);
+      await tx.query(`INSERT INTO public.of_operations(id,of_id,revision_id,phase,designation,status)
+        VALUES($1,$2,$3,20,'Tournage de recette','TODO')`, [turning, ofId, revision]);
+      const poste = randomUUID();
+      await tx.query("INSERT INTO public.postes(id,code,label,is_active) VALUES($1,$2,'Découpe de recette',true)", [poste, code]);
+      const slot = await tx.query(`INSERT INTO public.planning_events
+        (id,of_id,of_operation_id,poste_id,status,title,start_ts,end_ts,created_by,updated_by)
+        VALUES(gen_random_uuid(),$1,$2,$3,'PLANNED','Créneau fictif',now()+interval '1 day',now()+interval '25 hours',$4,$4)`,
+      [ofId, operation, poste, actor]);
+      expect(slot.rowCount).toBe(1);
+      await tx.query(`INSERT INTO public.planning_events
+        (id,of_id,of_operation_id,poste_id,status,title,start_ts,end_ts,created_by,updated_by)
+        VALUES(gen_random_uuid(),$1,$2,$3,'PLANNED','Tournage fictif',now()+interval '26 hours',now()+interval '27 hours',$4,$4)`,
+      [ofId, turning, poste, actor]);
+      const dossier = await readOfDossierTx(tx, ofId);
+      await tx.query(`INSERT INTO public.of_dossier_validations(of_id,source_hash,planning_revision,evidence,decided_by)
+        SELECT $1,$2,revision,'{}'::jsonb,$3 FROM public.planning_central_settings WHERE singleton`, [ofId, dossier.sourceHash, actor]);
+      return { turning, ofId, raw, lot, receipt, line, source, operation, place, code, piece: tech.piece };
+    }, true);
+  }
+
+  type Fixture = Awaited<ReturnType<typeof seed>>;
+  async function attachMaterialDocuments(f: Fixture) {
+    const directory = await mkdtemp(join(tmpdir(), "cerp-receipt-of-"));
+    const files: string[] = [];
+    onTestFinished(async () => {
+      for (const path of files) await unlink(path);
+      await rmdir(directory);
+    });
+    for (const kind of ["BON_LIVRAISON", "CERTIFICAT_MATIERE"]) {
+      const name = `${kind}-${f.code}.txt`;
+      const path = join(directory, name);
+      const bytes = Buffer.from(`Document fictif de recette PostgreSQL : ${kind} ${f.code}`);
+      await writeFile(path, bytes, { flag: "wx" });
+      files.push(path);
+      await owner.query(`INSERT INTO public.reception_fournisseur_documents
+        (reception_id,reception_line_id,document_type,original_name,stored_name,storage_path,mime_type,size_bytes,sha256,created_by)
+        VALUES($1,$2,$3,$4,$4,$5,'text/plain',$6,$7,$8)`,
+      [f.receipt, kind === "BON_LIVRAISON" ? null : f.line, kind, name, path, bytes.length,
+        createHash("sha256").update(bytes).digest("hex"), actor]);
+    }
+  }
+
+
+  async function prepare(finished: number, perBlank: number, blanks: number) {
+      const f = await seed(finished, perBlank);
+      await attachMaterialDocuments(f);
+      const line = await readProcessingLine(pool, f.line, f.receipt);
+      const control = await recordReceiptOperatorControl(f.receipt, f.line, operatorControlSchema.parse({
+        expectedVersion: line.version, idempotencyKey: randomUUID(), kind: "MP", verdict: "CONFORME",
+        grade: { value: "5754", confirmed: true },
+        measurements: [{label:"Longueur",valueMm:stockLength,confirmed:true},{label:"Diamètre",valueMm:22,confirmed:true}],
+      }), audit);
+      expect(control).toMatchObject({released:stockLength,held:0,unit:"mm"});
+      await repoCreateStockReceipt(f.receipt, f.line, {qty:stockLength, unite:"mm",
+        dst_magasin_id:f.place.magasin, dst_emplacement_id:f.place.emplacement,
+        material_bars:[{lengthMm:stockLength,count:1}]}, audit, randomUUID());
+      const first = await readMaterialTx(pool,f.ofId);
+      expect(first.cuttingOperationIds).toEqual([f.operation]);
+      const proposal=first.needs[0].configurationProposal;
+      expect(proposal.debitRule).toMatchObject({form:"BAR",stockUnit:"mm",unitsPerBlank:blankLength,piecesPerBlank:perBlank});
+      await configureOfMaterial(f.ofId,f.source,{
+        expectedVersion:first.version,idempotencyKey:randomUUID(),
+        configuration:{operationId:f.operation,requirements:proposal.requirements,supplyMode:"PURCHASE",
+          debitRule:proposal.debitRule!,allowPartial:false,supplierId:null,destinationId:null},
+      },audit);
+      const configured = await readMaterialTx(pool,f.ofId);
+      const need=configured.needs[0];
+      expect(need.blockers).toEqual([]);
+      expect(need.required).toBe(blanks*blankLength);
+      expect(need.candidates[0].reasons).toEqual([]);
+      const batchId=need.candidates[0].lot.batchId;
+      const request={expectedVersion:configured.version,idempotencyKey:randomUUID(),futureSelections:[],
+        selections:[{needKey:f.source,batchId,quantity:blanks*blankLength}]};
+      return { f, request, batchId };
+  }
+
+  it("refuse de démarrer avec seulement trois bruts sur quatre réservés", async () => {
+    const { f, request } = await prepare(140, 35, 4);
+    request.selections[0].quantity = 3 * blankLength;
+    const partial = await confirmOfMaterial(f.ofId, request, audit, false);
+    expect(partial.reservedIds).toHaveLength(1);
+    await transaction(pool, tx => confirmOfScheduleTx(tx, f.ofId, actor), true);
+    const ready = await readOperationReadinessTx(pool, f.ofId);
+    const cut = ready.operations.find(o => o.id === f.operation)!;
+    expect(cut).toMatchObject({ targetQuantity: 4, availableQuantity: 3, canStart: false });
+    expect(cut.blockers.map(b => b.code)).toContain("FULL_MATERIAL_REQUIRED");
+    await expect(repoStartExecution({ body: { of_id: f.ofId, operation_id: f.operation, activity_code: "PRODUCTION" },
+      operatorUserId: actor, idempotencyKey: randomUUID(), audit, source: "ADAPTER" }))
+      .rejects.toMatchObject({ code: "OPERATION_NOT_READY" });
+  }, 45_000);
+
+  it.each([[140, 35, 4, 0, 140], [5, 35, 1, 0, 5], [50, 200, 1, 0, 55], [140, 35, 4, 1, 105]])(
+    "OF de %i pièces à %i par brut, débit de %i dont %i rebuté, plafond %i", async (finished, perBlank, blanks, scrap, ceiling) => {
+      const good = blanks - scrap;
+      const { f, request, batchId } = await prepare(finished, perBlank, blanks);
+      const held=await confirmOfMaterial(f.ofId,request,audit,true);
+      expect(held.reservedIds).toHaveLength(1);
+      expect((await confirmOfMaterial(f.ofId,request,audit,true)).reservedIds).toEqual(held.reservedIds);
+      expect(held.materialNeedIds).toHaveLength(0);
+      expect(await transaction(pool, tx=>confirmOfScheduleTx(tx,f.ofId,actor),true)).toEqual({kind:"CONFIRMED"});
+      const ready=await readOperationReadinessTx(pool,f.ofId);
+      const cutting=ready.operations.find(o=>o.id===f.operation)!;
+      expect(cutting).toMatchObject({targetQuantity:blanks,availableQuantity:blanks,canStart:true,blockers:[]});
+      expect(ready.operations.find(o=>o.id===f.turning)?.availableQuantity).toBe(0);
+      const started=await repoStartExecution({body:{of_id:f.ofId,operation_id:f.operation,activity_code:"PRODUCTION"},
+        operatorUserId:actor,idempotencyKey:randomUUID(),audit,source:"ADAPTER"});
+      const current=await readMaterialTx(pool,f.ofId);
+      const active=current.needs[0].reservations[0];
+      const bar=current.needs[0].barInventories![batchId].bars[0];
+      const command=materialDebitSchema.parse({
+        expectedVersion:current.version,idempotencyKey:randomUUID(),operationId:f.operation,pointageId:started.id,
+        good,scrap,scrapReason:scrap ? "DEFAUT_MATIERE" : null,note:"Débit réel de bruts de recette pour le tournage.",
+        sources:[{reservationId:active.id,expectedVersion:active.row_version,quantity:blanks*blankLength,
+          yield:{good,scrap},bars:[{barId:bar.id,expectedVersion:bar.version,quantity:blanks*blankLength,
+            yield:{good,scrap}}]}],successorOperationId:blanks > 1 ? null : f.turning,
+      });
+      const debit=await debitOfMaterial(f.ofId,command,audit);
+      expect((await debitOfMaterial(f.ofId,command,audit)).debitId).toBe(debit.debitId);
+      if (blanks > 1) {
+        const downstream = async () => (await readOperationReadinessTx(pool, f.ofId)).operations.find(o => o.id === f.turning)!;
+        expect(await downstream()).toMatchObject({ canStart: false, availableQuantity: 0 });
+        const transfer = async (quantity: number) => commandMaterialTransfer(f.ofId, {
+          expectedVersion: (await readMaterialTx(pool, f.ofId)).version, idempotencyKey: randomUUID(),
+          debitId: debit.debitId, successorOperationId: f.turning, quantity,
+          action: "RELEASE", reason: "Transfert partiel vers le tournage de recette.",
+        }, audit);
+        await transfer(1);
+        expect(await downstream()).toMatchObject({ canStart: true, availableQuantity: perBlank, declarableQuantity: perBlank });
+        await expect(transfer(good)).rejects.toMatchObject({ code: "MATERIAL_TRANSFER_QUANTITY_EXCEEDED" });
+        await transfer(good - 1);
+      }
+      const finish=finishOperationPreviewSchema.parse({body:{of_id:f.ofId,operation_id:f.operation,
+        stop_active_segment:true,complete_operation:true}}).body;
+      const preview=await repoPreviewFinishOperation({body:finish,operatorUserId:actor});
+      expect(preview).toMatchObject({remaining_after:0,already_declared:{qty_good:good,qty_scrap:scrap},final_operation:false});
+      const done=await repoFinishOperation({body:{...finish,preview_hash:preview.preview_hash},operatorUserId:actor,
+        idempotencyKey:randomUUID(),actorRole:audit.user_role,audit});
+      expect(done).toMatchObject({declaration_id:null,operation_status:"DONE"});
+      const after=await readOperationReadinessTx(pool,f.ofId);
+      const turning=after.operations.find(o=>o.id===f.turning)!;
+      expect(turning).toMatchObject({targetQuantity:finished,availableQuantity:Math.min(finished, good*perBlank),declarableQuantity:ceiling,canStart:true});
+      const record=(await pool.query(`SELECT o.quantite_bonne::float8 AS finished, o.quantite_rebut::float8 AS scrap,
+        b.remaining_length_mm::float8 AS remaining, r.qty_consumed::float8 AS consumed,
+        (SELECT sum(released_quantity)::float8 FROM public.production_transfer_batches WHERE operation_id=$4) AS transferred,
+        (SELECT count(*)::int FROM public.production_material_debits WHERE of_id=o.id) AS debits,
+        (SELECT count(*)::int FROM public.of_receipts WHERE of_id=o.id) AS receipts
+        FROM public.ordres_fabrication o JOIN public.stock_material_bars b ON b.id=$2
+        JOIN public.stock_reservations r ON r.id=$3 WHERE o.id=$1`,[f.ofId,bar.id,active.id,f.operation])).rows[0];
+      expect(record).toEqual({finished:0,scrap:0,remaining:stockLength-blanks*blankLength,consumed:blanks*blankLength,
+        transferred:good,debits:1,receipts:0});
+      console.info(JSON.stringify({finished,perBlank,blanks,quantityKind:cutting.quantityKind,turningAvailable:turning.availableQuantity,
+        turningCeiling:turning.declarableQuantity,record}));
+    },45_000,
+  );
+});
