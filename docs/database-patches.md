@@ -3,6 +3,16 @@
 CERP stores SQL patch files in `db/patches/`. The local-first production
 database is PostgreSQL on HYPERBOX2, database `cerp_prod`.
 
+## Pointages simultanés de plusieurs OF
+
+Appliquer `20261207_workshop_parallel_of.sql` avant de proposer le démarrage parallèle. Ce patch requiert les catégories de #274, le cas AUTO_MACHINE de #1038 et les classes GiST de btree_gist. Aucun pointage historique ne change. Les deux index uniques partiels portent désormais sur la ressource et l’OF. Trois exclusions GiST protègent les périodes par opérateur et par machine, et interdisent le partage d’une machine entre plusieurs opérateurs. Si #274 a laissé une exclusion absente pour cause d’historique incompatible, la nouvelle exclusion correspondante porte uniquement sur les segments ouverts.
+
+Avant intervention, relever le volume et les définitions avec `db/patches/support/20261207_workshop_parallel_of.verify.sql`. Sauvegarder et répéter sur un volume comparable. Prévoir une fenêtre sans pointages pour le verrou exclusif et la reconstruction des index. Le délai d’attente de verrou est de 5 secondes et le délai par instruction de 90 secondes. Une erreur annule la transaction. Relire le même script de vérification après application et contrôler les trois exclusions et deux index valides.
+
+Le lecteur précédent reste compatible avec les lignes existantes. Une restauration des anciennes contraintes après des pointages parallèles peut être impossible, y compris après fermeture des segments. Le script manuel `db/patches/support/20261207_workshop_parallel_of.rollback.sql` refuse alors la transaction intégralement. Conserver l’historique et la nouvelle structure en attendant une décision de reprise.
+
+## Documents d’avoirs
+
 `20261207_avoir_documents.sql` ajoute la liaison entre avoirs et documents
 si elle manque. Vérifier les clés de `avoir` et `documents_clients`, puis
 les droits de lecture et d’insertion de `cerp_app`. Aucun historique n’est

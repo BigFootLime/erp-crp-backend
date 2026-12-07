@@ -34,6 +34,9 @@ export const cuttingExecutionCommandSchema = z.discriminatedUnion("command", [
           of_id: true,
           operation_id: true,
           machine_id: true,
+          expected_readiness_version: true,
+          reopen_empty_operation: true,
+          acknowledged_warning_codes: true,
           activity_code: true,
         })
         .extend({

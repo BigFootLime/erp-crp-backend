@@ -12,7 +12,7 @@ export type OperationReadinessFacts = {
   preparationMissing: boolean; programRequired: boolean; programReady: boolean; qualityBlocked: boolean;
    componentsMissing: boolean; inspectionMissing?: boolean; wholeOfMaterialBlockers?: string[];
   materials: Array<{label: string; availableBlanks: number; allowPartial: boolean; blockers: string[]}>;
-  predecessors: Array<{id: string; label: string; done: boolean; good: number; transferred: number; partial: boolean; minimum: number; requireTransfer?: "conversion" | boolean}>;
+  predecessors: Array<{id: string; label: string; done: boolean; good: number; accountedForByScrap?: boolean; transferred: number; partial: boolean; minimum: number; requireTransfer?: "conversion" | boolean}>;
 };
 
 /** Only whole extra pieces may be declared. The customer and planning target stay nominal. */
@@ -62,7 +62,8 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
     ceiling = Math.min(ceiling, available);
     // An unfinished routing step is an acknowledged warning. Physical quantity
     // ceilings and external quality release still govern actual declarations.
-    if (!p.done || available < f.targetQuantity) warnings.push({code:`PREDECESSOR_PARTIAL:${p.id}`,
+    const lossExplained = p.accountedForByScrap && available > 0 && available === p.good && p.requireTransfer !== true;
+    if (!p.done || (available < f.targetQuantity && !lossExplained)) warnings.push({code:`PREDECESSOR_PARTIAL:${p.id}`,
       message:`${p.label} ${p.done ? 'est terminée avec une quantité partielle' : 'est encore en cours'} : ${available} pièces disponibles. Vous pouvez démarrer ; seules les pièces disponibles pourront être déclarées.`,
       action:'Consulter l’étape précédente',target:'operations'});
     if (p.requireTransfer && available <= 0) {

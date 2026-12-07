@@ -703,6 +703,7 @@ export async function svcWorklist(params: {
       material_preparation_required: row.material_preparation_required,
       prepared_prelaunch: row.prepared_prelaunch,
       operation_status: row.operation_status,
+      empty_cut_candidate: params.query.material_only && row.operation_status === "DONE",
       has_pending_predecessor: row.has_pending_predecessor,
       has_active_execution_by_other:
         row.active_by_user_id !== null && row.active_by_user_id !== params.station.user.id,

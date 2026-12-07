@@ -45,7 +45,7 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
       CREATE TABLE of_operations(
         id uuid PRIMARY KEY, of_id bigint NOT NULL REFERENCES ordres_fabrication(id), phase integer,
         designation text, status text DEFAULT 'TODO', revision_id uuid, machine_id uuid,
-        temps_total_planned numeric, temps_total_real numeric, tp numeric, tf_unit numeric, qte numeric, coef numeric
+        started_at timestamptz, temps_total_planned numeric, temps_total_real numeric, tp numeric, tf_unit numeric, qte numeric, coef numeric
       );
       CREATE TABLE of_dossier_validations(
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(), of_id bigint, source_hash text, decided_at timestamptz, invalidated_at timestamptz
@@ -54,6 +54,9 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
         end_ts timestamptz, machine_id uuid, poste_id uuid);
       CREATE TABLE of_material_needs(of_id bigint, operation_id uuid, need_kind text, superseded_at timestamptz, technical_version_id uuid);
       CREATE TABLE production_pointages(operation_id uuid, operator_user_id integer, status text, start_ts timestamptz);
+      CREATE TABLE production_quantity_declarations(operation_id uuid);
+      CREATE TABLE production_transfer_batches(operation_id uuid);
+      CREATE TABLE of_receipts(of_id bigint);
       CREATE TABLE production_operation_quantities(operation_id uuid PRIMARY KEY, good numeric, scrap numeric, rework numeric, pending numeric);
       CREATE TABLE quality_control_plan(status text, trigger_type text, piece_version_id uuid, piece_technique_id uuid);
       CREATE TABLE quality_control(of_id bigint, trigger_type text, verdict text, verdict_computed text);
@@ -116,6 +119,19 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
         [id,sourceHash,validation==="invalidated"?new Date():null]);
     }
   }
+
+  it("retrouve par liste et scan une découpe terminée sans déclaration",async()=>{
+    await seed(910,{status:"EN_COURS",secondOperation:true});
+    await owner.query(`UPDATE ordres_fabrication SET technical_snapshot='{"operations":[{"phase":10,"type_operation":"DECOUPE"}]}' WHERE id=910`);
+    const id=(await owner.query("UPDATE of_operations SET status='DONE' WHERE of_id=910 AND phase=10 RETURNING id")).rows[0].id;
+    const filters={machineId:null,workshopZone:"USINAGE",q:"910",machineOnly:false,materialOnly:true,includeBlocked:true};
+    expect((await repoWorklist(filters)).map(r=>r.operation_id)).toEqual([id]);
+    expect(await repoResolveScan("910/10",true)).toMatchObject({operation_id:id});
+    await owner.query("INSERT INTO production_quantity_declarations VALUES($1)",[id]);
+    expect(await repoWorklist(filters)).toEqual([]);
+    expect(await repoResolveScan("910/10",true)).toMatchObject({operation_id:null});
+    await owner.query("UPDATE ordres_fabrication SET statut='ANNULE' WHERE id=910");
+  });
 
   it("n’affiche que les phases engagées et conserve les OF lancés, le poste, la zone et le filtre matière", async () => {
     await seed(1,{secondOperation:true});
