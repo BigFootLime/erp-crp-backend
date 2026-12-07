@@ -21,6 +21,7 @@ describe.skipIf(!enabled)("Planning OF reference commitments on disposable Postg
     expect(resolveIdentity.rows).toEqual([{ db: fixtureDatabase, role: fixtureUser }]);
     await pg.query(`
       SET TIME ZONE 'Europe/Paris';
+      CREATE TABLE public.production_consolidation_allocations(source_of_id bigint,state text);
       CREATE TABLE public.ordres_fabrication (id bigint PRIMARY KEY, quantite_lancee numeric, technical_snapshot jsonb);
       CREATE TABLE public.of_revisions (id text PRIMARY KEY, statut text);
       CREATE TABLE public.pieces_techniques_operations(id uuid PRIMARY KEY, type_operation text);

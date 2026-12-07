@@ -1,5 +1,5 @@
 import type { CutPlan } from '../domain/of-cut-plan';
-import { saveCutPlanTx } from './of-cut-plan.repository';
+import { confirmDraftCutPlanTx, saveCutPlanTx } from './of-cut-plan.repository';
 import { publishPreparationDefinitionTx } from "./preparation-publication.repository";
 import { completePreparedDossierTx } from "./of-dossier.repository";
 import { readOfDeliveryAffairs } from './of-document-commercial.repository';
@@ -4779,8 +4779,10 @@ export async function repoValidateOfTechnicalPreparation(params: {
     const finishValidation = async () => {
       await registerSymmetricFinishingOperationTx(tx, params.id);
       const state = (await tx.query<{statut:string}>('SELECT statut::text FROM public.ordres_fabrication WHERE id=$1',[params.id])).rows[0];
-      if (state?.statut === 'BROUILLON' && await usesPreparationRules(tx,params.id))
+      if (state?.statut === 'BROUILLON' && await usesPreparationRules(tx,params.id)) {
+        await confirmDraftCutPlanTx(tx, params.id, params.audit);
         await completePreparedDossierTx(tx,params.id,params.audit);
+      }
       return {...await getOfTechnicalPreparationTx(tx,params.id),materialDrafts:[]};
     };
     if (params.body.expected_updated_at && Date.parse(params.body.expected_updated_at) !== Date.parse(row.updated_at)) {

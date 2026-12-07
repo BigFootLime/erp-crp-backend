@@ -1,3 +1,4 @@
+import { INDEPENDENT_OF_SQL } from "./independent-of.sql";
 import type { PoolClient } from "pg";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
@@ -56,7 +57,7 @@ export async function assertCuttingTarget(
       `SELECT op.machine_id,EXISTS(SELECT 1 FROM public.of_material_needs n
     WHERE n.of_id=op.of_id AND n.operation_id=op.id AND n.need_kind='MATIERE' AND n.superseded_at IS NULL
       AND n.technical_version_id=o.piece_technique_version_id) AS material_operation
-    FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id WHERE op.of_id=$1 AND op.id=$2::uuid`,
+    FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id WHERE op.of_id=$1 AND op.id=$2::uuid AND ${INDEPENDENT_OF_SQL}`,
       [ofId, operationId],
     )
   ).rows[0];

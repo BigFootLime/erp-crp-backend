@@ -1,3 +1,4 @@
+import {cutShortfallWithinTolerance} from '../domain/operation-readiness';
 import {lotProperties} from '../../stock/repository/heat-lot'
 import { readActiveMaterialPurchaseNeedsTx, readMaterialPurchaseOrderIdsTx } from '../../commande-fournisseur/repository/material-purchasing.repository';
 import {readPlanningSupplyStates} from '../../planning/repository/planning-supply-state';
@@ -10,7 +11,7 @@ import {withRealtimeOutboxTransaction} from "../../../shared/realtime/realtime-o
 import {materialWorkflowEnabled,readOfDossierTx,type DossierDb} from "./of-dossier.repository";
 import {evaluateOfPreparation,preparationAudit} from "./production-preparation.repository";
 import type {AuditContext} from "./production.repository";
-import {materialPropertiesFingerprint,coverageFingerprint,materialRequirementForPieces,wholeBlankCountForPieces,proposeMaterialCoverage,planMaterialPurchase,quantity,type MaterialNeed,type MaterialLot,type MaterialRequirements,type DebitRule} from "../domain/of-material";
+import {materialPropertiesFingerprint,coverageFingerprint,materialRequirementForPieces,wholeBlankCountForPieces,materialReservedCapacity,proposeMaterialCoverage,planMaterialPurchase,quantity,type MaterialNeed,type MaterialLot,type MaterialRequirements,type DebitRule} from "../domain/of-material";
 import {physicalMaterialInventoryBlockers} from '../domain/of-material-bars';
 import {readMaterialBarCoverageTx} from './material-bar-coverage.repository';
 import {readFutureMaterialSupplyTx,futureSupplyCompatibility,futureSupplyRequirementsMatch} from './material-future-supply.repository';
@@ -79,10 +80,13 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
   const openingConsumedBySource=new Map<string,number>();
   for(const opening of openingMaterial)
     openingConsumedBySource.set(opening.sourceRef,(openingConsumedBySource.get(opening.sourceRef)??0)+opening.consumed);
-  const debitAdjustments=(await tx.query<{need_id:string;adjustment:number}>(`SELECT s.need_id::text,
+  const debitAdjustments=(await tx.query<{need_id:string;adjustment:number;good:number}>(`SELECT s.need_id::text,
+    COALESCE(sum(s.yield_good),0)::float8 AS good,
     sum(COALESCE(s.actual_qty,abs(m.qty))-COALESCE(s.planned_qty,abs(m.qty)))::float8 AS adjustment
     FROM public.production_material_debit_sources s JOIN public.production_material_debits d ON d.id=s.debit_id
     JOIN public.stock_movements m ON m.id=s.stock_movement_id WHERE d.of_id=$1 GROUP BY s.need_id`,[ofId])).rows;
+  // Corrections carry negative yields. Do not transfer a tolerance to another technical revision.
+  const goodByNeed=new Map(debitAdjustments.map(d=>[d.need_id,d.good]));
   const adjustmentsByNeed=new Map<string,number>();
   for(const d of debitAdjustments){const id=effectiveNeed(d.need_id)!;adjustmentsByNeed.set(id,(adjustmentsByNeed.get(id)??0)+d.adjustment);}
   const reservations=(await tx.query(`SELECT r.id::text,r.material_need_id::text,to_jsonb(r)->>'cut_source_ref' AS cut_source_ref,to_jsonb(r)->>'cut_version_id' AS cut_version_id,r.article_id::text,r.qty_reserved::float8,r.qty_consumed::float8,r.status,r.row_version,r.lot_id::text,
@@ -217,6 +221,9 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     const physical=attached.filter(r=>r.status==="ACTIVE"&&r.unexpired).reduce((sum,r)=>sum+Math.max(0,r.qty_reserved-r.qty_consumed),0);
     const openingConsumed=openingConsumedBySource.get(p.id)??0;
     const consumed=attached.reduce((sum,r)=>sum+(r.status==="CONSUMED"?r.qty_reserved:r.qty_consumed),0)+openingConsumed;
+    const targetBlanks=debitRule?.form==='BAR' ? wholeBlankCountForPieces(dossier.quantity,debitRule.piecesPerBlank??1) : null;
+    const shortfallAccepted=!!row && consumed>0 && targetBlanks!==null &&
+      cutShortfallWithinTolerance(targetBlanks,goodByNeed.get(row.id)??0);
     const need:MaterialNeed={key:p.id,articleId:p.article_id,unit:row?.unit??proposed?.debitRule?.stockUnit??p.unite_prix??article?.unite??null,required,requirements,
       reserved:physical,consumed,expected:expected.reduce((sum,b)=>sum+Math.max(0,b.assigned-b.received),0)+customer.reduce((sum,c)=>sum+Math.max(0,c.quantity-c.received),0),receivedBlocked:expected.reduce((sum,b)=>sum+Math.max(0,b.received-b.transferred),0)+customer.reduce((sum,c)=>sum+Math.max(0,c.received-c.transferred),0)};
     const blockers:string[]=[];
@@ -248,7 +255,7 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
       sourceBarLengthMm:article?.source_bar_length_mm??null,
       configurationProposal,
       cutting:cuttingForPurchase(p,dossier.quantity),
-      rowVersion:row?.row_version??null,consumptionAdjustment,openingConsumed,
+      rowVersion:row?.row_version??null,consumptionAdjustment,openingConsumed,shortfallAccepted,
       consumptionOrigins:openingConsumed>0?["CUTOVER_OPENING" as const]:[]};
     });
   });
@@ -264,6 +271,12 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
   const proposedBarAvailability=new Map<string,number>();
   const coverage=groups.map(group=>{
     const choices=group.map(source=>({...source,...(source.debitRule?.form==='BAR'||previewConfiguration==='launch-quantity'&&source.sourceBarLengthMm?{barInventories}:{})}));
+    // Separate remnants on different bars cannot be combined to make one more blank.
+    for (const choice of choices) {
+      if (choice.shortfallAccepted) {
+        choice.required = Math.min(choice.required, quantity(choice.consumed + materialReservedCapacity(choice)));
+      }
+    }
     const [first]=choices;
     const individual=previewConfiguration==='launch-quantity';
     const candidates=lots.map(l=>({...l,available:individual?l.available:remaining.get(l.batchId)??0,qualityAvailable:individual?l.qualityAvailable:remainingQuality.get(l.id)??0,levelAvailable:individual?l.levelAvailable:l.stockLevelId?remainingLevels.get(l.stockLevelId):undefined,manualVerified:checks.some(c=>c.need_id===first.id&&c.lot_id===l.id&&c.requirements_hash===coverageFingerprint(first.requirements)&&c.lot_properties_hash===l.propertiesHash&&c.manual_checks_confirmed)}));

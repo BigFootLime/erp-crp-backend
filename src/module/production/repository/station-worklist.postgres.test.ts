@@ -1,3 +1,4 @@
+import { readPlanningEligibleOfIds } from "../../planning/repository/planning-of-eligibility.repository";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -39,8 +40,9 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
         date_fin_prevue date DEFAULT '2026-12-15', quantite_lancee numeric, quantite_bonne numeric DEFAULT 0,
         quantite_rebut numeric DEFAULT 0, piece_technique_id uuid, affaire_id bigint, parent_of_id bigint,
         technical_snapshot jsonb DEFAULT '{}', technical_snapshot_sha256 text, piece_technique_version_id uuid,
-        technical_readiness text
+        technical_readiness text, preparation_rules_version int DEFAULT 2
       );
+      CREATE TABLE production_consolidation_allocations(source_of_id bigint, state text);
       CREATE TABLE of_revisions(id uuid PRIMARY KEY, statut text);
       CREATE TABLE pieces_techniques_operations(id uuid PRIMARY KEY, type_operation text);
       CREATE TABLE of_operations(
@@ -50,7 +52,7 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
         started_at timestamptz, temps_total_planned numeric, temps_total_real numeric, tp numeric, tf_unit numeric, qte numeric, coef numeric
       );
       CREATE TABLE of_dossier_validations(
-        id uuid PRIMARY KEY DEFAULT gen_random_uuid(), of_id bigint, source_hash text, decided_at timestamptz, invalidated_at timestamptz
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(), of_id bigint, source_hash text, decided_at timestamptz, invalidated_at timestamptz, invalidation_reason text
       );
       CREATE TABLE planning_events(of_operation_id uuid, archived_at timestamptz, status text, start_ts timestamptz,
         end_ts timestamptz, machine_id uuid, poste_id uuid);
@@ -153,10 +155,15 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
     await seed(15,{slot:"none",validation:"absent",status:"PLANIFIE",material:"none"});
     const filters = { machineId:machine,workshopZone:"USINAGE",q:null,machineOnly:true,includeBlocked:false,limit:30 };
     const workshop = await repoWorklist(filters);
-    expect(workshop.map(row => row.of_id).sort((a,b)=>a-b)).toEqual([1,8,9,10,13,15]);
+    expect(workshop.map(row => row.of_id).sort((a,b)=>a-b)).toEqual([1,8,9]);
+    const global = await repoWorklist({...filters, machineOnly:false});
+    expect(global.map(row => row.of_id).sort((a,b)=>a-b)).toEqual([1,8,9,10,11,13,15]);
     expect(workshop.filter(row => row.of_id===1)).toMatchObject([{phase:10, of_statut:"BROUILLON", prepared_prelaunch:true}]);
-    expect(workshop.find(row => row.of_id===10)).toMatchObject({of_statut:"EN_COURS",prepared_prelaunch:false});
-    expect(workshop.find(row => row.of_id===15)).toMatchObject({of_statut:"PLANIFIE",prepared_prelaunch:false});
+    expect(global.find(row => row.of_id===10)).toMatchObject({of_statut:"EN_COURS",prepared_prelaunch:false});
+    expect(global.find(row => row.of_id===15)).toMatchObject({of_statut:"PLANIFIE",prepared_prelaunch:false});
+    await owner.query("UPDATE planning_events SET machine_id=$1 WHERE of_operation_id IN (SELECT id FROM of_operations WHERE of_id=11)", [machine]);
+    expect(await repoWorklist({...filters,q:"11"})).toMatchObject([{of_id:11,machine_id:machine}]);
+    expect(await repoWorklist({...filters,q:"11",machineId:otherMachine})).toEqual([]);
     const workshopOp = workshop.find(row => row.of_id === 1)!;
     await owner.query("INSERT INTO production_operation_quantities VALUES($1,3,1,1,1)",[workshopOp.operation_id]);
     await owner.query("UPDATE machines SET status='OUT_OF_SERVICE' WHERE id=$1",[machine]);
@@ -201,5 +208,24 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
     expect(await repoResolveScan("16/30",true)).toMatchObject({of_id:16,phase:null,operation_id:null});
     expect(await repoResolveScan("OF-ATELIER-A/20",true)).toMatchObject({of_id:16,operation_id:null});
     expect(await repoResolveScan("OF-ATELIER-A/20",false)).toMatchObject({of_id:16,phase:20});
+  });
+  it("retire les OF couverts du planning et du poste jusqu’à dissolution, y compris par scan", async () => {
+    const ids = [801, 802, 803];
+    for (const id of ids) await seed(id);
+    const filters = { machineId:null, workshopZone:"USINAGE", q:"OF-STATION-80", machineOnly:false, includeBlocked:true };
+    const source = (await repoWorklist(filters)).find(row => row.of_id === 801)!;
+    await owner.query("INSERT INTO production_consolidation_allocations VALUES (801,'ACTIVE'),(802,'ACTIVE')");
+    expect(await readPlanningEligibleOfIds(pool, ids)).toEqual(["803"]);
+    for (const materialOnly of [false, true]) {
+      expect((await repoWorklist({...filters, materialOnly})).map(row => row.of_id)).toEqual([803]);
+      expect(await repoResolveScan("OF-STATION-801/10", materialOnly)).toBeNull();
+      expect(await repoResolveScan("802", materialOnly)).toBeNull();
+    }
+    await expect(assertCuttingTarget(pool, 801, source.operation_id)).rejects.toMatchObject({code:"STATION_CUTTING_OPERATION_UNKNOWN"});
+    await owner.query("UPDATE production_consolidation_allocations SET state='CANCELLED' WHERE source_of_id IN (801,802)");
+    expect((await readPlanningEligibleOfIds(pool, ids)).sort()).toEqual(["801","802","803"]);
+    expect((await repoWorklist(filters)).map(row => row.of_id).sort()).toEqual(ids);
+    expect(await repoResolveScan("801/10", true)).toMatchObject({operation_id:source.operation_id});
+    expect(await assertCuttingTarget(pool, 801, source.operation_id)).toBe(machine);
   });
 });

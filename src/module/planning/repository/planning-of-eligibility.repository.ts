@@ -1,3 +1,4 @@
+import { INDEPENDENT_OF_SQL } from "../../production/repository/independent-of.sql";
 import type { PoolClient } from "pg";
 import { evaluateDossier, type DossierFacts, type DossierOperation } from "../../production/domain/of-dossier";
 
@@ -31,6 +32,7 @@ export async function readPlanningEligibleOfIds(tx: Pick<PoolClient, "query">, i
       FROM public.of_dossier_validations v WHERE v.of_id=o.id ORDER BY v.decided_at DESC,v.id DESC LIMIT 1
     ) validation ON true
     WHERE o.statut<>'ANNULE' AND o.technical_readiness='VALIDATED'
+      AND ${INDEPENDENT_OF_SQL}
       AND o.technical_snapshot_sha256 IS NOT NULL AND o.piece_technique_version_id IS NOT NULL
       AND ($1::bigint[] IS NULL OR o.id=ANY($1::bigint[]))`, [ids ?? null]);
   return rows.filter(row => {

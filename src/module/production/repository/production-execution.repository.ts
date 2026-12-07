@@ -1,3 +1,4 @@
+import { INDEPENDENT_OF_SQL } from "./independent-of.sql";
 import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 import {syncProvisionalSubcontractDraftsTx} from '../../subcontract/subcontract-draft-sync.repository';
 import { reconcileCommandeForOf } from "../../commande-client/repository/commande-production-milestone.repository";
@@ -923,6 +924,7 @@ export async function repoOperatorBoard(params: {
       LEFT JOIN public.machines m ON m.id = op.machine_id
       WHERE (o.statut IN ('EN_COURS', 'EN_PAUSE') ${materialEnabled?"OR (o.statut IN ('BROUILLON','PLANIFIE') AND EXISTS(SELECT 1 FROM public.of_dossier_validations v WHERE v.of_id=o.id AND v.invalidated_at IS NULL))":""})
         AND op.status <> 'DONE'
+        AND ${INDEPENDENT_OF_SQL}
         AND NOT ${subcontractOperationSql("op", "o")}
         AND(op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'))
         AND $1::int IS NOT NULL
@@ -977,7 +979,7 @@ async function lockExecutionContext(
 ) {
   const ofRes = await tx.query<{ id: string; statut: string; quantite_lancee: number }>(
     `SELECT id::text AS id, statut::text AS statut, quantite_lancee::float8 AS quantite_lancee
-       FROM public.ordres_fabrication WHERE id = $1::bigint FOR UPDATE`,
+       FROM public.ordres_fabrication o WHERE o.id = $1::bigint AND ${INDEPENDENT_OF_SQL} FOR UPDATE`,
     [params.of_id]
   );
   const of = ofRes.rows[0];
