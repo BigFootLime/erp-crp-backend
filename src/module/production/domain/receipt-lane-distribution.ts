@@ -16,17 +16,19 @@ export type ReceiptLaneDistribution = {
     stock_level_id?: string; stock_batch_id?: string }>;
 };
 
-/** Only canonical reservation deltas are assigned. Launched OF quantity is not an entitlement. */
+/** A draft BL can already own the released quantity before READY creates its reservation. */
 export function distributeReceiptToStockLanes(
   receivedQuantity: string,
   allocations: readonly ReceiptReservationAllocation[],
+  draftDeliveryQuantity = 0n,
 ): ReceiptLaneDistribution {
   let received: bigint;
   try { received = parseCumpDecimal(receivedQuantity); }
   catch { throw new HttpError(422, "RECEIPT_LANE_QUANTITY_INVALID", "Quantité reçue invalide pour la répartition."); }
   if (received <= 0n) throw new HttpError(422, "RECEIPT_LANE_QUANTITY_INVALID", "La quantité reçue doit être positive.");
   const seen = new Set<string>();
-  const quantities = { DELIVERY: 0n, ASSEMBLY: 0n };
+  if (draftDeliveryQuantity < 0n) throw new HttpError(409, "RECEIPT_LANE_ALLOCATION_INVALID", "Quantité de livraison invalide.");
+  const quantities = { DELIVERY: draftDeliveryQuantity, ASSEMBLY: 0n };
   const reservations: Record<"DELIVERY" | "ASSEMBLY", ReceiptReservationAllocation[]> = { DELIVERY: [], ASSEMBLY: [] };
   for (const allocation of allocations) {
     if (!allocation.reservation_id || seen.has(allocation.reservation_id)

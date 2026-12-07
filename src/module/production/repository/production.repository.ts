@@ -4308,8 +4308,28 @@ export async function repoStartOfOperationTimeLog(params: {
       [params.of_id, params.op_id]
     );
 
-    // Re-opening a paused OF is an allowed execution transition. A draft or
-    // planned OF was rejected above and is never silently launched here.
+    // The time-log route must persist the same guarded first-start evidence
+    // as station execution, before the database checks the OF transition.
+    if (materialAuthorization && (ofStatut === "BROUILLON" || ofStatut === "PLANIFIE")) {
+      const release = await client.query(
+        `INSERT INTO public.of_release_decisions(of_id,decision,override,evidence,decided_by)
+         SELECT o.id,'RELEASED',false,jsonb_build_object('scope','OPERATION_START',
+           'time_log_id',$2::text,'operation_id',$3::text,'operation_authorization',$4::jsonb,
+           'dossier_validation_id',v.id::text),$5
+         FROM public.ordres_fabrication o JOIN public.of_dossier_validations v
+           ON v.of_id=o.id AND v.invalidated_at IS NULL
+         WHERE o.id=$1 AND o.statut IN ('BROUILLON','PLANIFIE')
+         ON CONFLICT(of_id) DO NOTHING RETURNING of_id`,
+        [params.of_id, logId, params.op_id, JSON.stringify(materialAuthorization), params.audit.user_id]
+      );
+      if (!release.rowCount) {
+        const existingRelease = await client.query(
+          "SELECT 1 FROM public.of_release_decisions WHERE of_id=$1 AND decision='RELEASED'", [params.of_id]
+        );
+        if (!existingRelease.rowCount)
+          throw new HttpError(409, "OF_DOSSIER_VALIDATION_REQUIRED", "Validez le dossier avant de démarrer cette opération.");
+      }
+    }
     const autoResumed = ofStatut === "EN_PAUSE";
     await client.query(
       `
@@ -4324,6 +4344,7 @@ export async function repoStartOfOperationTimeLog(params: {
       [params.of_id, params.audit.user_id,Boolean(materialAuthorization)]
     );
 
+    if (materialAuthorization) await reconcileCommandeForOf(client, params.of_id, params.audit.user_id);
     await insertAuditLog(client, params.audit, {
       action: "production.of.time-log.start",
       entity_type: "of_time_logs",

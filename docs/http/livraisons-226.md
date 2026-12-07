@@ -49,6 +49,17 @@ unique et cohérente avec la ligne, le client et l'article ; une ambiguïté ou 
 incohérence est refusée. Les lignes historiques sans provenance restent bloquées
 par le contrôle financier à la préparation.
 
+Après libération du lot reçu d’usinage, les pièces affectées suivent le lot
+vers la piste livraison. Le BL reprend le nouvel emplacement et les références
+du stock. La réservation de l’affaire couvre aussi le reste dû. Pour cinq
+pièces dues dont deux sur le brouillon, cinq sont réservées et deux préparées.
+L’Atelier BL propose les trois restantes. Seul le surplus sans besoin va en
+stock libre. L’expédition consomme uniquement la quantité du BL.
+
+La fin automatique du dernier traitement réévalue la commande et ses autres
+OF. Une expédition complète peut aussi rattraper une commande restée en
+production si les preuves de fin de fabrication et de qualité sont réunies.
+
 Un BL peut regrouper des allocations provenant de plusieurs affaires de livraison.
 Ses champs `commande_id` et `affaire_id` sont un résumé agrégé : ils sont mis à
 `NULL` tant que le périmètre est mixte ou incomplet. La provenance autoritaire

@@ -42,7 +42,7 @@ export function planDeliveryUrgency(args: {
     else if (donor.article_id !== args.article_id || !donor.version_compatible) blocker = 'Article ou version incompatible';
     else if (donor.lane !== 'DELIVERY') blocker = 'Hors piste attente de livraison';
     else if (!donor.protected_due_date) blocker = 'Engagement de livraison manquant';
-    else if (donor.protected_due_date < args.today) blocker = 'Affaire donneuse déjà en retard';
+    else if (donor.protected_due_date <= args.today) blocker = 'Le délai de récupération de l’affaire donneuse est déjà échu';
     const remaining = quantity(donor.reservation_remaining), prepared = quantity(donor.prepared_quantity);
     const pending = quantity(donor.pending_quantity ?? '0');
     if (prepared > remaining) blocker = 'Préparation supérieure à la réservation';

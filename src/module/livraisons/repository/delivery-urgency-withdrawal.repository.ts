@@ -10,6 +10,7 @@ import type { AuditContext } from '../../production/repository/production.reposi
 import { preparationAudit } from '../../production/repository/production-preparation.repository';
 import { readUrgencyWithdrawalTx } from './delivery-urgency-withdrawal-preview.repository';
 import { recordDeliveryUrgencyFeeTx } from './delivery-urgency-fee.repository';
+import { cancelCoveredBeneficiaryProductionTx } from './urgency-beneficiary-production.repository';
 import { refreshUrgencyDonorCoverageTx, transferUrgencyReservationTx, type UrgencyStockTransfer } from './urgency-withdrawal-stock.repository';
 /** Reassign existing physical stock only after a current, feasible planner approval. */
 export async function repoWithdrawDeliveryUrgency(args: {
@@ -94,11 +95,13 @@ export async function repoWithdrawDeliveryUrgency(args: {
                     actor: args.audit.user_id, beneficiary: checked.current.donorPlan.context,
                 }));
             }
-            await refreshUrgencyDonorCoverageTx(tx, checked.current.recoveries.map(r => r.donor_allocation_id));
+            const beneficiaryId = checked.current.request.beneficiary_allocation_id;
+            await refreshUrgencyDonorCoverageTx(tx, [...checked.current.recoveries.map(r => r.donor_allocation_id), beneficiaryId]);
+            const cancelled = await cancelCoveredBeneficiaryProductionTx(tx, beneficiaryId, args.requestId, args.audit);
             const withdrawalId = randomUUID();
             const charge = await recordDeliveryUrgencyFeeTx(tx, { requestId: args.requestId, withdrawalId, actor: args.audit.user_id });
             const response = { id: withdrawalId, request_id: args.requestId, approval_id: checked.approval!.id,
-                urgency_charge: charge,
+                urgency_charge: charge, cancelled_beneficiary_of_ids: cancelled,
                 status: 'WITHDRAWN' as const, request_version: args.expectedVersion + 1, quantity: checked.current.request.quantity,
                 beneficiary_allocation_id: checked.current.request.beneficiary_allocation_id,
                 transfers: transfers.map(({ reservation_evidence: _evidence, ...transfer }) => transfer),

@@ -364,6 +364,16 @@
       "cause": "ar_send"
     },
     {
+      "from": "AR_ENVOYE",
+      "to": "PRET_LIVRAISON",
+      "cause": "urgent_stock_shipment"
+    },
+    {
+      "from": "EN_PRODUCTION",
+      "to": "PRET_LIVRAISON",
+      "cause": "urgent_stock_shipment"
+    },
+    {
       "from": "PRET_LIVRAISON",
       "to": "LIVRE",
       "cause": "shipment_sync"
