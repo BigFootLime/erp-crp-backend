@@ -1,3 +1,4 @@
+import { INDEPENDENT_OF_SQL } from "./independent-of.sql";
 import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 // Repository du poste opérateur tablette (#159).
 //
@@ -1176,7 +1177,7 @@ export async function repoWorklist(params: {
     `
     WITH candidate_ops AS (
       SELECT op.id AS operation_id, op.phase, op.designation, op.status::text AS operation_status,
-             op.temps_total_planned, op.temps_total_real, op.machine_id,
+             op.temps_total_planned, op.temps_total_real, COALESCE(planned.machine_id, op.machine_id) AS machine_id,
              o.id AS of_id, o.numero AS of_numero, o.statut::text AS of_statut,
              o.priority::text AS of_priority, to_char(o.date_fin_prevue, 'YYYY-MM-DD') AS date_fin_prevue,
              o.quantite_lancee, o.quantite_bonne, o.quantite_rebut,
@@ -1186,7 +1187,16 @@ export async function repoWorklist(params: {
              ($5::boolean AND material.prepared IS NULL) AS material_preparation_required
         FROM public.of_operations op
         JOIN public.ordres_fabrication o ON o.id = op.of_id
-        LEFT JOIN public.machines scoped_machine ON scoped_machine.id=op.machine_id
+        LEFT JOIN LATERAL (
+          SELECT slot.machine_id
+            FROM public.planning_events slot
+           WHERE NOT $5::boolean AND slot.of_operation_id=op.id AND slot.archived_at IS NULL
+             AND slot.status <> 'CANCELLED' AND slot.end_ts > slot.start_ts
+             AND slot.machine_id IS NOT NULL AND (NOT $4::boolean OR slot.machine_id=$1::uuid)
+           ORDER BY slot.start_ts, slot.machine_id
+           LIMIT 1
+        ) planned ON true
+        LEFT JOIN public.machines scoped_machine ON scoped_machine.id=COALESCE(planned.machine_id, op.machine_id)
         LEFT JOIN LATERAL (
           SELECT true AS prepared FROM public.of_material_needs mn
            WHERE $5::boolean AND mn.of_id=o.id AND mn.operation_id=op.id AND mn.need_kind='MATIERE'
@@ -1202,6 +1212,7 @@ export async function repoWorklist(params: {
            LIMIT 1
         ) validation ON true
        WHERE o.statut::text NOT IN ('ANNULE', 'TERMINE')
+         AND ${INDEPENDENT_OF_SQL}
          AND NOT ${subcontractOperationSql("op", "o")}
          AND (op.status::text NOT IN ('DONE', 'CANCELLED')
            OR ($5::boolean AND material.prepared IS TRUE AND ${EMPTY_CUT_CANDIDATE_SQL}))
@@ -1226,7 +1237,7 @@ export async function repoWorklist(params: {
              )
            )
          )
-          AND ($1::uuid IS NULL OR NOT $4::boolean OR op.machine_id = $1 OR op.machine_id IS NULL)
+          AND (NOT $4::boolean OR planned.machine_id = $1::uuid)
           -- Une phase figée sans besoin actif reste strictement informative.
           AND (NOT $5::boolean OR material.prepared IS TRUE OR (
             $7::boolean AND o.statut::text IN ('BROUILLON','PLANIFIE','EN_COURS','EN_PAUSE')
@@ -1248,7 +1259,7 @@ export async function repoWorklist(params: {
            )
          )
        ORDER BY (o.id = $6::bigint) DESC, o.date_fin_prevue NULLS LAST, op.phase, op.id
-       LIMIT 500
+       LIMIT CASE WHEN $5::boolean THEN 500 END
     ),
     prepared_dossiers AS (
       SELECT c.of_id, jsonb_agg(jsonb_build_object(
@@ -1456,7 +1467,7 @@ export async function repoDossier(params: {
         FROM public.ordres_fabrication o
         JOIN public.of_operations op ON op.of_id = o.id
         LEFT JOIN public.pieces_techniques_operations source ON source.id = op.source_piece_operation_id
-       WHERE o.id = $1 AND op.id = $2
+       WHERE o.id = $1 AND op.id = $2 AND ${INDEPENDENT_OF_SQL}
     )
     SELECT
       to_jsonb(b) - 'technical_snapshot' AS of_core,
@@ -1754,7 +1765,8 @@ export async function repoResolveScan(code: string, materialOnly = false): Promi
                       AND mn.technical_version_id=o.piece_technique_version_id))
               ORDER BY op.phase LIMIT 1) AS phase
        FROM public.ordres_fabrication o
-      WHERE o.numero = $1 OR ($3::bigint IS NOT NULL AND o.id = $3::bigint)
+      WHERE (o.numero = $1 OR ($3::bigint IS NOT NULL AND o.id = $3::bigint))
+        AND ${INDEPENDENT_OF_SQL}
       ORDER BY (o.numero = $1) DESC, o.id
       LIMIT 1`,
     [numero, phase, numericOfId(numero), materialOnly]

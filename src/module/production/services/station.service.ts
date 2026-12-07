@@ -685,11 +685,13 @@ export async function svcWorklist(params: {
   query: StationWorklistQueryDTO;
   jwtActor?: Actor | null;
 }): Promise<Record<string, unknown>> {
+  const machineOnly = !params.query.material_only && Boolean(params.station.machine_id) &&
+    (params.station.device_assignment_mode === "FIXED" || params.query.machine_only);
   const rows = await repoWorklist({
     machineId: params.query.material_only ? null : params.station.machine_id,
     workshopZone: params.station.device_zone,
     q: params.query.q ?? null,
-    machineOnly: !params.query.material_only && params.query.machine_only && Boolean(params.station.machine_id),
+    machineOnly,
     includeBlocked: params.query.include_blocked,
     materialOnly: params.query.material_only,
   });
@@ -791,12 +793,14 @@ export async function svcWorklist(params: {
     )
   );
 
-  const filtered = visible.slice(0, params.query.limit);
+  const offset = params.query.offset ?? 0;
+  const filtered = visible.slice(offset, offset + params.query.limit);
   const recommended = filtered.find((item) => item.mine) ?? filtered.find((item) => item.readiness === "READY") ?? null;
 
   return {
     server_time: new Date().toISOString(),
-    machine_id: params.query.material_only ? null : params.station.machine_id,
+    machine_id: machineOnly ? params.station.machine_id : null,
+    has_more: offset + filtered.length < visible.length,
     /** L'ordre est EXPLIQUÉ, jamais un score opaque. */
     ordering_explanation: WORKLIST_ORDERING_EXPLANATION,
     recommended_operation_id: recommended?.operation_id ?? null,

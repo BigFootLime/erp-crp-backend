@@ -24,6 +24,33 @@ import type { AuditContext } from './production.repository';
 
 const changed = (message: string) => new HttpError(409, 'OF_CUT_PLAN_CHANGED', message);
 
+/** The draft reservation identifies a purchase line and revision. Its final
+ * operation becomes available only after freezing the technical definition. */
+export async function confirmDraftCutPlanTx(tx: PoolClient, ofId: number, audit: AuditContext) {
+  const pending = await tx.query(`SELECT 1 FROM public.stock_reservations r
+    WHERE r.of_id=$1 AND r.status='ACTIVE' AND r.material_need_id IS NULL
+      AND to_jsonb(r)->>'cut_source_ref' IS NOT NULL AND (r.expires_at IS NULL OR r.expires_at>now())
+    LIMIT 1`, [ofId]);
+  if (!pending.rows.length) return;
+  const current = await readMaterialTx(tx, ofId, 'launch-quantity');
+  const { technicalHash, technicalVersion } = current;
+  if (!technicalHash || !technicalVersion || current.previousNeeds.length) return;
+  for (const need of current.needs) {
+    const { operationId, debitRule } = need;
+    if (need.id || !need.articleId || !operationId || !current.cuttingOperationIds.includes(operationId)
+        || debitRule?.form !== 'BAR' || debitRule.stockUnit.toLowerCase() !== 'mm' || !debitRule.piecesPerBlank
+        || !barBlankStep(need) || need.consumed || need.requirements.manualChecks.length
+        || !need.reservations.length || !need.reservations.every(r => r.status === 'ACTIVE' && r.unexpired
+          && !r.material_need_id && r.cut_source_ref === need.key && r.cut_version_id === technicalVersion
+          && r.article_id === need.articleId && r.lot_id && r.stock_batch_id)) continue;
+    await saveMaterialConfigurationTx(tx, ofId, technicalVersion, technicalHash, need, {
+      operationId, debitRule, requirements: need.requirements, supplyMode: need.supplyMode,
+      allowPartial: need.allowPartial, supplierId: need.supplierId, destinationId: need.destinationId,
+    }, need.required, audit.user_id);
+    await linkUnassignedMaterialPurchasesTx(tx, ofId, need.key, technicalVersion, [], audit);
+  }
+}
+
 /** Called with the OF row locked, before updating its quantity, in the same transaction. */
 export async function saveCutPlanTx(
   tx: PoolClient,
@@ -143,7 +170,7 @@ export async function saveCutPlanTx(
         },
         required,
         audit.user_id,
-        false,
+        current.cuttingOperationIds.includes(need.operationId) && !need.requirements.manualChecks.length,
       );
       if (!receipt) await linkUnassignedMaterialPurchasesTx(tx, ofId, need.key, version, [], audit);
       needId = (

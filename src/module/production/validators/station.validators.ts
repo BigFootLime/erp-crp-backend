@@ -163,6 +163,7 @@ export const stationWorklistQuerySchema = z.object({
    * un tour n'a rien à faire de la file de la fraiseuse.
    */
   machine_only: worklistQueryBoolean.default(true),
+  offset: z.coerce.number().int().nonnegative().max(2147483647).optional(),
   material_only: worklistQueryBoolean.default(false),
   limit: z.coerce.number().int().min(1).max(100).default(30),
 });

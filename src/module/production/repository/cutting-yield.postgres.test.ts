@@ -16,6 +16,7 @@ import { finishOperationPreviewSchema } from "../validators/production-execution
 import { materialDebitSchema } from "../validators/of-material.validators";
 import { readOperationReadinessTx } from "./operation-readiness.repository";
 import { readOfDossierTx } from "./of-dossier.repository";
+import { saveCutPlanTx } from "./of-cut-plan.repository";
 import { debitOfMaterial } from "./of-material-debit.repository";
 import { commandMaterialTransfer } from "./material-transfer.repository";
 import { configureOfMaterial, readMaterialTx } from "./of-material.repository";
@@ -86,7 +87,7 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
     await pool.end();
   });
 
-  async function seed(finished: number, perBlank: number, withMilling = false) {
+  async function seed(finished: number, perBlank: number, withMilling = false, length = blankLength) {
     return transaction(owner, async tx => {
       const supplier = randomUUID(), raw = randomUUID(), receipt = randomUUID(), line = randomUUID(), lot = randomUUID();
       const order = randomUUID(), orderLine = randomUUID(), location = randomUUID();
@@ -132,7 +133,7 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
           ...(milling ? [{id:milling,phase:15,type_operation:"FRAISAGE",numero_programme:"TEST",tp:0,tf_unit:0.01,qte:1,coef:1}] : []),
           { id: turning, phase: 20, type_operation: "TOURNAGE", numero_programme:"TEST", tp: 0, tf_unit: 0.01, qte: 1, coef: 1 }],
         preparation_evidence: { purchases: [{ id: source, article_id: raw, type_achat: "MATIERE", designation, quantite: 1,
-          unite_prix: "mm", phase: 10, quantite_pieces: perBlank, longueur_mm: blankLength, pu_achat: 1 }] },
+          unite_prix: "mm", phase: 10, quantite_pieces: perBlank, longueur_mm: length, pu_achat: 1 }] },
       };
       const snapshotHash = createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
       const ofId = (await tx.query(`INSERT INTO public.ordres_fabrication(numero,client_id,article_id,piece_technique_id,piece_technique_version_id,
@@ -197,8 +198,8 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
   }
 
 
-  async function prepare(finished: number, perBlank: number, blanks: number, withMilling = false) {
-      const f = await seed(finished, perBlank, withMilling);
+  async function receiveBar(finished: number, perBlank: number, withMilling: boolean, length: number) {
+      const f = await seed(finished, perBlank, withMilling, length);
       await attachMaterialDocuments(f);
       const line = await readProcessingLine(pool, f.line, f.receipt);
       const control = await recordReceiptOperatorControl(f.receipt, f.line, operatorControlSchema.parse({
@@ -210,6 +211,11 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
       await repoCreateStockReceipt(f.receipt, f.line, {qty:stockLength, unite:"mm",
         dst_magasin_id:f.place.magasin, dst_emplacement_id:f.place.emplacement,
         material_bars:[{lengthMm:stockLength,count:1}]}, audit, randomUUID());
+      return f;
+  }
+
+  async function prepare(finished: number, perBlank: number, blanks: number, withMilling = false) {
+      const f = await receiveBar(finished, perBlank, withMilling, blankLength);
       const first = await readMaterialTx(pool,f.ofId);
       expect(first.cuttingOperationIds).toEqual([f.operation]);
       const proposal=first.needs[0].configurationProposal;
@@ -229,6 +235,55 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
         selections:[{needKey:f.source,batchId,quantity:blanks*blankLength}]};
       return { f, request, batchId };
   }
+
+  it.each([42, 38])("solde la barre à %i bruts sur 43 et ne réclame que le manque hors tolérance", async good => {
+    const length = 139;
+    const f = await receiveBar(43, 1, false, length);
+    const plan = await readMaterialTx(pool, f.ofId, "launch-quantity");
+    const batchId = plan.needs[0].candidates[0].lot.batchId;
+    const barId = plan.needs[0].barInventories![batchId].bars[0].id;
+    await transaction(pool, async tx => {
+      await tx.query("SELECT id FROM public.ordres_fabrication WHERE id=$1 FOR UPDATE", [f.ofId]);
+      await saveCutPlanTx(tx, f.ofId, 43, {version:plan.version, requestId:randomUUID(),
+        lines:[{needKey:f.source,purchaseBars:0,bars:[{barId,blanks:43}]}]}, audit);
+    }, true);
+    expect((await readMaterialTx(pool, f.ofId)).needs[0]).toMatchObject({reviewed:true,reserved:43*length});
+    await transaction(pool, tx => confirmOfScheduleTx(tx, f.ofId, actor), true);
+    const started = await repoStartExecution({body:{of_id:f.ofId,operation_id:f.operation,activity_code:"PRODUCTION"},
+      operatorUserId:actor,idempotencyKey:randomUUID(),audit,source:"ADAPTER"});
+    const current = await readMaterialTx(pool, f.ofId);
+    const active = current.needs[0].reservations[0];
+    const bar = current.needs[0].barInventories![batchId].bars[0];
+    const quantity = good * length;
+    const discardedQuantity = stockLength - quantity;
+    await debitOfMaterial(f.ofId, materialDebitSchema.parse({
+      expectedVersion:current.version,idempotencyKey:randomUUID(),operationId:f.operation,pointageId:started.id,
+      good, scrap:0, scrapReason:null, note:"Solde de barre de recette", successorOperationId:f.turning,
+      sources:[{reservationId:active.id,expectedVersion:active.row_version,quantity,yield:{good,scrap:0},
+        bars:[{barId:bar.id,expectedVersion:bar.version,quantity,yield:{good,scrap:0},
+          barClosure:{discardedQuantity,acknowledgedLargeRemainder:discardedQuantity>=150}}]}],
+    }),audit);
+    const need = (await readMaterialTx(pool, f.ofId)).needs[0];
+    expect(need.consumed).toBe(stockLength);
+    expect(need.shortfallAccepted).toBe(good === 42);
+    expect(need.missing).toBe(good === 42 ? 0 : (43-good)*length);
+    const ready = await readOperationReadinessTx(pool,f.ofId);
+    const cut = ready.operations.find(o=>o.id===f.operation)!;
+    expect(cut.availableQuantity).toBe(0);
+    if (good === 38) {
+      expect(cut.blockers.map(b=>b.code)).toContain("FULL_MATERIAL_REQUIRED");
+      return;
+    }
+    expect(cut.blockers.map(b=>b.code)).toEqual(["QUANTITY_COMPLETE"]);
+    const finish=finishOperationPreviewSchema.parse({body:{of_id:f.ofId,operation_id:f.operation,
+      stop_active_segment:true,complete_operation:true}}).body;
+    const preview=await repoPreviewFinishOperation({body:finish,operatorUserId:actor});
+    expect(preview.already_declared.qty_good).toBe(42);
+    await repoFinishOperation({body:{...finish,preview_hash:preview.preview_hash},operatorUserId:actor,
+      idempotencyKey:randomUUID(),actorRole:audit.user_role,audit});
+    const next=(await readOperationReadinessTx(pool,f.ofId)).operations.find(o=>o.id===f.turning);
+    expect(next).toMatchObject({canStart:true,availableQuantity:42});
+  });
 
   it("refuse de démarrer avec seulement trois bruts sur quatre réservés", async () => {
     const { f, request } = await prepare(140, 35, 4);

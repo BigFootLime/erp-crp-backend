@@ -11,13 +11,18 @@ export type OperationReadinessFacts = {
   symmetricSplit?: { commonNumber: string; waiting: boolean; routeMatches: boolean; quantityCeiling?: number };
   preparationMissing: boolean; programRequired: boolean; programReady: boolean; qualityBlocked: boolean;
    componentsMissing: boolean; inspectionMissing?: boolean; wholeOfMaterialBlockers?: string[];
-  materials: Array<{label: string; availableBlanks: number; allowPartial: boolean; blockers: string[]}>;
+  materials: Array<{label: string; availableBlanks: number; allowPartial: boolean; shortfallAccepted?: boolean; blockers: string[]}>;
   predecessors: Array<{id: string; label: string; done: boolean; good: number; accountedForByScrap?: boolean; transferred: number; partial: boolean; minimum: number; requireTransfer?: "conversion" | boolean}>;
 };
 
 /** Only whole extra pieces may be declared. The customer and planning target stay nominal. */
 export function workshopQuantityTolerance(planned: number) {
   return Math.floor(Math.max(0, planned) / 10);
+}
+
+/** Only net good blanks from material debits count, never a promise or a reservation. */
+export function cutShortfallWithinTolerance(target: number, good: number) {
+  return Number.isSafeInteger(good) && good > 0 && good < target && target - good <= workshopQuantityTolerance(target);
 }
 
 export function evaluateOperationReadiness(f: OperationReadinessFacts) {
@@ -53,7 +58,7 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
   for (const m of f.materials) {
     ceiling = Math.min(ceiling, Math.max(0, Math.floor(m.availableBlanks)));
     for (const reason of m.blockers) block("MATERIAL_BLOCKED", `${m.label} : ${reason}`, "Vérifier les lots réservés", "matiere");
-    if (!m.allowPartial && m.availableBlanks < f.targetQuantity) block("FULL_MATERIAL_REQUIRED", `${m.label} : ${m.availableBlanks} brut${m.availableBlanks === 1 ? '' : 's'} utilisable${m.availableBlanks === 1 ? '' : 's'} sur ${f.targetQuantity} requis pour cette phase.`, "Couvrir le manque matière", "matiere");
+    if (!m.allowPartial && !m.shortfallAccepted && m.availableBlanks < f.targetQuantity) block("FULL_MATERIAL_REQUIRED", `${m.label} : ${m.availableBlanks} brut${m.availableBlanks === 1 ? '' : 's'} utilisable${m.availableBlanks === 1 ? '' : 's'} sur ${f.targetQuantity} requis pour cette phase.`, "Couvrir le manque matière", "matiere");
   }
   for (const p of f.predecessors) {
     // An explicit released transfer is required for an unfinished predecessor.
@@ -77,6 +82,9 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
   const availableQuantity = Math.min(remaining, declarableQuantity);
   const canContinue = remaining > 0 || (f.status === "RUNNING" && declarableQuantity > 0);
   if (!canContinue) block("QUANTITY_COMPLETE", "Toute la quantité de cette opération est déjà déclarée.", "Vérifier puis terminer l’opération", "operations");
+  else if (!declarableQuantity && !blockers.length && f.materials.some(m => m.shortfallAccepted)
+      && cutShortfallWithinTolerance(f.targetQuantity, f.processedQuantity))
+    block("QUANTITY_COMPLETE", "La découpe respecte la tolérance atelier. Vous pouvez terminer l’opération.", "Terminer l’opération", "operations");
   else if (!declarableQuantity && !blockers.length && !f.predecessors.length) block("QUANTITY_UNAVAILABLE", "Aucune quantité supplémentaire n’est encore utilisable sur cette opération.", "Vérifier la matière et les étapes précédentes", "matiere");
   return {id:f.id,label:f.label,phase:f.phase,status:f.status,targetQuantity:f.targetQuantity,processedQuantity:f.processedQuantity,
     remainingQuantity:remaining,availableQuantity,declarableQuantity,maximumActualRemaining,canStart:canContinue&&!blockers.length,partial:availableQuantity<remaining,blockers,warnings};

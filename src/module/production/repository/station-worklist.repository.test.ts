@@ -34,7 +34,7 @@ describe("repoWorklist", () => {
     expect(sql).toContain("$2::text");
     expect(sql).toContain("$3::text");
     expect(sql).toContain("$4::boolean");
-    expect(sql).toContain("LIMIT 500");
+    expect(sql).toContain("LIMIT CASE WHEN $5::boolean THEN 500 END");
     expect(sql).toContain('$5::boolean');
   });
   it.each([["0016", "16"], ["OF-16", null], ["9999999999999999999999", null]])(
@@ -49,7 +49,7 @@ describe("repoWorklist", () => {
     await repoWorklist({machineId:null,workshopZone:null,q:null,machineOnly:false,includeBlocked:true,materialOnly:true,limit:30});
     const [sql,values]=mocks.query.mock.calls.at(-1)! as [string,unknown[]];
     expect(values[4]).toBe(true);
-    expect(sql.indexOf("mn.technical_version_id=o.piece_technique_version_id")).toBeLessThan(sql.indexOf('LIMIT 500'));
+    expect(sql.indexOf("mn.technical_version_id=o.piece_technique_version_id")).toBeLessThan(sql.indexOf('LIMIT CASE WHEN $5::boolean THEN 500 END'));
   });
   it('resolves an OF scan only against prepared material operations in cutting mode', async () => {
     await repoResolveScan('OF-2026-0007', true);
@@ -84,7 +84,10 @@ describe("repoWorklist", () => {
     mocks.query.mockResolvedValueOnce({rows: []}).mockResolvedValueOnce({rows});
     const station = { user: { id: 17 }, machine_id: null, device_zone: null } as StationContext;
     const result = await svcWorklist({station, query: {q: "16", limit: 1, material_only: true, machine_only: false, include_blocked: true}});
-    expect(result).toMatchObject({total: 1, items: [{operation_id: "op-16"}]});
+    expect(result).toMatchObject({total: 1, has_more: true, items: [{operation_id: "op-16"}]});
+    mocks.query.mockResolvedValueOnce({rows: []}).mockResolvedValueOnce({rows});
+    const next = await svcWorklist({station, query: {q:"16", offset:1, limit:1, material_only:true, machine_only:false, include_blocked:true}});
+    expect(next).toMatchObject({has_more:false, items:[{operation_id:"op-116"}]});
   });
   it("affiche la phase sans préparation comme bloquée et ne la recommande jamais", async () => {
     const station = {user:{id:17},machine_id:null,device_zone:null} as StationContext;

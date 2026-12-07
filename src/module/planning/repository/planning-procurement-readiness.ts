@@ -1,3 +1,5 @@
+import {cutShortfallWithinTolerance} from '../../production/domain/operation-readiness';
+import {wholeBlankCountForPieces, type DebitRule} from '../../production/domain/of-material';
 import type {PoolClient} from 'pg';
 import {readSubcontractForecastPredecessorsTx} from '../../commande-fournisseur/repository/subcontract-purchase.repository';
 import {provisionalServiceQuantity} from '../domain/procurement-forecast';
@@ -9,7 +11,8 @@ export async function readProcurementWarningsTx(tx:Pick<PoolClient,'query'>,ofId
   LEFT JOIN public.commande_fournisseur_ligne_besoin b ON b.ligne_id=l.id AND NOT b.annule
   LEFT JOIN public.subcontract_purchase_origins origin ON origin.line_id=l.id
   WHERE (l.of_id=$1 OR b.besoin_of_id=$1) AND l.statut_ligne='ACTIVE' AND c.statut<>'ANNULEE'`,[ofId])).rows;
- const needs=(await tx.query<{source:string;reviewed:boolean;mode:string;required:number;physical:number}>(`SELECT n.source_ref AS source,n.specification_reviewed_at IS NOT NULL AS reviewed,n.supply_mode AS mode,n.required_qty::float8 AS required,
+ const needs=(await tx.query<{source:string;reviewed:boolean;mode:string;required:number;physical:number;rule:DebitRule|null;good:number}>(`SELECT n.source_ref AS source,n.specification_reviewed_at IS NOT NULL AS reviewed,n.supply_mode AS mode,n.required_qty::float8 AS required,
+  n.debit_rule AS rule, COALESCE((SELECT sum(s.yield_good) FROM public.production_material_debit_sources s WHERE s.need_id=n.id),0)::float8 AS good,
   COALESCE((SELECT sum(r.qty_consumed+CASE WHEN r.status='ACTIVE' THEN GREATEST(0,r.qty_reserved-r.qty_consumed) ELSE 0 END) FROM public.stock_reservations r WHERE r.material_need_id=n.id),0)::float8 AS physical
   FROM public.of_material_needs n WHERE n.of_id=$1 AND n.technical_version_id=$2::uuid AND n.superseded_at IS NULL`,[ofId,versionId])).rows;
  const bySource=new Map<string,string[]>();
@@ -20,7 +23,9 @@ export async function readProcurementWarningsTx(tx:Pick<PoolClient,'query'>,ofId
   if(purchase.type_achat==='MATIERE'){
    const need=needs.find(n=>n.source===purchase.id);
    if(!need?.reviewed)messages.push(`${label} : confirmer les exigences et l’opération consommatrice.`);
-   if(need?.mode==='CUSTOMER'||need&&need.physical>=need.required)continue;
+   const blanks=need?.rule?.form==='BAR'?wholeBlankCountForPieces(planned,need.rule.piecesPerBlank??1):null;
+   if(need?.mode==='CUSTOMER'||need&&(need.physical>=need.required||
+     (blanks!==null&&cutShortfallWithinTolerance(blanks,need.good))))continue;
    if(!lines.length)messages.push(`${label} : choisir le fournisseur et préparer le brouillon pour le manque.`);
   }else{
    const operation=lines.find(l=>l.operation)?.operation??(await tx.query<{id:string}>(`SELECT id::text FROM public.of_operations WHERE of_id=$1 AND source_piece_operation_id=$2::uuid AND status::text<>'CANCELLED' ORDER BY phase,id LIMIT 1`,[ofId,purchase.gamme_operation_id??null])).rows[0]?.id;
