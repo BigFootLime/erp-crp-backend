@@ -1134,6 +1134,7 @@ export type WorklistRow = {
   first_article_required: boolean;
   first_article_passed: boolean;
   prepared_prelaunch: boolean;
+  material_preparation_required?: true;
   parent_of_id: number | null;
   child_of_count: number;
   child_of_pending: number;
@@ -1179,14 +1180,22 @@ export async function repoWorklist(params: {
              o.quantite_lancee, o.quantite_bonne, o.quantite_rebut,
              o.piece_technique_id, o.affaire_id, o.parent_of_id,
              o.technical_snapshot, o.technical_snapshot_sha256, o.piece_technique_version_id,
-             validation.source_hash AS prepared_source_hash
+             validation.source_hash AS prepared_source_hash,
+             ($5::boolean AND material.prepared IS NULL) AS material_preparation_required
         FROM public.of_operations op
         JOIN public.ordres_fabrication o ON o.id = op.of_id
         LEFT JOIN public.machines scoped_machine ON scoped_machine.id=op.machine_id
         LEFT JOIN LATERAL (
+          SELECT true AS prepared FROM public.of_material_needs mn
+           WHERE $5::boolean AND mn.of_id=o.id AND mn.operation_id=op.id AND mn.need_kind='MATIERE'
+             AND mn.superseded_at IS NULL AND mn.technical_version_id=o.piece_technique_version_id
+           LIMIT 1
+        ) material ON true
+        LEFT JOIN LATERAL (
           SELECT v.source_hash, v.invalidated_at
             FROM public.of_dossier_validations v
-           WHERE v.of_id=o.id AND o.statut::text IN ('BROUILLON','PLANIFIE')
+           WHERE v.of_id=o.id AND (o.statut::text IN ('BROUILLON','PLANIFIE')
+             OR ($5::boolean AND material.prepared IS NULL))
            ORDER BY v.decided_at DESC,v.id DESC
            LIMIT 1
         ) validation ON true
@@ -1194,8 +1203,10 @@ export async function repoWorklist(params: {
          AND op.status::text NOT IN ('DONE', 'CANCELLED')
          AND ($3::text IS NULL OR scoped_machine.workshop_zone IS NULL OR scoped_machine.workshop_zone=$3)
          AND (
-           o.statut::text NOT IN ('BROUILLON','PLANIFIE')
-           OR (o.statut::text='PLANIFIE' AND validation.source_hash IS NULL)
+           ((NOT $5::boolean OR material.prepared IS TRUE) AND (
+             o.statut::text NOT IN ('BROUILLON','PLANIFIE')
+             OR (o.statut::text='PLANIFIE' AND validation.source_hash IS NULL)
+           ))
            OR (
              o.technical_readiness='VALIDATED' AND o.technical_snapshot_sha256 IS NOT NULL
              AND o.piece_technique_version_id IS NOT NULL
@@ -1212,9 +1223,15 @@ export async function repoWorklist(params: {
            )
          )
           AND ($1::uuid IS NULL OR NOT $4::boolean OR op.machine_id = $1 OR op.machine_id IS NULL)
-          AND (NOT $5::boolean OR EXISTS(SELECT 1 FROM public.of_material_needs mn
-            WHERE mn.of_id=o.id AND mn.operation_id=op.id AND mn.need_kind='MATIERE'
-              AND mn.superseded_at IS NULL AND mn.technical_version_id=o.piece_technique_version_id))
+          -- Une phase figée sans besoin actif reste strictement informative.
+          AND (NOT $5::boolean OR material.prepared IS TRUE OR (
+            $7::boolean AND o.statut::text IN ('BROUILLON','PLANIFIE','EN_COURS','EN_PAUSE')
+            AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(o.technical_snapshot->'operations')='array'
+                THEN o.technical_snapshot->'operations' ELSE '[]'::jsonb END) AS frozen
+              WHERE frozen->>'phase'=op.phase::text AND frozen->>'type_operation'='DECOUPE'
+            )
+          ))
          AND (
            $2::text IS NULL
            OR o.id = $6::bigint
@@ -1308,13 +1325,16 @@ export async function repoWorklist(params: {
       params.machineOnly,
       params.materialOnly??false,
       numericOfId(params.q),
+      params.includeBlocked,
     ]
   );
 
   const acceptedDossiers = new Map<number, boolean>();
   return rows.filter((r) => {
-    if (r.of_statut === "PLANIFIE" && !r.prepared_source_hash) return true;
-    if (r.of_statut !== "BROUILLON" && r.of_statut !== "PLANIFIE") return true;
+    if (!r.material_preparation_required) {
+      if (r.of_statut === "PLANIFIE" && !r.prepared_source_hash) return true;
+      if (r.of_statut !== "BROUILLON" && r.of_statut !== "PLANIFIE") return true;
+    }
     const ofId = num(r.of_id);
     if (!acceptedDossiers.has(ofId)) {
       const valid = Boolean(r.prepared_source_hash) && Array.isArray(r.prepared_operations) &&
@@ -1360,6 +1380,7 @@ export async function repoWorklist(params: {
     first_article_required: Boolean(r.first_article_required),
     first_article_passed: Boolean(r.first_article_passed),
     prepared_prelaunch: Boolean(r.prepared_source_hash),
+    ...(r.material_preparation_required ? { material_preparation_required: true as const } : {}),
     parent_of_id: r.parent_of_id === null || r.parent_of_id === undefined ? null : num(r.parent_of_id),
     child_of_count: num(r.child_of_count),
     child_of_pending: num(r.child_of_pending),

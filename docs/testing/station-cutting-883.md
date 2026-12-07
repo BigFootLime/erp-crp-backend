@@ -1,5 +1,13 @@
 # Poste Découpe — #883 / WP-281
 
+## Phase planifiée en attente de matière
+
+Avec `material_only=true` et `include_blocked=true`, la file affiche aussi les phases de type `DECOUPE` de la gamme figée qui n’ont pas encore de besoin matière actif rattaché à leur version. Le dossier doit être valide, la phase ouverte dans la révision courante et le créneau engagé sur une machine ou un poste de la zone autorisée. Le nom de la phase ne suffit pas.
+
+La ligne porte `material_preparation_required: true`, le statut `BLOCKED` et le motif `MATERIAL_PREPARATION_REQUIRED`. Elle ne peut pas être recommandée. Dans l’OF, ouvrir « Matière et achats », puis « Confirmer la matière » pour cette phase. La recherche par numéro ou identifiant reste possible. Le scan, la lecture du détail Découpe, le pointage et le débit conservent leurs contrôles. Dès qu’un besoin actif est rattaché, les conditions habituelles de disponibilité, de qualité et de réservation s’appliquent.
+
+Les tests `station-worklist.postgres.test.ts` et `station-worklist.repository.test.ts` vérifient la visibilité avant et après rattachement, le filtrage des dossiers et créneaux invalides, la zone, le scan et l’absence de recommandation. Aucune migration.
+
 Les routes `GET /production/station/cutting/:ofId/:operationId`, `POST …/scan` et `POST …/debits` utilisent la session atelier vivante. Le corps strict refuse une identité opérateur. Le contrôleur remplace l'acteur JWT par l'acteur de la session ; la commande matière vérifie appareil, session et opération, y compris avant un replay. Correction #889 : aucune machine sélectionnée dans la session n’est exigée. Un nouveau débit référence le pointage canonique actif de cet opérateur sur cet OF/OP, compatible avec la machine affectée à l’opération si elle existe. Une opération sans machine peut rester sans affectation ; les anciens pointages sans affectation d’OP restent utilisables.
 
 Le serveur délègue aux propriétaires existants : identification pour l'étiquette active STOCK_LOT, matière pour réservations/stock/contrôles/rendements/idempotence, exécution pour la déclaration. Aucune table ni migration nouvelle. Les prix/catalogues/fournisseurs sont masqués sur cette surface. Le filtre `material_only` est appliqué avant la limite SQL de la file de travail.

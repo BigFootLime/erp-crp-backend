@@ -1,5 +1,13 @@
 # OF dossier completion and material coverage
 
+## Opération de découpe de l’OF
+
+La couverture fournit `cuttingOperationIds`. Pour un OF figé, seuls les types `DECOUPE` identifiés sans ambiguïté par phase dans la gamme figée sont proposés, hors opérations annulées. En brouillon, la proposition utilise les types de la gamme technique sélectionnée. Les libellés ne déterminent jamais le type.
+
+Sans besoin enregistré, la fiche et le plan de coupe reprennent un rattachement de découpe valide ou proposent l’unique découpe. Avec plusieurs découpes sans rattachement, choisir la phase dans « Matière et achats » avant la réservation sur l’OF figé. La proposition seule ne vaut pas confirmation des exigences.
+
+Une nouvelle affectation à un autre type est refusée, y compris pour des bruts unitaires. Sans phase typée, les méthodes doivent vérifier la gamme et revalider le dossier. Les affectations historiques restent lisibles et un débit tracé conserve sa définition. Les changements de définition avec engagements restent soumis au rapprochement habituel.
+
 ## Stock en fin de préparation et achats séparés — 9 novembre 2026
 
 Le contrôle lit la proposition canonique de lots et les besoins de la nomenclature. Le bouton de validation confirme la synthèse matière et transmet sa version. Le serveur rejette une proposition périmée avant de figer le dossier. Les références incomplètes et rendements de tôle non vérifiés se traitent dans la définition matière. Les barres sont réservées selon leurs longueurs physiques et les règles FIFO. La sortie des bruts unitaires utilise la réservation et le mouvement de stock canoniques, avec les droits de réservation et de sortie. Ces écritures et le brouillon pour le manque partagent la transaction de validation.
