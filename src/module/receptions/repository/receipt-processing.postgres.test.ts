@@ -1174,7 +1174,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     await pool.query("UPDATE public.ged_document_versions SET status='APPLICABLE',published_at=now() WHERE id=$1", [versionId]);
     await pool.query("UPDATE public.ged_documents SET current_version_id=$2 WHERE id=$1", [documentId, versionId]);
     const attestation = { operation_id: machining, document_version_id: versionId, complete_sheet: true as const, conforming_qty: 100 };
-    async function issue(paperAttestations?: typeof attestation[]) {
+    async function issue(paperAttestations?: typeof attestation[], rollbackAfterCheck = false) {
       const tx = await pool.connect();
       try {
         await tx.query("BEGIN");
@@ -1182,13 +1182,21 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
           "VALUES($1,$2,'ISSUE',$3,100,'u',$4,$5)", [f.issueEventId, f.packageId, f.sourceLot, randomUUID(), user]);
         await bindSubcontractIssueAutocontrol(tx, { ofId: f.ofId, operationId: f.operationId, issueId: f.issueEventId,
           lotId: f.sourceLot, materialOriginId: f.sourceLot, quantity: 100, unit: "u", paperAttestations }, actor);
-        await tx.query("COMMIT");
+        if (rollbackAfterCheck) {
+          const scope = (await tx.query("SELECT response FROM public.consumable_commands " +
+            "WHERE idempotency_key=$1 AND command_type='SUBCONTRACT_ISSUE_AUTOCONTROL_SCOPE'", [f.issueEventId])).rows[0];
+          expect(scope?.response).toMatchObject({ proofScope: "NOT_APPLICABLE", machiningOperationIds: [] });
+          expect(await readPaperSubcontractIssueHash(tx, f.issueEventId)).toBeNull();
+          await tx.query("ROLLBACK");
+        } else {
+          await tx.query("COMMIT");
+        }
       } catch (error) {
         await tx.query("ROLLBACK");
         throw error;
       } finally { tx.release(); }
     }
-    await expect(issue()).rejects.toMatchObject({ code: "SUBCONTRACT_PAPER_FORM_REQUIRED" });
+    await issue(undefined, true);
     await expect(issue([attestation])).rejects.toMatchObject({ code: "SUBCONTRACT_PAPER_SCAN_SCOPE" });
     await pool.query("INSERT INTO public.ged_document_links(document_id,entity_type,entity_id,link_role,created_by) " +
       "VALUES($1,'ORDRE_FABRICATION',$2,'RELEVE_CONTROLE_REALISE',$3)", [documentId, String(f.ofId), user]);

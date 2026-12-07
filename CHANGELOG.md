@@ -2,6 +2,8 @@
 
 ## Non publié
 
+- Départ en sous-traitance. Une opération d’usinage sans plan figé peut être expédiée sans fiche manuscrite. Les plans d’autocontrôle figés restent exigibles et les justificatifs déjà enregistrés restent consultables.
+
 - Annulation d’OF. Les réservations de matière inutilisées et propres à l’OF sont libérées avec leurs longueurs de barre. Les quantités physiques et les sorties enregistrées sont conservées. Un refus annule toute la transaction. Après annulation, fin ou clôture de l’OF, les réceptions matière restent en stock sans réservation automatique. L’historique précise pourquoi la matière reçue reste disponible.
 
 - Atelier (#159). La file d’une machine repose sur les créneaux non annulés et non archivés du planning. Les tablettes mobiles disposent d’une vue globale paginée dans leur zone. Les OF sources d’un regroupement actif sont exclus du planning et de l’exécution individuelle jusqu’à dissolution.
