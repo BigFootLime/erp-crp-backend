@@ -1178,6 +1178,11 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       const tx = await pool.connect();
       try {
         await tx.query("BEGIN");
+        if (rollbackAfterCheck) {
+          await tx.query("INSERT INTO public.articles_traitement_families(code,designation) " +
+            "VALUES('TEST-RETURN','Traitement de recette') ON CONFLICT DO NOTHING");
+          await tx.query("INSERT INTO public.articles_traitement(article_id,family_code) VALUES($1,'TEST-RETURN')", [f.id]);
+        }
         await tx.query("INSERT INTO public.subcontract_work_package_ledger(id,package_id,event_type,lot_id,qty,unit,idempotency_key,created_by) " +
           "VALUES($1,$2,'ISSUE',$3,100,'u',$4,$5)", [f.issueEventId, f.packageId, f.sourceLot, randomUUID(), user]);
         await bindSubcontractIssueAutocontrol(tx, { ofId: f.ofId, operationId: f.operationId, issueId: f.issueEventId,
