@@ -2,6 +2,8 @@
 
 ## Non publié
 
+- Annulation d’OF. Les réservations de matière inutilisées et propres à l’OF sont libérées avec leurs longueurs de barre. Les quantités physiques et les sorties enregistrées sont conservées. Un refus annule toute la transaction. Après annulation, fin ou clôture de l’OF, les réceptions matière restent en stock sans réservation automatique. L’historique précise pourquoi la matière reçue reste disponible.
+
 - Atelier (#159). La file d’une machine repose sur les créneaux non annulés et non archivés du planning. Les tablettes mobiles disposent d’une vue globale paginée dans leur zone. Les OF sources d’un regroupement actif sont exclus du planning et de l’exécution individuelle jusqu’à dissolution.
 
 - Découpe atelier (#159). Les plans de coupe sur barres réservées confirment la définition matière à la validation de l’OF ou à la réservation sur un OF figé. Un reliquat soldé reste tracé sans demander de motif si la coupe est conforme. La confirmation des reliquats de 150 mm et plus reste requise. Après débit, les bruts bons nets des corrections couvrent le besoin dans la tolérance atelier de 10 % arrondie à l’entier inférieur. Les phases suivantes restent limitées aux quantités réelles.

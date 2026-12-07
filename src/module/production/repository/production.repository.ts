@@ -83,7 +83,7 @@ import { findAssetIdsByStorageKeys } from "../../operational-media/repository/op
 import { promoteOperationalImage } from "../../operational-media/services/operational-media-promotion.service";
 import { assertOfPreparationReady, evaluateOfPreparation, freezeInheritedPreparation, usesPreparationRules, loadPreparationOrder } from './production-preparation.repository';
 import {assertMaterialOperationStartTx,usesOperationReadiness,lockMaterialExecutionTx} from './operation-readiness.repository';
-import { releasePrelaunchPurchaseAllocationsTx } from "./of-prelaunch-cancellation.repository";
+import { releaseOfCancellationCommitmentsTx } from "./of-prelaunch-cancellation.repository";
 import {assertUrgencyRecoveryStartTx} from './urgency-recovery-gate.repository';
 import { assertMachiningGroupAdditionalQuantityEditable } from './machining-group-guards.repository';
 import { readSymmetricOfMemberTx, registerSymmetricFinishingOperationTx } from "./symmetric-of-split.repository";
@@ -4025,8 +4025,9 @@ export async function repoUpdateOrdreFabrication(params: {
         VALUES($1,$2,$3,'CUT_PLAN',$4,$5::jsonb)`,[params.cutPlan.requestId,params.audit.user_id,params.id,cutHash,JSON.stringify({id:params.id})]);
     }
 
-    const cancelledPurchaseAllocations = statutChanges && requestedStatut === "ANNULE" && isOfPrelaunch(currentStatut)
-      ? await releasePrelaunchPurchaseAllocationsTx(client, params.id) : [];
+    const cancellation = statutChanges && requestedStatut === "ANNULE"
+      ? await releaseOfCancellationCommitmentsTx(client, params.id, isOfPrelaunch(currentStatut), params.audit) : null;
+    const cancelledPurchaseAllocations = cancellation?.allocations ?? [];
     const sets: string[] = [];
     const values: unknown[] = [];
     const push = (v: unknown) => {
@@ -4074,6 +4075,7 @@ export async function repoUpdateOrdreFabrication(params: {
       details: {
         patch: params.patch,
         ...(params.cutPlan ? {cut_plan:params.cutPlan} : {}),
+        ...(cancellation?.reservationIds.length ? { released_reservations: cancellation.reservationIds } : {}),
         ...(cancelledPurchaseAllocations.length ? { cancelled_purchase_allocations: cancelledPurchaseAllocations, physical_stock_unchanged: true } : {}),
       },
     });

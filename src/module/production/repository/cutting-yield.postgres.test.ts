@@ -8,6 +8,7 @@ import pool from "../../../config/database";
 import { createPilotFixtureArticle, createPilotFixtureClient } from "../../../__tests__/fixtures/demand-pilot.fixture";
 import { confirmOfScheduleTx } from "../../planning/repository/planning-confirmation.repository";
 import { confirmOfMaterial } from "./of-material-confirmation.repository";
+import { assertMaterialReservationOriginTx } from "./of-material-policy.repository";
 import { recordReceiptOperatorControl } from "../../receptions/repository/receipt-operator-control.repository";
 import { readProcessingLine } from "../../receptions/repository/receipt-processing.repository";
 import { repoCreateStockReceipt } from "../../receptions/repository/receptions.repository";
@@ -21,7 +22,7 @@ import { debitOfMaterial } from "./of-material-debit.repository";
 import { commandMaterialTransfer } from "./material-transfer.repository";
 import { configureOfMaterial, readMaterialTx } from "./of-material.repository";
 import { repoStartExecution, repoPreviewFinishOperation, repoFinishOperation, repoTransitionSegment } from "./production-execution.repository";
-import type { AuditContext } from "./production.repository";
+import { repoUpdateOrdreFabrication, type AuditContext } from "./production.repository";
 
 const database = "cerp_reception_of_2134_fixture";
 function fixtureUrl(value: string | undefined, role: string) {
@@ -284,6 +285,31 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
     const next=(await readOperationReadinessTx(pool,f.ofId)).operations.find(o=>o.id===f.turning);
     expect(next).toMatchObject({canStart:true,availableQuantity:42});
   });
+
+  it("annule un OF sans perdre la barre réservée et conserve le stock si le planning bloque", async () => {
+    const { f, request, batchId } = await prepare(140, 35, 4);
+    const { reservedIds } = await confirmOfMaterial(f.ofId, request, audit, false);
+    expect(reservedIds).toHaveLength(1);
+    const cancel = () => repoUpdateOrdreFabrication({ id: f.ofId, patch: { statut: "ANNULE" }, audit });
+    const readStock = async () => (await pool.query(`
+      SELECT o.statut, r.status, r.qty_consumed::float8 AS consumed, b.qty_total::float8 AS total,
+        b.qty_reserved::float8 AS reserved, h.remaining_length_mm::float8 AS held
+      FROM public.stock_reservations r JOIN public.ordres_fabrication o ON o.id=r.of_id
+      JOIN public.stock_batches b ON b.id=r.stock_batch_id
+      JOIN public.stock_material_bar_reservations h ON h.reservation_id=r.id
+      WHERE r.id=$1 AND b.id=$2`, [reservedIds[0], batchId])).rows[0];
+    await expect(cancel()).rejects.toMatchObject({ code: "OF_CANCELLATION_COMMITMENTS", message: expect.stringContaining("planning") });
+    expect(await readStock()).toMatchObject({ statut: "BROUILLON", status: "ACTIVE", total: stockLength, reserved: 4000, held: 4000 });
+    await owner.query("UPDATE public.planning_events SET status='CANCELLED', archived_at=now(), archived_by=$2 WHERE of_id=$1", [f.ofId, actor]);
+    await owner.query("UPDATE public.stock_reservations SET qty_prepared=1000 WHERE id=$1", [reservedIds[0]]);
+    await expect(cancel()).rejects.toMatchObject({ code: "OF_CANCELLATION_COMMITMENTS", message: expect.stringContaining("préparée") });
+    expect(await readStock()).toMatchObject({ statut: "BROUILLON", status: "ACTIVE", reserved: 4000, held: 4000 });
+    await owner.query("UPDATE public.stock_reservations SET qty_prepared=0 WHERE id=$1", [reservedIds[0]]);
+    await cancel();
+    expect(await readStock()).toEqual({ statut: "ANNULE", status: "RELEASED", consumed: 0, total: stockLength, reserved: 0, held: 0 });
+    await expect(transaction(pool, tx => assertMaterialReservationOriginTx(tx, f.ofId, undefined, f.lot, f.raw), false))
+      .rejects.toMatchObject({ code: "MATERIAL_OF_CLOSED" });
+  }, 45_000);
 
   it("refuse de démarrer avec seulement trois bruts sur quatre réservés", async () => {
     const { f, request } = await prepare(140, 35, 4);
