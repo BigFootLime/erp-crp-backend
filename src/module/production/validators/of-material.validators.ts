@@ -1,3 +1,4 @@
+import {traceabilitySchema} from '../../stock/validators/traceability'
 import {z} from "zod";
 export const materialIdentitySchema=z.object({id:z.coerce.number().int().positive()});
 export const materialSourceRefSchema=z.string().guid();
@@ -20,6 +21,7 @@ export type MaterialConfirmation=Omit<z.infer<typeof materialConfirmationSchema>
 export const materialSupplierSchema=materialCommandSchema.extend({supplierId:z.string().guid(),destinationId:z.string().guid().nullable()}).strict();
 export type MaterialSupplier=z.infer<typeof materialSupplierSchema>;
 export const materialLotVerificationSchema=materialCommandSchema.extend({
+  traceability:traceabilitySchema.optional(),
   batchId:z.string().guid(),grade:text.nullable(),condition:text.nullable(),
   dimensions:z.record(z.string().min(1).max(40),z.number().finite().positive().max(1e9)),
   certificates:z.array(z.object({label:text,documentId:z.string().guid()}).strict()).max(20),

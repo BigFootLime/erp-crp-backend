@@ -987,3 +987,9 @@ La fixture renseigne des taux fictifs pour les sept centres de frais
 introduits après le point de sauvegarde. Le rapport indique le nombre de
 centres sans tarif avant de les renseigner. En service, les centres actifs
 doivent disposer de taux applicables et sourcés propres à l’atelier.
+
+## Loties matière et alternatives de nomenclature
+
+Appliquer avant la nouvelle API les trois patchs du 7 décembre 2026, article_traceability, material_heat_lot et material_purchase_alternatives. Les colonnes sont nullables ou à défaut constant, sans déduction des numéros historiques. Les anciens lecteurs peuvent continuer à ignorer ces champs. Les verrous de schéma ont un délai maximal d’attente de cinq secondes. La création de l’index partiel sur les lignes reçues parcourt la table et bloque les écritures pendant sa création. Prévoir une fenêtre adaptée au volume. En cas de délai dépassé, reprendre le patch transactionnel hors charge.
+
+Contrôler les droits de cerp_app, l’unicité article, propriétaire et coulée dans material_heat_lot, puis le rapprochement des lignes reçues et la copie des alternatives entre révisions. La table de références empêche la suppression d’une matière de remplacement utilisée. Le retour applicatif conserve ces données. Suspendre les nouvelles saisies avec un ancien client qui ignore les déclarations ou les alternatives. Ne supprimer ni les colonnes ni les associations enregistrées.

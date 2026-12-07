@@ -19,6 +19,7 @@ import {
 } from "../../../shared/codes/material-article-code";
 import { canonicalizeStockUnitCode, materialManagementUnit } from "../../../shared/stock-unit";
 import { findCanonicalStockUnit } from "../../../shared/stock-unit.repository";
+import { articleTraceability, type MaterialTraceability } from "../validators/traceability";
 import { HttpError } from "../../../utils/httpError";
 import { calculateMargin } from "../../margin-engine/domain/margin-engine";
 import {
@@ -697,7 +698,7 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       article_material.hauteur_mm::float8 AS material_hauteur_mm,
       article_material.epaisseur_mm::float8 AS material_epaisseur_mm,
       article_material.diametre_mm::float8 AS material_diametre_mm,
-      a.designation_secondary,
+      a.traceability, a.designation_secondary,
       a.internal_reference, a.consumption_mode, a.purchase_pack_qty::float8 AS purchase_pack_qty, a.receipt_quality_required,
       a.commercial_scope,
       ARRAY(SELECT client_id FROM public.article_client_links c WHERE c.article_id=a.id ORDER BY client_id) AS client_ids,
@@ -875,7 +876,7 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
         a.projet_id::int AS projet_id,
         a.code,
         a.designation,
-        a.designation_secondary,
+        a.traceability, a.designation_secondary,
         a.internal_reference, a.consumption_mode, a.purchase_pack_qty::float8 AS purchase_pack_qty, a.receipt_quality_required,
         a.commercial_scope,
         ARRAY(SELECT client_id FROM public.article_client_links c WHERE c.article_id=a.id ORDER BY client_id) AS client_ids,
@@ -1575,6 +1576,7 @@ export async function repoCreateArticleTx(
     await ensurePieceTechniqueExists(client, normalized.piece_technique_id);
   }
 
+  const traceability = articleTraceability(normalized.article_category, body.traceability);
   const articleId = crypto.randomUUID();
 
   const res = await client.query<{ id: string; updated_at: string }>(
@@ -1584,9 +1586,9 @@ export async function repoCreateArticleTx(
         code, designation, designation_secondary, article_type, article_category, family_code, stock_managed, piece_technique_id, unite,
         root_article_id, parent_article_id, version_number, plan_index, status, projet_id,
         lot_tracking, is_sold, is_active, notes,
-        created_by, updated_by
+        created_by, updated_by, traceability
       )
-      VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9::uuid,$10,$11::uuid,$12::uuid,$13,$14,$15,$16,$17,$18,$19,$20,$21,$21)
+      VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9::uuid,$10,$11::uuid,$12::uuid,$13,$14,$15,$16,$17,$18,$19,$20,$21,$21,$22::jsonb)
       RETURNING id::text AS id, updated_at::text AS updated_at
     `,
     [
@@ -1611,6 +1613,7 @@ export async function repoCreateArticleTx(
       body.is_active,
       body.notes ?? null,
       audit.user_id,
+      traceability,
     ]
   );
 
@@ -1653,6 +1656,7 @@ export async function repoCreateArticleTx(
     entity_id: id,
     details: {
       code: generatedCode,
+      traceability,
       designation,
       article_type: normalized.article_type,
       article_category: normalized.article_category,
@@ -1853,6 +1857,7 @@ export async function repoUpdateArticle(
       is_sold: boolean;
       unite: string | null;
       barre_a_decouper: boolean | null;
+      traceability: MaterialTraceability | null;
     }>(
       `
         SELECT
@@ -1879,6 +1884,7 @@ export async function repoUpdateArticle(
           designation_secondary,
           is_sold,
           unite,
+          traceability,
           (SELECT m.barre_a_decouper FROM public.articles_matiere m WHERE m.article_id = public.articles.id) AS barre_a_decouper
         FROM public.articles
         WHERE id = $1::uuid
@@ -1996,6 +2002,11 @@ export async function repoUpdateArticle(
     if (current.code?.startsWith("ST-") && current.article_categories?.includes("sous_traitance") && canonicalUnit !== undefined) {
       assertSubcontractPieceUnit(canonicalUnit ?? "");
     }
+    const traceabilityChanged = patch.traceability !== undefined || current.article_category !== normalized.article_category;
+    const traceability = traceabilityChanged
+      ? articleTraceability(normalized.article_category, patch.traceability)
+      : current.traceability;
+    if (traceabilityChanged) sets.push(`traceability = ${push(traceability)}::jsonb`);
     if (patch.designation !== undefined) sets.push(`designation = ${push(patch.designation)}`);
     if (patch.designation_secondary !== undefined) sets.push(`designation_secondary = ${push(patch.designation_secondary)}`);
     sets.push(`article_type = ${push(normalized.article_type)}`);
@@ -2058,7 +2069,7 @@ export async function repoUpdateArticle(
       entity_id: id,
       details: {
         before: current,
-        after: { ...normalized, ...consumablePolicyPatch(patch), unite: canonicalUnit === undefined ? current.unite : canonicalUnit, designation_secondary: patch.designation_secondary ?? current.designation_secondary, is_sold: patch.is_sold ?? current.is_sold },
+        after: { ...normalized, traceability, ...consumablePolicyPatch(patch), unite: canonicalUnit === undefined ? current.unite : canonicalUnit, designation_secondary: patch.designation_secondary ?? current.designation_secondary, is_sold: patch.is_sold ?? current.is_sold },
       },
     });
 

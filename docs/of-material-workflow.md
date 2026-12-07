@@ -1,5 +1,11 @@
 # OF dossier completion and material coverage
 
+## Rendement d’une barre avant usinage
+
+Sans conversion explicite dans la gamme, une unique découpe directement suivie d’un tournage, fraisage ou d’une reprise peut utiliser le rendement commun des barres de la phase. Il faut une liaison unique dans les deux sens et un nombre entier de pièces par brut supérieur à un. Le calcul se fait à la lecture, y compris sur les OF existants. Il ne confirme ni les exigences ni les lots.
+
+Pour 140 pièces à 35 pièces par brut, la cible est de 4 bruts. Pour 5 pièces au même rendement, elle est de 1 brut. La disponibilité expose alors `piecesPerBlank` sur la découpe. Les débits et transferts restent en bruts. Seuls les bruts bons transférés ouvrent une capacité en pièces à l’usinage. Un rebut de brut ne compte pas comme un rebut de pièce finie. Aucun stock fini n’est créé à la découpe.
+
 ## Opération de découpe de l’OF
 
 La couverture fournit `cuttingOperationIds`. Pour un OF figé, seuls les types `DECOUPE` identifiés sans ambiguïté par phase dans la gamme figée sont proposés, hors opérations annulées. En brouillon, la proposition utilise les types de la gamme technique sélectionnée. Les libellés ne déterminent jamais le type.
@@ -182,3 +188,9 @@ Recette à 10 h 18 : le recalcul tourne sur cerp_test. Un programme déjà termi
 Les engagements conservés séparément disposent d’un panneau permanent, de leurs liens achats/lots et des actions des appels client d’origine. Leur réception reste possible ; après libération, la quantité reste disponible en stock et ne réserve ni l’ancien besoin ni le nouveau. Les allocations suivantes conservent leur intervalle de réception. 25 tests serveur ciblés réussis, compilation complète et 124 PREPARE/EXPLAIN réussis. La copie d’opérations de révision utilise TODO, valeur réelle de l’énumération PostgreSQL.
 
 Recette UI 10 h 31 : DT-000002 v1 téléchargé depuis la demande BCF-925, journal GED de téléchargement vérifié ; retour à la demande conservé. OF-856 : fin estimée passée du 14 au 21 septembre après annonce retardée, fin engagée restée au 7 septembre ; deux rapprochements puis revalidation en cours de fabrication réussis avec 15 réservés et 25 attendus conservés une seule fois.
+
+## Traçabilité et matières de remplacement
+
+La déclaration traceability contient certificate_reference ou no_certificate à true. Pour une matière, elle contient aussi heat_number ou no_heat_number à true. Les déclarations de la fiche et de la réception sont indépendantes. La vérification d’un ancien lot permet de compléter sa déclaration une fois. Le numéro crp_lot_code est commun à une coulée pour le même article et le même propriétaire. Chaque contrôle garde son lot physique, son état et ses mouvements. Le détail du lot expose supplier_receipts avec la commande, la réception, la quantité, son unité et le certificat.
+
+Une ligne MATIERE conserve son article_id prioritaire et la liste ordonnée alternative_article_ids. Une mise à jour sans cette liste la préserve, un tableau vide la retire. La révision et la préparation figent les choix. Chaque proposition évalue séparément la couverture des références autorisées, sans consommation virtuelle du stock des candidats écartés. Le premier choix entièrement couvert est proposé. Les engagements existants priment sur le reclassement du stock. Les références inactives, d’une autre unité ou d’un autre propriétaire ne sont pas des remplacements admissibles.

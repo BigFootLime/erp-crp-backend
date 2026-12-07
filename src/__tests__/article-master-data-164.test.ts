@@ -39,7 +39,7 @@ const validPurchasingCases = Array.from({ length: 40 }, (_, index) => ({
 
 const validMaterialCases = Array.from({ length: 20 }, (_, index) => ({
   designation: `Matière ${index}`,
-  article_category: "matiere" as const,
+  traceability: { no_certificate: true, no_heat_number: true }, article_category: "matiere" as const,
   article_categories: ["matiere_premiere" as const],
   family_code: "MAT",
   article_matiere: index % 2 === 0

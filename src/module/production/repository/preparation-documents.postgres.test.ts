@@ -412,7 +412,7 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
     });
     const preview = await previewStockFinishArticleSVC(spec, actor);
     const issued = await confirmStockFinishArticleSVC(stockArticleFinishConfirmBodySchema.parse({
-      ...spec, decision: "CREATE", preview_hash: preview.preview_hash, spec_fingerprint: preview.spec_fingerprint,
+      ...spec, traceability: { no_certificate: true }, decision: "CREATE", preview_hash: preview.preview_hash, spec_fingerprint: preview.spec_fingerprint,
     }), f.audit, actor, randomUUID());
     const articleId = issued.article.id;
     const article = (await pool.query("SELECT row_version::int FROM public.articles WHERE id=$1", [articleId])).rows[0];

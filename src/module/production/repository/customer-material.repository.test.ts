@@ -9,7 +9,7 @@ import type {CustomerMaterialCommand} from '../validators/customer-material.vali
 const requirements={ownerClientId:'client',grade:'6082',condition:'T651',dimensions:{},certificates:[],manualChecks:[]};
 function coverage(){return {version:'v1',clientId:'client',needs:[{id:'need',key:'source',articleId:'article',designation:'Matière',unit:'u',requirements:{...requirements},blockers:[],supplyMode:'CUSTOMER',required:100,reserved:0,consumed:0,expected:40,receivedBlocked:0}],
   retainedNeeds:[] as Array<{id:string;supply_mode:string;article_id:string;designation:string;requirements:typeof requirements}>,previousNeeds:[] as unknown[],customerCalls:[{id:'call',need_id:'need',client_id:'client',unit:'u',status:'SENT',quantity:40,received:10}]};}
-const body:CustomerMaterialCommand={action:'RECEIVE',expectedVersion:'v1',idempotencyKey:'command',callId:'call',quantity:15,date:'2026-09-08',reference:'LOT-CLIENT-TEST',note:'Réception fictive de recette'};
+const body:CustomerMaterialCommand={action:'RECEIVE',traceability:{no_certificate:true,no_heat_number:true},expectedVersion:'v1',idempotencyKey:'command',callId:'call',quantity:15,date:'2026-09-08',reference:'LOT-CLIENT-TEST',note:'Réception fictive de recette'};
 const audit={user_id:1} as never;
 let current:ReturnType<typeof coverage>;
 let tx:{query:ReturnType<typeof vi.fn>;release:ReturnType<typeof vi.fn>};

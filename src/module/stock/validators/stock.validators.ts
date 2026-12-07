@@ -1,3 +1,4 @@
+import { traceabilityError, traceabilitySchema } from "./traceability";
 import { subcontractDefinitionSchema } from "./subcontract-definition";
 import { createCatalogueSchema } from "../../fournisseurs/validators/fournisseurs.validators";
 import { z } from "zod";
@@ -432,6 +433,7 @@ export const createArticleSchema = z.object({
       sale_price_reference: z.coerce.number().positive().optional().nullable(),
       is_active: z.boolean().optional().default(true),
       notes: z.string().trim().min(1).optional().nullable(),
+      traceability: traceabilitySchema.optional(),
       article_matiere: articleMatiereSchema.optional(),
       procurement: articleProcurementSchema.optional(),
       fourniture_client: fournitureClientSchema.optional(),
@@ -442,6 +444,12 @@ export const createArticleSchema = z.object({
       lot_tracking: body.lot_tracking ?? (body.article_category === "traitement" || (body.article_category === "matiere" && body.stock_managed)),
     }))
     .superRefine((body, ctx) => {
+      if (body.article_category === "matiere" || body.article_category === "traitement") {
+        const message = traceabilityError(body.traceability, body.article_category === "matiere");
+        if (message) ctx.addIssue({ code: "custom", message, path: ["traceability"] });
+      } else if (body.traceability) {
+        ctx.addIssue({ code: "custom", message: "Ces numéros sont réservés aux matières et procédés spéciaux.", path: ["traceability"] });
+      }
       if (body.article_category !== "matiere" && body.article_category !== "fabrique"
         && !(body.article_category === "achat" && body.article_categories?.includes("sous_traitance") && body.subcontract_definition)
         && !body.designation) {
@@ -545,6 +553,7 @@ export const updateArticleSchema = z.object({
       confirm_sale_price_overwrite: z.boolean().optional().default(false),
       sale_price_change_reason: z.string().trim().min(3).max(500).optional().nullable(),
       notes: z.string().trim().min(1).optional().nullable(),
+      traceability: traceabilitySchema.optional(),
       article_matiere: articleMatiereSchema.optional(),
       procurement: articleProcurementSchema.optional(),
       fourniture_client: fournitureClientSchema.optional(),
@@ -751,6 +760,7 @@ export const createLotSchema = z.object({
   body: z
     .object({
       article_id: uuid,
+      traceability: traceabilitySchema.optional(),
       lot_code: z.string().trim().min(1).max(80).optional(),
       supplier_lot_code: z.string().trim().min(1).max(120).optional().nullable(),
       received_at: z.string().trim().optional().nullable(),
@@ -895,6 +905,7 @@ const historicalPfImportSchema = z.object({
     notes: z.string().trim().min(1).max(2000).optional().nullable(),
   }).strict();
 const historicalMpImportSchema = z.object({
+    traceability: traceabilitySchema.optional(),
     kind: z.literal("MP"),
     article_id: uuid.optional(),
     article: createArticleSchema.shape.body.optional(),
@@ -921,6 +932,10 @@ export const historicalImportSchema = z.object({ body: z.discriminatedUnion("kin
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["body", "article_id"], message: "article_id and article creation fields are mutually exclusive" });
     }
     return;
+  }
+  if (value.body.traceability) {
+    const message = traceabilityError(value.body.traceability, true)
+    if (message || value.body.article) ctx.addIssue({ code: "custom", path: ["body","traceability"], message: message ?? "Renseignez les numéros sur la nouvelle fiche matière." })
   }
   if (!value.body.article_id && !value.body.article) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["body", "article_id"], message: "article_id or article is required" });
   if (value.body.article_id && value.body.article) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["body", "article"], message: "article_id and article are mutually exclusive" });

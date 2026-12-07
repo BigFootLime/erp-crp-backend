@@ -1,3 +1,4 @@
+import {repoGetLot} from '../../stock/repository/stock-lots.repository'
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getDocumentStoragePath } from "../../../utils/cerpStorage";
@@ -852,7 +853,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       await pool.query("UPDATE public.reception_fournisseur_lignes SET lot_id=NULL WHERE id=$1", [f.line]);
     }
     const created = await Promise.all(fixtures.map((f, index) =>
-      repoCreateLotForLine(f.receipt, f.line, { supplier_lot_code: `FOU-TR-${index}` }, audit())));
+      repoCreateLotForLine(f.receipt, f.line, { traceability:{no_certificate:true}, supplier_lot_code: `FOU-TR-${index}` }, audit())));
     expect(created.map(lot => lot?.lot_code).sort()).toEqual([
       `TR-${next(counters.tr, 1)}`, `TR-${next(counters.tr, 2)}`,
     ]);
@@ -866,6 +867,30 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     expect((await pool.query("UPDATE public.lots SET lot_code=$2 WHERE id=$1",
       [fixtures[0].lot, "LEGACY-FIXTURE-CORRECTED"])).rowCount).toBe(1);
   });
+  it('retains the CRP code for 10 + 11 bars across orders without sharing quality decisions',async()=>{
+    const first=await fixture(0,'PIECE','MP')
+    const supplier=(await pool.query('SELECT fournisseur_id FROM public.receptions_fournisseurs WHERE id=$1',[first.receipt])).rows[0].fournisseur_id
+    async function receive(quantity:number,heat:string|null,cert:string){
+      const receipt=randomUUID(),line=randomUUID(),order=randomUUID(),orderLine=randomUUID()
+      await pool.query("INSERT INTO public.commande_fournisseur(id,code,fournisseur_id,statut) VALUES($1,$2,$3,'ENVOYEE')",[order,'CF-'+order,supplier])
+      await pool.query("INSERT INTO public.commande_fournisseur_ligne(id,commande_id,type,designation,quantite,article_id,unite,unite_stock,coef_conversion) VALUES($1,$2,'MATIERE','PL-303',$3,$4,'barre','mm',3000)",[orderLine,order,quantity,first.id])
+      await pool.query("INSERT INTO public.receptions_fournisseurs(id,reception_no,fournisseur_id,status,created_by,updated_by) VALUES($1,$2,$3,'OPEN',$4,$4)",[receipt,'RF-'+receipt,supplier,user])
+      await pool.query("INSERT INTO public.reception_fournisseur_lignes(id,reception_id,line_no,article_id,qty_received,unite,stock_unit,stock_conversion_coef,created_by,updated_by,commande_fournisseur_ligne_id) VALUES($1,$2,1,$3,$4,'barre','mm',3000,$5,$5,$6)",[line,receipt,first.id,quantity,user,orderLine])
+      return (await repoCreateLotForLine(receipt,line,{traceability:{certificate_reference:cert,...(heat?{heat_number:heat}:{no_heat_number:true})}},audit()))!
+    }
+    const [a,b]=await Promise.all([receive(10,'XXXX01','C1'),receive(11,' xxxx01 ','C2')])
+    expect(a.lot_code).toBe(b.lot_code)
+    expect(a.lot_id).not.toBe(b.lot_id)
+    for(const lot of [a,b]){
+      const detail=await repoGetLot(lot.lot_id!)
+      expect(detail).toMatchObject({material_properties:{crp_lot_code:a.lot_code},supplier_receipts:expect.arrayContaining([
+        expect.objectContaining({quantity:10,certificate_reference:'C1'}),expect.objectContaining({quantity:11,certificate_reference:'C2'})
+      ])})
+      expect(detail).toHaveProperty('supplier_receipts.length',2)
+    }
+    const [c,d,e]=await Promise.all([receive(1,null,'C3'),receive(1,null,'C4'),receive(1,'XXXX02','C5')])
+    expect(new Set([a.lot_code,c.lot_code,d.lot_code,e.lot_code]).size).toBe(4)
+  })
   it('receives grouped physical bars per supplier lot and replays without duplicate stock',async()=>{
     const f=await fixture(0,'CONSUMABLE'),orderId=randomUUID(),orderLineId=randomUUID();
     const supplierId=(await pool.query('SELECT fournisseur_id::text AS id FROM public.receptions_fournisseurs WHERE id=$1',[f.receipt])).rows[0].id;
@@ -883,7 +908,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       SELECT $1,document_type,$3,$3,$4,mime_type,size_bytes,sha256,created_by FROM public.reception_fournisseur_documents WHERE reception_id=$2`,[draft.id,f.receipt,documentName,documentPath]);
     const expected=(await readExpectedReceiptLinesTx(pool,{page:1,pageSize:100},[orderLineId])).items[0];
     expect(expected.materialBarProposal).toMatchObject({required:true,groups:[{lengthMm:3000,count:4}]});
-    const choice={lineId:orderLineId,expectedVersion:expected.version,quantity:2,destination:{magasinId:warehouse,emplacementId:place},supplierLotCode:null,packs:[],overReceiptReason:null};
+    const choice={traceability:{no_certificate:true,no_heat_number:true},lineId:orderLineId,expectedVersion:expected.version,quantity:2,destination:{magasinId:warehouse,emplacementId:place},supplierLotCode:null,packs:[],overReceiptReason:null};
     await expect(confirmGroupedReceipt(draft.id,{idempotencyKey:randomUUID(),lines:[choice]},audit())).rejects.toMatchObject({code:'RECEIPT_CLIENT_UPDATE_REQUIRED'});
     await expect(confirmGroupedReceipt(draft.id,{idempotencyKey:randomUUID(),evidencePolicy:RECEIPT_EVIDENCE_POLICY,lines:[choice]},audit())).rejects.toMatchObject({code:'RECEIPT_CERTIFICATE_REQUIRED'});
     const certificateName=`fixture-grouped-ccpu-${draft.id}.pdf`,certificatePath=path.join(getDocumentStoragePath('receptions'),certificateName);
@@ -897,7 +922,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     await expect(confirmGroupedReceipt(draft.id,{idempotencyKey:randomUUID(),evidencePolicy:RECEIPT_EVIDENCE_POLICY,lines:[choice]},audit())).rejects.toMatchObject({code:'MATERIAL_BAR_RECEIPT_REQUIRED'});
     expect((await pool.query('SELECT count(*)::int AS count FROM public.reception_fournisseur_lignes WHERE reception_id=$1',[draft.id])).rows[0].count).toBe(0);
     const previous = BigInt((await pool.query("SELECT last_material_number::text AS last FROM public.stock_lot_code_counters")).rows[0].last);
-    const request:ConfirmGroupedReceipt={idempotencyKey:randomUUID(),evidencePolicy:RECEIPT_EVIDENCE_POLICY,lines:[{...choice,packs:[{quantity:1,supplierLotCode:'SUP-A',materialBars:[{lengthMm:3000,count:1}]},{quantity:1,supplierLotCode:'SUP-B',materialBars:[{lengthMm:1500,count:2}]}]}]};
+    const request:ConfirmGroupedReceipt={idempotencyKey:randomUUID(),evidencePolicy:RECEIPT_EVIDENCE_POLICY,lines:[{...choice,traceability:undefined,packs:[{traceability:{heat_number:'A',no_certificate:true},quantity:1,supplierLotCode:'SUP-A',materialBars:[{lengthMm:3000,count:1}]},{traceability:{heat_number:'B',no_certificate:true},quantity:1,supplierLotCode:'SUP-B',materialBars:[{lengthMm:1500,count:2}]}]}]};
     const result=await confirmGroupedReceipt(draft.id,request,audit());
     expect(result.state).toBe('CONFIRMED');expect(result.lines).toHaveLength(2);
     const firstLotCode = `MP-${previous + 1n}`, secondLotCode = `MP-${previous + 2n}`;

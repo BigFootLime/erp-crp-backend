@@ -96,7 +96,8 @@ export type PreparationOrder = {
 // Missing prices use the legacy representation so existing draft fingerprints
 // and matching inspection sheets survive the additive schema change.
 export const TECHNICAL_PURCHASE_SNAPSHOT_SQL = `
-  (to_jsonb(p) - 'forfait_ht' - 'minimum_facturation_ht')
+  (to_jsonb(p) - 'forfait_ht' - 'minimum_facturation_ht' - 'alternative_article_ids')
+  || CASE WHEN cardinality(p.alternative_article_ids)>0 THEN jsonb_build_object('alternative_article_ids',p.alternative_article_ids) ELSE '{}'::jsonb END
   || jsonb_strip_nulls(jsonb_build_object('forfait_ht', p.forfait_ht, 'minimum_facturation_ht', p.minimum_facturation_ht))
 `;
 

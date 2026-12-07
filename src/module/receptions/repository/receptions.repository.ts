@@ -1,3 +1,4 @@
+import { lotProperties } from '../../stock/repository/heat-lot'
 import type { PoolClient } from "pg"
 import { readOffStockSurplusTx } from './off-stock-surplus.repository'
 import {receiptUnitConversion,convertedStockQuantity} from "../domain/receipt-unit-conversion"
@@ -391,7 +392,10 @@ async function selectLineDetail(tx: DbQueryer, lineId: string): Promise<Receptio
         l.unite,
         l.supplier_lot_code,
         l.lot_id::text AS lot_id,
-        lot.lot_code,
+        COALESCE(l.crp_lot_code,lot.lot_code) AS lot_code,
+        lot.lot_code AS physical_lot_code, l.traceability,
+        CASE WHEN a.article_category='matiere' THEN 'matiere'
+             WHEN a.article_category='traitement' OR EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=a.id) THEN 'traitement' END AS trace_kind,
         lot.lot_status,
         i.status AS inspection_status,
         i.decision AS inspection_decision,
@@ -571,7 +575,10 @@ export async function repoGetReception(id: string, treatmentActor?: number): Pro
         l.unite,
         l.supplier_lot_code,
         l.lot_id::text AS lot_id,
-        lot.lot_code,
+        COALESCE(l.crp_lot_code,lot.lot_code) AS lot_code,
+        lot.lot_code AS physical_lot_code, l.traceability,
+        CASE WHEN a.article_category='matiere' THEN 'matiere'
+             WHEN a.article_category='traitement' OR EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=a.id) THEN 'traitement' END AS trace_kind,
         lot.lot_status,
         i.status AS inspection_status,
         i.decision AS inspection_decision,
@@ -822,7 +829,7 @@ export async function repoCreateReception(body: CreateReceptionBodyDTO, audit: A
 
 /** Trusted orchestration from a customer material call. Receipt lines, lots,
  * inspections, documents and later IN posting use the existing receipt flow. */
-export async function createCustomerMaterialReceiptTx(tx:PoolClient,input:{callId:string;clientId:string;articleId:string;designation:string;quantity:number;unit:string;date:string;reference:string;note:string},audit:AuditContext){
+export async function createCustomerMaterialReceiptTx(tx:PoolClient,input:{traceability:CreateLotForLineBodyDTO['traceability'];callId:string;clientId:string;articleId:string;designation:string;quantity:number;unit:string;date:string;reference:string;note:string},audit:AuditContext){
   const receptionNo=await reserveReceptionNo(tx)
   const reception=(await tx.query<{id:string;reception_no:string}>(`INSERT INTO public.receptions_fournisseurs
     (reception_no,origin_type,client_proprietaire_id,fournisseur_id,status,reception_date,supplier_reference,commentaire,created_by,updated_by)
@@ -832,7 +839,7 @@ export async function createCustomerMaterialReceiptTx(tx:PoolClient,input:{callI
     details:{reception_no:reception.reception_no,client_id:input.clientId,call_id:input.callId}})
   const line=await repoCreateLine(reception.id,{article_id:input.articleId,designation:input.designation,qty_received:input.quantity,unite:input.unit,supplier_lot_code:input.reference,notes:input.note},audit,{client:tx,customerCallId:input.callId})
   if(!line)throw new Error('Customer receipt line was not created')
-  const lot=await repoCreateLotForLine(reception.id,line.id,{supplier_lot_code:input.reference,received_at:input.date,notes:input.note},audit,tx)
+  const lot=await repoCreateLotForLine(reception.id,line.id,{traceability:input.traceability,supplier_lot_code:input.reference,received_at:input.date,notes:input.note},audit,tx)
   if(!lot?.lot_id)throw new Error('Customer receipt lot was not created')
   return {receptionId:reception.id,receptionNo:reception.reception_no,lineId:line.id,lotId:lot.lot_id}
 }
@@ -1127,6 +1134,7 @@ export async function repoCreateLotForLine(
       [line.article_id]
     )
     const lotCode = await generateStockLotCode(tx, article.rows[0]?.article_category)
+    const properties = await lotProperties(tx, line.article_id, article.rows[0]?.article_category ?? '', line.owner_client_id, lotCode, body.traceability)
     const supplierLotCode = body.supplier_lot_code ?? line.supplier_lot_code ?? null
 
     let lotId: string
@@ -1145,9 +1153,9 @@ export async function repoCreateLotForLine(
             lot_status_note,
             created_by,
             updated_by,
-            client_proprietaire_id
+            client_proprietaire_id, material_properties
           )
-          VALUES ($1::uuid,$2,$3,$4::date,$5::date,$6::date,$7,$8,$9,$10,$10,$11)
+          VALUES ($1::uuid,$2,$3,$4::date,$5::date,$6::date,$7,$8,$9,$10,$10,$11,$12::jsonb)
           RETURNING id::text AS id
         `,
         [
@@ -1161,7 +1169,7 @@ export async function repoCreateLotForLine(
           line.processing_policy==='PIECES_CONTROLE_EMBALLAGE'?'QUARANTAINE':'EN_ATTENTE',
           null,
           audit.user_id,
-          line.owner_client_id,
+          line.owner_client_id, JSON.stringify(properties),
         ]
       )
       lotId = ins.rows[0]?.id ?? ""
@@ -1177,20 +1185,20 @@ export async function repoCreateLotForLine(
       `
         UPDATE public.reception_fournisseur_lignes
         SET
-          lot_id = $1::uuid,
+          lot_id = $1::uuid, crp_lot_code = $5, traceability = COALESCE($6::jsonb,traceability),
           supplier_lot_code = COALESCE(supplier_lot_code, $2),
           updated_at = now(),
           updated_by = $3
         WHERE id = $4::uuid
       `,
-      [lotId, supplierLotCode, audit.user_id, lineId]
+      [lotId, supplierLotCode, audit.user_id, lineId, properties.crp_lot_code ?? null, properties.traceability ?? null]
     )
 
     await insertAuditLog(tx, audit, {
       action: "receptions.lines.create_lot",
       entity_type: "lots",
       entity_id: lotId,
-      details: { reception_id: receptionId, line_id: lineId, lot_code: lotCode, lot_status: line.processing_policy==='PIECES_CONTROLE_EMBALLAGE'?'QUARANTAINE':'EN_ATTENTE' },
+      details: { reception_id: receptionId, line_id: lineId, lot_code: lotCode, crp_lot_code: properties.crp_lot_code, lot_status: line.processing_policy==='PIECES_CONTROLE_EMBALLAGE'?'QUARANTAINE':'EN_ATTENTE' },
     })
 
     const detail = await selectLineDetail(tx, lineId)

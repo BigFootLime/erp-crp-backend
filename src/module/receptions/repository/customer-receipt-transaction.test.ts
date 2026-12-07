@@ -10,7 +10,7 @@ vi.mock('./receptions-realtime.repository',()=>({enqueueReceptionChanged:vi.fn()
 import {withRealtimeOutboxTransaction} from '../../../shared/realtime/realtime-outbox-transaction';
 import {createCustomerMaterialReceiptTx,repoCreateLine,repoCreateLotForLine,type AuditContext} from './receptions.repository';
 const audit:AuditContext={user_id:1,ip:null,user_agent:null,device_type:null,os:null,browser:null,path:null,page_key:null,client_session_id:null};
-const input={callId:'call',clientId:'client',articleId:'article',designation:'Matière client',quantity:15,unit:'u',date:'2026-09-08',reference:'LOT-CLIENT-TEST',note:'Réception partielle fictive'};
+const input={traceability:{no_certificate:true,no_heat_number:true},callId:'call',clientId:'client',articleId:'article',designation:'Matière client',quantity:15,unit:'u',date:'2026-09-08',reference:'LOT-CLIENT-TEST',note:'Réception partielle fictive'};
 let tx:{query:ReturnType<typeof vi.fn>;release:ReturnType<typeof vi.fn>},lotCreated:boolean;
 let receiptOwner:string|null,articleOwner:string|null,articleCategory:string;
 beforeEach(()=>{
@@ -35,7 +35,7 @@ beforeEach(()=>{
 describe('customer receipt transaction and ownership',()=>{
   it('inherits a client-owned material lot from the article when the supplier receipt has no owner',async()=>{
     receiptOwner=null;
-    await repoCreateLotForLine('receipt','line',{},audit,tx as never);
+    await repoCreateLotForLine('receipt','line',{traceability:input.traceability},audit,tx as never);
     const lot=tx.query.mock.calls.find(([sql])=>sql.includes('INSERT INTO public.lots'));
     expect(lot?.[1]?.[10]).toBe('client');
     expect(m.code).toHaveBeenCalledWith(tx, 'matiere');
@@ -47,7 +47,7 @@ describe('customer receipt transaction and ownership',()=>{
   ])('uses the persisted article category $category for a received lot', async ({ category, lotCode }) => {
     articleCategory = category;
     m.code.mockResolvedValue(lotCode);
-    await repoCreateLotForLine('receipt', 'line', {}, audit, tx as never);
+    await repoCreateLotForLine('receipt', 'line', {traceability:{no_certificate:true}}, audit, tx as never);
     const lot = tx.query.mock.calls.find(([sql]) => sql.includes('INSERT INTO public.lots'));
     expect(m.code).toHaveBeenCalledExactlyOnceWith(tx, category);
     expect(lot?.[1]?.[1]).toBe(lotCode);

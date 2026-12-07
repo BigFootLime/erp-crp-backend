@@ -98,8 +98,8 @@ export async function postPieceReceiptStockTx(
     const lotCode = await generateStockLotCode(tx, "matiere");
     const lot = (
       await tx.query<{ id: string }>(
-        `INSERT INTO public.lots(article_id,lot_code,supplier_lot_code,received_at,notes,lot_status,lot_status_note,created_by,updated_by,client_proprietaire_id)
-      SELECT $1::uuid,$2,source.supplier_lot_code,source.received_at,$3,'LIBERE',$4,$5,$5,source.client_proprietaire_id FROM public.lots source WHERE source.id=$6::uuid RETURNING id::text`,
+        `INSERT INTO public.lots(article_id,lot_code,supplier_lot_code,received_at,notes,lot_status,lot_status_note,created_by,updated_by,client_proprietaire_id,material_properties)
+      SELECT $1::uuid,$2,source.supplier_lot_code,source.received_at,$3,'LIBERE',$4,$5,$5,source.client_proprietaire_id,source.material_properties FROM public.lots source WHERE source.id=$6::uuid RETURNING id::text`,
         [
           line.stockArticleId,
           lotCode,

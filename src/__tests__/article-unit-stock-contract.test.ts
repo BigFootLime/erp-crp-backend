@@ -85,7 +85,7 @@ describe("#475 article/stock unit contract", () => {
       return { rows: [] };
     });
     const body = createArticleSchema.parse({ body: {
-      article_category: "matiere", article_categories: ["matiere_premiere"], family_code: "PL",
+      traceability: { no_certificate: true, no_heat_number: true }, article_category: "matiere", article_categories: ["matiere_premiere"], family_code: "PL",
       unite: barToCut ? "u" : "mm",
       article_matiere: { barre_a_decouper: barToCut, nuance_id: 1, etat_id: 2, largeur_mm: 57, epaisseur_mm: 1 },
     } }).body;
@@ -93,6 +93,7 @@ describe("#475 article/stock unit contract", () => {
     expect(result.unite).toBe(barToCut ? "mm" : "u");
     const insert = query.mock.calls.find(([sql]) => sql.includes("INSERT INTO public.articles ("));
     expect(insert?.[1]?.[9]).toBe(result.unite);
+    expect(insert?.[1]?.[21]).toEqual(body.traceability);
   });
 
   it.each([

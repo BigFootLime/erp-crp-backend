@@ -213,6 +213,7 @@ export type ArticleOpenSupplierOrder = {
 };
 
 export type StockArticleListItem = {
+  traceability?: import("../validators/traceability").MaterialTraceability | null;
   internal_reference?: string | null;
   commercial_scope?: 'CLIENTS' | 'CRP' | null;
   client_ids?: string[];

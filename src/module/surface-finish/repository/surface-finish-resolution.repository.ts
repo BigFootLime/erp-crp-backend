@@ -847,6 +847,7 @@ export async function repoConfirmStockFinishArticle(
         client,
         {
           designation: texts.designation,
+          traceability: body.traceability,
           designation_secondary: null,
           article_type: GENERATED_ARTICLE_TAXONOMY.article_type,
           article_category: GENERATED_ARTICLE_TAXONOMY.article_category,
@@ -1311,6 +1312,7 @@ export async function repoConfirmOperationFinish(
         client,
         {
           designation: texts.designation,
+          traceability: body.traceability,
           designation_secondary: null,
           article_type: GENERATED_ARTICLE_TAXONOMY.article_type,
           article_category: GENERATED_ARTICLE_TAXONOMY.article_category,

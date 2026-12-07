@@ -17,7 +17,7 @@ import {readWipOpeningCheckpointsTx} from '../wip-opening/wip-opening-read.repos
 import { IMPORTED_INSPECTION_EVIDENCE_SQL } from './imported-inspection.sql';
 import { SUBCONTRACT_FINISHED_STOCK } from "../../receptions/repository/receipt-subcontract-stock-evidence";
 import { OPERATION_DEPENDENCY_EDGES, readOperationProgress } from "./of-operation-progress.sql";
-import { physicalOperationTargets, physicalOutputForInput } from "../domain/physical-operation-quantities";
+import { barMachiningYield, physicalOperationTargets, physicalOutputForInput } from "../domain/physical-operation-quantities";
 import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 
 type OperationRow = {source_operation:object|null;version_id:string|null;programming_preparation?:ProgrammingPreparation;id:string;kind:string|null;machine_id:string|null;machine_status:string|null;machine_unavailable:boolean;good:number;scrap:number;pending:number;rework:number;updated_at:string;program_required:boolean;program_ready:boolean;quality_blocked:boolean;inspection_missing:boolean;conversion_input_qty:number|null;conversion_output_qty:number|null};
@@ -103,14 +103,15 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     .map(operation => {
       const row = rowsById.get(operation.id);
       return {
-        id: operation.id,
+        id: operation.id, kind: row?.kind,
         conversion: row?.conversion_input_qty && row.conversion_output_qty
           ? { input: row.conversion_input_qty, output: row.conversion_output_qty }
           : null,
       };
     });
   const finishingQuantity = finishingMember?.released_quantity ?? dossier.quantity;
-  const physicalTargets = physicalOperationTargets(physicalRoute, finishingQuantity);
+  const barYield = barMachiningYield(physicalRoute, coverage.needs, dependencies);
+  const physicalTargets = physicalOperationTargets(physicalRoute, finishingQuantity, barYield);
   const physicalRouteIndex = new Map(physicalRoute.map((operation, index) => [operation.id, index]));
   const external=await readSubcontractFlows(tx,predecessorIds);
   const externalTransfers=await readExternalTransfers(tx,external);
@@ -137,7 +138,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     const row=rowsById.get(op.id);
     const targetQuantity = physicalTargets.get(op.id) ?? finishingQuantity;
     const routeIndex = physicalRouteIndex.get(op.id) ?? -1;
-    const conversion = physicalRoute[routeIndex]?.conversion ?? null;
+    const conversion = physicalRoute[routeIndex]?.conversion ?? (barYield?.successorId === op.id ? barYield.conversion : null);
     const predecessorEdges = dependencies.filter(dependency => dependency.successor === op.id);
     const conversionBlocked = conversion !== null && (predecessorEdges.length !== 1
       || predecessorEdges[0]?.predecessor !== physicalRoute[routeIndex - 1]?.id);
@@ -159,7 +160,9 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
         ? Math.min(...componentCoverage.items.map(item => Number(item.quantityPerParent)>0
           ? Math.floor((item.consumedQuantity+item.usable)/Number(item.quantityPerParent)+1e-9) : 0)) : undefined,
       componentsMissing:row?.kind==='ASSEMBLAGE'&&componentMissing,materials:materialFacts.get(op.id)??[],
-      wholeOfMaterialBlockers:[...missingMaterial.map(n=>`${n.designation} : ${n.missing} ${n.unit??''} à couvrir physiquement.${n.blockers.length?' '+n.blockers.join(' '):''}`),...(originBlock?[originBlock]:[])],
+      wholeOfMaterialBlockers:[...missingMaterial.map(n=>n.missing===0
+        ? `${n.designation} · ${n.blockers.join(" ")}`
+        : `${n.designation} : ${n.missing} ${n.unit??''} à couvrir physiquement.${n.blockers.length?' '+n.blockers.join(' '):''}`),...(originBlock?[originBlock]:[])],
       predecessors:predecessorEdges.map(d=>{
         const openingPredecessor=openingByOperation.get(d.predecessor);
         const openingGood=openingPredecessor?.quantityGood??0;
@@ -185,12 +188,14 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       })};
     const firstMachining=operations.find(o=>['TOURNAGE','FRAISAGE','REPRISE'].includes(o.kind??''));
     const operationNeeds=coverage.needs.filter(n=>n.operationId===op.id);
-    const quantityKind=row?.kind==='DECOUPE'&&firstMachining?.kind==='TOURNAGE'&&
-      !physicalRoute.some(stage=>stage.conversion!==null)&&operationNeeds.some(n=>n.debitRule?.form==='BAR')?'POTENTIAL' as const:'ACTUAL' as const;
+    const potential = barYield?.cutId === op.id || (row?.kind === 'DECOUPE' && firstMachining?.kind === 'TOURNAGE'
+      && !physicalRoute.some(stage => stage.conversion !== null) && operationNeeds.some(n => n.debitRule?.form === 'BAR'));
+    const quantityKind = potential ? 'POTENTIAL' as const : 'ACTUAL' as const;
     const barSurplusAllowed=row?.kind==='DECOUPE'&&operationNeeds.length>0
       &&operationNeeds.every(n=>n.debitRule?.form==='BAR'&&n.unit?.trim().toLowerCase()==='mm')
       &&dependencies.some(edge=>edge.predecessor===op.id&&dossier.operations.some(next=>next.id===edge.successor&&next.phase>op.phase&&next.status!=='CANCELLED'));
     return {...evaluateOperationReadiness(facts),machineId:row?.machine_id??null,materialOperation:operationNeeds.some(n=>n.debitRule?.form!=='UNIT'||n.consumed<n.required),
+      ...(barYield?.cutId === op.id ? {piecesPerBlank: barYield.conversion.output} : {}),
       assemblyOperation:row?.kind==='ASSEMBLAGE',quantityKind,barSurplusAllowed,
       ...(opening?{openingCheckpoint:{...opening}}:{}),
       successors:dependencies.filter(d=>d.predecessor===op.id).flatMap(d=>{const next=dossier.operations.find(o=>o.id===d.successor);return next?[{id:next.id,label:next.label,minimum:d.minimum??1}]:[]})};
@@ -301,7 +306,13 @@ export async function syncMaterialOfQuantitiesTx(tx:DossierDb,ofId:number,actorI
         (SELECT sum(r.qty_ok) FROM public.of_receipts r JOIN public.stock_movements m ON m.id=r.stock_movement_id AND m.status='POSTED'
          WHERE r.of_id=$1 AND EXISTS(SELECT 1 FROM public.reception_processing_events e JOIN final f ON f.id::text=e.details->>'operationId'
            WHERE e.event_type=$3 AND e.details->>'productionReceiptId'=r.id::text)),0) AS good,
-      COALESCE(sum(d.qty_scrap) FILTER(WHERE a.phase>=finished_unit.first_phase),0) AS scrap
+      COALESCE(sum(d.qty_scrap) FILTER(WHERE a.phase>=finished_unit.first_phase AND NOT EXISTS (
+        SELECT 1 FROM public.production_material_debits debit
+        JOIN public.production_material_debit_sources src ON src.debit_id=COALESCE(debit.compensates_id,debit.id)
+        JOIN public.of_material_needs need ON need.id=src.need_id
+        WHERE debit.declaration_id=d.id AND debit.quantity_kind='POTENTIAL'
+          AND need.debit_rule->>'form'='BAR' AND (need.debit_rule->>'piecesPerBlank')::numeric>1
+      )),0) AS scrap
       FROM public.production_quantity_declarations d JOIN active a ON a.id=d.operation_id CROSS JOIN finished_unit)
     UPDATE public.ordres_fabrication o SET quantite_bonne=totals.good,quantite_rebut=totals.scrap,updated_at=now(),updated_by=$2 FROM totals WHERE o.id=$1`,[ofId,actorId,SUBCONTRACT_FINISHED_STOCK]);
 }

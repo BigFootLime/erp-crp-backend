@@ -60,13 +60,13 @@ export const OP_COLS = `
   o.machine_ids, o.programmation_minutes::float8 AS programmation_minutes, o.amelioration_continue,
   ARRAY(SELECT m.name FROM public.machines m
     WHERE m.id = ANY(COALESCE(o.machine_ids, ARRAY[o.machine_id])) ORDER BY m.name,m.id) AS machine_names,
-  COALESCE((SELECT jsonb_agg(jsonb_build_object('achat_id',p.id,'article_id',a.id,'code',a.code,'designation',a.designation,'quantite',p.quantite,'unite',p.unite_prix,'longueur_mm',p.longueur_mm,'quantite_pieces',p.quantite_pieces,'coefficient_chute',p.coefficient_chute) ORDER BY a.code,p.id)
+  COALESCE((SELECT jsonb_agg(jsonb_build_object('achat_id',p.id,'article_id',a.id,'traceability',a.traceability,'alternative_article_ids',p.alternative_article_ids,'code',a.code,'designation',a.designation,'quantite',p.quantite,'unite',p.unite_prix,'longueur_mm',p.longueur_mm,'quantite_pieces',p.quantite_pieces,'coefficient_chute',p.coefficient_chute) ORDER BY a.code,p.id)
     FROM public.pieces_techniques_achats p JOIN public.articles a ON a.id=p.article_id
     JOIN public.pieces_techniques_operations linked ON linked.id=p.gamme_operation_id
     WHERE p.type_achat='MATIERE'
       AND COALESCE(linked.gamme_source_operation_id,linked.id)=COALESCE(o.gamme_source_operation_id,o.id)
       AND p.piece_technique_version_id=(SELECT gamme.piece_technique_version_id FROM public.gammes gamme WHERE gamme.id=o.gamme_id)),'[]'::jsonb) AS matieres,
-  COALESCE((SELECT jsonb_agg(jsonb_build_object('achat_id',p.id,'article_id',a.id,'code',a.code,'designation',f.designation_courte,'fournisseur_nom',p.fournisseur_nom,'fournisseur_id',p.fournisseur_id) ORDER BY r.slot)
+  COALESCE((SELECT jsonb_agg(jsonb_build_object('achat_id',p.id,'article_id',a.id,'traceability',a.traceability,'code',a.code,'designation',f.designation_courte,'fournisseur_nom',p.fournisseur_nom,'fournisseur_id',p.fournisseur_id) ORDER BY r.slot)
     FROM public.gamme_operation_finitions r JOIN public.surface_finish_revisions v ON v.id=r.finish_revision_id JOIN public.surface_finishes f ON f.id=v.finish_id JOIN public.articles a ON a.id=r.article_id LEFT JOIN public.pieces_techniques_achats p ON p.id=r.achat_ligne_id WHERE r.gamme_operation_id=o.id),'[]'::jsonb) AS procedes_speciaux,
   o.tp::float8 AS tp, o.tf_unit::float8 AS tf_unit, o.qte::float8 AS qte, o.coef::float8 AS coef,
   o.prix_vente_horaire::float8 AS prix_vente_horaire, o.taux_horaire::float8 AS taux_horaire, o.taux_horaire_source, o.taux_horaire_effective_at::text AS taux_horaire_effective_at,
@@ -97,8 +97,8 @@ export type GammeOperationDTO = {
   amelioration_continue: string | null;
   preparation_issues?: string[];
   prix_vente_horaire: number|null;
-  procedes_speciaux?: Array<{achat_id:string|null;article_id:string;code:string;designation:string;fournisseur_nom:string|null;fournisseur_id:string|null}>;
-  matieres?: Array<{achat_id:string;article_id:string;code:string;designation:string;quantite:number;unite:string|null;longueur_mm?:number|null;quantite_pieces?:number|null;coefficient_chute?:number|null}>;
+  procedes_speciaux?: Array<{traceability?:import("../../stock/validators/traceability").MaterialTraceability|null;achat_id:string|null;article_id:string;code:string;designation:string;fournisseur_nom:string|null;fournisseur_id:string|null}>;
+  matieres?: Array<{alternative_article_ids?:string[];traceability?:import("../../stock/validators/traceability").MaterialTraceability|null;achat_id:string;article_id:string;code:string;designation:string;quantite:number;unite:string|null;longueur_mm?:number|null;quantite_pieces?:number|null;coefficient_chute?:number|null}>;
   id: string;
   piece_technique_id: string;
   gamme_id: string | null;

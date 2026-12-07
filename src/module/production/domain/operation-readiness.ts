@@ -35,7 +35,7 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
     "Le planning de cet OF doit être validé avant le démarrage.", "Valider le planning", "planning");
   if (["DONE", "CANCELLED", "BLOCKED"].includes(f.status)) block("OPERATION_UNAVAILABLE", f.status === "DONE" ? "Cette opération est déjà terminée." : "Cette opération est suspendue ou annulée.", "Consulter l’opération", "operations");
   if (f.machineBlocked) block("MACHINE_UNAVAILABLE", "La ressource affectée est indisponible.", "Vérifier la ressource ou la réaffecter", "planning");
-   if (f.preparationMissing) block("MATERIAL_PREPARATION_MISSING", "Un besoin matière n’est pas encore relié à son opération.", "Compléter la préparation matière", "matiere");
+   if (f.preparationMissing) block("MATERIAL_PREPARATION_MISSING", "La préparation matière de l’OF reste à confirmer ou à rapprocher.", "Compléter la préparation matière", "matiere");
    if (f.inspectionMissing) block("INSPECTION_REQUIRED", "La fiche d’autocontrôle de cet OF n’est pas encore prête.", "Publier le plan de contrôle puis générer la fiche", "qualite");
   if (f.programRequired && !f.programReady) block("PROGRAM_REQUIRED", "Le programme requis n’est pas encore disponible.", "Terminer et référencer le programme", "programmation");
   if (f.qualityBlocked) block("QUALITY_BLOCKED", "Un contrôle applicable ou une non-conformité bloque cette opération.", "Consulter le contrôle et sa décision", "qualite");
@@ -49,11 +49,11 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
       "Confirmer la séparation sur l’OF commun", "operations");
   }
   for(const reason of f.wholeOfMaterialBlockers??[]) block('OF_FULL_MATERIAL_REQUIRED',reason,
-    'Réserver toute la matière de l’OF ; les achats attendus ne permettent pas de démarrer', 'matiere');
+    'Vérifier les exigences et les réservations dans Matière et achats', 'matiere');
   for (const m of f.materials) {
     ceiling = Math.min(ceiling, Math.max(0, Math.floor(m.availableBlanks)));
     for (const reason of m.blockers) block("MATERIAL_BLOCKED", `${m.label} : ${reason}`, "Vérifier les lots réservés", "matiere");
-    if (!m.allowPartial && m.availableBlanks < f.targetQuantity) block("FULL_MATERIAL_REQUIRED", `${m.label} : la gamme exige la couverture de toute la quantité.`, "Couvrir le manque matière", "matiere");
+    if (!m.allowPartial && m.availableBlanks < f.targetQuantity) block("FULL_MATERIAL_REQUIRED", `${m.label} : ${m.availableBlanks} brut${m.availableBlanks === 1 ? '' : 's'} utilisable${m.availableBlanks === 1 ? '' : 's'} sur ${f.targetQuantity} requis pour cette phase.`, "Couvrir le manque matière", "matiere");
   }
   for (const p of f.predecessors) {
     // An explicit released transfer is required for an unfinished predecessor.

@@ -1,3 +1,4 @@
+import { requireTraceability } from '../../stock/validators/traceability'
 import { randomUUID } from "node:crypto";
 import { assertDeliveryNoteTx } from "./receipt-delivery-note.repository";
 import { assertDraftReceiptCertificate } from './receipt-subcontract-documents';
@@ -65,6 +66,12 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
         throw new HttpError(422,'RECEIPT_SERVICE_OFF_STOCK','Une prestation hors stock ne comporte ni lot, ni barres, ni destination de stock.');
       if(choice.quantity>line.remaining+0.000001&&(!roleHasCommandeFournisseurCapability(actor?.role,'over_receipt')||!choice.overReceiptReason||choice.overReceiptReason.length<3))
         throw new HttpError(403,'RECEIPT_OVER_DELIVERY_FORBIDDEN','Une sur-réception exige l’autorisation dédiée et une justification.');
+      if (choice.packs.length && choice.traceability) throw new HttpError(422,'RECEIPT_TRACE_PACK','Renseignez les numéros sur chaque conditionnement.')
+      if (line.requiredCertificate || line.treatmentReturn || line.type==='TRAITEMENT' || line.type==='MATIERE') {
+        for (const entry of choice.packs.length ? choice.packs : [choice]) {
+          requireTraceability(entry.traceability, line.requiredCertificate==='CERTIFICAT_MATIERE' || (!line.requiredCertificate && line.type==='MATIERE'))
+        }
+      }
       if (line.requiredCertificate) {
         await assertDraftReceiptCertificate(tx, receiptId, choice.lineId, line.requiredCertificate);
       }
@@ -91,10 +98,12 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
         const created=await repoCreateLine(receiptId,{article_id:expected.articleId,designation:expected.designation,qty_received:portion.quantity,unite:expected.unit,
           supplier_lot_code:portion.supplierLotCode,commande_fournisseur_ligne_id:choice.lineId,notes:choice.overReceiptReason},audit,{client:tx,batchConfirmation:true});
         if(!created)throw new HttpError(409,'RECEIPT_LINE_NOT_CREATED','La ligne reçue n’a pas pu être enregistrée.');
+        const traceability = (choice.packs[index] ?? choice).traceability
+        if (traceability) await tx.query('UPDATE public.reception_fournisseur_lignes SET traceability=$2::jsonb WHERE id=$1::uuid',[created.id,traceability])
         if(choice.destination)await tx.query('UPDATE public.reception_fournisseur_lignes SET destination_magasin_id=$2::uuid,destination_emplacement_id=$3 WHERE id=$1::uuid',[created.id,choice.destination.magasinId,choice.destination.emplacementId]);
         let lotId:string|null=null,lotCode:string|null=null;
         if(expected.stockManaged||expected.qualityRequired||expected.lotTracking){
-          const lot=await repoCreateLotForLine(receiptId,created.id,{supplier_lot_code:portion.supplierLotCode},audit,tx);
+          const lot=await repoCreateLotForLine(receiptId,created.id,{traceability,supplier_lot_code:portion.supplierLotCode},audit,tx);
           if(!lot?.lot_id)throw new HttpError(409,'RECEIPT_LOT_NOT_CREATED','Le lot reçu n’a pas pu être identifié.');
           lotId=lot.lot_id;lotCode=lot.lot_code;
           if(expected.consumptionMode==='GLOBAL_PACK')await tx.query('UPDATE public.lots SET is_consumable_pack=true WHERE id=$1::uuid',[lotId]);
