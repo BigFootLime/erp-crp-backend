@@ -87,12 +87,9 @@ export async function bindSubcontractIssueAutocontrol(
   if (!paper.length && proofHash) {
     throw new HttpError(422, "SUBCONTRACT_PAPER_SCOPE", "Utilisez la fiche d’autocontrôle de l’opération dotée d’un plan figé.");
   }
-  if (paper.length && !proofHash) {
-    throw new HttpError(422, "SUBCONTRACT_PAPER_FORM_REQUIRED", "Attestez une fiche manuscrite pour chaque opération d’usinage sans plan figé.");
-  }
-  // Paper departures already use the issue ID for their pinned evidence. For other
-  // treatments, persist the decision at departure, never infer it from a later route.
-  if (!paper.length && (planned.length || routeKnown)) {
+  // Keep pinned evidence from clients that still send an attestation. Otherwise
+  // record the frozen-plan requirements so a later route change cannot alter the return.
+  if (!proofHash && (planned.length || routeKnown)) {
     const scope = {
       lotId: input.lotId, operationId: input.operationId, quantity: input.quantity, unit: input.unit,
       proofScope: planned.length ? "REQUIRED" : "NOT_APPLICABLE",

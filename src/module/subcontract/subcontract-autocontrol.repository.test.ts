@@ -2,13 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import type { PoolClient } from "pg";
 import { bindSubcontractIssueAutocontrol } from "./subcontract-autocontrol.repository";
 import { readSubcontractPredecessorsTx } from "../commande-fournisseur/repository/subcontract-purchase.repository";
-import { hasFrozenMachiningAutocontrolPlan } from "../qualite/repository/quality-360.repository";
+import { hasFrozenMachiningAutocontrolPlan, readMachiningAutocontrolLots, recordSubcontractIssueAutocontrol } from "../qualite/repository/quality-360.repository";
 
 vi.mock("../commande-fournisseur/repository/subcontract-purchase.repository", () => ({
   readSubcontractPredecessorsTx: vi.fn(),
 }));
 vi.mock("../qualite/repository/quality-360.repository", () => ({
   hasFrozenMachiningAutocontrolPlan: vi.fn(),
+  readMachiningAutocontrolLots: vi.fn(),
+  recordSubcontractIssueAutocontrol: vi.fn(),
 }));
 vi.mock("./subcontract-paper-proof.repository", () => ({ PAPER_SUBCONTRACT_ISSUE_COMMAND: "SUBCONTRACT_ISSUE_PAPER_PROOF" }));
 
@@ -40,10 +42,23 @@ describe("périmètre d’autocontrôle au départ", () => {
     expect(query).toHaveBeenCalledTimes(1);
   });
 
-  it("maintient le refus du départ si une fiche papier est requise", async () => {
+  it("accepte le départ sans fiche papier pour un usinage sans plan figé", async () => {
     vi.mocked(hasFrozenMachiningAutocontrolPlan).mockResolvedValue(false);
+    vi.mocked(readMachiningAutocontrolLots).mockResolvedValue([{ id: input.lotId }] as Awaited<ReturnType<typeof readMachiningAutocontrolLots>>);
     const {tx,query} = fixture([subcontract,{id:"prev",kind:"FRAISAGE"}]);
-    await expect(bindSubcontractIssueAutocontrol(tx,input,actor)).rejects.toMatchObject({code:"SUBCONTRACT_PAPER_FORM_REQUIRED"});
-    expect(query).toHaveBeenCalledTimes(1);
+    query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: input.lotId }] });
+    await expect(bindSubcontractIssueAutocontrol(tx,input,actor)).resolves.toEqual([]);
+    expect(JSON.parse(query.mock.calls[1][1][5])).toMatchObject({ proofScope: "NOT_APPLICABLE", machiningOperationIds: [] });
+    expect(recordSubcontractIssueAutocontrol).toHaveBeenCalledWith(tx, expect.objectContaining({ originLotId: input.lotId }), actor);
+  });
+
+  it("exige toujours le contrôle numérique pour un plan figé", async () => {
+    vi.mocked(hasFrozenMachiningAutocontrolPlan).mockResolvedValue(true);
+    vi.mocked(readMachiningAutocontrolLots).mockResolvedValue([{ id: input.lotId }] as Awaited<ReturnType<typeof readMachiningAutocontrolLots>>);
+    vi.mocked(recordSubcontractIssueAutocontrol).mockRejectedValueOnce({ code: "SUBCONTRACT_AUTOCONTROL_REQUIRED" });
+    const {tx,query} = fixture([subcontract,{id:"prev",kind:"FRAISAGE"}]);
+    query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: input.lotId }] });
+    await expect(bindSubcontractIssueAutocontrol(tx,input,actor)).rejects.toMatchObject({ code: "SUBCONTRACT_AUTOCONTROL_REQUIRED" });
+    expect(JSON.parse(query.mock.calls[1][1][5])).toMatchObject({ proofScope: "REQUIRED", machiningOperationIds: ["prev"] });
   });
 });
