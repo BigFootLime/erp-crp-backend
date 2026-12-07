@@ -1,3 +1,4 @@
+import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 import type { PoolClient } from "pg";
 import { readOfDossierTx } from "../../production/repository/of-dossier.repository";
 
@@ -57,10 +58,7 @@ export async function readScheduleConfirmationStates(tx: Pick<PoolClient, "query
         FROM public.planning_events e WHERE e.of_operation_id=op.id
       ) events ON true
       LEFT JOIN public.planning_tasks ext ON ext.operation_id=op.id AND events.committed IS NULL
-        AND EXISTS (
-          SELECT 1 FROM jsonb_array_elements(COALESCE(s.technical_snapshot->'operations','[]'::jsonb)) f
-          WHERE f->>'phase'=op.phase::text AND f->>'type_operation'='SOUS_TRAITANCE'
-        )
+        AND ${subcontractOperationSql("op", "s")}
     ), current_schedule AS (
       SELECT id, encode(sha256(convert_to(jsonb_agg(jsonb_build_array(
                operation_id,phase,committed,extract(epoch FROM external_start),extract(epoch FROM external_end)

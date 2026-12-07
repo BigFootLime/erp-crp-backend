@@ -1,12 +1,12 @@
+import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 import type { PoolClient } from "pg";
 
 // Keep the same committed windows and explicit/fallback edges as the dossier
 // and the execution gate. Forecasts are not commitments.
 export const COMMITTED_OPERATION_JOINS = `
   LEFT JOIN public.planning_tasks ext ON ext.operation_id=p.id AND EXISTS(
-    SELECT 1 FROM public.ordres_fabrication owner,
-      LATERAL jsonb_array_elements(COALESCE(owner.technical_snapshot->'operations','[]')) f
-    WHERE owner.id=p.of_id AND f->>'phase'=p.phase::text AND f->>'type_operation'='SOUS_TRAITANCE'
+    SELECT 1 FROM public.ordres_fabrication owner
+    WHERE owner.id=p.of_id AND ${subcontractOperationSql("p", "owner")}
   )
   LEFT JOIN LATERAL(
     SELECT count(*) AS count,min(e.start_ts) AS start_ts,max(e.end_ts) AS end_ts,
@@ -52,7 +52,7 @@ type OperationProgress = {
 /** JSON scalar reused in already-authorized reads. Parameter 1 is the OF ID. */
 export const OPERATION_PROGRESS_SQL = `(
   WITH route AS (
-    SELECT p.id,p.of_id,p.phase,p.designation,p.status,p.started_at,p.ended_at,
+    SELECT p.id,p.of_id,p.phase,p.source_piece_operation_id,p.designation,p.status,p.started_at,p.ended_at,
       lag(p.id) OVER (ORDER BY p.phase,p.id) AS predecessor
     FROM public.of_operations p
     WHERE p.of_id=$1 AND (p.revision_id IS NULL OR EXISTS(

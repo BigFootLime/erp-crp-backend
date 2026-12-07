@@ -1,3 +1,4 @@
+import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import type { PlanningReferenceOfListQuery, PlanningReferenceClientQuery } from "../validators/planning-references.validators";
@@ -127,10 +128,7 @@ export async function repoGetPlanningReferenceOf(id: number): Promise<PlanningOf
       LEFT JOIN public.planning_tasks t ON current_op.is_current AND e.start_ts IS NULL
         AND t.operation_id=op.id AND t.committed_end>t.committed_start
         AND isfinite(t.committed_start) AND isfinite(t.committed_end)
-        AND EXISTS (
-          SELECT 1 FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'operations','[]'::jsonb)) f
-          WHERE f->>'phase'=op.phase::text AND f->>'type_operation'='SOUS_TRAITANCE'
-        )
+        AND ${subcontractOperationSql("op", "o")}
       WHERE o.id=$1::bigint ORDER BY op.phase ASC,op.id ASC`, [id],
   );
   return { ...mapList(base), piece_technique_version_id: base.piece_technique_version_id, technical_readiness: base.technical_readiness,

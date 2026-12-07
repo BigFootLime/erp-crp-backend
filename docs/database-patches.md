@@ -1,5 +1,11 @@
 # Database Patches
 
+## Traitements des anciens OF · 20261207_subcontract_source_operation.sql
+
+Appliquer après les deux correctifs de réception du 1er décembre et avant l’API. Le contrôle de clôture utilise le type de la phase source uniquement si la gamme figée omet le type. La migration vérifie l’empreinte de la fonction en place, puis remplace son corps en transaction. Aucun recalcul de l’historique. La recherche utilise la clé primaire de la phase source. Le délai d’attente de verrou est limité à cinq secondes.
+
+Exécuter le script `support/20261207_subcontract_source_operation.verify.sql` et vérifier le résultat vrai. Pour revenir à l’ancienne règle, rétablir l’API précédente puis exécuter le script `.rollback.sql` du même nom. Les clôtures déjà justifiées restent acquises.
+
 CERP stores SQL patch files in `db/patches/`. The local-first production
 database is PostgreSQL on HYPERBOX2, database `cerp_prod`.
 

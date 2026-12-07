@@ -1,3 +1,4 @@
+import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 import {syncProvisionalSubcontractDraftsTx} from '../../subcontract/subcontract-draft-sync.repository';
 import { reconcileCommandeForOf } from "../../commande-client/repository/commande-production-milestone.repository";
 // Repository du suivi et pointage de production (#274).
@@ -867,6 +868,7 @@ export async function repoOperatorBoard(params: {
   ]);
   const paused=await pool.query(`${EXECUTION_SELECT} WHERE p.operator_user_id=$1::int AND p.status='DONE' AND p.validated_at IS NULL
     AND o.statut IN ('EN_COURS','EN_PAUSE') AND op.status<>'DONE'
+    AND NOT ${subcontractOperationSql("op", "o")}
     AND($2::bigint IS NULL OR p.of_id=$2::bigint) AND($3::uuid IS NULL OR p.operation_id=$3::uuid)
     AND(SELECT e.event_type FROM public.production_pointage_events e WHERE e.pointage_id=p.id ORDER BY e.created_at DESC,e.id DESC LIMIT 1)='PAUSE'
     AND NOT EXISTS(SELECT 1 FROM public.production_pointages successor WHERE successor.previous_segment_id=p.id)
@@ -921,6 +923,7 @@ export async function repoOperatorBoard(params: {
       LEFT JOIN public.machines m ON m.id = op.machine_id
       WHERE (o.statut IN ('EN_COURS', 'EN_PAUSE') ${materialEnabled?"OR (o.statut IN ('BROUILLON','PLANIFIE') AND EXISTS(SELECT 1 FROM public.of_dossier_validations v WHERE v.of_id=o.id AND v.invalidated_at IS NULL))":""})
         AND op.status <> 'DONE'
+        AND NOT ${subcontractOperationSql("op", "o")}
         AND(op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'))
         AND $1::int IS NOT NULL
         ${filter}
@@ -984,12 +987,13 @@ async function lockExecutionContext(
 
   let operation: { id: string; status: string; phase: number; of_id: string; machine_id:string|null } | null = null;
   if (params.operation_id) {
-    const opRes = await tx.query<{ id: string; status: string; phase: number; of_id: string; machine_id:string|null }>(
+    const opRes = await tx.query<{ id: string; status: string; phase: number; of_id: string; machine_id:string|null; external: boolean }>(
       `
-        SELECT id::text AS id, status::text AS status, phase, of_id::text AS of_id,machine_id::text AS machine_id
-        FROM public.of_operations
-        WHERE id = $1::uuid
-        FOR UPDATE
+        SELECT op.id::text AS id, op.status::text AS status, op.phase, op.of_id::text AS of_id, op.machine_id::text AS machine_id,
+               ${subcontractOperationSql("op", "o")} AS external
+        FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id
+        WHERE op.id = $1::uuid
+        FOR UPDATE OF op
       `,
       [params.operation_id]
     );
@@ -1006,6 +1010,10 @@ async function lockExecutionContext(
         "PRODUCTION_EXECUTION_OPERATION_MISMATCH",
         "Cette opération n'appartient pas à l'ordre de fabrication indiqué."
       );
+    }
+    if (opRes.rows[0].external) {
+      throw new HttpError(409, "SUBCONTRACT_ORDER_MANAGED",
+        "Les quantités et la fin de cette opération sont enregistrées par la commande de traitement.");
     }
   }
 
