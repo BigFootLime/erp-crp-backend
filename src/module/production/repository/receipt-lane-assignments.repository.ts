@@ -23,6 +23,7 @@ export async function snapshotReceiptReservations(tx: Tx, stockBatchId: string):
 
 export async function calculateReceiptLaneAssignment(
   tx: Tx, stockBatchId: string, quantity: string, before: ReservationSnapshot,
+  draftDeliveryQuantity = 0n,
 ): Promise<ReceiptLaneDistribution> {
   const rows = (await tx.query<{ id: string; quantity: string; delivery: boolean; assembly: boolean }>(
     `SELECT id::text,qty_reserved::text AS quantity,of_component_requirement_id IS NOT NULL AS assembly,
@@ -36,7 +37,7 @@ export async function calculateReceiptLaneAssignment(
       throw new HttpError(409, "RECEIPT_LANE_RESERVATION_AMBIGUOUS", "Une réservation de réception doit viser une livraison ou un assemblage précis.");
     allocations.push({ reservation_id: row.id, lane: row.assembly ? "ASSEMBLY" : "DELIVERY", quantity: formatCumpDecimal(delta) });
   }
-  return distributeReceiptToStockLanes(quantity, allocations);
+  return distributeReceiptToStockLanes(quantity, allocations, draftDeliveryQuantity);
 }
 
 export async function registerReceiptLaneIntent(tx: Tx, receiptId: string): Promise<void> {

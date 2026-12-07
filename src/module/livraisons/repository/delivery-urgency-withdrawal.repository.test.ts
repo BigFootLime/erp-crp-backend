@@ -49,12 +49,34 @@ describe('atomic urgency withdrawal', () => {
     expect(mocks.read).toHaveBeenCalledTimes(2);
     expect(mocks.quality).toHaveBeenCalledWith(expect.objectContaining({ lotId: 'lot', qty: 0, purpose: 'RESERVE' }));
     expect(mocks.transfer).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ sourceId: 'source', quantity: '2.5', beneficiary: control.current.donorPlan.context }));
-    expect(mocks.refresh).toHaveBeenCalledWith(expect.anything(), [2]);
+    expect(mocks.refresh).toHaveBeenCalledWith(expect.anything(), [2, control.current.request.beneficiary_allocation_id]);
     expect(mocks.ofAudit).toHaveBeenCalledOnce(); expect(mocks.audit).toHaveBeenCalledOnce(); expect(mocks.enqueue).toHaveBeenCalledTimes(2);
     expect(mocks.query.mock.calls[0][0]).toBe('BEGIN');
     expect(mocks.query.mock.calls[1][0]).toContain('SERIALIZABLE');
     expect(mocks.query.mock.calls.at(-1)![0]).toBe('COMMIT'); expect(mocks.release).toHaveBeenCalledOnce();
     expect(result.withdrawal).not.toHaveProperty('transfers.0.reservation_evidence');
+  });
+  it.each([true, false])('cancels only fully covered production without execution evidence (started=%s)', async started => {
+    mocks.query.mockImplementation((sql: string, values: unknown[]) => {
+      if (sql.includes('SELECT o.id::text FROM public.commande_ligne_affaire_allocation')) {
+        expect(sql).toContain('a.qty_to_produce=0');
+        expect(sql).toContain('delivery_urgency_recoveries');
+        expect(values).toEqual([1]);
+        return { rows: [{ id: '42' }] };
+      }
+      if (sql.includes('AS started')) return { rows: [{ started, stock: false, planning: true, grouped: false, children: false }] };
+      if (sql.includes('AS exclusive') && sql.includes('planning_events')) return { rows: [{ id: 'slot', exclusive: true }] };
+      return query(sql, values);
+    });
+    const result = await repoWithdrawDeliveryUrgency(args);
+    expect(result.withdrawal).toMatchObject({
+      cancelled_beneficiary_of_ids: started ? [] : [42], recovery_of_ids: [101],
+    });
+    const writes = mocks.query.mock.calls.filter(([sql]) => sql.includes("SET statut='ANNULE'"));
+    expect(writes).toHaveLength(started ? 0 : 1);
+    if (!started) expect(writes[0][1]).toEqual([42, audit.user_id]);
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('UPDATE public.planning_events'))).toBe(!started);
+    expect(mocks.transfer).toHaveBeenCalledOnce();
   });
   it('replays a committed transfer without consuming stock or approving twice', async () => {
     const first = await repoWithdrawDeliveryUrgency(args);

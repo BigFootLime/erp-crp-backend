@@ -28,6 +28,37 @@ const completeState = {
 };
 
 describe("commande fulfillment invariants", () => {
+  it.each(["AR_ENVOYE", "EN_PRODUCTION"])("requires a consumed urgent transfer before shipping from %s", async (initial) => {
+    let withdrawn = initial === "EN_PRODUCTION";
+    let status = initial;
+    const transitions: string[] = [];
+    const tx = queryable(async (sql, values) => {
+      if (sql.includes("WITH stock_shipped_by_line AS")) return { rows: [completeState] };
+      if (sql.includes("SELECT order_type")) return { rows: [{ order_type: "STANDARD" }] };
+      if (sql.includes("SELECT id::int AS id, numero, client_id")) return { rows: [{ id: 12, numero: "CC-12", client_id: "001" }] };
+      if (sql.includes("SELECT nouveau_statut")) return { rows: [{ nouveau_statut: status }] };
+      if (sql.includes("delivery_urgency_transfers")) {
+        expect(values).toEqual([12]);
+        expect(sql).toContain("transfer.beneficiary_reservation_id = item.reservation_id");
+        expect(sql).toContain("item.qty_consumed > 0");
+        expect(sql).toContain("request.status = 'WITHDRAWN'");
+        return { rows: withdrawn ? [{}] : [] };
+      }
+      if (sql.includes("INSERT INTO commande_historique")) {
+        status = String(values?.[3]);
+        transitions.push(status);
+        return { rows: [{ id: String(transitions.length) }] };
+      }
+      return { rows: [] };
+    });
+    if (!withdrawn) await expect(syncCommandeAfterShipment(tx, 12, 9)).rejects.toMatchObject({ code: "ILLEGAL_COMMAND_STATUS_TRANSITION" });
+    expect(transitions).toEqual([]);
+    withdrawn = true;
+    await expect(syncCommandeAfterShipment(tx, 12, 9)).resolves.toEqual({ advanced: true, status: "LIVRE" });
+    expect(transitions).toEqual(["PRET_LIVRAISON", "LIVRE"]);
+    expect(tx.query.mock.calls.some(([sql]) => sql.includes("urgent_stock_shipment"))).toBe(true);
+  });
+
   it("reconciles a legacy completed delivery before invoice issue without duplicating history on replay", async () => {
     let status = "PRET_LIVRAISON";
     const transitions: unknown[][] = [];

@@ -96,6 +96,7 @@ type AllocationRow = {
   commande_ligne_affaire_allocation_id: number | null
   reservation_quantity: number | null
   reservation_consumed: number | null
+  reservation_held?: boolean
   stock_movement_line_id: string | null
   quantite: number
   unite: string | null
@@ -261,7 +262,14 @@ async function loadShipmentSnapshot(
         reservation.status AS reservation_status,
         reservation.commande_ligne_affaire_allocation_id::bigint AS reservation_commande_ligne_affaire_allocation_id,
         allocation.commande_ligne_affaire_allocation_id::bigint AS commande_ligne_affaire_allocation_id,
+        -- A shared reservation can cover several BLs. Only its prepared part
+        -- belongs to this allocation. Preserve strict checks for unprepared holds.
         reservation.qty_reserved::float8 AS reservation_quantity,
+        (reservation.qty_prepared >= allocation.quantite
+              AND reservation.qty_reserved-reservation.qty_consumed >= reservation.qty_prepared
+              AND reservation.stock_batch_id=allocation.stock_batch_id
+              AND reservation.commande_ligne_affaire_allocation_id=allocation.commande_ligne_affaire_allocation_id
+        ) AS reservation_held,
         reservation.qty_consumed::float8 AS reservation_consumed,
         allocation.stock_movement_line_id::text AS stock_movement_line_id,
         allocation.quantite::float8 AS quantite,
@@ -321,7 +329,10 @@ async function loadShipmentSnapshot(
   return {
     header: row,
     lines: lines.rows,
-    allocations: allocations.rows,
+    // The prepared share is already net of previous shipments on this hold.
+    allocations: allocations.rows.map(allocation => allocation.reservation_held
+      ? { ...allocation, reservation_quantity: allocation.quantite, reservation_consumed: 0 }
+      : allocation),
     document_pack: pack.rows[0] ?? null,
     acknowledgement_sources: acknowledgementSources,
     contract_boundary: await readDeliveryContractBoundary(client, bonLivraisonId),

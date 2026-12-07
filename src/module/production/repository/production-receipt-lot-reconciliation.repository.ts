@@ -42,7 +42,9 @@ export async function reserveReleasedReceiptOutput(tx: Pick<PoolClient, "query">
 
 
 /** Preserve legacy grouped releases; new receipt intents also cover single OFs and assemblies. */
-export async function reconcileReleasedConsolidationLot(tx: Pick<PoolClient, "query">, lotId: string, userId: number) {
+export async function reconcileReleasedConsolidationLot(
+  tx: Pick<PoolClient, "query">, lotId: string, userId: number,
+) {
   await lockStockLaneTopology(tx);
   await assertReceiptLaneAssignmentsInstalled(tx);
   await reconcileLegacyReleasedConsolidationLot(tx, lotId, userId);
@@ -95,21 +97,84 @@ export async function reconcileReleasedConsolidationLot(tx: Pick<PoolClient, "qu
     // Quality entitlement upward into an attributable physical quantity.
     const amount = maximum - maximum % 1_000_000_000n;
     if (amount <= 0n) continue;
+    // A scoped allocation already counts against order demand. Preserve its identity
+    // and move it with the lot. Bind the hold only after transfer to the final batch.
+    const drafts = (await tx.query<{ id: string; quantity: string; delivery_id: string; line_id: number; affair_id: number | null }>(`
+      SELECT a.id::text, a.quantite::text AS quantity, bl.id::text AS delivery_id,
+        line.commande_ligne_id::int AS line_id, source.livraison_affaire_id::int AS affair_id
+      FROM public.bon_livraison_ligne_allocations a
+      JOIN public.bon_livraison_ligne line ON line.id=a.bon_livraison_ligne_id
+      JOIN public.bon_livraison bl ON bl.id=line.bon_livraison_id
+      LEFT JOIN public.commande_ligne_affaire_allocation source ON source.id=a.commande_ligne_affaire_allocation_id
+      WHERE a.lot_id=$1::uuid AND a.article_id=$2::uuid
+        AND a.stock_batch_id=$3::uuid AND a.stock_level_id=$4::uuid AND a.location_id=$5::uuid
+        AND bl.statut='DRAFT' AND a.reservation_id IS NULL
+        AND a.stock_movement_line_id IS NULL AND a.qty_consumed=0
+      ORDER BY bl.id, a.id FOR UPDATE OF bl,a`, [lotId, receipt.article_id, receipt.stock_batch_id,
+        receipt.stock_level_id, receipt.location_id])).rows;
+    const draftQuantity = drafts.reduce((sum, draft) => sum + parseCumpDecimal(draft.quantity), 0n);
+    // An allocation has a single location. Keep partial releases together until covered.
+    if (draftQuantity > amount) continue;
     const quantity = formatCumpDecimal(amount);
     const assignmentGate = await assertOperationalLotQualityEligibility({ client: tx, lotId, qty: Number(quantity), purpose: "RESERVE" });
     const before = await snapshotReceiptReservations(tx, receipt.stock_batch_id);
-    if (receipt.of_status !== "ANNULE")
-      await reserveReleasedReceiptOutput(tx, { ...receipt, qty_ok: Number(quantity), lot_id: lotId,
+    if (receipt.of_status !== "ANNULE" && amount > draftQuantity)
+      await reserveReleasedReceiptOutput(tx, { ...receipt, qty_ok: Number(formatCumpDecimal(amount - draftQuantity)), lot_id: lotId,
         actor_user_id: userId, quality_gate_already_held: true });
-    const allocation = await calculateReceiptLaneAssignment(tx, receipt.stock_batch_id, quantity, before);
+    const allocation = await calculateReceiptLaneAssignment(tx, receipt.stock_batch_id, quantity, before, draftQuantity);
     const distribution = await routeReceiptLaneDistributionTx(tx, { ...receipt, lot_id: lotId, distribution: allocation },
       { user_id: userId, ip: null, user_agent: null, device_type: null, os: null, browser: null, path: null,
         page_key: "production", client_session_id: null });
+    if (drafts.length && distribution.physical_routing_applied) {
+      const target = distribution.destinations.find(item => item.lane === "DELIVERY");
+      if (!target?.stock_batch_id || !target.stock_level_id || !target.location_id)
+        throw new Error("RECEIPT_DELIVERY_TARGET_MISSING");
+      if (target.location_id !== receipt.location_id) {
+        const moved = await tx.query(`UPDATE public.bon_livraison_ligne_allocations a
+          SET magasin_id=e.magasin_id, emplacement_id=e.id, location_id=e.location_id,
+              stock_level_id=$3::uuid, stock_batch_id=$4::uuid, updated_by=$5, updated_at=now(),
+              verified_at=NULL, verified_by=NULL, verification_snapshot=NULL
+          FROM public.emplacements e WHERE a.id=ANY($1::uuid[]) AND e.location_id=$2::uuid`,
+          [drafts.map(draft => draft.id), target.location_id, target.stock_level_id, target.stock_batch_id, userId]);
+        if (moved.rowCount !== drafts.length) throw new Error("RECEIPT_DELIVERY_ALLOCATION_NOT_MOVED");
+        await tx.query(`UPDATE public.bon_livraison SET updated_at=now(), updated_by=$2,
+          shipping_version=shipping_version+1, shipping_preview_hash=NULL WHERE id=ANY($1::uuid[])`,
+          [Array.from(new Set(drafts.map(draft => draft.delivery_id))), userId]);
+      }
+    }
+    // Keep a single reservation per affair and batch. Only the draft's share is
+    // prepared. The rest stays available to the cart (and eligible urgency flows).
+    const delivery = drafts.length ? distribution.destinations.find(item => item.lane === "DELIVERY") : undefined;
+    for (const draft of drafts) {
+      if (!draft.affair_id || !draft.line_id) continue;
+      const hold = await reserveProducedDeliveryDemands(tx, {
+        commande_ligne_id: draft.line_id, livraison_affaire_id: draft.affair_id,
+        article_id: receipt.article_id, lot_id: lotId, of_id: receipt.of_id,
+        location_id: delivery?.location_id ?? receipt.location_id,
+        stock_level_id: delivery?.stock_level_id ?? receipt.stock_level_id,
+        stock_batch_id: delivery?.stock_batch_id ?? receipt.stock_batch_id,
+        qty_ok: Number(draft.quantity), actor_user_id: userId, quality_gate_already_held: true,
+        converting_draft_id: draft.id,
+      });
+      if (!hold || hold.qty_reserved !== Number(draft.quantity) || hold.reservation_ids.length !== 1)
+        throw new HttpError(409, "DRAFT_DELIVERY_DEMAND_CHANGED", "La quantité restant à livrer ne couvre plus le BL brouillon.");
+      const linked = await tx.query(`WITH prepared AS (
+        UPDATE public.stock_reservations SET qty_prepared=qty_prepared+$2, version=version+1,
+          updated_by=$3, updated_at=now()
+        WHERE id=$1::uuid AND status='ACTIVE' AND qty_reserved-qty_consumed-qty_prepared >= $2
+        RETURNING id, stock_batch_id, commande_ligne_affaire_allocation_id
+      ) UPDATE public.bon_livraison_ligne_allocations a SET reservation_id=p.id,updated_at=now(),updated_by=$3
+        FROM prepared p WHERE a.id=$4::uuid AND a.stock_batch_id=p.stock_batch_id
+        AND a.commande_ligne_affaire_allocation_id=p.commande_ligne_affaire_allocation_id AND a.reservation_id IS NULL`,
+        [hold.reservation_id, draft.quantity, userId, draft.id]);
+      if (linked.rowCount !== 1) throw new Error("RECEIPT_DRAFT_RESERVATION_NOT_BOUND");
+    }
     await recordReceiptLaneAssignment(tx, receipt.receipt_id, distribution, userId, assignmentGate);
     const audit = await repoInsertAuditLog({ tx, user_id: userId, ip: null, user_agent: null,
       device_type: null, os: null, browser: null, body: { event_type: "ACTION",
         action: "production.of.receipt.assigned", page_key: "production", entity_type: "ordres_fabrication",
-        entity_id: String(receipt.of_id), details: { receipt_id: receipt.receipt_id, lot_id: lotId, distribution } } });
+        entity_id: String(receipt.of_id), details: { receipt_id: receipt.receipt_id, lot_id: lotId, distribution,
+          delivery_allocation_ids: drafts.map(draft => draft.id) } } });
     if (!audit) throw new Error("PRODUCTION_RECEIPT_ASSIGNMENT_AUDIT_INSERT_FAILED");
     await enqueueProductionOfChanged(tx, { ofId: String(receipt.of_id), auditId: audit.id,
       action: productionRealtimeActionFromAudit("production.of.receipt.assigned"), occurredAt: audit.created_at });

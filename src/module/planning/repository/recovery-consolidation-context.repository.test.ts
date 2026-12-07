@@ -15,9 +15,15 @@ beforeEach(()=>{data={context:context(),definitions:[of(1),of(2)],sources:[sourc
   .mockImplementationOnce(async()=>({rows:data.sources})).mockImplementationOnce(async()=>({rows:[data.donor]}));});
 const read=()=>readRecoveryConsolidationContextTx({query} as unknown as Pick<PoolClient,'query'>,'r','group');
 describe('recovery grouping identity and promises',()=>{
-  it('protects original and current donor AR plus every unfinished source AR',async()=>{
+  it('protects the accepted donor date at request time, any earlier current date and unfinished sources',async()=>{
     const result=await read();expect(result.originalIdentityMatches).toBe(true);expect(result.sameClientSources).toBe(true);
-    expect(result.deadlines.map(d=>d.before)).toEqual(['2026-10-19','2026-10-20','2026-10-23','2026-10-18']);
+    expect(result.deadlines.map(d=>d.before)).toEqual(['2026-10-20','2026-10-23','2026-10-18']);
+  });
+  it('allows an accepted postponement before the request but no further delay', async()=>{
+    data.context.initial_before='2026-10-10';
+    const result=await read();
+    const dates=result.deadlines.filter(d=>d.of_id===2).map(d=>d.before).sort();
+    expect(dates).toEqual(['2026-10-20','2026-10-23']);
   });
   it.each(['commande_id','commande_ligne_id','affaire_id','quantity','root_of_id'] as const)('detects changed recovery %s',async field=>{
     data.definitions[1][field]=999;expect((await read()).originalIdentityMatches).toBe(false);

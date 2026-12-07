@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { reconcileCommandeForOf } from '../commande-client/repository/commande-production-milestone.repository';
 import { repoInsertAuditLog } from '../audit-logs/repository/audit-logs.repository';
 import { assertSubcontractOriginQuality, readSubcontractFlows } from './subcontract-flow.repository';
 import { completedSubcontractEvidence } from './subcontract-operation-completion';
@@ -62,6 +63,7 @@ export async function syncClosedSubcontractOperationTx(tx: Db, operationId: stri
         AND NOT EXISTS(SELECT 1 FROM public.subcontract_work_packages p JOIN public.of_operations op ON op.id=p.of_operation_id
           WHERE op.of_id=o.id AND p.status IN('OPEN','SENT')) RETURNING o.id`, [operation.of_id,end,actor,evidence.quantity]);
     if (finished.rowCount) {
+      await reconcileCommandeForOf(tx, operation.of_id, actor);
       const audit = await repoInsertAuditLog({tx,user_id:actor,ip:null,user_agent:null,device_type:null,os:null,browser:null,
         body:{event_type:'ACTION',action:'production.of.update',page_key:'production',entity_type:'ordres_fabrication',
           entity_id:String(operation.of_id),details:{statut:'TERMINE',operation_id:operationId}}});
