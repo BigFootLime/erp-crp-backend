@@ -1,3 +1,4 @@
+import { closeDeliveredTreatments } from "./subcontract-operation-completion.repository";
 import pool from "../../config/database";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../utils/httpError";
@@ -263,6 +264,10 @@ export async function transferSubcontractReturn(
       }
       await appendSubcontractAudit(tx, audit.user_id, "TRANSFER_" + input.action,
         packageId, { ...input, idempotency_key: key });
+      if (input.action === "RELEASE" && flow.custody === 0 && flow.transferred + input.quantity === flow.returned) {
+        await closeDeliveredTreatments(tx, source.receipt_line_id, p.of_operation_id, audit.user_id,
+          "Retour de traitement contrôlé et intégralement transféré à la gamme");
+      }
       return {
         package_id: packageId,
         action: input.action,

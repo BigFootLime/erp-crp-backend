@@ -1,3 +1,4 @@
+import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 // Repository du poste opérateur tablette (#159).
 //
 // Règles structurantes appliquées ici et nulle part ailleurs :
@@ -1201,6 +1202,7 @@ export async function repoWorklist(params: {
            LIMIT 1
         ) validation ON true
        WHERE o.statut::text NOT IN ('ANNULE', 'TERMINE')
+         AND NOT ${subcontractOperationSql("op", "o")}
          AND (op.status::text NOT IN ('DONE', 'CANCELLED')
            OR ($5::boolean AND material.prepared IS TRUE AND ${EMPTY_CUT_CANDIDATE_SQL}))
          AND ($3::text IS NULL OR scoped_machine.workshop_zone IS NULL OR scoped_machine.workshop_zone=$3)

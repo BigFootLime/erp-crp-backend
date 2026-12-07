@@ -40,7 +40,8 @@ describe.skipIf(!isolated)('confirmation du planning sous le rôle applicatif', 
         planning_validated_at timestamptz,ar_sent_at timestamptz);
       CREATE TABLE commande_ligne(id bigint PRIMARY KEY,delai_client date,delai_interne date,commande_id bigint);
       CREATE TABLE of_revisions(id uuid PRIMARY KEY,statut text);
-      CREATE TABLE of_operations(id uuid PRIMARY KEY,of_id bigint,phase integer,designation text,status of_operation_status,
+      CREATE TABLE public.pieces_techniques_operations(id uuid PRIMARY KEY, type_operation text);
+      CREATE TABLE of_operations(source_piece_operation_id uuid,id uuid PRIMARY KEY,of_id bigint,phase integer,designation text,status of_operation_status,
         revision_id uuid,tp numeric,tf_unit numeric,qte numeric,coef numeric);
       CREATE TABLE machines(id uuid PRIMARY KEY,name text);
       CREATE TABLE postes(id uuid PRIMARY KEY,label text);

@@ -23,7 +23,8 @@ describe.skipIf(!enabled)("Planning OF reference commitments on disposable Postg
       SET TIME ZONE 'Europe/Paris';
       CREATE TABLE public.ordres_fabrication (id bigint PRIMARY KEY, quantite_lancee numeric, technical_snapshot jsonb);
       CREATE TABLE public.of_revisions (id text PRIMARY KEY, statut text);
-      CREATE TABLE public.of_operations (
+      CREATE TABLE public.pieces_techniques_operations(id uuid PRIMARY KEY, type_operation text);
+      CREATE TABLE public.of_operations (source_piece_operation_id uuid,
         id text PRIMARY KEY, of_id bigint, revision_id text, phase int, designation text, status text,
         poste_id text, machine_id text, tp numeric, tf_unit numeric, qte numeric, coef numeric,
         started_at timestamptz, ended_at timestamptz, updated_at timestamptz DEFAULT now()

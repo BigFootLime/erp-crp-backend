@@ -1,3 +1,6 @@
+import { HttpError } from "../../utils/httpError";
+import { assertReceiptProcessingClosed } from "../receptions/repository/receipt-processing-guard";
+import { appendSubcontractAudit } from "./subcontract-audit.repository";
 import type { PoolClient } from 'pg';
 import { reconcileCommandeForOf } from '../commande-client/repository/commande-production-milestone.repository';
 import { repoInsertAuditLog } from '../audit-logs/repository/audit-logs.repository';
@@ -17,8 +20,9 @@ export async function syncClosedSubcontractOperationTx(tx: Db, operationId: stri
     SELECT op.status::text AS status,o.quantite_lancee::float8 AS target,o.id::int AS of_id,
       (o.statut::text NOT IN('ANNULE','CLOTURE') AND
         (op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'))) AS active,
-      frozen.value->>'type_operation' AS kind
+      COALESCE(NULLIF(frozen.value->>'type_operation',''),source.type_operation::text) AS kind
     FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id
+    LEFT JOIN public.pieces_techniques_operations source ON source.id=op.source_piece_operation_id
     LEFT JOIN LATERAL(SELECT value FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'operations','[]'::jsonb))
       WHERE value->>'phase'=op.phase::text LIMIT 1) frozen ON true
     WHERE op.id=$1::uuid FOR UPDATE OF op,o`,[operationId])).rows[0];
@@ -72,4 +76,26 @@ export async function syncClosedSubcontractOperationTx(tx: Db, operationId: stri
     }
   }
   return true;
+}
+
+export async function closeDeliveredTreatments(tx: Db, lineId: string, operationId: string, actor: number, reason: string) {
+  const packages = (await tx.query<{ id: string; order_line_id: string }>(`
+    SELECT p.id::text,p.supplier_order_line_id::text AS order_line_id FROM public.subcontract_work_packages p
+    CROSS JOIN LATERAL (SELECT COALESCE(sum(qty) FILTER(WHERE event_type='ISSUE'),0) AS issued,
+      COALESCE(sum(qty) FILTER(WHERE event_type='RETURN'),0) AS returned FROM public.subcontract_work_package_ledger
+      WHERE package_id=p.id) cust
+    WHERE p.of_operation_id=$2::uuid AND p.status='SENT' AND cust.issued=cust.returned AND cust.issued>=p.qty_planned
+      AND EXISTS(SELECT 1 FROM public.reception_subcontract_origins origin WHERE origin.package_id=p.id AND origin.receipt_line_id=$1::uuid)
+    ORDER BY p.id FOR UPDATE OF p`, [lineId, operationId])).rows;
+  for (const p of packages) {
+    try { await assertReceiptProcessingClosed(tx, { orderLineId: p.order_line_id }); }
+    catch (error) {
+      if (error instanceof HttpError && error.code === "RECEIPT_PROCESSING_OPEN") continue;
+      throw error;
+    }
+    await tx.query(`UPDATE public.subcontract_work_packages SET status='CLOSED',row_version=row_version+1,closed_at=now(),
+      closed_by=$2,close_reason=$3 WHERE id=$1::uuid`, [p.id, actor, reason]);
+    await appendSubcontractAudit(tx, actor, "CLOSED", p.id, { reason });
+  }
+  await syncClosedSubcontractOperationTx(tx, operationId, actor);
 }
