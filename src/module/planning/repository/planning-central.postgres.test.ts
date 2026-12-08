@@ -353,6 +353,36 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
     await applyCentralSimulation(proposal.id,proposal.revision,audit(),randomUUID());
     expect((await pool.query("SELECT start_ts,end_ts FROM public.planning_events WHERE of_operation_id=$1",[f.operations[0]])).rows[0]).toEqual(previous);
   });
+  it("évite les créneaux occupés d’un OF absent du planning et enregistre la proposition", async () => {
+    const candidate = await operationFixture();
+    const hidden = await operationFixture();
+    const occupiedUntil = "2026-09-07T08:00:00.000Z";
+    await pool.query(`
+      INSERT INTO public.planning_events(id,kind,status,priority,of_id,of_operation_id,title,start_ts,end_ts,machine_id,created_by,updated_by)
+      VALUES(gen_random_uuid(),'OF_OPERATION','PLANNED','NORMAL',$1,$2,'Créneau masqué synthétique',$3,$4,$5,$6,$6)
+    `, [hidden.of, hidden.operations[0], from, occupiedUntil, candidate.machine, actor]);
+    await pool.query("UPDATE public.ordres_fabrication SET technical_readiness='INCOMPLETE' WHERE id=$1", [hidden.of]);
+
+    const snapshot = await readCentralSnapshot({ from, to, limit: 1000 });
+    expect(snapshot.tasks.some(task => task.ofId === hidden.of)).toBe(false);
+    const readEvents = async (ofId: number) => (await pool.query<{start_ts: Date; end_ts: Date; machine_id: string}>(`
+      SELECT start_ts,end_ts,machine_id FROM public.planning_events WHERE of_id=$1 AND archived_at IS NULL ORDER BY start_ts
+    `, [ofId])).rows;
+    const occupied = await readEvents(hidden.of);
+    const preview = await createOfAutoSimulation(candidate.of, from, false, audit(), randomUUID());
+    expect(preview.result.feasible).toBe(true);
+    expect(preview.result.changes).toHaveLength(2);
+    expect(Date.parse(preview.result.changes[0].after.start)).toBeGreaterThanOrEqual(Date.parse(occupiedUntil));
+    expect(await readEvents(candidate.of)).toEqual([]);
+
+    await applyCentralSimulation(preview.id, preview.revision, audit(), randomUUID());
+    expect(await readEvents(candidate.of)).toEqual(preview.result.changes.map(change => ({
+      machine_id: candidate.machine,
+      start_ts: new Date(change.after.start),
+      end_ts: new Date(change.after.end),
+    })));
+    expect(await readEvents(hidden.of)).toEqual(occupied);
+  });
   it("une machine devenue indisponible invalide la proposition sans créer de créneau",async()=>{
     const f=await operationFixture(),s=await createCentralSimulation(await intent("op:"+f.operations[0]),audit(),randomUUID());
     await pool.query("UPDATE public.machines SET is_available=false WHERE id=$1",[f.machine]);

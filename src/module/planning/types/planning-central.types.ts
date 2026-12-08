@@ -3,6 +3,7 @@ export type CentralView = "global" | "machines" | "cutting" | "programming" | "e
 export type Commitment = "FORECAST" | "COMMITTED" | "STARTED" | "DONE";
 export type ResourceKind = "MACHINE" | "POSTE" | "PERSON" | "SUPPLIER";
 export type Interval = { start: string; end: string };
+export type CapacityBooking = Interval & { resourceId: string };
 export type Resource = {
   id: string; kind: ResourceKind; label: string; timezone: string;
   /** A machine and its linked workstations share the same physical capacity. */

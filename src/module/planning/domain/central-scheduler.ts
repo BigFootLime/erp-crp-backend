@@ -1,4 +1,4 @@
-import type { CentralTask, Dependency, Interval, Resource, ScheduleResult } from "../types/planning-central.types";
+import type { CapacityBooking, CentralTask, Dependency, Interval, Resource, ScheduleResult } from "../types/planning-central.types";
 import {externalCompletion,projectableExternalOrders} from './external-schedule';
 import { dependencyClosure, dependencyIndex } from './central-dependencies';
 const ms = (v: string) => Date.parse(v);
@@ -138,6 +138,7 @@ type ScheduleInput = {
   signal?: AbortSignal;
   reserveOperationMargin?: boolean;
   limitToRequestedTasks?: boolean;
+  capacityBookings?: CapacityBooking[];
 };
 
 export function schedule(input: ScheduleInput): ScheduleResult {
@@ -193,6 +194,9 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
   };
   const reserve = (ids: string[], interval: Interval) => new Set(ids.map(id => resourceMap.get(id)?.capacityId ?? id))
     .forEach(id => { if (!occupied.has(id)) occupied.set(id,[]); occupied.get(id)!.push(interval); });
+  for (const { resourceId, start, end } of input.capacityBookings ?? []) {
+    reserve([resourceId], { start, end });
+  }
   for (const t of input.tasks) {
     const fixed = !affected.has(t.id) || t.locked || t.commitment === "STARTED" || t.commitment === "DONE";
     if (fixed && t.committed) {
