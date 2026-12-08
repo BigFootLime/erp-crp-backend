@@ -1,8 +1,10 @@
 import type { PoolClient } from "pg"
 
 import pool from "../../../config/database"
+import { conformingProductionReceiptReleaseSql } from "../../qualite/repository/production-receipt-quality.sql"
 import {
   evaluateDeliveryQualityRelease,
+  parseDeliveryQualityPolicyRules,
   type DeliveryQualityDerogation,
   type DeliveryQualityEvidence,
   type DeliveryQualityPolicy,
@@ -57,6 +59,14 @@ type TargetRow = {
   stock_scope: "OLD" | "NEW"
   historical_documents: Array<{id:string;type:string;label:string;location:string;created_by:number}>
   has_current_lot_control: boolean
+  receipt_release: {
+    control_id: string
+    decision_id: string
+    decided_at: string
+    qty_released: string
+    qty_held: string
+    qty_consumed: string
+  } | null
 }
 
 type ControlRow = {
@@ -192,6 +202,8 @@ export async function repoGetDeliveryQualityRelease(
       signature_reference: row.signature_reference,
       signed_at: row.signed_at,
     }))
+    const useReceiptEvidence = policies.length === 1 &&
+      parseDeliveryQualityPolicyRules(policies[0].rules)?.schema === "cerp.quality.delivery-release-policy.v1"
 
     const targetsRes = await db.query<TargetRow>(
       `
@@ -218,13 +230,31 @@ export async function repoGetDeliveryQualityRelease(
           applicable_plan.version AS plan_version,
           COALESCE(l.origin_stock_scope,l.source_scope,l.stock_scope,'NEW') AS stock_scope,
           EXISTS(SELECT 1 FROM public.quality_control current_control WHERE current_control.source_type='LOT' AND current_control.source_id=l.id::text) AS has_current_lot_control,
-          COALESCE((SELECT jsonb_agg(jsonb_build_object('id',d.id,'type',d.type,'label',d.label,'location',d.location,'created_by',d.created_by) ORDER BY d.created_at,d.id) FROM public.old_stock_document_references d WHERE d.lot_id=l.id),'[]'::jsonb) AS historical_documents
+          COALESCE((SELECT jsonb_agg(jsonb_build_object('id',d.id,'type',d.type,'label',d.label,'location',d.location,'created_by',d.created_by) ORDER BY d.created_at,d.id) FROM public.old_stock_document_references d WHERE d.lot_id=l.id),'[]'::jsonb) AS historical_documents,
+          receipt.evidence AS receipt_release
         FROM public.bon_livraison b
         JOIN public.bon_livraison_ligne bl ON bl.bon_livraison_id = b.id
         JOIN public.bon_livraison_ligne_allocations a ON a.bon_livraison_ligne_id = bl.id
         LEFT JOIN public.lots l ON l.id = a.lot_id
         LEFT JOIN public.articles article ON article.id = a.article_id
         LEFT JOIN public.pieces_techniques piece ON piece.id = article.piece_technique_id
+        LEFT JOIN LATERAL (
+          SELECT jsonb_build_object(
+            'control_id', approved.control_id, 'decision_id', approved.decision_id, 'decided_at', approved.decided_at::text,
+            'qty_released', approved.qty_released::text, 'qty_held', approved.qty_held::text, 'qty_consumed', approved.qty_consumed::text
+          ) AS evidence
+          FROM (${conformingProductionReceiptReleaseSql}) approved
+          JOIN public.stock_batches batch ON batch.id = a.stock_batch_id AND batch.lot_id = approved.lot_id
+          JOIN public.stock_levels level
+            ON level.id = batch.stock_level_id AND level.id = a.stock_level_id AND level.article_id = a.article_id
+          JOIN public.units unit ON unit.id = level.unit_id
+          WHERE $2::boolean
+            AND approved.lot_id = a.lot_id AND approved.article_id = a.article_id
+            AND lower(btrim(approved.unite)) = lower(btrim(unit.code))
+            AND lower(COALESCE(NULLIF(btrim(a.unite), ''), btrim(unit.code))) = lower(btrim(unit.code))
+          ORDER BY approved.created_at DESC, approved.decided_at DESC, approved.decision_id
+          LIMIT 1
+        ) receipt ON true
         LEFT JOIN LATERAL (
           SELECT p.id, p.code, p.version
           FROM public.quality_control_plan p
@@ -249,7 +279,7 @@ export async function repoGetDeliveryQualityRelease(
         WHERE b.id = $1::uuid
         ORDER BY bl.ordre, a.id
       `,
-      [bonLivraisonId]
+      [bonLivraisonId, useReceiptEvidence]
     )
 
     const targetRows = targetsRes.rows
@@ -305,7 +335,10 @@ export async function repoGetDeliveryQualityRelease(
       [
         bonLivraisonId,
         targetRows.filter((row) => row.lot_id).map((row) => row.lot_id as string),
-        controlsRes.rows.map((row) => row.id),
+        [
+          ...controlsRes.rows.map((row) => row.id),
+          ...targetRows.flatMap((row) => row.receipt_release ? [row.receipt_release.control_id] : []),
+        ],
       ]
     )
 
@@ -369,11 +402,18 @@ export async function repoGetDeliveryQualityRelease(
     const observations: DeliveryQualityTargetObservation[] = targetRows.map((row) => {
       const controls = controlsByTarget.get(row.target_key) ?? []
       const effectiveControl = controls[0] ?? null
+      // An allocation-specific control remains authoritative, including a pending or adverse decision.
+      const receipt = effectiveControl ? null : row.receipt_release
+      if (receipt) {
+        targetKeysByControl.set(receipt.control_id, [...(targetKeysByControl.get(receipt.control_id) ?? []), row.target_key])
+        targetKeysByRelease.set(receipt.decision_id, [...(targetKeysByRelease.get(receipt.decision_id) ?? []), row.target_key])
+      }
       const openNc = ncRes.rows.filter((nc) => {
         if (!nc.open_without_disposition) return false
         if (nc.bon_livraison_id === bonLivraisonId && !nc.lot_id && !nc.control_id) return true
         if (row.lot_id && nc.lot_id === row.lot_id) return true
-        return nc.control_id !== null && controls.some((control) => control.id === nc.control_id)
+        return nc.control_id !== null &&
+          (nc.control_id === row.receipt_release?.control_id || controls.some((control) => control.id === nc.control_id))
       }).length
       const release = latestReleaseByTarget.get(row.target_key) ?? null
 
@@ -435,7 +475,7 @@ export async function repoGetDeliveryQualityRelease(
         plan: row.plan_id && row.plan_code && row.plan_version
           ? { id: row.plan_id, code: row.plan_code, version: row.plan_version }
           : null,
-        control_count: controls.length,
+        control_count: controls.length + Number(receipt !== null),
         latest_decision: release
           ? {
               id: release.id,
@@ -443,7 +483,14 @@ export async function repoGetDeliveryQualityRelease(
               qty: toNumber(release.qty),
               decided_at: release.decided_at,
             }
-          : null,
+          : receipt
+            ? {
+                id: receipt.decision_id,
+                decision: "FULL",
+                qty: toNumber(receipt.qty_released),
+                decided_at: receipt.decided_at,
+              }
+            : null,
         target: {
           object_type: row.object_type,
           object_id: row.object_id,
@@ -452,9 +499,9 @@ export async function repoGetDeliveryQualityRelease(
           lot_status: row.lot_status,
           expiry_at: row.expiry_at,
           shelf_life_reference_at: row.shelf_life_reference_at,
-          qty_released: effectiveControl ? toNumber(effectiveControl.qty_released) : 0,
-          qty_held: effectiveControl ? toNumber(effectiveControl.qty_held) : 0,
-          qty_consumed: effectiveControl ? toNumber(effectiveControl.qty_consumed) : 0,
+          qty_released: toNumber(effectiveControl?.qty_released ?? receipt?.qty_released),
+          qty_held: toNumber(effectiveControl?.qty_held ?? receipt?.qty_held),
+          qty_consumed: toNumber(effectiveControl?.qty_consumed ?? receipt?.qty_consumed),
           open_nc_without_disposition: openNc,
           pending_mandatory_controls: effectiveControl?.pending ? 1 : 0,
           derogation: derogation ? { status: derogation.state.status, valid_to: derogation.state.valid_to } : null,
@@ -463,8 +510,8 @@ export async function repoGetDeliveryQualityRelease(
       }
     })
 
-    const controlIds = controlsRes.rows.map((row) => row.id)
-    const releaseIds = releaseRes.rows.map((row) => row.id)
+    const controlIds = [...targetKeysByControl.keys()]
+    const releaseIds = [...targetKeysByRelease.keys()]
     const derogationIds = [...new Set(releaseRes.rows.map((row) => row.derogation_id).filter((id): id is string => Boolean(id)))]
     const evidenceRes =
       controlIds.length + releaseIds.length + derogationIds.length === 0

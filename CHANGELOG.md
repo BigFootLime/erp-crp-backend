@@ -2,6 +2,7 @@
 
 ## Non publié
 
+- Livraison. Le BL reprend la décision du contrôle conforme de la réception de production quand sa politique signée le permet. La commande passe à « Prêt à livrer » quand tous ses OF sont couverts. Une politique exigeant un contrôle dédié à l’allocation conserve cette exigence pour expédier.
 - Réception de production. Une attestation visuelle et dimensionnelle conforme rend un nouveau lot disponible dans la transaction de réception. Un écart documenté ouvre une non-conformité et maintient les pièces indisponibles pour la livraison.
 - Planning. Les propositions évitent les créneaux occupés en base par des OF absents du planning. Si un chevauchement est détecté à la validation, CERP demande de recalculer la proposition.
 
