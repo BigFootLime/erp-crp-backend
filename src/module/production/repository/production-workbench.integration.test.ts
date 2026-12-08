@@ -175,9 +175,13 @@ describe.skipIf(!isolated)(
     it("routes an inspected production receipt immediately and only sends a deviation to Quality", async () => {
       const f = await seedProductionWorkbenchFixture();
       await prepareFixture(f);
-      const [ofId] = f.ids;
+      const [ofId, deviationOfId] = f.ids;
       const [{ id: order }] = (await pool.query(`INSERT INTO public.commande_client(numero,client_id,order_type,delivery_prepayment_requirement)
         VALUES($1,'901','FERME','NOT_REQUIRED') RETURNING id::text`, [`${f.code}-RECEPTION`])).rows;
+      await pool.query(`INSERT INTO public.commande_historique(commande_id,user_id,nouveau_statut)
+        VALUES($1,$2,'PRODUCTION_TERMINEE')`, [order,f.audit.user_id]);
+      const orderStatus = async () => (await pool.query(`SELECT nouveau_statut FROM public.commande_historique
+        WHERE commande_id=$1 ORDER BY date_action DESC,id DESC LIMIT 1`, [order])).rows[0].nouveau_statut;
       const [{ id: line }] = (await pool.query(`INSERT INTO public.commande_ligne(commande_id,code_piece,designation,article_id,quantite,delai_client)
         VALUES($1,$2,'Support de recette',$3::uuid,1,'2030-12-04') RETURNING id::text`, [order,f.code,f.article])).rows;
       const [{ id: affair }] = (await pool.query(`INSERT INTO public.affaire(reference,client_id,commande_id,type_affaire,statut,date_ouverture)
@@ -209,6 +213,7 @@ describe.skipIf(!isolated)(
           ...command.body, receipt_inspection: undefined, location_id: locationIds.get("FREE"),
         } })).rejects.toMatchObject({ code: "QUALITY_RECEIPT_RELEASE_REQUIRES_CONTROL" });
         const result = await repoCreateOfReceipt(command);
+        expect(await orderStatus()).toBe("PRODUCTION_TERMINEE");
         expect(result).toMatchObject({ quality_status: "LIBERE", auto_reserved_qty: 1, available_qty: 3, non_conformity_id: null,
           lane_distribution: { physical_routing_applied: true, destinations: expect.arrayContaining([
             expect.objectContaining({ lane: "DELIVERY", quantity: "1", location_id: locationIds.get("DELIVERY") }),
@@ -277,9 +282,21 @@ describe.skipIf(!isolated)(
         }
 
         const latest = (await pool.query("SELECT updated_at::text FROM public.ordres_fabrication WHERE id=$1", [ofId])).rows[0];
-        const deviation = await repoCreateOfReceipt({ ...command, idempotency_key: randomUUID(), body: {
+        const finalReceipt = { ...command, idempotency_key: randomUUID(), body: {
+          ...command.body, qty_ok: 2, expected_of_updated_at: latest.updated_at,
+        } };
+        await expect(repoCreateOfReceipt(finalReceipt)).resolves.toMatchObject({ quality_status: "LIBERE", available_qty: 2 });
+        expect(await orderStatus()).toBe("PRET_LIVRAISON");
+        await expect(repoCreateOfReceipt(finalReceipt)).resolves.toMatchObject({ idempotent_replay: true });
+        const transitions = await pool.query(`SELECT count(*)::int AS count FROM public.commande_historique
+          WHERE commande_id=$1 AND nouveau_statut='PRET_LIVRAISON'`, [order]);
+        expect(transitions.rows[0].count).toBe(1);
+
+        const deviationOf = (await pool.query(`UPDATE public.ordres_fabrication SET statut='TERMINE',quantite_bonne=2
+          WHERE id=$1 RETURNING updated_at::text`, [deviationOfId])).rows[0];
+        const deviation = await repoCreateOfReceipt({ ...command, of_id: deviationOfId, idempotency_key: randomUUID(), body: {
           ...command.body, qty_ok: 2, location_id: locationIds.get("FREE"), receipt_inspection: "NON_CONFORME",
-          quality_status: "QUARANTAINE", quality_reason: "Cote hors tolérance", expected_of_updated_at: latest.updated_at,
+          quality_status: "QUARANTAINE", quality_reason: "Cote hors tolérance", expected_of_updated_at: deviationOf.updated_at,
         } });
         expect(deviation).toMatchObject({ quality_status: "QUARANTAINE", auto_reserved_qty: 0, available_qty: 0,
           non_conformity_id: expect.any(String), lane_distribution: null });

@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg"
 
 import pool from "../../../config/database"
+import { conformingProductionReceiptReleaseSql } from "../../qualite/repository/production-receipt-quality.sql"
 import {
   evaluateDeliveryQualityRelease,
   parseDeliveryQualityPolicyRules,
@@ -239,31 +240,19 @@ export async function repoGetDeliveryQualityRelease(
         LEFT JOIN public.pieces_techniques piece ON piece.id = article.piece_technique_id
         LEFT JOIN LATERAL (
           SELECT jsonb_build_object(
-            'control_id', qc.id::text, 'decision_id', rd.id::text, 'decided_at', rd.decided_at::text,
-            'qty_released', qc.qty_released::text, 'qty_held', qc.qty_held::text, 'qty_consumed', qc.qty_consumed::text
+            'control_id', approved.control_id, 'decision_id', approved.decision_id, 'decided_at', approved.decided_at::text,
+            'qty_released', approved.qty_released::text, 'qty_held', approved.qty_held::text, 'qty_consumed', approved.qty_consumed::text
           ) AS evidence
-          FROM public.of_receipts r
-          JOIN public.stock_batches batch ON batch.id = a.stock_batch_id AND batch.lot_id = r.lot_id
+          FROM (${conformingProductionReceiptReleaseSql}) approved
+          JOIN public.stock_batches batch ON batch.id = a.stock_batch_id AND batch.lot_id = approved.lot_id
           JOIN public.stock_levels level
             ON level.id = batch.stock_level_id AND level.id = a.stock_level_id AND level.article_id = a.article_id
           JOIN public.units unit ON unit.id = level.unit_id
-          JOIN public.quality_control qc
-            ON qc.lot_id = r.lot_id AND qc.of_id = r.of_id AND qc.article_id = a.article_id
-           AND qc.source_type = 'LOT' AND qc.source_id = r.lot_id::text AND qc.trigger_type = 'RECEPTION'
-          JOIN public.quality_release_decision rd
-            ON rd.quality_control_id = qc.id AND rd.object_type = 'LOT' AND rd.object_id = r.lot_id::text
-           AND rd.idempotency_key = r.idempotency_key AND rd.preview_sha256 = r.request_hash
           WHERE $2::boolean
-            AND r.lot_id = a.lot_id AND l.article_id = a.article_id
-            AND COALESCE(l.origin_stock_scope, l.source_scope, l.stock_scope, 'NEW') = 'NEW'
-            AND r.request_payload @> '{"lot_mode":"NEW","receipt_inspection":"CONFORME"}'::jsonb
-            AND r.quality_status = 'LIBERE' AND r.qty_ok > 0 AND r.qty_scrap = 0 AND r.qty_rework = 0
-            AND qc.status = 'VALIDATED' AND qc.verdict = 'CONFORME' AND qc.validation_date IS NOT NULL
-            AND qc.qty_released = r.qty_ok AND rd.qty = r.qty_ok
-            AND rd.decision = 'FULL' AND rd.verdict = 'CONFORME' AND rd.derogation_id IS NULL
-            AND lower(btrim(qc.unite)) = lower(btrim(unit.code)) AND rd.unite = qc.unite
+            AND approved.lot_id = a.lot_id AND approved.article_id = a.article_id
+            AND lower(btrim(approved.unite)) = lower(btrim(unit.code))
             AND lower(COALESCE(NULLIF(btrim(a.unite), ''), btrim(unit.code))) = lower(btrim(unit.code))
-          ORDER BY r.created_at DESC, rd.decided_at DESC, rd.id
+          ORDER BY approved.created_at DESC, approved.decided_at DESC, approved.decision_id
           LIMIT 1
         ) receipt ON true
         LEFT JOIN LATERAL (
@@ -486,7 +475,7 @@ export async function repoGetDeliveryQualityRelease(
         plan: row.plan_id && row.plan_code && row.plan_version
           ? { id: row.plan_id, code: row.plan_code, version: row.plan_version }
           : null,
-        control_count: controls.length,
+        control_count: controls.length + Number(receipt !== null),
         latest_decision: release
           ? {
               id: release.id,

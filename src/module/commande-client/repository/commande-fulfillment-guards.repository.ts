@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg"
 
 import { HttpError } from "../../../utils/httpError"
+import { conformingProductionReceiptReleaseSql } from "../../qualite/repository/production-receipt-quality.sql"
 
 type Queryable = Pick<PoolClient, "query">
 
@@ -228,16 +229,22 @@ export async function assertCommandeQualityReleased(tx: Queryable, commandeId: n
         GROUP BY control.of_id, operation.id
       ), output_lot_released AS (
         SELECT output.of_id::text AS object_id, output.lot_id,
-               LEAST(output.qty_ok, MAX(decision.qty))::numeric AS qty_released
+               LEAST(output.qty_ok, MAX(evidence.qty_released))::numeric AS qty_released
         FROM public.of_output_lots output
-        JOIN public.quality_control control
-          ON control.source_type = 'LOT' AND control.source_id = output.lot_id::text
-        JOIN public.quality_release_decision decision ON decision.quality_control_id = control.id
+        JOIN LATERAL (
+          SELECT decision.qty AS qty_released
+          FROM public.quality_control control
+          JOIN public.quality_release_decision decision ON decision.quality_control_id = control.id
+          WHERE control.source_type = 'LOT' AND control.source_id = output.lot_id::text
+            AND control.trigger_type IN ('RECHECK','LOT_RELEASE') AND control.validation_date IS NOT NULL
+            AND decision.object_type = 'LOT' AND decision.object_id = control.source_id
+            AND decision.decision IN ('FULL','PARTIAL') AND decision.verdict IN ('CONFORME','PARTIEL')
+          UNION ALL
+          SELECT approved.qty_released
+          FROM (${conformingProductionReceiptReleaseSql}) approved
+          WHERE approved.of_id = output.of_id AND approved.lot_id = output.lot_id
+        ) evidence ON true
         WHERE output.of_id IN (SELECT id FROM active_of)
-          AND control.trigger_type IN ('RECHECK','LOT_RELEASE')
-          AND control.validation_date IS NOT NULL
-          AND decision.object_type = 'LOT' AND decision.object_id = output.lot_id::text
-          AND decision.decision IN ('FULL','PARTIAL') AND decision.verdict IN ('CONFORME','PARTIEL')
         GROUP BY output.of_id, output.lot_id, output.qty_ok
       ), release_channels AS (
         SELECT object_id, qty_released FROM legacy_released
