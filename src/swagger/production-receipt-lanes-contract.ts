@@ -28,9 +28,9 @@ export function productionReceiptLanesOperation(key: string, operation: Operatio
     available_qty: quantity, message: { type: "string" }, non_conformity_id: { ...uuid, nullable: true },
     idempotent_replay: { type: "boolean" }, lane_distribution: distribution,
   } };
-  const success = { description: "Réception physique enregistrée ; affectations seulement après libération qualité.",
+  const success = { description: "Réception physique enregistrée. Un nouveau lot contrôlé conforme est affecté à la confirmation.",
     content: { "application/json": { schema } } };
-  return { ...operation, description: "La quantité disponible exclut la quarantaine et les réservations. Les nouvelles réceptions libérées sont transférées vers les trois destinations configurées, avec leurs réservations et leurs preuves. Les anciennes réceptions ne sont pas déplacées implicitement.",
+  return { ...operation, description: "Pour un nouveau lot, receipt_inspection=CONFORME accompagne LIBERE et exige zéro rebut et retouche pour le lot. Le contrôle visuel et dimensionnel est tracé et le lot est affecté dans la transaction. receipt_inspection=NON_CONFORME accompagne QUARANTAINE avec un motif et ouvre une non-conformité. La quantité disponible exclut les pièces isolées et les réservations.",
     responses: { ...((operation.responses as Operation) ?? {}), "200": success, "201": success,
       "409": { description: "Mise à jour requise, couverture historique à vérifier, stock ou affectations modifiés." } },
   };
