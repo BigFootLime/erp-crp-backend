@@ -22,7 +22,7 @@ import { reserveProducedDeliveryDemands } from "./receipt-delivery-reservations.
 import { assertReceiptLaneAssignmentsInstalled, calculateReceiptLaneAssignment, recordReceiptLaneAssignment, registerReceiptLaneIntent, snapshotReceiptReservations } from "./receipt-lane-assignments.repository";
 import type { ReceiptLaneDistribution } from "../domain/receipt-lane-distribution";
 import { formatCumpDecimal, parseCumpDecimal } from "../../stock/domain/cump-decimal";
-import { lockStockLaneTopology } from "../../stock/repository/stock-lane-routing.repository";
+import { getActiveStockLaneDestinationsTx, lockStockLaneTopology } from "../../stock/repository/stock-lane-routing.repository";
 import { routeReceiptLaneDistributionTx } from "../../stock/repository/receipt-lane-transfer.repository";
 import { reserveUrgencyRecoveryReceiptTx } from "./urgency-recovery-receipt.repository";
 import { resolveArticleForPieceTechnique } from "./production-receipts.read-model.repository";
@@ -364,6 +364,13 @@ export async function repoCreateOfReceipt(params: CreateOfReceipt): Promise<OfRe
 }
 
 export async function createOfReceiptTx(client: PoolClient, params: CreateOfReceipt): Promise<OfReceiptResult> {
+    const inspection = params.body.receipt_inspection;
+    if (inspection && (params.treatmentReturn || params.body.lot_mode !== "NEW" ||
+      (inspection === "CONFORME"
+        ? params.body.quality_status !== "LIBERE" || params.body.qty_scrap > 0 || params.body.qty_rework > 0
+        : params.body.quality_status !== "QUARANTAINE"))) {
+      throw new HttpError(422, "PRODUCTION_RECEIPT_INSPECTION_INVALID", "Le résultat du contrôle ne correspond pas à cette réception.");
+    }
   const requestHash = receiptRequestHash(params.of_id, params.body);
     await lockStockLaneTopology(client);
     await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
@@ -498,13 +505,17 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
 
     const unit = await resolveUnitIdForArticle(client, article.id, params.body.unite ?? null);
     const isInternalOrder = ofRow.order_type === "INTERNE";
+    const automaticLocation = inspection === "CONFORME" && !isInternalOrder
+      ? (await getActiveStockLaneDestinationsTx(client))?.find(destination => destination.lane === "FREE")?.location_id
+      : undefined;
+    const receiptLocation = automaticLocation ?? params.body.location_id;
     const map = isInternalOrder && !params.treatmentReturn
       ? await ensureInternalOrderReceiptDestination(client, {
           client_code: ofRow.client_code ?? "",
           actor_user_id: params.audit.user_id,
         })
-      : params.body.location_id
-        ? await resolveEmplacementByLocationId(client, params.body.location_id)
+      : receiptLocation
+        ? await resolveEmplacementByLocationId(client, receiptLocation)
         : (() => {
             throw new HttpError(422, "RECEIPT_LOCATION_REQUIRED", "Sélectionnez l'emplacement de mise en stock.");
           })();
@@ -575,14 +586,11 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       lotId = row.id;
       lotCode = row.lot_code;
     } else {
-      // A newly produced lot has no independent control/release evidence yet.
-      // It must enter the ledger in quarantine and be released afterwards by
-      // the Quality 360 workflow; accepting LIBERE here would be a bypass.
-      if (params.body.quality_status === "LIBERE") {
+      if (params.body.quality_status === "LIBERE" && inspection !== "CONFORME") {
         throw new HttpError(
           409,
           "QUALITY_RECEIPT_RELEASE_REQUIRES_CONTROL",
-          "Une nouvelle réception OF doit être mise en quarantaine jusqu'à la décision de libération Qualité."
+          "Confirmez le contrôle visuel et dimensionnel à la réception du nouveau lot."
         );
       }
       if (params.body.lot_number?.trim()) {
@@ -773,7 +781,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
     );
 
     let nonConformityId: string | null = null;
-    if (params.body.quality_status === "BLOQUE" || params.body.qty_scrap > 0 || params.body.qty_rework > 0) {
+    if (inspection === "NON_CONFORME" || params.body.quality_status === "BLOQUE" || params.body.qty_scrap > 0 || params.body.qty_rework > 0) {
       const ncRes = await client.query<{ id: string }>(
         `
           INSERT INTO public.non_conformity (
@@ -818,6 +826,32 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
     }
 
     const receiptId = randomUUID();
+    if (inspection === "CONFORME") {
+      const reference = await generateTransactionalBusinessCode(client, { prefix: "CQ" });
+      const description = "Contrôle visuel et dimensionnel à la réception de production";
+      const control = (await client.query<{ id: string; correlation_id: string }>(`
+        INSERT INTO public.quality_control (
+          reference, of_id, piece_technique_id, lot_id, article_id, control_type, trigger_type,
+          source_type, source_id, status, result, verdict, controlled_by, validated_by, validation_date,
+          unite, qty_population, qty_controlled, qty_conforming, qty_released, comments, created_by, updated_by
+        )
+        VALUES ($1, $2::bigint, $3::uuid, $4::text::uuid, $5::uuid, 'RECEPTION', 'RECEPTION',
+          'LOT', $4, 'VALIDATED', 'OK', 'CONFORME', $6, $6, now(), $7, $8, $8, $8, $8, $9, $6, $6)
+        RETURNING id::text, correlation_id::text
+      `, [reference, params.of_id, ofRow.piece_technique_id, lotId, article.id, params.audit.user_id,
+        unit.unit_code, params.body.qty_ok, description])).rows[0];
+      await client.query(`
+        INSERT INTO public.quality_release_decision (
+          quality_control_id, decision, object_type, object_id, qty, unite, verdict,
+          justification, decided_by, executed_by, preview_sha256, idempotency_key, correlation_id
+        )
+        VALUES ($1::uuid, 'FULL', 'LOT', $2, $3, $4, 'CONFORME', $5, $6, $6, $7, $8, $9::uuid)
+      `, [control.id, lotId, params.body.qty_ok, unit.unit_code, description,
+        params.audit.user_id, requestHash, params.idempotency_key, control.correlation_id]);
+      qualityDecision = await assertOperationalLotQualityEligibility({
+        client, lotId, qty: params.body.qty_ok, unit: unit.unit_code, purpose: "RESERVE",
+      });
+    }
     const reservationSnapshot = await snapshotReceiptReservations(client, stockBatchId);
     if (params.body.quality_status === "LIBERE") await reserveReleasedReceiptOutput(client, {
           receipt_id: receiptId, of_id: params.of_id, article_id: article.id, location_id: map.location_id,
@@ -894,7 +928,9 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       available_qty: params.body.quality_status === "LIBERE"
         ? Number(formatCumpDecimal(parseCumpDecimal(String(params.body.qty_ok))
           - reservedQuantity)) : 0,
-      message: params.body.quality_status === "LIBERE" ? "Réception enregistrée." : "Réception enregistrée. En attente de libération qualité.",
+      message: inspection === "NON_CONFORME"
+        ? "Écart transmis à la Qualité. Isolez les pièces avant la décision."
+        : params.body.quality_status === "LIBERE" ? "Réception enregistrée." : "Réception enregistrée. En attente de libération qualité.",
       non_conformity_id: nonConformityId,
       idempotent_replay: false,
       lane_distribution: laneDistribution,
@@ -979,6 +1015,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
         qty_scrap: params.body.qty_scrap,
         qty_rework: params.body.qty_rework,
         quality_status: params.body.quality_status,
+        receipt_inspection: inspection ?? null,
         quality_reason: params.body.quality_reason ?? null,
         location_id: map.location_id,
         receipt_id: receiptId,

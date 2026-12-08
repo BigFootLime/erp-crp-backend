@@ -67,6 +67,27 @@ describe("#223 production receipt contract", () => {
     expect(ofReceiptBodySchema.safeParse({ ...base, lot_mode: "EXISTING" }).success).toBe(false);
   });
 
+  it("accepts an explicit inspection at receipt for a new lot and preserves the incident reason", () => {
+    expect(ofReceiptBodySchema.parse({ ...base, receipt_inspection: "CONFORME" })).toMatchObject({
+      quality_status: "LIBERE", receipt_inspection: "CONFORME",
+    });
+    expect(ofReceiptBodySchema.parse({ ...base, receipt_inspection: "NON_CONFORME",
+      quality_status: "QUARANTAINE", quality_reason: "Cote hors tolérance" })).toMatchObject({
+      quality_reason: "Cote hors tolérance",
+    });
+  });
+
+  it.each([
+    { receipt_inspection: "CONFORME", qty_scrap: 1 },
+    { receipt_inspection: "CONFORME", qty_rework: 1 },
+    { receipt_inspection: "CONFORME", quality_status: "BLOQUE", quality_reason: "Écart constaté" },
+    { receipt_inspection: "CONFORME", lot_mode: "EXISTING", lot_id: base.location_id },
+    { receipt_inspection: "NON_CONFORME" },
+    { receipt_inspection: "NON_CONFORME", quality_status: "QUARANTAINE" },
+  ])("rejects inconsistent inspection data %o", patch => {
+    expect(ofReceiptBodySchema.safeParse({ ...base, ...patch }).success).toBe(false);
+  });
+
   it("rejects an existing lot id in NEW mode", () => {
     expect(
       ofReceiptBodySchema.safeParse({ ...base, lot_id: "11111111-1111-1111-1111-111111111111" }).success

@@ -2,6 +2,7 @@
 
 ## Non publié
 
+- Réception de production. Une attestation visuelle et dimensionnelle conforme rend un nouveau lot disponible dans la transaction de réception. Un écart documenté ouvre une non-conformité et maintient les pièces indisponibles pour la livraison.
 - Planning. Les propositions évitent les créneaux occupés en base par des OF absents du planning. Si un chevauchement est détecté à la validation, CERP demande de recalculer la proposition.
 
 - Départ en sous-traitance. Une opération d’usinage sans plan figé peut être expédiée sans fiche manuscrite. Les plans d’autocontrôle figés restent exigibles et les justificatifs déjà enregistrés restent consultables.
