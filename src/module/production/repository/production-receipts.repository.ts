@@ -17,6 +17,7 @@ import {
 import type { OfReceiptBodyDTO } from "../validators/production.validators";
 import { ofStatutAllowsReceipt, type OfStatut } from "../domain/of-status";
 import { assertOperationalLotQualityEligibility } from "../../qualite/repository/quality-operational-gate.repository";
+import { reconcileOrdersForQualityEvidence } from "../../commande-client/repository/commande-quality-milestone.repository";
 import { allocateReceivedQuantity } from "../domain/consolidation-rules";
 import { reserveProducedDeliveryDemands } from "./receipt-delivery-reservations.repository";
 import { assertReceiptLaneAssignmentsInstalled, calculateReceiptLaneAssignment, recordReceiptLaneAssignment, registerReceiptLaneIntent, snapshotReceiptReservations } from "./receipt-lane-assignments.repository";
@@ -1003,6 +1004,9 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
 
     await registerReceiptLaneIntent(client, receiptId);
     if (laneDistribution) await recordReceiptLaneAssignment(client, receiptId, laneDistribution, params.audit.user_id, qualityDecision);
+    if (inspection === "CONFORME") {
+      await reconcileOrdersForQualityEvidence(client, { of_id: params.of_id }, params.audit.user_id);
+    }
     const automaticReservationIds = laneDistribution?.destinations.flatMap(destination => destination.reservations.map(item => item.reservation_id)) ?? [];
     await insertAuditLog(client, params.audit, {
       action: "production.of.receipt",

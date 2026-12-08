@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
 import { repoEnsureCommandeWorkflowStatus } from "./commande-client.repository";
 import { reconcileCommandeProductionMilestonesInTransaction } from "./commande-production-milestone.repository";
+import { reconcileCommandeQualityMilestoneInTransaction } from "./commande-quality-milestone.repository";
 import { loadCommandeFulfillmentState } from "./commande-fulfillment-guards.repository";
 
 export {
@@ -98,6 +99,10 @@ export async function syncCommandeAfterShipment(
         client: tx, actorUserId: userId, orderIds: [commandeId],
       });
     }
+  }
+  if (previous === "PRODUCTION_TERMINEE" || previous === "CONTROLE_QUALITE") {
+    // Older conforming receipts can already cover the order while its quality checkpoint is still active.
+    await reconcileCommandeQualityMilestoneInTransaction(tx, commandeId, userId);
   }
   const transition = await repoEnsureCommandeWorkflowStatus({
     tx,

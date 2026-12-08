@@ -29,6 +29,9 @@ import { confirmOfMaterial } from "./of-material-confirmation.repository";
 import { commandCustomerMaterial } from "./customer-material.repository";
 import { repoCreateStockReceipt } from "../../receptions/repository/receptions.repository";
 import { repoCreateEmplacement } from "../../stock/repository/stock-locations.repository";
+import { repoCreateLivraisonFromReservations, repoVerifyPreparationLot } from "../../livraisons/repository/livraisons.repository";
+import { repoGetDeliveryQualityRelease } from "../../livraisons/repository/quality-release.repository";
+import { qualitySha256 } from "../../qualite/domain/quality-policy";
 import { createEmplacementSchema } from "../../stock/validators/stock.validators";
 import {
   repoCreateExecution, repoCreatePlan, repoDecideExecution, repoPreviewExecution,
@@ -172,9 +175,13 @@ describe.skipIf(!isolated)(
     it("routes an inspected production receipt immediately and only sends a deviation to Quality", async () => {
       const f = await seedProductionWorkbenchFixture();
       await prepareFixture(f);
-      const [ofId] = f.ids;
-      const [{ id: order }] = (await pool.query(`INSERT INTO public.commande_client(numero,client_id,order_type)
-        VALUES($1,'901','FERME') RETURNING id::text`, [`${f.code}-RECEPTION`])).rows;
+      const [ofId, deviationOfId] = f.ids;
+      const [{ id: order }] = (await pool.query(`INSERT INTO public.commande_client(numero,client_id,order_type,delivery_prepayment_requirement)
+        VALUES($1,'901','FERME','NOT_REQUIRED') RETURNING id::text`, [`${f.code}-RECEPTION`])).rows;
+      await pool.query(`INSERT INTO public.commande_historique(commande_id,user_id,nouveau_statut)
+        VALUES($1,$2,'PRODUCTION_TERMINEE')`, [order,f.audit.user_id]);
+      const orderStatus = async () => (await pool.query(`SELECT nouveau_statut FROM public.commande_historique
+        WHERE commande_id=$1 ORDER BY date_action DESC,id DESC LIMIT 1`, [order])).rows[0].nouveau_statut;
       const [{ id: line }] = (await pool.query(`INSERT INTO public.commande_ligne(commande_id,code_piece,designation,article_id,quantite,delai_client)
         VALUES($1,$2,'Support de recette',$3::uuid,1,'2030-12-04') RETURNING id::text`, [order,f.code,f.article])).rows;
       const [{ id: affair }] = (await pool.query(`INSERT INTO public.affaire(reference,client_id,commande_id,type_affaire,statut,date_ouverture)
@@ -206,6 +213,7 @@ describe.skipIf(!isolated)(
           ...command.body, receipt_inspection: undefined, location_id: locationIds.get("FREE"),
         } })).rejects.toMatchObject({ code: "QUALITY_RECEIPT_RELEASE_REQUIRES_CONTROL" });
         const result = await repoCreateOfReceipt(command);
+        expect(await orderStatus()).toBe("PRODUCTION_TERMINEE");
         expect(result).toMatchObject({ quality_status: "LIBERE", auto_reserved_qty: 1, available_qty: 3, non_conformity_id: null,
           lane_distribution: { physical_routing_applied: true, destinations: expect.arrayContaining([
             expect.objectContaining({ lane: "DELIVERY", quantity: "1", location_id: locationIds.get("DELIVERY") }),
@@ -222,10 +230,73 @@ describe.skipIf(!isolated)(
         const controls = await pool.query(`SELECT verdict,qty_released::int FROM public.quality_control WHERE lot_id=$1::uuid`, [result.lot_id]);
         expect(controls.rows).toEqual([{ verdict: "CONFORME", qty_released: 4 }]);
 
+        expect(result.reservation_id).toBeTruthy();
+        await repoVerifyPreparationLot({
+          reservation_id: result.reservation_id!, qty: 1, scanned_lot_code: result.lot_code,
+        }, f.audit.user_id);
+        const delivery = await repoCreateLivraisonFromReservations({
+          body: { items: [{ reservation_id: result.reservation_id!, qty: 1 }] },
+          user_id: f.audit.user_id, idempotency_key: randomUUID(),
+        });
+        const decision = (await pool.query(`
+          SELECT d.id::text FROM public.quality_release_decision d
+          JOIN public.quality_control c ON c.id=d.quality_control_id
+          WHERE c.lot_id=$1::uuid AND c.trigger_type='RECEPTION'`, [result.lot_id])).rows[0];
+        const deliveryQuality = await repoGetDeliveryQualityRelease(delivery.id);
+        expect(deliveryQuality).toMatchObject({
+          state: "READY",
+          targets: [expect.objectContaining({ lot_id: result.lot_id, qty_allowed: 1, release_decision_id: decision.id })],
+        });
+        const tx = await pool.connect();
+        try {
+          await tx.query("BEGIN");
+          const replacedPolicy = await tx.query(`
+            UPDATE public.quality_delivery_release_policy SET status='SUPERSEDED'
+            WHERE code='SOL05-DELIVERY-RELEASE' AND status='ACTIVE'`);
+          expect(replacedPolicy.rowCount).toBe(1);
+          const rules = {
+            schema: "cerp.quality.delivery-release-policy.v2",
+            engine: "CERP_QUALITY_ELIGIBILITY_V1",
+            aggregate_scope: "ALL_DELIVERY_ALLOCATIONS",
+            derogation_mode: "FORBIDDEN",
+            required_control_triggers: ["LOT_RELEASE"],
+            require_independent_decider: true,
+            required_documents: [],
+          };
+          await tx.query(`
+            INSERT INTO public.quality_delivery_release_policy
+              (code,version,label,status,justification,rules,rules_sha256,signature_reference,document_reference,
+               signed_by,signed_at,activated_by,activated_at,valid_from,created_by,updated_by)
+            VALUES('SOL05-RECEIPT-STRICT',1,'Politique stricte de recette','ACTIVE','Fixture locale isolée',
+              $1::jsonb,$2,'SIGNATURE-FICTIVE','DOCUMENT-FICTIF',$3,now(),$3,now(),now(),$3,$3)`,
+          [JSON.stringify(rules), qualitySha256(rules), f.audit.user_id]);
+          const strictDeliveryQuality = await repoGetDeliveryQualityRelease(delivery.id, tx);
+          expect(strictDeliveryQuality).toMatchObject({
+            state: "BLOCKED",
+            targets: [expect.objectContaining({ qty_allowed: 0, release_decision_id: null })],
+            reasons: expect.arrayContaining([expect.objectContaining({ code: "QUALITY_PLAN_REQUIRED" })]),
+          });
+        } finally {
+          await tx.query("ROLLBACK");
+          tx.release();
+        }
+
         const latest = (await pool.query("SELECT updated_at::text FROM public.ordres_fabrication WHERE id=$1", [ofId])).rows[0];
-        const deviation = await repoCreateOfReceipt({ ...command, idempotency_key: randomUUID(), body: {
+        const finalReceipt = { ...command, idempotency_key: randomUUID(), body: {
+          ...command.body, qty_ok: 2, expected_of_updated_at: latest.updated_at,
+        } };
+        await expect(repoCreateOfReceipt(finalReceipt)).resolves.toMatchObject({ quality_status: "LIBERE", available_qty: 2 });
+        expect(await orderStatus()).toBe("PRET_LIVRAISON");
+        await expect(repoCreateOfReceipt(finalReceipt)).resolves.toMatchObject({ idempotent_replay: true });
+        const transitions = await pool.query(`SELECT count(*)::int AS count FROM public.commande_historique
+          WHERE commande_id=$1 AND nouveau_statut='PRET_LIVRAISON'`, [order]);
+        expect(transitions.rows[0].count).toBe(1);
+
+        const deviationOf = (await pool.query(`UPDATE public.ordres_fabrication SET statut='TERMINE',quantite_bonne=2
+          WHERE id=$1 RETURNING updated_at::text`, [deviationOfId])).rows[0];
+        const deviation = await repoCreateOfReceipt({ ...command, of_id: deviationOfId, idempotency_key: randomUUID(), body: {
           ...command.body, qty_ok: 2, location_id: locationIds.get("FREE"), receipt_inspection: "NON_CONFORME",
-          quality_status: "QUARANTAINE", quality_reason: "Cote hors tolérance", expected_of_updated_at: latest.updated_at,
+          quality_status: "QUARANTAINE", quality_reason: "Cote hors tolérance", expected_of_updated_at: deviationOf.updated_at,
         } });
         expect(deviation).toMatchObject({ quality_status: "QUARANTAINE", auto_reserved_qty: 0, available_qty: 0,
           non_conformity_id: expect.any(String), lane_distribution: null });
