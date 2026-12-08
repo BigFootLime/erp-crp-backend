@@ -10,7 +10,7 @@ import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { estimateDuration, type DurationObservation } from "../domain/central-estimation";
 import { expandCalendar, type CalendarDefinition } from "../domain/central-calendar";
-import type { CentralSnapshot, CentralTask, Dependency, Resource } from "../types/planning-central.types";
+import type { CapacityBooking, CentralSnapshot, CentralTask, Dependency, Resource } from "../types/planning-central.types";
 import type { CentralWindow } from "../validators/planning-central.validators";
 import {readForecastState} from './planning-forecast.repository';
 import {readSymmetricPlanningLinksTx} from '../../production/repository/symmetric-of-split.repository';
@@ -43,6 +43,11 @@ const TASK_PIECE_IDENTITY = `
    COALESCE(NULLIF(btrim(o.technical_snapshot#>>'{version,plan_reference}'),''), NULLIF(btrim(v.plan_reference),'')) AS plan_reference,
    COALESCE(NULLIF(btrim(o.technical_snapshot#>>'{version,indice_externe}'),''), NULLIF(btrim(v.indice_externe_original),''), NULLIF(btrim(v.indice),'')) AS piece_index,
    COALESCE(NULLIF(btrim(o.technical_snapshot#>>'{piece,designation}'),''), NULLIF(btrim(pt.designation),'')) AS piece_designation
+`;
+
+const PRIMARY_OPERATION_EVENT = `
+  FROM public.planning_events WHERE of_operation_id=op.id AND archived_at IS NULL
+    AND status<>'CANCELLED' ORDER BY start_ts,id LIMIT 1
 `;
 
 /** Read-only adapters: committed machine slots still belong to planning_events; quantities to production. */
@@ -82,8 +87,7 @@ WITH operation_rows AS (
    WHERE value->>'phase'=op.phase::text LIMIT 1) frozen ON true
  CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(frozen.value->>'type_operation',''),
    CASE WHEN source.type_operation='SOUS_TRAITANCE' THEN 'SOUS_TRAITANCE' END) AS kind) routing
- LEFT JOIN LATERAL (SELECT * FROM public.planning_events WHERE of_operation_id=op.id AND archived_at IS NULL
-   AND status<>'CANCELLED' ORDER BY start_ts,id LIMIT 1) e ON true
+ LEFT JOIN LATERAL (SELECT * ${PRIMARY_OPERATION_EVENT}) e ON true
  LEFT JOIN public.production_operation_quantities q ON q.operation_id=op.id
  WHERE o.statut<>'ANNULE' AND op.status::text<>'CANCELLED'
    AND(op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'))
@@ -191,6 +195,31 @@ export function taskFromRow(row: Row, observations: DurationObservation[] = []):
     blockers:strings(row.blockers),earliestStart:instant(row.earliest_start),due:instant(row.commercial_due??row.due),
     priority:num(row.priority),createdAt:instant(row.created_at)!,
     version:createHash("sha256").update(JSON.stringify(versionFields)).digest("hex"),estimate };
+}
+
+/** Reserve the exclusive events that the operation projection does not already represent. */
+export async function readAdditionalCapacityBookings(
+  tx: CentralQuery, from: string, to: string, resourceIds: string[], tasks: CentralTask[],
+): Promise<CapacityBooking[]> {
+  const machines = resourceIds.filter(id => id.startsWith("machine:")).map(id => id.slice("machine:".length));
+  const postes = resourceIds.filter(id => id.startsWith("poste:")).map(id => id.slice("poste:".length));
+  if (!machines.length && !postes.length) return [];
+  // The scheduler already reserves the displayed event, or frees it when moving its operation.
+  const representedOperations = tasks.flatMap(task =>
+    task.operationId && task.committed && !task.external ? [task.operationId] : []);
+  const { rows } = await tx.query<{ resource_id: string; start_ts: Date; end_ts: Date }>(`
+    WITH represented_events AS (
+      SELECT event.id FROM unnest($5::uuid[]) op(id)
+      CROSS JOIN LATERAL (SELECT id ${PRIMARY_OPERATION_EVENT}) event
+    )
+    SELECT COALESCE('machine:'||e.machine_id::text,'poste:'||e.poste_id::text) AS resource_id, e.start_ts, e.end_ts
+    FROM public.planning_events e
+    WHERE e.archived_at IS NULL AND e.allow_overlap IS NOT TRUE
+      AND (e.machine_id=ANY($3::uuid[]) OR e.poste_id=ANY($4::uuid[]))
+      AND tstzrange(e.start_ts,e.end_ts,'[)') && tstzrange($1::timestamptz,$2::timestamptz,'[)')
+      AND NOT EXISTS (SELECT 1 FROM represented_events event WHERE event.id=e.id)
+  `, [from, to, machines, postes, representedOperations]);
+  return rows.map(row => ({ resourceId: row.resource_id, start: row.start_ts.toISOString(), end: row.end_ts.toISOString() }));
 }
 
 export async function readCentralResources(tx: CentralQuery, from: string, to: string, includeAvailability = true): Promise<Resource[]> {

@@ -2,6 +2,8 @@
 
 ## Non publié
 
+- Planning. Les propositions évitent les créneaux occupés en base par des OF absents du planning. Si un chevauchement est détecté à la validation, CERP demande de recalculer la proposition.
+
 - Départ en sous-traitance. Une opération d’usinage sans plan figé peut être expédiée sans fiche manuscrite. Les plans d’autocontrôle figés restent exigibles et les justificatifs déjà enregistrés restent consultables.
 
 - Annulation d’OF. Les réservations de matière inutilisées et propres à l’OF sont libérées avec leurs longueurs de barre. Les quantités physiques et les sorties enregistrées sont conservées. Un refus annule toute la transaction. Après annulation, fin ou clôture de l’OF, les réceptions matière restent en stock sans réservation automatique. L’historique précise pourquoi la matière reçue reste disponible.
