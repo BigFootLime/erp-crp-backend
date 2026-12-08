@@ -304,6 +304,7 @@ export const ofReceiptBodySchema = z
     lot_id: uuid.optional().nullable(),
     lot_number: z.string().trim().min(1).max(80).optional().nullable(),
     quality_status: ofReceiptQualityStatusSchema,
+    receipt_inspection: z.enum(["CONFORME", "NON_CONFORME"]).optional(),
     quality_reason: z.string().trim().min(3).max(1000).optional().nullable(),
     expected_of_updated_at: z.string().datetime({ offset: true }),
     commentaire: z.string().trim().min(1).max(2000).optional().nullable(),
@@ -316,6 +317,15 @@ export const ofReceiptBodySchema = z
   })
   .strict()
   .superRefine((body, ctx) => {
+    if (body.receipt_inspection && (
+      body.lot_mode !== "NEW" ||
+      (body.receipt_inspection === "CONFORME"
+        ? body.quality_status !== "LIBERE" || body.qty_scrap > 0 || body.qty_rework > 0
+        : body.quality_status !== "QUARANTAINE")
+    )) {
+      ctx.addIssue({ code: "custom", path: ["receipt_inspection"],
+        message: "Vérifiez le résultat du contrôle, le statut du nouveau lot et les quantités en écart." });
+    }
     if (body.label_batches && (body.label_batches.reduce((total, batch) => total + batch.pieces * batch.copies, 0) !== body.qty_ok
       || body.label_batches.reduce((total, batch) => total + batch.copies, 0) > 250)) {
       ctx.addIssue({ code: "custom", path: ["label_batches"], message: "Vérifiez la couverture des pièces et la limite de 250 étiquettes." });

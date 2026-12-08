@@ -545,6 +545,7 @@ export const getOfReceiptContext = asyncHandler(async (req, res) => {
     permissions: {
       can_receive: true,
       can_release: canDecideQuality,
+      can_inspect_at_receipt: true,
       allowed_quality_statuses: canDecideQuality ? ["LIBERE", "QUARANTAINE", "BLOQUE"] : ["QUARANTAINE"],
     },
   });
@@ -560,7 +561,7 @@ export const createOfReceipt = asyncHandler(async (req, res) => {
     throw new HttpError(400, "IDEMPOTENCY_KEY_REQUIRED", "Une cle Idempotency-Key stable de 8 a 200 caracteres est requise.");
   }
     if (
-      body.quality_status !== "QUARANTAINE" &&
+      body.quality_status !== "QUARANTAINE" && body.receipt_inspection !== "CONFORME" &&
       !requestHasGrantedAccountModuleAccess(req) &&
       !roleHasOfCapability(req.user?.role, "quality_decision")
     ) {

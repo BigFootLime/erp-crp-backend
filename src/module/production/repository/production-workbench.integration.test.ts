@@ -169,6 +169,73 @@ describe.skipIf(!isolated)(
     afterAll(async () => {
       await pool.end();
     });
+    it("routes an inspected production receipt immediately and only sends a deviation to Quality", async () => {
+      const f = await seedProductionWorkbenchFixture();
+      await prepareFixture(f);
+      const [ofId] = f.ids;
+      const [{ id: order }] = (await pool.query(`INSERT INTO public.commande_client(numero,client_id,order_type)
+        VALUES($1,'901','FERME') RETURNING id::text`, [`${f.code}-RECEPTION`])).rows;
+      const [{ id: line }] = (await pool.query(`INSERT INTO public.commande_ligne(commande_id,code_piece,designation,article_id,quantite,delai_client)
+        VALUES($1,$2,'Support de recette',$3::uuid,1,'2030-12-04') RETURNING id::text`, [order,f.code,f.article])).rows;
+      const [{ id: affair }] = (await pool.query(`INSERT INTO public.affaire(reference,client_id,commande_id,type_affaire,statut,date_ouverture)
+        VALUES($1,'901',$2,'livraison','OUVERTE','2030-11-30') RETURNING id::text`, [`${f.code}-LIV`,order])).rows;
+      await pool.query(`INSERT INTO public.commande_ligne_affaire_allocation(commande_id,commande_ligne_id,article_ref_id,
+        livraison_affaire_id,qty_ordered,qty_to_produce) VALUES($1,$2,$3::uuid,$4,1,1)`, [order,line,f.article,affair]);
+      const ready = (await pool.query(`UPDATE public.ordres_fabrication SET statut='TERMINE',quantite_bonne=6,
+        commande_id=$2,commande_ligne_id=$3,affaire_id=$4 WHERE id=$1 RETURNING updated_at::text`, [ofId,order,line,affair])).rows[0];
+      const locationIds = new Map<string, string>();
+      for (const [lane, suffix] of [["FREE", "LIB"], ["DELIVERY", "DEL"], ["ASSEMBLY", "ASM"]]) {
+        const { location } = await seedWorkbenchStock({ ...f, code: `${f.code}-${suffix}` }, 0, "QUARANTAINE", { withQuality: false });
+        await pool.query(`UPDATE public.emplacements SET location_type='STORAGE', is_active=true, allow_inbound=true, allow_outbound=true
+          WHERE location_id=$1::uuid`, [location]);
+        await pool.query(`INSERT INTO public.stock_lane_locations(location_id,lane,updated_by) VALUES($1::uuid,$2,$3)`,
+          [location,lane,f.audit.user_id]);
+        await pool.query(`INSERT INTO public.stock_lane_destinations(location_id,lane,updated_by) VALUES($1::uuid,$2,$3)`,
+          [location,lane,f.audit.user_id]);
+        locationIds.set(lane, location);
+      }
+
+      try {
+        const command = {
+          of_id: ofId, idempotency_key: randomUUID(), audit: f.audit,
+          body: { article_id: f.article, qty_ok: 4, qty_scrap: 0, qty_rework: 0, unite: "u",
+            lot_mode: "NEW", quality_status: "LIBERE", receipt_inspection: "CONFORME",
+            expected_of_updated_at: ready.updated_at } as const,
+        };
+        await expect(repoCreateOfReceipt({ ...command, body: {
+          ...command.body, receipt_inspection: undefined, location_id: locationIds.get("FREE"),
+        } })).rejects.toMatchObject({ code: "QUALITY_RECEIPT_RELEASE_REQUIRES_CONTROL" });
+        const result = await repoCreateOfReceipt(command);
+        expect(result).toMatchObject({ quality_status: "LIBERE", auto_reserved_qty: 1, available_qty: 3, non_conformity_id: null,
+          lane_distribution: { physical_routing_applied: true, destinations: expect.arrayContaining([
+            expect.objectContaining({ lane: "DELIVERY", quantity: "1", location_id: locationIds.get("DELIVERY") }),
+            expect.objectContaining({ lane: "FREE", quantity: "3", location_id: locationIds.get("FREE") }),
+          ]) } });
+        await expect(repoCreateOfReceipt(command)).resolves.toMatchObject({ lot_id: result.lot_id, idempotent_replay: true });
+        const balances = await pool.query(`SELECT level.location_id::text, batch.qty_total::int, batch.qty_reserved::int
+          FROM public.stock_batches batch JOIN public.stock_levels level ON level.id=batch.stock_level_id
+          WHERE batch.lot_id=$1::uuid AND batch.qty_total>0 ORDER BY batch.qty_total`, [result.lot_id]);
+        expect(balances.rows).toEqual([
+          { location_id: locationIds.get("DELIVERY"), qty_total: 1, qty_reserved: 1 },
+          { location_id: locationIds.get("FREE"), qty_total: 3, qty_reserved: 0 },
+        ]);
+        const controls = await pool.query(`SELECT verdict,qty_released::int FROM public.quality_control WHERE lot_id=$1::uuid`, [result.lot_id]);
+        expect(controls.rows).toEqual([{ verdict: "CONFORME", qty_released: 4 }]);
+
+        const latest = (await pool.query("SELECT updated_at::text FROM public.ordres_fabrication WHERE id=$1", [ofId])).rows[0];
+        const deviation = await repoCreateOfReceipt({ ...command, idempotency_key: randomUUID(), body: {
+          ...command.body, qty_ok: 2, location_id: locationIds.get("FREE"), receipt_inspection: "NON_CONFORME",
+          quality_status: "QUARANTAINE", quality_reason: "Cote hors tolérance", expected_of_updated_at: latest.updated_at,
+        } });
+        expect(deviation).toMatchObject({ quality_status: "QUARANTAINE", auto_reserved_qty: 0, available_qty: 0,
+          non_conformity_id: expect.any(String), lane_distribution: null });
+        const incident = await pool.query(`SELECT description,status::text FROM public.non_conformity WHERE id=$1::uuid AND lot_id=$2::uuid`,
+          [deviation.non_conformity_id,deviation.lot_id]);
+        expect(incident.rows).toEqual([{ description: "Cote hors tolérance", status: "OPEN" }]);
+      } finally {
+        await pool.query(`DELETE FROM public.stock_lane_destinations WHERE location_id=ANY($1::uuid[])`, [[...locationIds.values()]]);
+      }
+    });
     it("shows explicit material requests before a canonical need exists without changing worklist coverage", async () => {
       const f = await seedProductionWorkbenchFixture();
       const ofId = f.ids[0];
