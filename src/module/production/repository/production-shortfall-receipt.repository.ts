@@ -23,7 +23,9 @@ export async function reserveReleasedShortfall(tx: Pick<PoolClient, "query">, ar
         AND source.article_id=$2::uuid AND COALESCE(d.article_ref_id,l.article_id)=$2::uuid
         AND source.commande_ligne_id=l.id AND t.piece_technique_id=source.piece_technique_id
         AND (t.client_id IS NULL OR t.client_id=customer.client_id)
-        AND customer.statut::text NOT IN ('ANNULE','ANNULEE','CANCELLED')
+        AND COALESCE((SELECT history.nouveau_statut::text FROM public.commande_historique history
+          WHERE history.commande_id=customer.id ORDER BY history.date_action DESC,history.id DESC LIMIT 1),'BROUILLON')
+          NOT IN ('ANNULE','ANNULEE','CANCELLED')
         AND source.affaire_id IN (d.livraison_affaire_id,d.production_affaire_id)
         AND f.statut::text NOT IN ('ANNULE','ANNULEE','CANCELLED')
         AND t.statut::text NOT IN ('ANNULE','CLOTURE')
