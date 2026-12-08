@@ -9,10 +9,10 @@ import { HttpError } from "../../../utils/httpError";
 import { withPlanningCommand as command } from "../repository/planning-command.repository";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import { centralCanonicalJson } from "../domain/central-canonical-json";
-import { readCentralDependencies, readCentralSettings, readCentralSnapshot } from "../repository/planning-central.repository";
+import { readAdditionalCapacityBookings, readCentralDependencies, readCentralSettings, readCentralSnapshot } from "../repository/planning-central.repository";
 import { assertOperationResourceCompatible, assertResourceSchedulable, repoArchivePlanningEvent, syncPlanningCoordinates, type AuditContext } from "../repository/planning.repository";
 import type { CentralSimulationInput, CentralUnplanInput } from "../validators/planning-central.validators";
-import type { CentralSnapshot, ScheduleResult } from "../types/planning-central.types";
+import type { CapacityBooking, CentralSnapshot, ScheduleResult } from "../types/planning-central.types";
 import { PROGRAMMING_ASSIGNEE_PREDICATE_SQL } from "../../production/repository/production-preparation.repository";
 import { readSymmetricOfMemberTx } from "../../production/repository/symmetric-of-split.repository";
 import {scopeClientUrgency,assertUrgencyResult} from './client-urgency-scope';
@@ -124,12 +124,14 @@ async function simulationSnapshot(input:SimulationInput,tx:PoolClient) {
         task.cuttingCapacityFloorMinutes = committedCapacityMinutes(resource, task.committed, input.from);
     }
   }
-  return snapshot;
+  const capacityBookings = await readAdditionalCapacityBookings(tx, input.from, input.to, capacityResourceIds, snapshot.tasks);
+  return { ...snapshot, capacityBookings };
 }
 
 export async function previewCentralWindow(input: CentralPreviewInput, signal?: AbortSignal) {
   const tx = await pool.connect();
   let snapshot: CentralSnapshot;
+  let capacityBookings: CapacityBooking[];
   try {
     await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     snapshot = await readCentralSnapshot({from:input.from,to:input.to,limit:10000,snapshot_revision:input.revision},tx,false);
@@ -140,6 +142,7 @@ export async function previewCentralWindow(input: CentralPreviewInput, signal?: 
     catch { throw new HttpError(422,'PLANNING_CHAIN_TOO_DENSE','Cette chaîne dépasse 10 000 opérations.'); }
     if (included.size > snapshot.tasks.length) snapshot = await readCentralSnapshot({from:input.from,to:input.to,limit:10000,includeTaskIds:[...included]},tx,false);
     if (snapshot.nextCursor) throw new HttpError(422,'PLANNING_CHAIN_TOO_DENSE','La chaîne dépasse 10 000 opérations.');
+    capacityBookings = await readAdditionalCapacityBookings(tx, input.from, input.to, snapshot.resources.map(resource => resource.id), snapshot.tasks);
     await tx.query('COMMIT');
   } catch (error) { await tx.query('ROLLBACK'); throw error; } finally { tx.release(); }
   const search = input.search?.toLocaleLowerCase('fr') ?? '';
@@ -147,7 +150,7 @@ export async function previewCentralWindow(input: CentralPreviewInput, signal?: 
     (!input.resource_id||t.resourceIds.includes(input.resource_id)||t.forecastResourceIds?.includes(input.resource_id))&&
     [t.reference,t.ofNumber,t.label].some(v=>v?.toLocaleLowerCase('fr').includes(search)))
     .map(t=>({taskId:t.id,earliestStart:input.earliestStart,autoAssign:input.autoAssign&&t.source==='OPERATION'}));
-  const result = await computeSchedule({tasks:snapshot.tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,from:input.from,requested,reserveOperationMargin:true},signal);
+  const result = await computeSchedule({tasks:snapshot.tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,from:input.from,requested,reserveOperationMargin:true,capacityBookings},signal);
   const current = await readCentralSettings();
   return {readOnly:true as const,revision:snapshot.revision,stale:current.revision!==snapshot.revision,
     examined:snapshot.tasks.length,requested:requested.length,result,
@@ -173,7 +176,7 @@ async function createCentralSimulationTx(input: SimulationInput, audit: AuditCon
       if(!task || task.version!==change.expectedVersion)throw stale();
     }
     const result = snapshot ? assertUrgencyResult(commandResult(await computeSchedule({tasks:snapshot.tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,
-      from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks})),snapshot,input) : noSlotChanges();
+      from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks,capacityBookings:snapshot.capacityBookings})),snapshot,input) : noSlotChanges();
     const latest=(await tx.query<{revision:string}>('SELECT revision::text FROM public.planning_central_settings WHERE singleton FOR SHARE')).rows[0];
     if(latest.revision!==input.revision)throw stale();
     const {rows}=await tx.query<{id:string}>(`INSERT INTO public.planning_simulations(created_by,base_revision,request,result)
@@ -213,7 +216,7 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
     const current = input.cuttingSurplus && !input.changes.length ? null : await simulationSnapshot(input, tx);
     if (!current) await assertCuttingSurplusInput(input, tx);
     // Recompute from canonical state, never trust a client-supplied or outdated schedule result.
-    const result = current ? assertUrgencyResult(commandResult(await computeSchedule({tasks:current.tasks,resources:current.resources,dependencies:current.dependencies,from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks})),current,input)
+    const result = current ? assertUrgencyResult(commandResult(await computeSchedule({tasks:current.tasks,resources:current.resources,dependencies:current.dependencies,from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks,capacityBookings:current.capacityBookings})),current,input)
       : noSlotChanges();
     if(!result.feasible || centralCanonicalJson(result.changes)!==centralCanonicalJson(simulation.result.changes))throw stale();
     // Batch moves can exchange slots; exclusions are checked against the final transaction state.
@@ -282,7 +285,16 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
           [task.id,change.after.start,change.after.end]);
       } else throw new HttpError(409,"PLANNING_LEGACY_PROGRAMMING_REVIEW","Cette programmation utilise encore le parcours de déplacement historique.");
     }
-    await tx.query("SET CONSTRAINTS planning_events_machine_no_overlap,planning_events_poste_no_overlap IMMEDIATE");
+    try {
+      await tx.query("SET CONSTRAINTS planning_events_machine_no_overlap,planning_events_poste_no_overlap IMMEDIATE");
+    } catch (error) {
+      const violation = error as { code?: string; constraint?: string } | null;
+      if (violation?.code === "23P01" &&
+        (violation.constraint === "planning_events_machine_no_overlap" || violation.constraint === "planning_events_poste_no_overlap")) {
+        throw stale();
+      }
+      throw error;
+    }
     if (input.cuttingSurplus) {
       await tx.query('UPDATE public.planning_central_settings SET revision=revision+1,updated_at=clock_timestamp() WHERE singleton');
       await tx.query(`
