@@ -393,6 +393,11 @@ const articleProcurementSchema = z
     }
   });
 
+const articleSalePriceSchema = z.preprocess(
+  (value) => typeof value === "string" && value.trim() !== "" ? Number(value.replace(",", ".")) : value,
+  z.number().nonnegative().optional().nullable()
+);
+
 export const createArticleSchema = z.object({
   body: z
     .object({
@@ -430,7 +435,7 @@ export const createArticleSchema = z.object({
       unite: z.string().trim().min(1).max(30).optional().nullable(),
       lot_tracking: z.boolean().optional(),
       is_sold: z.boolean().optional().default(false),
-      sale_price_reference: z.coerce.number().positive().optional().nullable(),
+      sale_price_reference: articleSalePriceSchema,
       is_active: z.boolean().optional().default(true),
       notes: z.string().trim().min(1).optional().nullable(),
       traceability: traceabilitySchema.optional(),
@@ -549,7 +554,7 @@ export const updateArticleSchema = z.object({
       unite: z.string().trim().min(1).max(30).optional().nullable(),
       lot_tracking: z.boolean().optional(),
       is_sold: z.boolean().optional(),
-      sale_price_reference: z.coerce.number().positive().optional().nullable(),
+      sale_price_reference: articleSalePriceSchema,
       confirm_sale_price_overwrite: z.boolean().optional().default(false),
       sale_price_change_reason: z.string().trim().min(3).max(500).optional().nullable(),
       notes: z.string().trim().min(1).optional().nullable(),

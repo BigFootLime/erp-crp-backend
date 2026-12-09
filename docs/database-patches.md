@@ -1,5 +1,11 @@
 # Database Patches
 
+## Prix de vente de référence à zéro
+
+`20261209_allow_zero_article_sale_price.sql` autorise le zéro dans la fiche article, son historique et l’instantané de commande. Un prix inconnu reste à `NULL`. Appliquer après `20260827_article_sale_price_financial_analysis_672.sql` et avant l’API modifiée.
+
+Les anciennes contraintes validées impliquent les nouvelles. Le remplacement prend de brefs verrous exclusifs sur les trois tables, sans rescanner leurs lignes. Les nouvelles contraintes contrôlent immédiatement les écritures. En cas de retour à l’API précédente, conserver la migration et l’historique des prix à zéro. Le retour aux contraintes strictement positives exige de vérifier l’absence de zéro dans les trois tables.
+
 ## Libération standard du BL après réception conforme
 
 Appliquer `20261209_bl_reception_standard.sql`, puis
