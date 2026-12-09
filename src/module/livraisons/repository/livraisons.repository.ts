@@ -1,4 +1,4 @@
-import { noOpenDeliveryProduction, WITHDRAWN_URGENT_RESERVATION_SQL } from "./urgent-reservation.sql"
+import { completedDeliveryLine, noOpenDeliveryProduction, WITHDRAWN_URGENT_RESERVATION_SQL } from "./urgent-reservation.sql"
 import { stockLotTraceReferenceValuesSql } from "../../../shared/provenance/stock-lot-trace.sql";
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -2208,6 +2208,9 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
     "r.qty_reserved > r.qty_consumed + r.qty_prepared",
     "af.is_principal = false",
     `(af.delivery_readiness_state = 'READY_FOR_BL' OR (
+      af.delivery_readiness_state IN ('WAITING_TECHNICAL','PARTIALLY_AVAILABLE')
+      AND ${completedDeliveryLine("cc")}
+    ) OR (
       af.delivery_readiness_state = 'WAITING_STOCK'
       AND (${WITHDRAWN_URGENT_RESERVATION_SQL} OR ${noOpenDeliveryProduction("cc")})
     ))`,

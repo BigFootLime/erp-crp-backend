@@ -1,4 +1,4 @@
-import { noOpenDeliveryProduction, WITHDRAWN_URGENT_RESERVATION_SQL } from "./urgent-reservation.sql";
+import { completedDeliveryLine, noOpenDeliveryProduction, WITHDRAWN_URGENT_RESERVATION_SQL } from "./urgent-reservation.sql";
 import pool from "../../../config/database";
 import { deliveryContractGroupKey } from "../domain/delivery-contract-boundary";
 import type { DeliveryAffairsQuery } from "../validators/delivery-affairs.validators";
@@ -14,6 +14,9 @@ WITH sources AS (
     affaire.reference AS affaire_reference,
     CASE WHEN affaire.delivery_readiness_state = 'WAITING_STOCK'
       AND ${noOpenDeliveryProduction("command")}
+      THEN 'READY_FOR_BL'
+      WHEN affaire.delivery_readiness_state IN ('WAITING_TECHNICAL','PARTIALLY_AVAILABLE')
+        AND ${completedDeliveryLine("command")}
       THEN 'READY_FOR_BL' ELSE affaire.delivery_readiness_state END AS delivery_readiness_state,
     article.id::text AS article_id, COALESCE(article.code,line.code_piece) AS article_code,
     COALESCE(line.designation,article.designation) AS designation,

@@ -177,6 +177,11 @@ describe.skipIf(!isolated)(
       const f = await seedProductionWorkbenchFixture();
       await prepareFixture(f);
       const [ofId, deviationOfId] = f.ids;
+      const dossier = await repoOfDossier(ofId);
+      if (!dossier.enabled) throw Error("Expected an isolated workbench dossier");
+      await repoCompleteOfDossier(ofId, { expectedVersion: dossier.version, idempotencyKey: randomUUID() }, f.audit);
+      await pool.query("UPDATE public.of_operations SET status='DONE', ended_at=now() WHERE of_id=$1 AND status::text<>'CANCELLED'", [ofId]);
+
       const [{ id: order }] = (await pool.query(`INSERT INTO public.commande_client(numero,client_id,order_type,delivery_prepayment_requirement)
         VALUES($1,'901','FERME','NOT_REQUIRED') RETURNING id::text`, [`${f.code}-RECEPTION`])).rows;
       await pool.query(`INSERT INTO public.commande_historique(commande_id,user_id,nouveau_statut)
@@ -239,6 +244,28 @@ describe.skipIf(!isolated)(
         }]);
         const cart = await repoListPreparationCart(scope);
         expect(cart.items).toMatchObject([{ reservation_id: result.reservation_id, deliverable_qty: 1 }]);
+        // Legacy affairs can retain their launch status after technical validation.
+        await pool.query("UPDATE public.affaire SET delivery_readiness_state='WAITING_TECHNICAL' WHERE id=$1", [affair]);
+        expect((await repoListPreparationCart(scope)).total).toBe(0);
+        expect((await repoListDeliveryAffairs({ ...scope, q: "", state: "ALL" })).items).toMatchObject([{ can_prepare: false }]);
+        const latest = (await pool.query("SELECT updated_at::text FROM public.ordres_fabrication WHERE id=$1", [ofId])).rows[0];
+        const finalReceipt = { ...command, idempotency_key: randomUUID(), body: {
+          ...command.body, qty_ok: 2, expected_of_updated_at: latest.updated_at,
+        } };
+        await expect(repoCreateOfReceipt(finalReceipt)).resolves.toMatchObject({ quality_status: "LIBERE", available_qty: 2 });
+        expect(await orderStatus()).toBe("PRET_LIVRAISON");
+        await expect(repoCreateOfReceipt(finalReceipt)).resolves.toMatchObject({ idempotent_replay: true });
+        const transitions = await pool.query(`SELECT count(*)::int AS count FROM public.commande_historique
+          WHERE commande_id=$1 AND nouveau_statut='PRET_LIVRAISON'`, [order]);
+        expect(transitions.rows[0].count).toBe(1);
+
+        for (const state of ["WAITING_TECHNICAL", "PARTIALLY_AVAILABLE"]) {
+          await pool.query("UPDATE public.affaire SET delivery_readiness_state=$2 WHERE id=$1", [affair, state]);
+          expect((await repoListDeliveryAffairs({ ...scope, q: "", state: "ALL" })).items)
+            .toMatchObject([{ can_prepare: true, preparable_reservation_ids: [result.reservation_id] }]);
+          expect((await repoListPreparationCart(scope)).items)
+            .toMatchObject([{ reservation_id: result.reservation_id, deliverable_qty: 1 }]);
+        }
         await repoVerifyPreparationLot({
           reservation_id: result.reservation_id!, qty: 1, scanned_lot_code: result.lot_code,
         }, f.audit.user_id);
@@ -295,17 +322,6 @@ describe.skipIf(!isolated)(
           await tx.query("ROLLBACK");
           tx.release();
         }
-
-        const latest = (await pool.query("SELECT updated_at::text FROM public.ordres_fabrication WHERE id=$1", [ofId])).rows[0];
-        const finalReceipt = { ...command, idempotency_key: randomUUID(), body: {
-          ...command.body, qty_ok: 2, expected_of_updated_at: latest.updated_at,
-        } };
-        await expect(repoCreateOfReceipt(finalReceipt)).resolves.toMatchObject({ quality_status: "LIBERE", available_qty: 2 });
-        expect(await orderStatus()).toBe("PRET_LIVRAISON");
-        await expect(repoCreateOfReceipt(finalReceipt)).resolves.toMatchObject({ idempotent_replay: true });
-        const transitions = await pool.query(`SELECT count(*)::int AS count FROM public.commande_historique
-          WHERE commande_id=$1 AND nouveau_statut='PRET_LIVRAISON'`, [order]);
-        expect(transitions.rows[0].count).toBe(1);
 
         const deviationOf = (await pool.query(`UPDATE public.ordres_fabrication SET statut='TERMINE',quantite_bonne=2
           WHERE id=$1 RETURNING updated_at::text`, [deviationOfId])).rows[0];
@@ -994,7 +1010,7 @@ describe.skipIf(!isolated)(
       );
       const reqs = (
         await pool.query(
-          "SELECT consuming_of_id,component_of_id,required_qty::float8 FROM public.of_component_requirements WHERE consuming_of_id=$1 AND status<>'CANCELLED'",
+          "SELECT consuming_of_id,component_of_id,required_qty::float8 FROM public.of_component_requirements WHERE consuming_of_id=$1 AND status::text<>'CANCELLED'",
           [group.producer_of_id],
         )
       ).rows;
@@ -1029,7 +1045,7 @@ describe.skipIf(!isolated)(
         Number(
           (
             await pool.query(
-              "SELECT sum(required_qty) AS qty FROM public.of_component_requirements WHERE consuming_of_id=ANY($1::bigint[]) AND status<>'CANCELLED'",
+              "SELECT sum(required_qty) AS qty FROM public.of_component_requirements WHERE consuming_of_id=ANY($1::bigint[]) AND status::text<>'CANCELLED'",
               [assembly.ids.slice(0, 2)],
             )
           ).rows[0].qty,
