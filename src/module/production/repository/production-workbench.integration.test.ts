@@ -29,7 +29,8 @@ import { confirmOfMaterial } from "./of-material-confirmation.repository";
 import { commandCustomerMaterial } from "./customer-material.repository";
 import { repoCreateStockReceipt } from "../../receptions/repository/receptions.repository";
 import { repoCreateEmplacement } from "../../stock/repository/stock-locations.repository";
-import { repoCreateLivraisonFromReservations, repoVerifyPreparationLot } from "../../livraisons/repository/livraisons.repository";
+import { repoCreateLivraisonFromReservations, repoListPreparationCart, repoVerifyPreparationLot } from "../../livraisons/repository/livraisons.repository";
+import { repoListDeliveryAffairs } from "../../livraisons/repository/delivery-affairs.repository";
 import { repoGetDeliveryQualityRelease } from "../../livraisons/repository/quality-release.repository";
 import { qualitySha256 } from "../../qualite/domain/quality-policy";
 import { createEmplacementSchema } from "../../stock/validators/stock.validators";
@@ -231,6 +232,13 @@ describe.skipIf(!isolated)(
         expect(controls.rows).toEqual([{ verdict: "CONFORME", qty_released: 4 }]);
 
         expect(result.reservation_id).toBeTruthy();
+        const scope = { commande_id: Number(order), page: 1, pageSize: 10 };
+        const affairs = await repoListDeliveryAffairs({ ...scope, q: "", state: "ALL" });
+        expect(affairs.items).toMatchObject([{
+          can_prepare: true, available_qty: 1, preparable_reservation_ids: [result.reservation_id],
+        }]);
+        const cart = await repoListPreparationCart(scope);
+        expect(cart.items).toMatchObject([{ reservation_id: result.reservation_id, deliverable_qty: 1 }]);
         await repoVerifyPreparationLot({
           reservation_id: result.reservation_id!, qty: 1, scanned_lot_code: result.lot_code,
         }, f.audit.user_id);
@@ -238,6 +246,9 @@ describe.skipIf(!isolated)(
           body: { items: [{ reservation_id: result.reservation_id!, qty: 1 }] },
           user_id: f.audit.user_id, idempotency_key: randomUUID(),
         });
+        expect((await pool.query("SELECT statut FROM public.bon_livraison WHERE id=$1", [delivery.id])).rows)
+          .toEqual([{ statut: "READY" }]);
+        expect((await repoListPreparationCart(scope)).total).toBe(0);
         const decision = (await pool.query(`
           SELECT d.id::text FROM public.quality_release_decision d
           JOIN public.quality_control c ON c.id=d.quality_control_id

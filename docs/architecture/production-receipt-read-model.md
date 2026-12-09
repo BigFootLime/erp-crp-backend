@@ -16,6 +16,18 @@ filter before counting and paging. The filter combines with `statut`, search and
 The list excludes superseded and preplanning revisions from operation counts.
 `of-flow.sql.ts` shares the receipt evidence query with the closure guard.
 
+## Delivery preparation
+
+The delivery affairs list and preparation cart use the same `DONE` projection for
+orders still in progress or paused. A completed route with a fully posted receipt
+no longer holds a `WAITING_STOCK` order back solely because the OF has not been
+closed administratively. Other open production on the order still blocks the
+standard path. The existing urgency exceptions are unchanged.
+
+This is evaluated on read, including for previously posted receipts. The receipt
+reserves eligible quantities. Creating a `READY` delivery note remains a separate
+authorized operation after verification of the reserved lots.
+
 ## Receipt context and traceability
 
 Issue #1509 / U11 moves the two read-only production receipt projections to
