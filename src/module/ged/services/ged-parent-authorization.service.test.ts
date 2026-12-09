@@ -7,13 +7,43 @@ vi.mock("../repository/ged.repository", () => ({
 }));
 vi.mock("../../access-control/services/access-control.service", () => ({ resolveAccessProfile: mocks.profile }));
 
-import { assertGedParentLinkWritable, assertGedVersionParentReadable } from "./ged-parent-authorization.service";
+import { assertGedParentLinkWritable, assertGedVersionParentReadable, readableGedParentTypes } from "./ged-parent-authorization.service";
+import type { resolveAccessProfile } from "../../access-control/services/access-control.service";
 
 const documentId = "11111111-1111-4111-8111-111111111111";
 
 afterEach(() => vi.resetAllMocks());
 
 describe("GED parent-record download authorization", () => {
+  it("uses the current module grants when selecting parents for the Finance folder", () => {
+    const profile = { is_superadmin: false, modules: [
+      { module_key: "clients", allowed: true },
+      { module_key: "facturation", allowed: false },
+    ] } as NonNullable<Awaited<ReturnType<typeof resolveAccessProfile>>>;
+    expect(readableGedParentTypes(profile, ["FACTURE", "AVOIR"])).toEqual([]);
+    expect(readableGedParentTypes({ ...profile, is_superadmin: true }, ["FACTURE", "AVOIR"]))
+      .toEqual(["FACTURE", "AVOIR"]);
+  });
+
+  it.each(["FACTURE", "AVOIR"])("resolves the legal %s archive UUID without relaxing the Finance grant", async entityType => {
+    mocks.links.mockResolvedValue([{ entity_type: entityType, entity_id: documentId }]);
+    mocks.exists.mockResolvedValue(true);
+    mocks.profile.mockResolvedValue({ is_superadmin: false, modules: [{ module_key: "clients", allowed: true }] });
+    await expect(assertGedVersionParentReadable(7, documentId)).rejects.toMatchObject({ status: 404 });
+    mocks.profile.mockResolvedValue({ is_superadmin: false, modules: [{ module_key: "facturation", allowed: true }] });
+    await expect(assertGedVersionParentReadable(7, documentId)).resolves.toMatchObject({ entityType, entityId: documentId });
+    expect(mocks.exists).toHaveBeenLastCalledWith(entityType, documentId);
+  });
+
+  it("restricts contract attachments to accounts with access to clients", async () => {
+    mocks.links.mockResolvedValue([{ entity_type: "CONTRAT_CLIENT", entity_id: documentId }]);
+    mocks.exists.mockResolvedValue(true);
+    mocks.profile.mockResolvedValue({ is_superadmin: false, modules: [{ module_key: "facturation", allowed: true }] });
+    await expect(assertGedVersionParentReadable(7, documentId)).rejects.toMatchObject({ status: 404 });
+    mocks.profile.mockResolvedValue({ is_superadmin: false, modules: [{ module_key: "clients", allowed: true }] });
+    await expect(assertGedVersionParentReadable(7, documentId)).resolves.toMatchObject({ entityType: "CONTRAT_CLIENT", entityId: documentId });
+  });
+
   it("allows a real cutover preparation parent only to SuperAdmin, including for reads", async () => {
     mocks.exists.mockResolvedValue(true);
     mocks.links.mockResolvedValue([{ entity_type: "CUTOVER_ROW", entity_id: documentId }]);

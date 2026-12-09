@@ -3,6 +3,7 @@
 import { z } from "zod";
 
 import { GED_VERSION_STATUSES } from "../domain/ged-policy";
+import { GED_BUSINESS_FOLDERS } from "../domain/ged-business-folders";
 
 const trimmed = (min: number, max: number) =>
   z.string().transform((v) => v.trim()).pipe(z.string().min(min).max(max));
@@ -53,6 +54,9 @@ export const listQuerySchema = z.object({
   entity_type: z.string().trim().max(64).optional().nullable(),
   entity_id: z.string().trim().max(128).optional().nullable(),
   link_role: z.string().trim().max(64).optional().nullable(),
+  folder: z.enum(GED_BUSINESS_FOLDERS).optional(),
+  affaire_id: z.coerce.number().int().positive().max(2_147_483_647).optional(),
+  historical: z.enum(["true", "false"]).optional().transform(value => value === "true"),
   include_archived: z
     .union([z.boolean(), z.string()])
     .optional()
