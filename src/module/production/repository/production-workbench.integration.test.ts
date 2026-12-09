@@ -254,6 +254,10 @@ describe.skipIf(!isolated)(
             UPDATE public.quality_delivery_release_policy SET status='SUPERSEDED'
             WHERE code='SOL05-DELIVERY-RELEASE' AND status='ACTIVE'`);
           expect(replacedPolicy.rowCount).toBe(1);
+          expect(await repoGetDeliveryQualityRelease(delivery.id, tx)).toMatchObject({
+            state: "UNKNOWN",
+            reasons: [expect.objectContaining({ code: "QUALITY_POLICY_MISSING" })],
+          });
           const rules = {
             schema: "cerp.quality.delivery-release-policy.v2",
             engine: "CERP_QUALITY_ELIGIBILITY_V1",

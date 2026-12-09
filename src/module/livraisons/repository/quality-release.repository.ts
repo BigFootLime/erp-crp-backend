@@ -172,38 +172,35 @@ export async function repoGetDeliveryQualityRelease(
     const clockRes = await db.query<{ evaluated_at: string }>(`SELECT clock_timestamp()::text AS evaluated_at`)
     const evaluatedAt = clockRes.rows[0]?.evaluated_at ?? new Date().toISOString()
 
-    const policiesRes = await db.query<{
-      id: string
-      code: string
-      version: number
-      rules: unknown
-      rules_sha256: string
-      signature_reference: string
-      signed_at: string
+    const policyConfig = await db.query<{
+      applicable: DeliveryQualityPolicy[]
+      previously_configured: boolean
     }>(
       `
-        SELECT id::text AS id, code, version, rules, rules_sha256,
-               signature_reference, signed_at::text AS signed_at
-        FROM public.quality_delivery_release_policy
-        WHERE status = 'ACTIVE'
-          AND signed_at IS NOT NULL
-          AND valid_from <= clock_timestamp()
-          AND (valid_to IS NULL OR valid_to >= clock_timestamp())
-        ORDER BY version DESC, id
-        LIMIT 2
-      `
+        WITH applicable AS (
+          SELECT id::text AS id, code, version, rules, rules_sha256,
+                 signature_reference, signed_at::text AS signed_at
+          FROM public.quality_delivery_release_policy
+          WHERE status = 'ACTIVE'
+            AND valid_from <= $1::timestamptz
+            AND (valid_to IS NULL OR valid_to >= $1::timestamptz)
+          ORDER BY version DESC, id
+          LIMIT 2
+        )
+        SELECT COALESCE((SELECT jsonb_agg(a ORDER BY a.version DESC, a.id) FROM applicable a), '[]'::jsonb) AS applicable,
+               EXISTS (
+                 SELECT 1 FROM public.quality_delivery_release_policy
+                 WHERE activated_at IS NOT NULL OR status IN ('ACTIVE', 'SUPERSEDED')
+               ) AS previously_configured
+      `,
+      [evaluatedAt]
     )
-    const policies: DeliveryQualityPolicy[] = policiesRes.rows.map((row) => ({
-      id: row.id,
-      code: row.code,
-      version: row.version,
-      rules: row.rules,
-      rules_sha256: row.rules_sha256,
-      signature_reference: row.signature_reference,
-      signed_at: row.signed_at,
-    }))
-    const useReceiptEvidence = policies.length === 1 &&
-      parseDeliveryQualityPolicyRules(policies[0].rules)?.schema === "cerp.quality.delivery-release-policy.v1"
+    const configuration = policyConfig.rows[0]
+    const policies = configuration?.applicable ?? []
+    // An expired or revoked policy must not silently switch a configured site to standard rules.
+    const allowStandardRelease = configuration?.previously_configured === false && policies.length === 0
+    const useReceiptEvidence = allowStandardRelease || (policies.length === 1 &&
+      parseDeliveryQualityPolicyRules(policies[0].rules)?.schema === "cerp.quality.delivery-release-policy.v1")
 
     const targetsRes = await db.query<TargetRow>(
       `
@@ -565,6 +562,7 @@ export async function repoGetDeliveryQualityRelease(
       bon_livraison_id: bonLivraisonId,
       evaluated_at: evaluatedAt,
       policy_candidates: policies,
+      allow_standard_release: allowStandardRelease,
       targets: observations,
       evidence,
     })
