@@ -3,7 +3,7 @@ import pool from "../../../config/database";
 import { listOfQuerySchema } from "../validators/production.validators";
 import { repoListOrdresFabrication } from "./production.repository";
 import { ofReceiptStateSql } from "./of-flow.sql";
-import { noOpenDeliveryProduction } from "../../livraisons/repository/urgent-reservation.sql";
+import { noOpenDeliveryProduction, completedDeliveryLine } from "../../livraisons/repository/urgent-reservation.sql";
 
 const dbName = "cerp_of_flow_fixture";
 const url = new URL(process.env.DATABASE_URL ?? "postgresql://127.0.0.1/off");
@@ -24,7 +24,7 @@ describe.skipIf(!isolated)("OF list on disposable PostgreSQL", () => {
       CREATE TYPE movement_type AS ENUM ('IN','OUT');
       CREATE TYPE of_status AS ENUM ('EN_COURS','EN_PAUSE','TERMINE','ANNULE','CLOTURE');
       CREATE TABLE ordres_fabrication(
-        id bigint PRIMARY KEY, numero text, statut of_status, quantite_bonne numeric, quantite_lancee numeric DEFAULT 12,
+        id bigint PRIMARY KEY, numero text, statut of_status, commande_ligne_id bigint, quantite_bonne numeric, quantite_lancee numeric DEFAULT 12,
         quantite_rebut numeric DEFAULT 2, piece_technique_id int DEFAULT 1, affaire_id bigint, commande_id bigint,
         parent_of_id bigint, root_of_id bigint, generation_batch_id uuid, generation_level int, source_bom_line_id uuid,
         structure_path text, quantity_per_parent numeric, quantity_cumulative numeric, client_id text, production_group_id uuid,
@@ -90,6 +90,30 @@ describe.skipIf(!isolated)("OF list on disposable PostgreSQL", () => {
       `);
       // 1 still has an operation to run, 3 only received 4/10, 9 is fully stocked.
       expect(rows.rows).toEqual([{ id: 9 }]);
+    }
+  });
+
+  it("rechecks an old technical hold against the completed line and its validated dossier", async () => {
+    const tx = await pool.connect();
+    try {
+      await tx.query("BEGIN");
+      await tx.query("UPDATE ordres_fabrication SET commande_ligne_id=12, technical_readiness='VALIDATED'");
+      for (const alias of ["command", "cc"] as const) {
+        const scope = alias === "command" ? "allocation" : "a";
+        const read = async () => (await tx.query(`
+          SELECT ${alias}.id FROM (VALUES (1),(3),(4),(5),(9),(10),(11)) AS ${alias}(id)
+          CROSS JOIN (VALUES (12)) AS ${scope}(commande_ligne_id)
+          WHERE ${completedDeliveryLine(alias)} ORDER BY 1
+        `)).rows;
+        expect(await read()).toEqual([{ id: 4 }, { id: 9 }]);
+        await tx.query("UPDATE ordres_fabrication SET technical_readiness=NULL WHERE id=4");
+        await tx.query("UPDATE ordres_fabrication SET commande_ligne_id=13 WHERE id=9");
+        expect(await read()).toEqual([]);
+        await tx.query("UPDATE ordres_fabrication SET commande_ligne_id=12, technical_readiness='VALIDATED'");
+      }
+    } finally {
+      await tx.query("ROLLBACK");
+      tx.release();
     }
   });
 
