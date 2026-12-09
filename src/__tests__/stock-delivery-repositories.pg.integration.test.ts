@@ -120,6 +120,7 @@ async function installMinimalSchema(db: Pool) {
       piece_technique_id UUID NULL,
       code TEXT NULL,
       article_type TEXT NULL,
+      article_category TEXT NOT NULL DEFAULT 'fabrique',
       is_active BOOLEAN NOT NULL DEFAULT true,
       unite TEXT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -188,6 +189,7 @@ async function installMinimalSchema(db: Pool) {
       UNIQUE (stock_level_id, batch_code)
     );
     CREATE TABLE public.stock_movements (
+      doc_type TEXT NULL,
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       movement_no TEXT NOT NULL,
       movement_type public.movement_type NOT NULL,
@@ -892,6 +894,9 @@ async function installRecoverySchema(db: Pool) {
     CREATE TABLE public.reception_fournisseur_lignes(id uuid PRIMARY KEY,stock_unit text,lot_id uuid,receipt_quality_required boolean,
       qty_received numeric NOT NULL DEFAULT 0,stock_conversion_coef numeric NULL,processing_reconciliation_required boolean NOT NULL DEFAULT false,processing_policy text NULL);
     CREATE TABLE public.reception_packaging(id uuid PRIMARY KEY,voided_at timestamptz);
+    CREATE TABLE public.stock_lot_genealogy_edges(parent_lot_id uuid, child_lot_id uuid,
+      operation_type text, qty_contributed numeric, unit_code text);
+    CREATE TABLE public.reception_processing_events(receipt_line_id uuid, event_type text, details jsonb);
     CREATE TABLE public.consumable_receipt_admissions(id uuid PRIMARY KEY,quantity numeric,unit text,receipt_line_id uuid,lot_id uuid);
   `);
 }
@@ -906,7 +911,8 @@ async function installCurrentBoundarySchema(db: Pool) {
     ALTER TABLE public.stock_batches ADD COLUMN IF NOT EXISTS qty_depreciated numeric(18,3) NOT NULL DEFAULT 0,
       ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
     ALTER TABLE public.delivery_promise_shipments ADD COLUMN IF NOT EXISTS departure_due_date_at_shipment date;
-    ALTER TABLE public.quality_control ADD COLUMN IF NOT EXISTS status text;
+    ALTER TABLE public.quality_control ADD COLUMN IF NOT EXISTS status text,
+      ADD COLUMN delivery_allocation_id uuid, ADD COLUMN qty_population numeric;
     ALTER TABLE public.clients ADD COLUMN blocked boolean NOT NULL DEFAULT false;
     ALTER TABLE public.commande_client ADD COLUMN currency text NOT NULL DEFAULT 'EUR',
       ADD COLUMN remise_globale numeric NOT NULL DEFAULT 0,
@@ -1059,12 +1065,13 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
   it("serializes a duplicate OF receipt and reserves only the still-needed quantity", async () => {
     if (!harnessPool) throw new Error("Integration pool was not initialized");
     const { expectedOfUpdatedAt } = await seedReceiptScenario(harnessPool);
+    await harnessPool.query("UPDATE public.articles SET unite = NULL WHERE id = $1", [ids.article]);
     const body = {
       article_id: ids.article,
       qty_ok: 12,
       qty_scrap: 0.5,
       qty_rework: 1,
-      unite: "u",
+      unite: null,
       location_id: ids.location,
       lot_mode: "NEW" as const,
       expected_of_updated_at: expectedOfUpdatedAt,
@@ -1107,6 +1114,10 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
     expect(new Set(results.map((result) => result.lot_id))).toHaveLength(1);
     expect(results.every((result) => result.qty_scrap === 0.5 && result.qty_rework === 1)).toBe(true);
     expect(results.every((result) => result.auto_reserved_qty === 0 && result.available_qty === 0)).toBe(true);
+    const postedUnits = await harnessPool.query(
+      "SELECT unite FROM public.stock_movement_lines WHERE movement_id = $1", [first.stock_movement_id]
+    );
+    expect(postedUnits.rows).toEqual([{ unite: "u" }]);
     const receivedLotId = first.lot_id;
     if (!first.non_conformity_id) throw new Error("Expected a non-conformity for the scrapped/reworked receipt");
     await harnessPool.query(
@@ -1956,17 +1967,17 @@ describe("#OBS070 delivery quantity projections on isolated PostgreSQL", () => {
   it('rolls back the public OF receipt when its article no longer has a canonical unit', async () => {
     const db = harnessPool!;
     const { expectedOfUpdatedAt } = await seedReceiptScenario(db);
-    await db.query('UPDATE public.articles SET unite=NULL WHERE id=$1::uuid', [ids.article]);
+    await db.query("UPDATE public.articles SET unite='unknown-u10' WHERE id=$1::uuid", [ids.article]);
     await expect(receiptRepository.repoCreateOfReceipt({
       of_id: 101,
       body: {
         article_id: ids.article, qty_ok: 1, qty_scrap: 0, qty_rework: 0,
         location_id: ids.location, lot_mode: 'NEW', expected_of_updated_at: expectedOfUpdatedAt,
-        quality_status: 'QUARANTAINE', commentaire: 'Missing-unit rollback proof',
+        quality_status: 'QUARANTAINE', commentaire: 'Unknown-unit rollback proof',
       },
       audit: recoveryAudit,
-      idempotency_key: 'of-receipt-missing-unit-rollback',
-    })).rejects.toMatchObject({ status: 422, code: 'UNIT_REQUIRED' });
+      idempotency_key: 'of-receipt-unknown-unit-rollback',
+    })).rejects.toMatchObject({ status: 422, code: 'UNIT_NOT_FOUND' });
 
     for (const table of ['of_receipts', 'of_output_lots', 'stock_movements', 'lots', 'erp_audit_logs', 'erp_outbox_events']) {
       expect(countValue((await db.query<{ count: string }>(`SELECT count(*)::text AS count FROM public.${table}`)).rows[0])).toBe(0);

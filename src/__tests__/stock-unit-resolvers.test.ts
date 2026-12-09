@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { resolveReceiptArticle } from "../module/production/repository/production-receipt-unit.repository";
 import { resolveUnitIdForArticle as resolveDeliveryUnit } from "../module/livraisons/repository/livraisons.repository";
 import { resolveUnitIdForArticle as resolveProductionUnit } from "../module/production/repository/production-receipts.repository";
 import { resolveUnitIdForArticle as resolveQualityUnit } from "../module/qualite/repository/qualite.repository";
@@ -165,5 +166,43 @@ describe("#475 historical unit adapters across stock-producing modules", () => {
     await expect(resolver(injectedClient as never, ARTICLE_ID, null)).rejects.toBe(failure);
     expect(query).toHaveBeenCalledTimes(1);
     expect(query).toHaveBeenCalledWith(expect.stringContaining("FROM public.articles"), [ARTICLE_ID]);
+  });
+});
+
+describe("Unité de mise au stock des OF", () => {
+  const of = { article_id: ARTICLE_ID, piece_technique_id: "33333333-3333-4333-8333-333333333333" };
+
+  function fixture(unite: string | null, history: (string | null)[], manufactured = true) {
+    const query = vi.fn(async (sql: string, values: unknown[]) => {
+      if (sql.includes("FROM public.articles"))
+        return { rows: [{ id: ARTICLE_ID, unite, manufactured_piece: manufactured }] };
+      if (sql.includes("FROM public.stock_levels"))
+        return { rows: history.map(code => ({ code })) };
+      if (sql.includes("FROM public.units"))
+        return { rows: ["u", "kg", "mm"].includes(String(values[0])) ? [{ id: UNIT_ID }] : [] };
+      throw new Error(sql);
+    });
+    return { query } as never;
+  }
+
+  it("propose et enregistre la pièce sans unité renseignée ni historique", async () => {
+    const expected = { id: ARTICLE_ID, unite: "u", unit_id: UNIT_ID };
+    await expect(resolveReceiptArticle(fixture(null, []), of)).resolves.toEqual(expected);
+    await expect(resolveReceiptArticle(fixture("  ", []), of, null)).resolves.toEqual(expected);
+    await expect(resolveReceiptArticle(fixture(null, []), of, "PCE")).resolves.toEqual(expected);
+  });
+
+  it("conserve l’unité configurée et déduit une seule unité canonique de l’historique", async () => {
+    await expect(resolveReceiptArticle(fixture("MM", []), of)).resolves.toMatchObject({ unite: "mm" });
+    await expect(resolveReceiptArticle(fixture(null, ["kg", "KG"]), of)).resolves.toMatchObject({ unite: "kg" });
+    await expect(resolveReceiptArticle(fixture(null, ["u", "PCE"]), of)).resolves.toMatchObject({ unite: "u" });
+  });
+
+  it("bloque une unité inconnue, ambiguë, modifiée ou impossible à déterminer", async () => {
+    await expect(resolveReceiptArticle(fixture(null, ["kg", "u"]), of, "u")).rejects.toMatchObject({ code: "STOCK_UNIT_AMBIGUOUS" });
+    await expect(resolveReceiptArticle(fixture(null, ["kg"]), of, "u")).rejects.toMatchObject({ code: "STOCK_UNIT_CHANGED" });
+    await expect(resolveReceiptArticle(fixture(null, ["inconnue"]), of)).rejects.toMatchObject({ code: "UNIT_NOT_FOUND" });
+    await expect(resolveReceiptArticle(fixture(null, [], false), of)).rejects.toMatchObject({ code: "UNIT_REQUIRED" });
+    await expect(resolveReceiptArticle(fixture(null, [null]), of)).rejects.toMatchObject({ code: "UNIT_REQUIRED" });
   });
 });
