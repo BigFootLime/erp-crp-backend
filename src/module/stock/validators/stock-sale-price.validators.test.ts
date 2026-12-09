@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createArticleSchema, updateArticleSchema } from "./stock.validators";
 
 describe("stock article sale-price validation", () => {
-  const create = (salePrice: number | null) => createArticleSchema.safeParse({
+  const create = (salePrice: unknown) => createArticleSchema.safeParse({
     body: {
       designation: "Article test",
       article_category: "achat",
@@ -11,20 +11,25 @@ describe("stock article sale-price validation", () => {
       sale_price_reference: salePrice,
     },
   });
-  const update = (salePrice: number | null) => updateArticleSchema.safeParse({
+  const update = (salePrice: unknown) => updateArticleSchema.safeParse({
     body: { expected_row_version: 1, sale_price_reference: salePrice },
   });
 
-  it("distinguishes an absent price from a positive reference price", () => {
-    expect(create(null).success).toBe(true);
-    expect(create(12.3456).success).toBe(true);
-    expect(create(0).success).toBe(false);
-    expect(create(-1).success).toBe(false);
+  it.each([[null, null], [0, 0], ["0,0", 0], ["0,025", 0.025], [12.3456, 12.3456]])(
+    "keeps the submitted price %s distinct from absence on create and update",
+    (input, expected) => {
+      expect(create(input)).toMatchObject({ success: true, data: { body: { sale_price_reference: expected } } });
+      expect(update(input)).toMatchObject({ success: true, data: { body: { sale_price_reference: expected } } });
+    }
+  );
+
+  it.each([-1, "", " ", "0,,5", false])("rejects malformed or negative prices: %s", (input) => {
+    expect(create(input).success).toBe(false);
+    expect(update(input).success).toBe(false);
   });
 
-  it("allows clearing or replacing a reference on update", () => {
-    expect(update(null).success).toBe(true);
-    expect(update(22).success).toBe(true);
-    expect(update(0).success).toBe(false);
+  it("preserves omission on unrelated updates", () => {
+    const parsed = updateArticleSchema.parse({ body: { expected_row_version: 1, notes: "Note de recette" } });
+    expect(parsed.body).not.toHaveProperty("sale_price_reference");
   });
 });
