@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import {createHash,createHmac,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {z} from 'zod';
-import type {Express,RequestHandler} from 'express';
+import type {Express,Request,RequestHandler,Response} from 'express';
 import type {Pool,PoolClient} from 'pg';
 import {validateDirectorySession,createDirectorySession,bindChallenge,ensureTestMembership} from './session.repository';
 import {directoryAuthMetaSchema} from './mfa.operations';
@@ -11,6 +11,7 @@ import {issueSessionToken} from '../module/auth/domain/session-token';
 import {beginMfaAfterPassword} from '../module/auth/services/mfa.service';
 import {repoInsertAuditLog} from '../module/audit-logs/repository/audit-logs.repository';
 import {authRateLimitConfig} from '../config/auth-rate-limit';
+import {tabletQrApproveSchema,tabletQrStatusSchema} from '../module/auth/validators/auth.validator';
 
 const session=z.string().regex(/^dir_[a-f0-9]{64}$/);
 const pin=z.string().regex(/^\d{4}$/);
@@ -37,6 +38,21 @@ const pinLookupHash=(value:string)=>pinHmac('directory-tablet-pin-lookup',value)
 const pinVerifier=(value:string)=>pinHmac('directory-tablet-pin-verifier',value);
 const pinKeyFingerprint=()=>pinHmac('directory-tablet-pin-key-fingerprint','');
 const PIN_VERIFIER_VERSION=2;
+const QR_LIFETIME_SECONDS=5*60;
+const inactiveQr=()=>Object.assign(new Error('TABLET_QR_INACTIVE'),{status:410,code:'TABLET_QR_INACTIVE'});
+
+function signTabletQr(key:string,site:string,payload:string) {
+ return createHmac('sha256',key).update(`cerp-tablet-approval\0${site}\0${payload}`).digest('base64url');
+}
+
+function verifyTabletQr(key:string,site:string,token:string) {
+ const [version,id,expires,proofHash,signature]=token.split('.');
+ const expected=signTabletQr(key,site,[version,id,expires,proofHash].join('.'));
+ if(!timingSafeEqual(Buffer.from(signature),Buffer.from(expected))||Number(expires)*1000<=Date.now()) {
+  throw inactiveQr();
+ }
+ return {id,proofHash};
+}
 
 type DeviceRow={device_id:string;database_id:string;global_authority:boolean;device_secret_hash:string|null;revoked_at:string|null};
 export function pairedDeviceAllowsTarget(origin:string,target:string,registered:ReadonlySet<string>|undefined,globalAuthority:boolean){
@@ -46,7 +62,7 @@ export function pairedDeviceAllowsTarget(origin:string,target:string,registered:
 type LoginRow={pin_hash:string|null;pin_verifier_version:number|null;profile_id:string;id:number;username:string;password:string;mfa_required:boolean;is_superadmin:boolean;mfa_reenrollment_required:boolean;role:string;roles:string[];member_superadmin:boolean;status:string;user_status:string;session_epoch:number|string;mfa_policy:string|null;has_factor:boolean;pin_version:number};
 
 /** Credentials are Directory-only. A tablet is a neutral facility asset, not a user credential. */
-export function mountDirectoryTabletPins(app:Express,db:Pool,sourceJwtSecret:string,wrap:(work:any)=>RequestHandler){
+export function mountDirectoryTabletPins(app:Express,db:Pool,sourceJwtSecret:string,wrap:(work:(req:Request,res:Response)=>Promise<void>)=>RequestHandler){
  const audit=async(client:PoolClient,actor:any,meta:any,action:string,entityId:string,details:Record<string,unknown>={})=>repoInsertAuditLog({tx:client,user_id:actor.source_user_id,ip:meta.ip,user_agent:meta.user_agent,device_type:meta.device_type,os:meta.os,browser:meta.browser,body:{event_type:'ACTION',action,page_key:'tablet-pin',entity_type:'tablet_device',entity_id:entityId,path:'/auth/tablet-pin',details}});
  const requireAdmin=async(actor:any,site:string)=>{const allowed=(await db.query(`SELECT 1 FROM public.cerp_directory_memberships m JOIN public.cerp_directory_profiles p ON p.profile_id=m.profile_id JOIN public.users u ON u.id=p.user_id WHERE m.profile_id=$1::uuid AND m.database_id=$2 AND m.status='Active' AND (m.is_superadmin OR u.is_superadmin)`,[actor.profile_id,site])).rows.length>0;if(!allowed)throw directoryAdminError();};
  const status=(row:any)=>row.revoked_at?'revoked':row.device_secret_hash?'paired':'pending_pairing';
@@ -109,6 +125,59 @@ export function mountDirectoryTabletPins(app:Express,db:Pool,sourceJwtSecret:str
  }));
  app.post('/internal/directory/tablet-pin-pair',wrap(async(req:any,res:any)=>{
   const body=z.object({input:z.object({pairing_code:pairingCode}).strict(),meta:directoryAuthMetaSchema}).strict().parse(req.body),site=req.directoryCaller!,client=await db.connect();try{await client.query('BEGIN');const limited=await isRateLimited(client,'ip',`pair:${body.meta.ip??'unknown'}`);const row=limited?undefined:(await client.query<any>('SELECT device_id::text,revoked_at,pairing_code_hash,pairing_expires_at,label FROM public.cerp_directory_tablet_devices WHERE pairing_code_hash=$1 AND database_id=$2 FOR UPDATE',[hash(body.input.pairing_code),site])).rows[0];if(!row||row.revoked_at||!row.pairing_expires_at||new Date(row.pairing_expires_at)<=new Date()){if(!limited)await rateLimit(client,'ip',`pair:${body.meta.ip??'unknown'}`,100);await client.query('COMMIT');throw authError();}const secret=randomBytes(32).toString('hex');await client.query('UPDATE public.cerp_directory_tablet_devices SET device_secret_hash=$2,pairing_code_hash=NULL,pairing_expires_at=NULL,paired_at=now(),failed_attempts=0,locked_until=NULL WHERE device_id=$1::uuid AND database_id=$3',[row.device_id,hash(secret),site]);await client.query('COMMIT');res.json({deviceId:row.device_id,deviceSecret:secret});}catch(error){await client.query('ROLLBACK').catch(()=>undefined);throw error;}finally{client.release();}
+ }));
+ app.post('/internal/directory/tablet-qr-start',wrap(async(req,res)=>{
+  z.object({}).strict().parse(req.body);
+  const deviceId=randomUUID(),deviceSecret=randomBytes(32).toString('hex');
+  const expires=Math.floor(Date.now()/1000)+QR_LIFETIME_SECONDS;
+  const payload=`v1.${deviceId}.${expires}.${hash(deviceSecret)}`;
+  // The QR carries a signed approval request. Only the tablet receives the secret.
+  const approvalToken=`${payload}.${signTabletQr(sourceJwtSecret,req.directoryCaller!,payload)}`;
+  res.set('Cache-Control','no-store').status(201).json({
+   deviceId,deviceSecret,approvalToken,expiresAt:new Date(expires*1000).toISOString(),
+  });
+ }));
+ app.post('/internal/directory/tablet-qr-status',wrap(async(req,res)=>{
+  const {approvalToken,deviceSecret}=tabletQrStatusSchema.parse(req.body);
+  const site=req.directoryCaller!, {id,proofHash}=verifyTabletQr(sourceJwtSecret,site,approvalToken);
+  if(!equalHash(proofHash,hash(deviceSecret)))throw inactiveQr();
+  const {rows:[device]}=await db.query<{device_secret_hash:string|null}>(`
+   SELECT device_secret_hash FROM public.cerp_directory_tablet_devices
+   WHERE device_id=$1::uuid AND database_id=$2
+  `,[id,site]);
+  if(device&&(!device.device_secret_hash||!equalHash(proofHash,device.device_secret_hash)))throw inactiveQr();
+  res.set('Cache-Control','no-store').json({approved:!!device});
+ }));
+ app.post('/internal/directory/tablet-qr-approve',wrap(async(req,res)=>{
+  const body=envelope.extend({input:tabletQrApproveSchema}).parse(req.body);
+  const site=req.directoryCaller!, actor=await validateDirectorySession(db,site,body.directory_session);
+  await requireAdmin(actor,site);
+  const {id,proofHash}=verifyTabletQr(sourceJwtSecret,site,body.input.approvalToken);
+  const client=await db.connect();
+  try {
+   await client.query('BEGIN');
+   const created=await client.query(`
+    INSERT INTO public.cerp_directory_tablet_devices(device_id,database_id,label,device_secret_hash,paired_at)
+    VALUES($1::uuid,$2,$3,$4,now()) ON CONFLICT(device_id) DO NOTHING RETURNING device_id
+   `,[id,site,body.input.name,proofHash]);
+   if(created.rows.length) {
+    await audit(client,actor,body.meta,'TABLET_DEVICE_CREATED',id,{name:body.input.name,pairing_method:'qr'});
+   } else {
+    const active=await client.query(`
+     SELECT 1 FROM public.cerp_directory_tablet_devices
+     WHERE device_id=$1::uuid AND database_id=$2 AND device_secret_hash=$3 AND revoked_at IS NULL
+     FOR UPDATE
+    `,[id,site,proofHash]);
+    if(!active.rows.length)throw inactiveQr();
+   }
+   await client.query('COMMIT');
+   res.json({ok:true});
+  } catch(error) {
+   await client.query('ROLLBACK');
+   throw error;
+  } finally {
+   client.release();
+  }
  }));
  app.post('/internal/directory/tablet-pin-login',wrap(async(req:any,res:any)=>{
   const body=z.object({input:z.object({username:z.string().trim().min(2).max(254).transform(canonicalizeAuthUsername).optional(),device_id:deviceId,device_secret:deviceSecret,pin}).strict(),meta:directoryAuthMetaSchema}).strict().parse(req.body),site=req.directoryCaller!,client=await db.connect();

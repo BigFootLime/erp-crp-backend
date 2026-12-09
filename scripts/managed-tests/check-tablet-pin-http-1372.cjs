@@ -36,6 +36,51 @@ async function main(){
 
  const ownerBChallenge=await b.call('login',{input:{username:'PIN_OWNER',password},meta});
  const ownerB=await b.call('verify-mfa',{input:{challenge_token:ownerBChallenge.challenge_token,code:owner.recovery_codes[0]},meta});
+ const qrStart=await apiCall('/auth/tablet-pin/qr/start',{method:'POST'});
+ check('site starts a temporary QR request without a device record',qrStart.status===201&&qrStart.headers.get('cache-control')==='no-store'&&
+   (await db.query('SELECT 1 FROM cerp_directory_tablet_devices WHERE device_id=$1',[qrStart.body.deviceId])).rowCount===0);
+ const qr=qrStart.body;
+ const qrApproval={approvalToken:qr.approvalToken,name:'Tablette QR fixture'};
+ const qrStatus={approvalToken:qr.approvalToken,deviceSecret:qr.deviceSecret};
+ const pollQr=body=>apiCall('/auth/tablet-pin/qr/status',{method:'POST',body});
+ check('QR token does not disclose tablet proof',!qr.approvalToken.includes(qr.deviceSecret));
+ check('poll waits for user confirmation',(await pollQr(qrStatus)).body?.approved===false);
+ check('poll requires the original tablet proof',(await pollQr({...qrStatus,deviceSecret:'0'.repeat(64)})).status===410);
+ check('QR approval requires a web session',(await apiCall('/auth/tablet-pin/qr/approve',{method:'POST',body:qrApproval})).status===401);
+ await a.call('tablet-qr-approve',{directory_session:login.directory_session,input:qrApproval,meta})
+   .then(()=>check('operator cannot approve QR',false),e=>check('operator cannot approve QR',e.status===403));
+ await b.call('tablet-qr-approve',{directory_session:ownerB.directory_session,input:qrApproval,meta})
+   .then(()=>check('QR cannot change sites',false),e=>check('QR cannot change sites',e.status===410));
+
+ const ownerSiteLogin=await apiCall('/auth/login',{method:'POST',body:{username:'PIN_OWNER',password}});
+ check('site asks for administrator MFA before QR approval',ownerSiteLogin.body?.status==='mfa_required');
+ const ownerSite=await apiCall('/auth/mfa/verify',{method:'POST',body:{
+   challenge_token:ownerSiteLogin.body.challenge_token,code:owner.recovery_codes[2],
+ }});
+ check('administrator MFA grants a web session',ownerSite.status===200&&typeof ownerSite.body?.token==='string');
+ const approveQr=body=>apiCall('/auth/tablet-pin/qr/approve',{method:'POST',token:ownerSite.body.token,body});
+ const claims=qr.approvalToken.split('.');
+ claims[2]=String(Math.floor(Date.now()/1000)-1);
+ const expiredPayload=claims.slice(0,4).join('.');
+ claims[4]=crypto.createHmac('sha256',jwtSecret).update(['cerp-tablet-approval',siteA,expiredPayload].join('\0')).digest('base64url');
+ check('expired QR cannot register a device',(await approveQr({...qrApproval,approvalToken:claims.join('.')})).status===410);
+ check('no device persists after denied approvals',(await db.query('SELECT 1 FROM cerp_directory_tablet_devices WHERE device_id=$1',[qr.deviceId])).rowCount===0);
+ const approvedTogether=await Promise.all([approveQr(qrApproval),approveQr(qrApproval)]);
+ check('concurrent approvals are idempotent',approvedTogether.every(result=>result.status===204));
+ const qrDevice=(await db.query('SELECT label,device_secret_hash,paired_at FROM cerp_directory_tablet_devices WHERE device_id=$1',[qr.deviceId])).rows[0];
+ check('QR pairs one device using its hashed proof',qrDevice?.label===qrApproval.name&&!!qrDevice.paired_at&&
+   qrDevice.device_secret_hash===crypto.createHash('sha256').update(qr.deviceSecret).digest('hex'));
+ const qrAudit=(await db.query("SELECT details FROM erp_audit_logs WHERE action='TABLET_DEVICE_CREATED' AND entity_id=$1",[qr.deviceId])).rows;
+ check('QR approval writes one secret-free audit',qrAudit.length===1&&qrAudit[0].details?.pairing_method==='qr'&&
+   !JSON.stringify(qrAudit).includes(qr.approvalToken)&&!JSON.stringify(qrAudit).includes(qr.deviceSecret));
+ const qrResult=await pollQr(qrStatus);
+ check('approval poll returns status alone',qrResult.status===200&&JSON.stringify(qrResult.body)==='{"approved":true}');
+ check('QR credentials open an operator PIN session',(await apiCall('/auth/tablet-pin/login',{method:'POST',body:{
+   pin:'5678',deviceId:qr.deviceId,deviceSecret:qr.deviceSecret,
+ }})).status===200);
+ await a.call('tablet-pin-admin-revoke',{directory_session:owner.directory_session,input:{device_id:qr.deviceId},meta});
+ check('revoked QR cannot be reactivated',(await approveQr(qrApproval)).status===410&&(await pollQr(qrStatus)).status===410);
+
  await b.call('tablet-pin-admin-revoke',{directory_session:ownerB.directory_session,input:{device_id:paired.deviceId},meta}).then(()=>check('another site admin cannot revoke this device',false),e=>check('another site admin cannot revoke this device',e.status===404));
  check('cross-site rejection leaves the original site session valid',!!(await a.validate(pin2.directory_session)).profile_id);
  const limiterKey=crypto.createHash('sha256').update('tablet-pin:'+paired.deviceId).digest('hex');

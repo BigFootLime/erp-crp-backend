@@ -8,6 +8,7 @@ export type AuthRateLimitEndpoint =
   | "mfa"
   | "tabletPinLogin"
   | "tabletPinPair"
+  | "tabletQrStatus"
   | "companySwitch"
   | "einvoiceWebhook";
 
@@ -256,6 +257,7 @@ export function loadAuthRateLimitConfig(env: NodeJS.ProcessEnv = process.env): A
       }),
       tabletPinLogin: endpointConfig("closed-error", { ip: { limit: readBoundedInteger(env, "AUTH_RATE_LIMIT_TABLET_PIN_IP_LIMIT", 100, 1, 10_000), windowMs: loginWindowMs } }),
       tabletPinPair: endpointConfig("closed-error", { ip: { limit: readBoundedInteger(env, "AUTH_RATE_LIMIT_TABLET_PAIR_IP_LIMIT", 100, 1, 10_000), windowMs: loginWindowMs } }),
+      tabletQrStatus: endpointConfig("closed-error", { ip: { limit: 600, windowMs: MINUTE_MS } }),
       companySwitch: endpointConfig("closed-error", {
         ip: { limit: 60, windowMs: MINUTE_MS },
         token: { limit: 10, windowMs: MINUTE_MS },

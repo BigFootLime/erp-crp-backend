@@ -48,6 +48,8 @@ const PUBLIC_ROUTE_POLICIES: Readonly<Record<string, string>> = {
   "post /auth/login": "Échange d’identifiants contre une session avec limitation de débit distribuée.",
   "post /auth/tablet-pin/login": "Connexion PIN limitée en débit, liée à un appareil Directory révocable par un secret aléatoire et verrouillée après des échecs répétés ; la MFA reste requise quand la politique du compte l’impose.",
   "post /auth/tablet-pin/pair": "Échange unique d’un code d’appairage aléatoire de 128 bits valable quinze minutes contre le secret d’une tablette neutre ; aucune identité ERP n’est exposée.",
+  "post /auth/tablet-pin/qr/start": "Crée une demande d’appairage signée de cinq minutes et remet le secret de l’appareil au demandeur. Seule la demande signée figure dans le QR code.",
+  "post /auth/tablet-pin/qr/status": "Indique à la tablette qui détient le secret si sa demande a été confirmée.",
   "post /auth/mfa/verify": "Vérification d’un challenge MFA signé, court, à usage unique et limité en débit avant émission de session.",
   "post /auth/reset-password": "Réinitialisation par jeton à usage unique avec limitation de débit.",
   "post /auth/account-requests": "Demande d'accès Production soumise sans session ERP, limitée par IP et par adresse e-mail ; aucun compte ni jeton n'est créé avant l'approbation SuperAdmin.",
@@ -224,6 +226,52 @@ function genericResponses(route: GeneratedRouteContract, authenticated = route.a
   return responses;
 }
 
+function tabletQrOperation(path: string, operation: OpenApiOperation): OpenApiOperation {
+  const approvalToken = { type: "string", description: "Demande signée de cinq minutes, liée à l’environnement." };
+  const deviceSecret = { type: "string", pattern: "^[a-f0-9]{64}$", description: "Secret réservé à la tablette." };
+  const objectSchema = (properties: OpenApiObject) => ({
+    type: "object", properties, required: Object.keys(properties), additionalProperties: false,
+  });
+  const json = (properties: OpenApiObject) => ({ "application/json": { schema: objectSchema(properties) } });
+  const unavailable = { description: "Annuaire indisponible." };
+  if (path === "/auth/tablet-pin/qr/start") return {
+    ...operation,
+    requestBody: undefined,
+    responses: {
+      "201": {
+        description: "Demande temporaire créée. Inclure uniquement approvalToken dans le QR code.",
+        content: json({ deviceId: { type: "string", format: "uuid" }, approvalToken, deviceSecret, expiresAt: { type: "string", format: "date-time" } }),
+      },
+      "429": { $ref: "#/components/responses/RateLimited" },
+      "503": unavailable,
+    },
+  };
+  const approve = path === "/auth/tablet-pin/qr/approve";
+  return {
+    ...operation,
+    ...(approve ? {
+      description: "Enregistre et audite la tablette avec une session superadministrateur de l’environnement. Une confirmation répétée est sans effet.",
+      "x-cerp-idempotency": "inherent",
+    } : {}),
+    requestBody: { required: true, content: json(approve
+      ? { approvalToken, name: { type: "string", minLength: 1, maxLength: 80 } }
+      : { approvalToken, deviceSecret }) },
+    responses: {
+      ...(approve ? {
+        "204": { description: "Tablette autorisée." },
+        "401": { $ref: "#/components/responses/Unauthenticated" },
+        "403": { $ref: "#/components/responses/Forbidden" },
+      } : {
+        "200": { description: "État de la demande d’appairage.", content: json({ approved: { type: "boolean" } }) },
+        "429": { $ref: "#/components/responses/RateLimited" },
+      }),
+      "400": { $ref: "#/components/responses/BadRequest" },
+      "410": { description: "Demande inactive dans cet environnement." },
+      "503": unavailable,
+    },
+  };
+}
+
 function generatedOperation(route: GeneratedRouteContract): OpenApiOperation {
   const key = operationKey(route);
   const publicReason = PUBLIC_ROUTE_POLICIES[key];
@@ -336,6 +384,7 @@ function generatedOperation(route: GeneratedRouteContract): OpenApiOperation {
       oneOf: [{ required: ["article"], not: { required: ["finish"] } }, { required: ["finish"], not: { required: ["article"] } }],
     } } } };
   }
+  if (route.path.startsWith("/auth/tablet-pin/qr/")) return tabletQrOperation(route.path, operation);
   if (route.path.startsWith("/stock/matiere-nuances")) return nuanceLibraryOperation(key, materialReferentialOperation(key, operation));
   if (route.path.startsWith("/stock/matiere-etats") || route.path.startsWith("/stock/matiere-sous-etats") || route.path === "/stock/matiere-referential-capabilities") return materialReferentialOperation(key, operation);
   if (route.path.startsWith("/production/ofs/{id}/technical-preparation")) return ofTechnicalPreparationOperation(key, operation);

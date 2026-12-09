@@ -1,9 +1,9 @@
 {
   "scope": "/api/v1",
-  "source_sha256": "4754d0002e2db4b457214a3a83cc6f6ee41d32b80b102c9522be9ca7d1dda534",
-  "discovered_operations": 1810,
-  "documented_operations": 1810,
+  "source_sha256": "1721c7d1169a99c767fb556f5de978470c6d47ddf376fcd4c978e3e01050d796",
+  "discovered_operations": 1813,
+  "documented_operations": 1813,
   "coverage_percent": 100,
-  "authenticated_operations": 1676,
-  "public_operations": 134
+  "authenticated_operations": 1677,
+  "public_operations": 136
 }
