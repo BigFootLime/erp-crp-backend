@@ -1,4 +1,5 @@
 import type { CutPlan } from '../domain/of-cut-plan';
+import { OF_FLOW_JOINS, ofReceiptStateSql } from "./of-flow.sql";
 import { confirmDraftCutPlanTx, saveCutPlanTx } from './of-cut-plan.repository';
 import { publishPreparationDefinitionTx } from "./preparation-publication.repository";
 import { completePreparedDossierTx } from "./of-dossier.repository";
@@ -3232,6 +3233,7 @@ export async function repoListOrdresFabrication(filters: ListOfQueryDTO): Promis
   if (typeof filters.commande_id === "number") where.push(`o.commande_id = ${push(filters.commande_id)}::bigint`);
   if (filters.piece_technique_id) where.push(`o.piece_technique_id = ${push(filters.piece_technique_id)}::uuid`);
   if (filters.statut) where.push(`o.statut = ${push(filters.statut)}::of_status`);
+  if (filters.flow_stage) where.push(`flow.flow_stage = ${push(filters.flow_stage)}`);
   if (filters.priority) where.push(`o.priority = ${push(filters.priority)}::of_priority`);
   if (filters.technical_readiness) where.push(`o.technical_readiness = ${push(filters.technical_readiness)}`);
 
@@ -3246,6 +3248,7 @@ export async function repoListOrdresFabrication(filters: ListOfQueryDTO): Promis
       FROM ordres_fabrication o
       JOIN pieces_techniques pt ON pt.id = o.piece_technique_id
       LEFT JOIN clients c ON c.client_id = o.client_id
+      ${filters.flow_stage ? OF_FLOW_JOINS : ""}
       ${whereSql}
     `,
     values
@@ -3279,6 +3282,7 @@ export async function repoListOrdresFabrication(filters: ListOfQueryDTO): Promis
     quantite_bonne: number;
     quantite_rebut: number;
     statut: OrdreFabricationListItem["statut"];
+    flow_stage: OrdreFabricationListItem["flow_stage"];
     priority: OrdreFabricationListItem["priority"];
     date_lancement_prevue: string | null;
     date_fin_prevue: string | null;
@@ -3318,21 +3322,15 @@ export async function repoListOrdresFabrication(filters: ListOfQueryDTO): Promis
         o.date_lancement_prevue::text AS date_lancement_prevue,
         o.date_fin_prevue::text AS date_fin_prevue,
         o.updated_at::text AS updated_at,
-        COALESCE(ops.total_ops, 0)::int AS total_ops,
-        COALESCE(ops.done_ops, 0)::int AS done_ops,
+        ops.total_ops,
+        ops.done_ops,
+        flow.flow_stage,
         o.technical_readiness
       FROM ordres_fabrication o
       JOIN pieces_techniques pt ON pt.id = o.piece_technique_id
       LEFT JOIN clients c ON c.client_id = o.client_id
       LEFT JOIN production_group pg ON pg.id = o.production_group_id
-      LEFT JOIN LATERAL (
-        SELECT
-          COUNT(*) AS total_ops,
-          COUNT(*) FILTER (WHERE op.status = 'DONE') AS done_ops
-        FROM of_operations op
-        WHERE op.of_id = o.id
-          AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)
-      ) ops ON TRUE
+      ${OF_FLOW_JOINS}
       ${whereSql}
       ORDER BY ${orderBy} ${orderDir}, o.id ${orderDir}
       LIMIT $${values.length + 1}
@@ -3365,6 +3363,7 @@ export async function repoListOrdresFabrication(filters: ListOfQueryDTO): Promis
     quantite_bonne: Number(r.quantite_bonne),
     quantite_rebut: Number(r.quantite_rebut),
     statut: r.statut,
+    flow_stage: r.flow_stage,
     priority: r.priority,
     date_lancement_prevue: r.date_lancement_prevue,
     date_fin_prevue: r.date_fin_prevue,
@@ -3892,45 +3891,7 @@ export async function repoUpdateOrdreFabrication(params: {
         received_qty_ok: number;
         invalid_receipt_count: number;
       }>(
-        `
-          SELECT
-            COALESCE(
-              SUM(r.qty_ok) FILTER (
-                WHERE m.status = 'POSTED'
-                  AND m.movement_type = 'IN'::public.movement_type
-                  AND m.source_document_type = 'OF'
-                  AND m.source_document_id = $1::text
-                  AND m.qty = r.qty_ok
-                  AND EXISTS (
-                    SELECT 1
-                    FROM public.of_output_lots ool
-                    WHERE ool.of_id = r.of_id
-                      AND ool.lot_id = r.lot_id
-                  )
-              ),
-              0
-            )::float8 AS received_qty_ok,
-            COUNT(*) FILTER (
-              WHERE r.id IS NOT NULL
-                AND NOT COALESCE(
-                  m.status = 'POSTED'
-                    AND m.movement_type = 'IN'::public.movement_type
-                    AND m.source_document_type = 'OF'
-                    AND m.source_document_id = $1::text
-                    AND m.qty = r.qty_ok
-                    AND EXISTS (
-                      SELECT 1
-                      FROM public.of_output_lots ool
-                      WHERE ool.of_id = r.of_id
-                        AND ool.lot_id = r.lot_id
-                    ),
-                  false
-                )
-            )::int AS invalid_receipt_count
-          FROM public.of_receipts r
-          LEFT JOIN public.stock_movements m ON m.id = r.stock_movement_id
-          WHERE r.of_id = $1::bigint
-        `,
+        ofReceiptStateSql("$1::bigint"),
         [params.id]
       );
       const receivedQtyOk = Number(receiptStateRes.rows[0]?.received_qty_ok ?? 0);
