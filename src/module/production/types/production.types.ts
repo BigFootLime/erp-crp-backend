@@ -88,6 +88,7 @@ export type PosteDetail = PosteListItem & {
 };
 
 export type OrdreFabricationListItem = {
+  flow_stage: "ACTIVE" | "STOCK" | "DONE";
   id: number;
   numero: string;
   affaire_id: number | null;
@@ -212,7 +213,7 @@ export type OrdreFabricationDetail = {
   allowed_statut_transitions: OfStatusDTO[];
 };
 
-export type OrdreFabricationTreeNode = Omit<OrdreFabricationListItem, "updated_at" | "total_ops" | "done_ops"> & {
+export type OrdreFabricationTreeNode = Omit<OrdreFabricationListItem, "updated_at" | "total_ops" | "done_ops" | "flow_stage"> & {
   updated_at: string;
   total_ops: number;
   done_ops: number;
