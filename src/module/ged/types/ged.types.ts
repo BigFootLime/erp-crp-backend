@@ -4,6 +4,7 @@
 // ni `stored_name`. Le chemin physique ne quitte jamais le serveur. Un test de
 // contrat balaie l'ensemble des réponses pour le garantir.
 
+import type { GedBusinessFolder } from "../domain/ged-business-folders";
 import type { GedVersionStatus } from "../domain/ged-policy";
 
 export type GedScanStatus = "pending" | "clean" | "infected" | "scan_failed";
@@ -95,6 +96,7 @@ export type GedDocumentSummary = {
   created_at: string;
   updated_at: string;
   archived_at: string | null;
+  open_path?: string;
 };
 
 export type GedDocumentDetail = GedDocumentSummary & {
@@ -122,6 +124,7 @@ export type GedTreeNode = {
 export type GedListFilters = {
   /** Server-computed privacy scope, never accepted from HTTP query parameters. */
   exclude_cutover?: boolean;
+  exclude_client_contracts?: boolean;
   q?: string | null;
   class_key?: string | null;
   domain?: string | null;
@@ -129,6 +132,11 @@ export type GedListFilters = {
   entity_type?: string | null;
   entity_id?: string | null;
   link_role?: string | null;
+  folder?: GedBusinessFolder;
+  affaire_id?: number;
+  historical?: boolean;
+  /** Applies only to the scoped catalogue and is populated by the service. */
+  readable_parent_types?: readonly string[];
   include_archived?: boolean;
   page: number;
   page_size: number;

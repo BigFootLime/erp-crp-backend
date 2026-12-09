@@ -1046,6 +1046,7 @@ export async function repoListDocuments(filters: GedListFilters): Promise<GedLis
 
   if (!filters.include_archived) where.push("d.archived_at IS NULL");
   if (filters.exclude_cutover) where.push("NOT EXISTS (SELECT 1 FROM public.ged_document_links private_link WHERE private_link.document_id=d.id AND upper(private_link.entity_type)='CUTOVER_ROW')");
+  if (filters.exclude_client_contracts) where.push("NOT EXISTS (SELECT 1 FROM public.ged_document_links contract_link WHERE contract_link.document_id=d.id AND upper(contract_link.entity_type)='CONTRAT_CLIENT')");
   if (filters.class_key) where.push(`d.class_key = ${push(filters.class_key)}`);
   if (filters.domain) where.push(`c.domain = ${push(filters.domain)}`);
   if (filters.status) where.push(`cv.status = ${push(filters.status)}`);
@@ -1068,6 +1069,61 @@ export async function repoListDocuments(filters: GedListFilters): Promise<GedLis
     )`);
   }
   const linkWhere: string[] = [];
+  if (filters.readable_parent_types) {
+    const types = `${push(filters.readable_parent_types)}::text[]`;
+    linkWhere.push(`upper(l.entity_type) = ANY(${types})`);
+    where.push(`NOT EXISTS (
+      SELECT 1 FROM public.ged_document_links other_link
+      WHERE other_link.document_id = d.id AND NOT (upper(other_link.entity_type) = ANY(${types}))
+    )`);
+  }
+  let affaireScope = "";
+  if (filters.affaire_id) {
+    const affaire = `${push(filters.affaire_id)}::bigint`;
+    affaireScope = `WITH affaire_delivery_lines AS (
+      SELECT DISTINCT line.id, line.bon_livraison_id
+      FROM public.commande_ligne_affaire_allocation source
+      JOIN public.bon_livraison_ligne_allocations allocation
+        ON allocation.commande_ligne_affaire_allocation_id = source.id
+      JOIN public.bon_livraison_ligne line ON line.id = allocation.bon_livraison_ligne_id
+      WHERE ${affaire} IN (source.livraison_affaire_id, source.production_affaire_id)
+    ), affaire_invoice_ids AS (
+      SELECT f.id FROM public.facture f WHERE f.affaire_id = ${affaire}
+      UNION
+      SELECT source.facture_id
+      FROM public.facture_source_allocations source
+      JOIN public.bon_livraison bl ON bl.id::text = source.source_id
+      WHERE source.source_type = 'DELIVERY_LINE' AND (
+        bl.affaire_id = ${affaire} OR EXISTS (
+          SELECT 1 FROM affaire_delivery_lines line
+          WHERE line.bon_livraison_id = bl.id AND line.id::text = source.source_line_id
+        )
+      )
+    )`;
+    linkWhere.push(`EXISTS (
+      SELECT 1 FROM public.affaire a WHERE a.id = ${affaire} AND (
+        (upper(l.entity_type) = 'AFFAIRE' AND l.entity_id = a.id::text)
+        OR (upper(l.entity_type) IN ('COMMANDE_CLIENT', 'COMMANDE-CLIENT') AND l.entity_id = a.commande_id::text)
+        OR (upper(l.entity_type) = 'DEVIS' AND l.entity_id = a.devis_id::text)
+        OR (upper(l.entity_type) IN ('OF', 'ORDRE_FABRICATION', 'ORDRE-FABRICATION') AND EXISTS (
+          SELECT 1 FROM public.ordres_fabrication o WHERE o.affaire_id = a.id AND o.id::text = l.entity_id
+        ))
+        OR (upper(l.entity_type) IN ('BON_LIVRAISON', 'LIVRAISON') AND EXISTS (
+          SELECT 1 FROM public.bon_livraison bl WHERE bl.id::text = l.entity_id AND (
+            bl.affaire_id = a.id OR EXISTS (SELECT 1 FROM affaire_delivery_lines line WHERE line.bon_livraison_id = bl.id)
+          )
+        ))
+        OR (upper(l.entity_type) = 'FACTURE' AND EXISTS (
+          SELECT 1 FROM affaire_invoice_ids invoice JOIN public.facture f ON f.id = invoice.id
+          WHERE l.entity_id IN (f.id::text, f.uuid::text)
+        ))
+        OR (upper(l.entity_type) = 'AVOIR' AND EXISTS (
+          SELECT 1 FROM affaire_invoice_ids invoice JOIN public.avoir av ON av.facture_id = invoice.id
+          WHERE l.entity_id IN (av.id::text, av.uuid::text)
+        ))
+      )
+    )`);
+  }
   if (filters.entity_type) {
     const ofTypes = ["OF", "ORDRE_FABRICATION", "ORDRE-FABRICATION"];
     linkWhere.push(ofTypes.includes(filters.entity_type.toUpperCase())
@@ -1091,13 +1147,13 @@ export async function repoListDocuments(filters: GedListFilters): Promise<GedLis
   `;
 
   try {
-    const countRes = await pool.query(`SELECT COUNT(*)::int AS total ${from} ${whereSql}`, params);
+    const countRes = await pool.query(`${affaireScope} SELECT COUNT(*)::int AS total ${from} ${whereSql}`, params);
     const total = Number(countRes.rows[0]?.total ?? 0);
 
     const offset = (filters.page - 1) * filters.page_size;
     const rowsRes = await pool.query(
-      `SELECT ${SUMMARY_SELECT} ${from} ${whereSql}
-        ORDER BY d.updated_at DESC
+      `${affaireScope} SELECT ${SUMMARY_SELECT} ${from} ${whereSql}
+        ORDER BY d.updated_at DESC, d.id DESC
         LIMIT ${push(filters.page_size)} OFFSET ${push(offset)}`,
       params
     );
@@ -1275,6 +1331,7 @@ export async function repoInternalListDocumentParentLinks(documentId: string): P
 /** Closed, non-dynamic parent existence registry for byte authorization. */
 export async function repoInternalParentLinkExists(entityType: string, entityId: string): Promise<boolean> {
   const key = entityType.trim().toUpperCase();
+  const isFinancialUuid = /^[a-f0-9-]{36}$/i.test(entityId);
   if (key === "CUTOVER_ROW") {
     const installed = await pool.query<{ installed: boolean }>("SELECT to_regclass('public.data_cutover_rows') IS NOT NULL AS installed");
     if (!installed.rows[0]?.installed) return false;
@@ -1283,12 +1340,19 @@ export async function repoInternalParentLinkExists(entityType: string, entityId:
     CUTOVER_ROW: { sql: "SELECT 1 FROM public.data_cutover_rows WHERE id=$1::uuid LIMIT 1", values: [entityId] },
     METROLOGIE_EQUIPEMENT: { sql: "SELECT 1 FROM public.metrologie_equipements WHERE id = $1::uuid AND deleted_at IS NULL LIMIT 1", values: [entityId] },
     CLIENT: { sql: "SELECT 1 FROM public.clients WHERE client_id = $1 LIMIT 1", values: [entityId] },
+    CONTRAT_CLIENT: { sql: "SELECT 1 FROM public.client_contracts WHERE id = $1::uuid LIMIT 1", values: [entityId] },
     FOURNISSEUR: { sql: "SELECT 1 FROM public.fournisseurs WHERE id = $1::uuid LIMIT 1", values: [entityId] },
     DEVIS: { sql: "SELECT 1 FROM public.devis WHERE id = $1::bigint LIMIT 1", values: [entityId] },
-    FACTURE: { sql: "SELECT 1 FROM public.facture WHERE id = $1 LIMIT 1", values: [entityId] },
+    FACTURE: {
+      sql: isFinancialUuid ? "SELECT 1 FROM public.facture WHERE uuid = $1::uuid LIMIT 1" : "SELECT 1 FROM public.facture WHERE id = $1 LIMIT 1",
+      values: [entityId],
+    },
     PROFORMA: { sql: "SELECT 1 FROM public.proforma_client WHERE id = $1::uuid LIMIT 1", values: [entityId] },
     SUPPLIER_INVOICE: { sql: "SELECT 1 FROM public.supplier_invoices WHERE id = $1::uuid LIMIT 1", values: [entityId] },
-    AVOIR: { sql: "SELECT 1 FROM public.avoir WHERE id = $1 LIMIT 1", values: [entityId] },
+    AVOIR: {
+      sql: isFinancialUuid ? "SELECT 1 FROM public.avoir WHERE uuid = $1::uuid LIMIT 1" : "SELECT 1 FROM public.avoir WHERE id = $1 LIMIT 1",
+      values: [entityId],
+    },
     BON_LIVRAISON: { sql: "SELECT 1 FROM public.bon_livraison WHERE id = $1::uuid LIMIT 1", values: [entityId] },
     COMMANDE_CLIENT: { sql: "SELECT 1 FROM public.commande_client WHERE id = $1::bigint LIMIT 1", values: [entityId] },
     COMMANDE_FOURNISSEUR: { sql: "SELECT 1 FROM public.commande_fournisseur WHERE id = $1::uuid LIMIT 1", values: [entityId] },
