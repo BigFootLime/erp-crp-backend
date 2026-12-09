@@ -23,6 +23,16 @@ export const tabletPinSetSchema=z.object({pin:z.string().regex(/^\d{4}$/)}).stri
 export const tabletPinDeviceSchema=z.object({device_id:z.string().guid()}).strict();
 export const tabletPinDeviceNameSchema=z.object({name:z.string().trim().min(1).max(80)}).strict();
 export const tabletPinPairSchema=z.object({pairingCode:z.string().regex(/^[a-f0-9]{32}$/)}).strict();
+export const tabletQrTokenSchema = z.string().regex(
+  /^v1\.[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.[0-9]{10}\.[a-f0-9]{64}\.[A-Za-z0-9_-]{43}$/,
+);
+export const tabletQrStatusSchema = z.object({
+  approvalToken: tabletQrTokenSchema,
+  deviceSecret: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+export const tabletQrApproveSchema = tabletPinDeviceNameSchema.extend({
+  approvalToken: tabletQrTokenSchema,
+}).strict();
 
 export const forgotPasswordSchema = z
   .object({
