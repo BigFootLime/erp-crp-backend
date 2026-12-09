@@ -65,8 +65,9 @@ describe("#625 finance legal GED bridge", () => {
   it("prevents the legacy legal PDF readers from regenerating an issued document", () => {
     for (const source of [factureController, avoirController]) {
       expect(source).toContain('readLatestFinanceLegalArchive');
-      expect(source).toContain('statut === "ISSUED"');
     }
+    expect(factureController).toContain("isInvoiceIssuedForSettlement({ documentStatus:");
+    expect(avoirController).toContain('statut === "ISSUED"');
     expect(legalArchiveService).toContain('OFFICIAL_DOCUMENT_NOT_READY');
   });
 });
