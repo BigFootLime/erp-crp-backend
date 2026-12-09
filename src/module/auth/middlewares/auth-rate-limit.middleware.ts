@@ -52,6 +52,7 @@ function subjectsFor(endpoint: AuthRateLimitEndpoint, req: Request): AuthRateLim
     }
     case "tabletPinLogin":
     case "tabletPinPair":
+    case "tabletQrStatus":
       return [ip];
     case "companySwitch": {
       const ticket = bodyString(req, "ticket");
@@ -178,6 +179,7 @@ export const accountRequestStatusRateLimit = createAuthRateLimitMiddleware("acco
 export const loginRateLimit = createAuthRateLimitMiddleware("login");
 export const tabletPinLoginRateLimit = createAuthRateLimitMiddleware("tabletPinLogin");
 export const tabletPinPairRateLimit = createAuthRateLimitMiddleware("tabletPinPair");
+export const tabletQrStatusRateLimit = createAuthRateLimitMiddleware("tabletQrStatus");
 export const forgotPasswordRateLimit = createAuthRateLimitMiddleware("forgotPassword");
 export const resetPasswordRateLimit = createAuthRateLimitMiddleware("resetPassword");
 export const mfaRateLimit = createAuthRateLimitMiddleware("mfa");

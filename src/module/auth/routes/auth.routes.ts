@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { activateAccount, login, forgotPassword, resetPassword, tabletPinLogin, tabletPinPair, tabletPinRevoke, tabletPinSet, tabletPinStatus, tabletPinAdminCreate, tabletPinAdminList, tabletPinAdminRename, tabletPinAdminRepair, tabletPinAdminRevoke } from '../controllers/auth.controller';
+import { tabletQrApprove, tabletQrStart, tabletQrStatus } from '../controllers/auth.controller';
 import {
     authenticateToken,
   } from '../middlewares/auth.middleware';
@@ -11,6 +12,7 @@ import {
   loginRateLimit,
   tabletPinLoginRateLimit,
   tabletPinPairRateLimit,
+  tabletQrStatusRateLimit,
   mfaRateLimit,
   resetPasswordRateLimit,
   registerRateLimit,
@@ -43,6 +45,9 @@ router.post('/test-registration', registerRateLimit, testRegistration);
 router.post('/login', loginRateLimit, companyLoginTargetMiddleware, login);
 router.post('/tablet-pin/login', tabletPinLoginRateLimit, companyLoginTargetMiddleware, tabletPinLogin);
 router.post('/tablet-pin/pair', tabletPinPairRateLimit, companyLoginTargetMiddleware, tabletPinPair);
+router.post('/tablet-pin/qr/start', tabletPinPairRateLimit, companyLoginTargetMiddleware, tabletQrStart);
+router.post('/tablet-pin/qr/status', tabletQrStatusRateLimit, companyLoginTargetMiddleware, tabletQrStatus);
+router.post('/tablet-pin/qr/approve', authenticateToken, requireSuperadmin, tabletQrApprove);
 router.post('/mfa/verify', mfaRateLimit, companyLoginTargetMiddleware, verifyChallenge);
 router.post('/forgot-password', forgotPasswordRateLimit, forgotPassword);
 router.post('/reset-password', resetPasswordRateLimit, resetPassword);
