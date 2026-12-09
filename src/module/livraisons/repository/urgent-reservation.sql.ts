@@ -17,6 +17,19 @@ export function noOpenDeliveryProduction(command: "command" | "cc"): string {
   )`
 }
 
+// Launch-time technical holds can outlive the dossier. Require evidence for
+// this line and every non-cancelled OF before allowing preparation.
+export function completedDeliveryLine(command: "command" | "cc"): string {
+  const allocation = command === "command" ? "allocation" : "a"
+  return `EXISTS (
+    SELECT 1 FROM public.ordres_fabrication o
+    ${OF_FLOW_JOINS}
+    WHERE o.commande_id = ${command}.id AND o.statut::text <> 'ANNULE'
+    HAVING bool_or(o.commande_ligne_id = ${allocation}.commande_ligne_id)
+       AND bool_and(flow.flow_stage = 'DONE' AND o.technical_readiness IS NOT DISTINCT FROM 'VALIDATED')
+  )`
+}
+
 // Both the affairs list and the cart use r for the physical reservation.
 // An open production order must not hide a piece actually transferred to this allocation.
 export const WITHDRAWN_URGENT_RESERVATION_SQL = `EXISTS (

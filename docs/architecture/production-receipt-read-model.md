@@ -1,5 +1,9 @@
 # Production receipt read model
 
+## Delivery preparation after technical validation
+
+For WAITING_TECHNICAL and PARTIALLY_AVAILABLE, the affairs list and preparation cart check for a matching order line and require every non-cancelled OF on the order to have validated technical readiness and DONE flow. This read-only eligibility check does not create a delivery note, modify a reservation or override shipment checks.
+
 ## Manufacturing order list
 
 `GET /api/v1/production/ofs` returns `flow_stage` on each item and accepts the same optional
