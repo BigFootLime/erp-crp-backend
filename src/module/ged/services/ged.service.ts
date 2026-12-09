@@ -14,6 +14,8 @@ import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import logger from "../../../utils/logger";
 import { repoIsSuperadmin } from "../../access-control/repository/access-control.repository";
+import { resolveAccessProfile } from "../../access-control/services/access-control.service";
+import { roleHasQualityCapability } from "../../qualite/domain/quality-policy";
 import {
   cleanupUploadsAfterConfirmedRollback,
   cleanupUploadsAfterReconciledNoCommit,
@@ -26,6 +28,7 @@ import {
 import { scanUpload, type UploadScanResult } from "../../../shared/uploads/upload-scanner";
 import { observeDocumentScan } from "../../../shared/observability/metrics";
 import { assertAcceptedFileOnDisk } from "../domain/ged-content";
+import { GED_FOLDER_PARENTS } from "../domain/ged-business-folders";
 import {
   assertDistinctApprover,
   assertGedCapability,
@@ -69,8 +72,9 @@ import {
   GedCommitUncertainError,
   type GedUploadSessionInternal,
 } from "../repository/ged.repository";
-import { assertGedParentLinkWritable, assertGedVersionParentReadable } from "./ged-parent-authorization.service";
+import { assertGedParentLinkWritable, assertGedVersionParentReadable, readableGedParentTypes } from "./ged-parent-authorization.service";
 import { automaticallyPublishCleanUpload } from "./ged-automatic-publication.service";
+import { repoListHistoricalFolderDocuments } from "../repository/ged-historical-documents.repository";
 import type {
   GedAccessEvent,
   GedDocumentClass,
@@ -448,7 +452,36 @@ export async function listClasses(actor: GedActor): Promise<GedDocumentClass[]> 
 
 export async function listDocuments(actor: GedActor, filters: GedListFilters): Promise<GedListResult> {
   assertGedCapability(actor.role, "read");
-  return repoListDocuments({ ...filters, exclude_cutover: !await repoIsSuperadmin(actor.id) });
+  const profile = await resolveAccessProfile(actor.id);
+  if (!filters.folder && !filters.affaire_id && !filters.historical) {
+    return repoListDocuments({
+      ...filters,
+      exclude_cutover: !profile?.is_superadmin,
+      exclude_client_contracts: !profile || readableGedParentTypes(profile, ["CONTRAT_CLIENT"]).length === 0,
+    });
+  }
+  if (!profile || (filters.affaire_id && !profile.is_superadmin && !profile.modules.some(module => module.allowed && module.module_key === "affaires"))) {
+    return { items: [], total: 0, page: filters.page, page_size: filters.page_size };
+  }
+  if (filters.historical) {
+    const allows = (key: string) => profile.is_superadmin || profile.modules.some(module => module.allowed && module.module_key === key);
+    if (filters.folder === "ACHATS_RECEPTIONS" && !filters.affaire_id) {
+      return repoListHistoricalFolderDocuments(filters, [
+        ...(allows("qualite") ? ["RECEPTION" as const] : []),
+        ...(allows("fournisseurs") ? ["FOURNISSEUR" as const] : []),
+      ]);
+    }
+    if (filters.folder === "FABRICATION_QUALITE" && allows("qualite") &&
+        (profile.is_superadmin || roleHasQualityCapability(actor.role, "documents_read"))) {
+      return repoListHistoricalFolderDocuments(filters, ["AUTOCONTROLE"]);
+    }
+    return { items: [], total: 0, page: filters.page, page_size: filters.page_size };
+  }
+  return repoListDocuments({
+    ...filters,
+    exclude_cutover: !profile.is_superadmin,
+    readable_parent_types: readableGedParentTypes(profile, filters.folder ? GED_FOLDER_PARENTS[filters.folder] : undefined),
+  });
 }
 
 export async function getDocument(actor: GedActor, documentId: string): Promise<GedDocumentDetail> {
@@ -457,7 +490,9 @@ export async function getDocument(actor: GedActor, documentId: string): Promise<
   if (!detail) {
     throw new HttpError(404, "GED_DOCUMENT_NOT_FOUND", "Document introuvable.");
   }
-  if (detail.links.some((link) => link.entity_type.toUpperCase() === "CUTOVER_ROW")) await assertGedVersionParentReadable(actor.id, documentId);
+  if (detail.links.some((link) => ["CUTOVER_ROW", "CONTRAT_CLIENT"].includes(link.entity_type.toUpperCase()))) {
+    await assertGedVersionParentReadable(actor.id, documentId);
+  }
   return detail;
 }
 

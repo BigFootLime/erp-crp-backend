@@ -3,7 +3,7 @@ import { HttpError } from "../../../utils/httpError";
 import { repoInternalListDocumentParentLinks, repoInternalParentLinkExists } from "../repository/ged.repository";
 import { repoResolveRevisionBusinessParent } from "../repository/ged-revision-links.repository";
 
-type ParentIdentity = "text" | "integer" | "uuid";
+type ParentIdentity = "text" | "integer" | "uuid" | "integer-or-uuid";
 type ParentPolicy = Readonly<{ moduleKey: string; canonicalType: string; identity: ParentIdentity; superadminOnly?: true }>;
 
 // GED links are free-text for historical compatibility. Delivery is not: only
@@ -13,12 +13,13 @@ const PARENT_POLICIES: Readonly<Record<string, ParentPolicy>> = {
   CUTOVER_ROW: { moduleKey: "data-cutover", canonicalType: "CUTOVER_ROW", identity: "uuid", superadminOnly: true },
   METROLOGIE_EQUIPEMENT: { moduleKey: "metrologie", canonicalType: "METROLOGIE_EQUIPEMENT", identity: "uuid" },
   CLIENT: { moduleKey: "clients", canonicalType: "CLIENT", identity: "text" },
+  CONTRAT_CLIENT: { moduleKey: "clients", canonicalType: "CONTRAT_CLIENT", identity: "uuid" },
   FOURNISSEUR: { moduleKey: "fournisseurs", canonicalType: "FOURNISSEUR", identity: "uuid" },
   DEVIS: { moduleKey: "devis", canonicalType: "DEVIS", identity: "integer" },
-  FACTURE: { moduleKey: "facturation", canonicalType: "FACTURE", identity: "integer" },
+  FACTURE: { moduleKey: "facturation", canonicalType: "FACTURE", identity: "integer-or-uuid" },
   PROFORMA: { moduleKey: "facturation", canonicalType: "PROFORMA", identity: "uuid" },
   SUPPLIER_INVOICE: { moduleKey: "facturation", canonicalType: "SUPPLIER_INVOICE", identity: "uuid" },
-  AVOIR: { moduleKey: "facturation", canonicalType: "AVOIR", identity: "integer" },
+  AVOIR: { moduleKey: "facturation", canonicalType: "AVOIR", identity: "integer-or-uuid" },
   BON_LIVRAISON: { moduleKey: "livraisons", canonicalType: "BON_LIVRAISON", identity: "uuid" },
   LIVRAISON: { moduleKey: "livraisons", canonicalType: "BON_LIVRAISON", identity: "uuid" },
   COMMANDE_CLIENT: { moduleKey: "commandes-clients", canonicalType: "COMMANDE_CLIENT", identity: "integer" },
@@ -51,11 +52,20 @@ function policyFor(entityType: string): ParentPolicy | null {
   return PARENT_POLICIES[entityType.trim().toUpperCase()] ?? null;
 }
 
+export function readableGedParentTypes(profile: NonNullable<Awaited<ReturnType<typeof resolveAccessProfile>>>, canonicalTypes?: readonly string[]): string[] {
+  const allowedModules = new Set(profile.modules.filter(entry => entry.allowed).map(entry => entry.module_key));
+  return Object.entries(PARENT_POLICIES)
+    .filter(([, policy]) => (!canonicalTypes || canonicalTypes.includes(policy.canonicalType)) &&
+      (profile.is_superadmin || (!policy.superadminOnly && allowedModules.has(policy.moduleKey))))
+    .map(([type]) => type);
+}
+
 function canonicalParentId(value: string, identity: ParentIdentity): string | null {
   const id = value.trim();
   if (!id) return null;
   if (identity === "text") return id;
   if (identity === "uuid") return UUID.test(id) ? id : null;
+  if (identity === "integer-or-uuid" && UUID.test(id)) return id;
   // PostgreSQL integer casts otherwise turn a malformed historical link into
   // a visible 500. The parent-link boundary must treat that record exactly
   // like an unknown or stale parent, before asking the repository anything.

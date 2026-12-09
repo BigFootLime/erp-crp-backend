@@ -2,6 +2,7 @@
 
 ## Non publié
 
+- GED. La recherche par dossier métier et par affaire retrouve les documents rattachés aux modules autorisés. Les pièces de réception, de fournisseur et d’autocontrôle encore gérées par leur module renvoient à leur dossier d’origine.
 - GED. Après l’enregistrement d’un PDF officiel, la base réveille le processus d’archivage. La file conserve l’ordre et la reprise périodique. Sur Test commune, le mode dédié permet d’archiver sans activer les autres tâches de fond.
 - Réception de production. L’affectation aux reliquats lit le statut courant dans l’historique de la commande, y compris dans les bases où le champ historique d’en-tête a été retiré.
 - Livraison. Le BL reprend la décision du contrôle conforme de la réception de production quand sa politique signée le permet. La commande passe à « Prêt à livrer » quand tous ses OF sont couverts. Une politique exigeant un contrôle dédié à l’allocation conserve cette exigence pour expédier.
