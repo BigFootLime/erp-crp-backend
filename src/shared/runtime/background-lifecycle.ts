@@ -28,6 +28,12 @@ export function backgroundWorkerMode(env: NodeJS.ProcessEnv = process.env): Back
   return standby === true ? "off" : configured as BackgroundWorkerMode;
 }
 
+export function authoritativePdfOnlyEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.CERP_AUTHORITATIVE_PDF_ARCHIVE_ONLY !== "1" || parseBoolean(env.CERP_STANDBY) === true) return false;
+  if (backgroundWorkerMode(env) !== "off") throw new Error("AUTHORITATIVE_PDF_ONLY_REQUIRES_BACKGROUND_WORKERS_OFF");
+  return true;
+}
+
 export type BackgroundLifecycle = {
   stop: () => Promise<void>;
   mode: BackgroundWorkerMode;

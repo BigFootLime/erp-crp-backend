@@ -2,6 +2,7 @@
 
 ## Non publié
 
+- GED. Après l’enregistrement d’un PDF officiel, la base réveille le processus d’archivage. La file conserve l’ordre et la reprise périodique. Sur Test commune, le mode dédié permet d’archiver sans activer les autres tâches de fond.
 - Réception de production. L’affectation aux reliquats lit le statut courant dans l’historique de la commande, y compris dans les bases où le champ historique d’en-tête a été retiré.
 - Livraison. Le BL reprend la décision du contrôle conforme de la réception de production quand sa politique signée le permet. La commande passe à « Prêt à livrer » quand tous ses OF sont couverts. Une politique exigeant un contrôle dédié à l’allocation conserve cette exigence pour expédier.
 - Réception de production. Une attestation visuelle et dimensionnelle conforme rend un nouveau lot disponible dans la transaction de réception. Un écart documenté ouvre une non-conformité et maintient les pièces indisponibles pour la livraison.

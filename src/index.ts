@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { createServer } from "http";
 
 import pool from "./config/database";
-import {assertManagedDatabaseAtStartup} from './config/managed-database';
+import { assertManagedDatabaseAtStartup, connectedTestInfo } from "./config/managed-database";
 import {initializeSharedDirectorySite} from './shared-directory/site-runtime';
 import { assertCompanyRuntimeAtStartup } from './module/entreprises/runtime/company-runtime.service';
 import { resolveCompanyBackgroundProfile, selectCompanyBackgroundStarters } from './module/entreprises/runtime/company-background-profile';
@@ -27,7 +27,7 @@ import { startDemandAutomation } from "./module/demand-pilot/services/demand-aut
 import { startDurationLearningMaintenance } from "./module/planning/services/duration-learning.worker";
 import { startCumpProjectionMaintenance } from "./module/stock/services/cump-projection.worker";
 import { createApplicationShutdown } from "./shared/runtime/application-shutdown";
-import { startBackgroundLifecycle } from "./shared/runtime/background-lifecycle";
+import { authoritativePdfOnlyEnabled, backgroundWorkerMode, startBackgroundLifecycle } from "./shared/runtime/background-lifecycle";
 import { runtimeListenHost } from "./shared/runtime/runtime-listen-host";
 import { preflightCriticalStorageAtStartup } from "./shared/runtime/critical-storage-preflight";
 import { preflightSecureUploadStorageRoots } from "./shared/uploads/secure-upload";
@@ -44,6 +44,10 @@ async function start(): Promise<void> {
   assertDeploymentSecurity();
   assertMfaStartupConfiguration();
   await assertManagedDatabaseAtStartup(pool);
+  const pdfOnly = authoritativePdfOnlyEnabled();
+  if (pdfOnly && (await connectedTestInfo(pool))?.database !== "cerp_test") {
+    throw new Error("AUTHORITATIVE_PDF_ONLY_REQUIRES_SHARED_TEST_DATABASE");
+  }
   await initializeSharedDirectorySite(pool);
   await assertCompanyRuntimeAtStartup(pool);
   const companyBackgroundProfile = await resolveCompanyBackgroundProfile();
@@ -76,7 +80,8 @@ async function start(): Promise<void> {
   const httpServer = createServer(app);
   const backgroundLifecycle = startBackgroundLifecycle({
     pool,
-    starters: selectCompanyBackgroundStarters(companyBackgroundProfile, [
+    env: pdfOnly ? { ...process.env, CERP_BACKGROUND_WORKERS: "leader" } : process.env,
+    starters: pdfOnly ? [startAuthoritativePdfArchiveMaintenance] : selectCompanyBackgroundStarters(companyBackgroundProfile, [
       { key: "auth-rate-limit", start: startAuthRateLimitMaintenance },
       { key: "mfa", start: startMfaArtifactMaintenance },
       { key: "locks", start: startExpiredLockMaintenance },
@@ -97,7 +102,7 @@ async function start(): Promise<void> {
 
   initSocketServer(httpServer);
 
-  const listenHost = runtimeListenHost(backgroundLifecycle.mode);
+  const listenHost = runtimeListenHost(backgroundWorkerMode());
   httpServer.listen(port, listenHost, () => {
     logger.info("upload_scanner_initialized", {
       mode: uploadScanner.mode,

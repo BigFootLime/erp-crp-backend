@@ -166,3 +166,20 @@ import data or alter public production traffic.
 
 This is an application rollback mechanism. It does not roll back business data:
 for data imports, follow the separate recovery-set procedure.
+
+## Authoritative PDF archives on shared Test
+
+On the routed API connected to `cerp_test`, keep `CERP_BACKGROUND_WORKERS=off`
+and set `CERP_AUTHORITATIVE_PDF_ARCHIVE_ONLY=1`. The process retains its normal
+HTTP binding and uses the existing database leadership lock for the single
+archival task. Standby mode still prevents the task from starting. The API
+validates the database identity before taking the lock.
+
+New outbox entries send an empty PostgreSQL notification at commit. A listener
+wakes the existing FIFO worker. Polling still retries eligible work if a
+notification is missed, a listener is disconnected or the database pool has
+fewer than four connections. `CERP_AUTHORITATIVE_PDF_ARCHIVE_INTERVAL_MS=5000`
+shortens the fallback during the shared Test rollout. Each cycle claims up to
+eight entries. Monitor the queue and the rate of failed attempts before and
+after rollout. Remove the Test-only setting and restart to disable the worker.
+Archived binaries and pending work remain as recorded.
