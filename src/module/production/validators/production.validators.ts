@@ -359,6 +359,7 @@ export const createOfReceiptSchema = z.object({
 export type OfReceiptBodyDTO = z.infer<typeof ofReceiptBodySchema>;
 
 export const listOfQuerySchema = z.object({
+  flow_stage: z.enum(["ACTIVE", "STOCK", "DONE"]).optional(),
   q: z.string().optional(),
   client_id: z.string().trim().min(1).max(3).optional(),
   affaire_id: z.coerce.number().int().positive().optional(),

@@ -1,5 +1,23 @@
 # Production receipt read model
 
+## Manufacturing order list
+
+`GET /api/v1/production/ofs` returns `flow_stage` on each item and accepts the same optional
+filter before counting and paging. The filter combines with `statut`, search and priority.
+
+- `STOCK` includes orders in execution, paused, finished or closed whose current route has
+  at least one operation and all operations done, pending a complete stock receipt.
+- `DONE` requires the same route and positive posted receipts covering the declared good
+  quantity within 1e-9. Each receipt must match its inbound OF movement and output lot.
+  Split receipts count cumulatively. Zero good pieces without a receipt remain in `STOCK`.
+- `ACTIVE` covers the remaining orders, including cancelled orders and empty routes.
+  Apply `statut=EN_COURS` alongside it to list work in progress.
+
+The list excludes superseded and preplanning revisions from operation counts.
+`of-flow.sql.ts` shares the receipt evidence query with the closure guard.
+
+## Receipt context and traceability
+
 Issue #1509 / U11 moves the two read-only production receipt projections to
 `production-receipts.read-model.repository.ts`. The existing
 `production-receipts.repository.ts` remains the public facade: it re-exports
