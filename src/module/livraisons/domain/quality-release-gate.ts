@@ -100,6 +100,7 @@ export type DeliveryQualityReleaseInput = {
   bon_livraison_id: string
   evaluated_at: string
   policy_candidates: DeliveryQualityPolicy[]
+  allow_standard_release?: boolean
   targets: DeliveryQualityTargetObservation[]
   evidence: DeliveryQualityEvidence[]
   unavailable_reason?: string | null
@@ -316,11 +317,14 @@ function buildResult(
   }
 }
 
-/**
- * Aggregate delivery release gate. It deliberately has no policy defaults:
- * missing, ambiguous, unsigned-at-source, tampered or unrecognised policy data
- * produces UNKNOWN and therefore cannot authorise a pack or shipment.
- */
+const STANDARD_RELEASE_RULES: Pick<DeliveryQualityPolicyRules,
+  "required_control_triggers" | "derogation_mode" | "required_documents"> = {
+  required_control_triggers: [],
+  derogation_mode: "FORBIDDEN",
+  required_documents: [],
+}
+
+/** An unconfigured site uses recorded release evidence. Configured policies must validate. */
 export function evaluateDeliveryQualityRelease(input: DeliveryQualityReleaseInput): DeliveryQualityRelease {
   if (input.unavailable_reason) {
     return buildResult(
@@ -342,7 +346,8 @@ export function evaluateDeliveryQualityRelease(input: DeliveryQualityReleaseInpu
     )
   }
 
-  if (input.policy_candidates.length !== 1) {
+  const standardRelease = input.allow_standard_release === true && input.policy_candidates.length === 0
+  if (input.policy_candidates.length !== 1 && !standardRelease) {
     const code = input.policy_candidates.length === 0 ? "QUALITY_POLICY_MISSING" : "QUALITY_POLICY_AMBIGUOUS"
     return buildResult(
       input,
@@ -366,27 +371,31 @@ export function evaluateDeliveryQualityRelease(input: DeliveryQualityReleaseInpu
     )
   }
 
-  const policy = input.policy_candidates[0]
-  const rules = parseDeliveryQualityPolicyRules(policy.rules)
-  const rulesHashMatches = qualitySha256(policy.rules) === policy.rules_sha256.toLowerCase()
-  if (!rules || !rulesHashMatches || !policy.signature_reference.trim() || !policy.signed_at) {
-    return buildResult(
-      input,
-      "UNKNOWN",
-      policy,
-      [
-        blockingReason({
-          code: rulesHashMatches ? "QUALITY_POLICY_INVALID" : "QUALITY_POLICY_INTEGRITY_FAILED",
-          message: "La politique Qualité signée est invalide, non reconnue ou son empreinte ne correspond pas.",
-          expected_action: "Faire corriger et signer une nouvelle version de politique; la version signée reste immuable.",
-          object_type: "QUALITY_POLICY",
-          object_id: policy.id,
-        }),
-      ],
-      visibleTargets(input),
-      [],
-      []
-    )
+  const policy = input.policy_candidates[0] ?? null
+  let rules = STANDARD_RELEASE_RULES
+  if (policy) {
+    const signedRules = parseDeliveryQualityPolicyRules(policy.rules)
+    const rulesHashMatches = qualitySha256(policy.rules) === policy.rules_sha256.toLowerCase()
+    if (!signedRules || !rulesHashMatches || !policy.signature_reference?.trim() || !policy.signed_at) {
+      return buildResult(
+        input,
+        "UNKNOWN",
+        policy,
+        [
+          blockingReason({
+            code: rulesHashMatches ? "QUALITY_POLICY_INVALID" : "QUALITY_POLICY_INTEGRITY_FAILED",
+            message: "La politique Qualité signée est invalide, non reconnue ou son empreinte ne correspond pas.",
+            expected_action: "Faire corriger et signer une nouvelle version de la politique Qualité.",
+            object_type: "QUALITY_POLICY",
+            object_id: policy.id,
+          }),
+        ],
+        visibleTargets(input),
+        [],
+        []
+      )
+    }
+    rules = signedRules
   }
 
   if (input.targets.length === 0) {
