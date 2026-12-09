@@ -1780,6 +1780,61 @@ function isIdempotencyKeyUniqueViolation(err: unknown): boolean {
 
 const CREATE_REPLAY_INCLUDES = new Set(["nomenclature", "operations", "achats"]);
 
+async function guardNewClientPlan(
+  tx: PoolClient,
+  clientId: string | null,
+  clientCode: string | null,
+  planReference: string,
+  requestedIndex: string | null
+): Promise<void> {
+  const identity = await tx.query<{ client_id: string; client_code: string }>(
+    `SELECT client_id, client_code FROM public.clients
+     WHERE client_id = $1 OR ($1 IS NULL AND upper(btrim(client_code)) = upper(btrim($2)))
+     ORDER BY client_id LIMIT 1`,
+    [clientId, clientCode]
+  );
+  const resolvedId = identity.rows[0]?.client_id ?? clientId;
+  const resolvedCode = identity.rows[0]?.client_code ?? clientCode;
+  const clientKey = resolvedId ? `id:${resolvedId}` : `code:${resolvedCode?.trim().toUpperCase()}`;
+
+  // Different idempotency keys and different indices still compete for the same plan.
+  await tx.query(
+    `SELECT pg_advisory_xact_lock(hashtext($1), hashtext(lower(btrim($2))))`,
+    [`piece-technique-client-plan:${clientKey}`, planReference]
+  );
+  const { rows: [existing] } = await tx.query<{
+    piece_id: string;
+    version_id: string;
+    plan_reference: string;
+    indice: string;
+    same_index: boolean;
+    archived: boolean;
+  }>(
+    `SELECT p.id::text AS piece_id, v.id::text AS version_id, v.plan_reference, v.indice,
+            upper(btrim(v.indice)) = upper(btrim(COALESCE($4, 'NA'))) AS same_index,
+            p.statut = 'OBSOLETE' AS archived
+     FROM public.pieces_techniques p
+     JOIN public.piece_technique_versions v ON v.piece_technique_id = p.id
+     WHERE p.deleted_at IS NULL AND p.commercial_scope IS DISTINCT FROM 'CRP'
+       AND (p.client_id = $1 OR (p.client_id IS NULL AND upper(btrim(p.code_client)) = upper(btrim($2))))
+       AND lower(btrim(v.plan_reference)) = lower(btrim($3))
+     ORDER BY archived, same_index DESC NULLS LAST, v.is_current DESC NULLS LAST,
+              v.version_interne DESC NULLS LAST, v.created_at DESC, v.id
+     LIMIT 1`,
+    [resolvedId, resolvedCode, planReference, requestedIndex]
+  );
+  if (!existing) return;
+
+  throw new HttpError(
+    409,
+    "PIECE_TECHNIQUE_PLAN_EXISTS",
+    existing.same_index
+      ? "Cette référence plan et cet indice existent déjà pour ce client."
+      : "Cette référence plan existe déjà pour ce client. Le nouvel indice se crée dans son dossier technique.",
+    { ...existing, requested_index: requestedIndex }
+  );
+}
+
 export async function repoCreatePieceTechnique(
   body: CreatePieceTechniqueBodyDTO & {
     statut: PieceTechniqueStatut;
@@ -1866,6 +1921,10 @@ export async function repoCreatePieceTechnique(
           planReference,
           indiceExterne: indiceExterne ?? "NA",
         });
+
+    if (scope === "CLIENTS" && !inherited) {
+      await guardNewClientPlan(client, clientIdForInsert, clientCodeForInsert, planReference, originalIndex);
+    }
 
     const insertMainSQL = `
       INSERT INTO pieces_techniques (
