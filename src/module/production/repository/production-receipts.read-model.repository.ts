@@ -1,5 +1,4 @@
-import type { PoolClient } from "pg";
-
+import { resolveReceiptArticle } from "./production-receipt-unit.repository";
 import pool from "../../../config/database";
 import { readStockLaneRoutingTx } from "../../stock/repository/stock-lane-routing.repository";
 import { readOfDeliveryAffairs, readOfDocumentCommercial } from "./of-document-commercial.repository";
@@ -32,7 +31,7 @@ export type OfReceiptContext = {
   delivery_affairs: OfDeliveryAffair[];
   finished_goods_location_id: string | null;
   final_output_coverage: { demand: number; already_covered: number; delivered_or_reserved: number } | null;
-  assembly_targets: Array<{ of_id: number; number: string }>;
+  assembly_targets: Array<{ of_id: number; number: string; remaining_quantity: number; due_date: string | null }>;
   stock_destinations: Array<{ lane: "DELIVERY" | "ASSEMBLY" | "FREE"; label: string }>;
   output_lots: Array<{
     lot_id: string;
@@ -80,26 +79,6 @@ export type OfTraceability = {
     location_id: string | null;
   }>;
 };
-
-export async function resolveArticleForPieceTechnique(client: Pick<PoolClient, "query">, pieceTechniqueId: string): Promise<{ id: string; unite: string | null }> {
-  const res = await client.query<{ id: string; unite: string | null }>(
-    `
-      SELECT id::text AS id, unite
-      FROM public.articles
-      WHERE piece_technique_id = $1::uuid
-        AND article_type = 'PIECE_TECHNIQUE'
-        AND is_active = true
-      ORDER BY updated_at DESC, created_at DESC
-      LIMIT 1
-    `,
-    [pieceTechniqueId]
-  );
-  const row = res.rows[0] ?? null;
-  if (!row) {
-    throw new HttpError(409, "STOCK_ARTICLE_NOT_FOUND", "Aucun article de stock n'est configure pour cette piece technique");
-  }
-  return row;
-}
 
 export async function repoGetOfReceiptContext(params: { of_id: number }): Promise<OfReceiptContext> {
   type OfRow = {
@@ -152,14 +131,7 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
   const ofId = Number(ofRow.id);
   if (!Number.isFinite(ofId)) throw new Error("Invalid OF id");
 
-  const article = ofRow.article_id
-    ? {
-        id: ofRow.article_id,
-        unite: (
-          await pool.query<{ unite: string | null }>(`SELECT unite FROM public.articles WHERE id = $1::uuid LIMIT 1`, [ofRow.article_id])
-        ).rows[0]?.unite ?? null,
-      }
-    : await resolveArticleForPieceTechnique(pool, ofRow.piece_technique_id);
+  const article = await resolveReceiptArticle(pool, ofRow);
   const outputLotsRes = await pool.query<{
     lot_id: string;
     lot_code: string;
@@ -247,12 +219,21 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
     already_covered: commercial.quantity.quantiteLivree + commercial.quantity.stockReserve + commercial.quantity.couvertAutresOf,
     delivered_or_reserved: commercial.quantity.quantiteLivree + commercial.quantity.stockReserve,
   } : null;
-  const assemblyTargets = (await pool.query<{ of_id: number; number: string }>(`
-    SELECT DISTINCT parent.id::int AS of_id,parent.numero AS number
+  // Match reserveProducedComponentForParentOf: only active, unexpired holds cover this requirement.
+  const assemblyTargets = (await pool.query<OfReceiptContext["assembly_targets"][number]>(`
+    SELECT parent.id::int AS of_id, parent.numero AS number, parent.date_fin_prevue::text AS due_date,
+      sum(greatest(0, requirement.required_qty - COALESCE(coverage.reserved, 0)))::float8 AS remaining_quantity
     FROM public.of_component_requirements requirement
-    JOIN public.ordres_fabrication parent ON parent.id=requirement.consuming_of_id
-    WHERE requirement.component_of_id=$1 AND requirement.status IN ('OPEN','COVERED')
-    ORDER BY parent.id::int`, [ofId])).rows;
+    JOIN public.ordres_fabrication parent ON parent.id = requirement.consuming_of_id
+    LEFT JOIN LATERAL (
+      SELECT sum(r.qty_reserved) AS reserved
+      FROM public.stock_reservations r
+      WHERE r.of_component_requirement_id = requirement.id AND r.status = 'ACTIVE'
+        AND (r.expires_at IS NULL OR r.expires_at > statement_timestamp())
+    ) coverage ON true
+    WHERE requirement.component_of_id = $1 AND requirement.status IN ('OPEN', 'COVERED')
+    GROUP BY parent.id, parent.numero, parent.date_fin_prevue
+    ORDER BY min(requirement.created_at), parent.id`, [ofId])).rows;
   const magasinsRes = await pool.query<{ id: string; code: string; name: string; is_active: boolean }>(
     `
       SELECT

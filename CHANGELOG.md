@@ -2,6 +2,7 @@
 
 ## Non publié
 
+- Production · Mise au stock des OF. La lecture et l’écriture vérifient la même unité de stock. Pour une unité vide, reprise de l’historique cohérent ou comptage en pièces pour une pièce technique liée sans historique. L’aperçu indique le besoin d’assemblage restant et la fin prévue de l’OF parent.
 - Tablettes. L’annuaire accepte les demandes d’appairage par QR code confirmées par un superadministrateur. Chaque demande expire après cinq minutes.
 - Pièces techniques. La création refuse une deuxième fiche pour la même référence de plan client, y compris si l’indice diffère ou si le plan était sans indice.
 - Articles. Le prix de vente de référence peut être renseigné à zéro. Les prix inconnus restent vides et les modifications restent historisées.

@@ -26,7 +26,7 @@ import { formatCumpDecimal, parseCumpDecimal } from "../../stock/domain/cump-dec
 import { getActiveStockLaneDestinationsTx, lockStockLaneTopology } from "../../stock/repository/stock-lane-routing.repository";
 import { routeReceiptLaneDistributionTx } from "../../stock/repository/receipt-lane-transfer.repository";
 import { reserveUrgencyRecoveryReceiptTx } from "./urgency-recovery-receipt.repository";
-import { resolveArticleForPieceTechnique } from "./production-receipts.read-model.repository";
+import { resolveReceiptArticle } from "./production-receipt-unit.repository";
 import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 import { reconcileReleasedConsolidationLot, reserveProducedComponentForParentOf, reserveReleasedReceiptOutput } from "./production-receipt-lot-reconciliation.repository";
 export { reconcileReleasedConsolidationLot, reserveProducedComponentForParentOf, reserveProducedQtyForCommandeLine } from "./production-receipt-lot-reconciliation.repository";
@@ -402,7 +402,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       const reserved = result.auto_reserved_qty ?? result.reserved_qty;
       return { ...result, auto_reserved_qty: reserved,
         available_qty: result.available_qty ?? (result.quality_status === "LIBERE" ? Math.max(0, result.qty_ok - reserved) : 0),
-        message: result.message ?? (result.quality_status === "LIBERE" ? "Réception enregistrée." : "Réception enregistrée. En attente de libération qualité."),
+        message: result.message ?? (result.quality_status === "LIBERE" ? "Mise au stock enregistrée." : "Mise au stock enregistrée. En attente de libération qualité."),
         idempotent_replay: true };
     }
     await assertReceiptLaneAssignmentsInstalled(client);
@@ -492,19 +492,11 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       );
     }
 
-    const article = ofRow.article_id
-      ? {
-          id: ofRow.article_id,
-          unite: (
-            await client.query<{ unite: string | null }>(`SELECT unite FROM public.articles WHERE id = $1::uuid LIMIT 1`, [ofRow.article_id])
-          ).rows[0]?.unite ?? null,
-        }
-      : await resolveArticleForPieceTechnique(client, ofRow.piece_technique_id);
+    const article = await resolveReceiptArticle(client, ofRow, params.body.unite);
     if (params.body.article_id && params.body.article_id !== article.id) {
       throw new HttpError(400, "ARTICLE_MISMATCH", "L'article selectionne ne correspond pas a la piece technique de l'OF");
     }
 
-    const unit = await resolveUnitIdForArticle(client, article.id, params.body.unite ?? null);
     const isInternalOrder = ofRow.order_type === "INTERNE";
     const automaticLocation = inspection === "CONFORME" && !isInternalOrder
       ? (await getActiveStockLaneDestinationsTx(client))?.find(destination => destination.lane === "FREE")?.location_id
@@ -522,7 +514,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
           })();
     const stockLevelId = await ensureStockLevel(client, {
       article_id: article.id,
-      unit_id: unit.unit_id,
+      unit_id: article.unit_id,
       warehouse_id: map.warehouse_id,
       location_id: map.location_id,
       actor_user_id: params.audit.user_id,
@@ -713,7 +705,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
         article.id,
         lotId,
         params.body.qty_ok,
-        unit.unit_code,
+        article.unite,
         map.magasin_id,
         map.emplacement_id,
         params.body.commentaire ?? null,
@@ -840,17 +832,17 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
           'LOT', $4, 'VALIDATED', 'OK', 'CONFORME', $6, $6, now(), $7, $8, $8, $8, $8, $9, $6, $6)
         RETURNING id::text, correlation_id::text
       `, [reference, params.of_id, ofRow.piece_technique_id, lotId, article.id, params.audit.user_id,
-        unit.unit_code, params.body.qty_ok, description])).rows[0];
+        article.unite, params.body.qty_ok, description])).rows[0];
       await client.query(`
         INSERT INTO public.quality_release_decision (
           quality_control_id, decision, object_type, object_id, qty, unite, verdict,
           justification, decided_by, executed_by, preview_sha256, idempotency_key, correlation_id
         )
         VALUES ($1::uuid, 'FULL', 'LOT', $2, $3, $4, 'CONFORME', $5, $6, $6, $7, $8, $9::uuid)
-      `, [control.id, lotId, params.body.qty_ok, unit.unit_code, description,
+      `, [control.id, lotId, params.body.qty_ok, article.unite, description,
         params.audit.user_id, requestHash, params.idempotency_key, control.correlation_id]);
       qualityDecision = await assertOperationalLotQualityEligibility({
-        client, lotId, qty: params.body.qty_ok, unit: unit.unit_code, purpose: "RESERVE",
+        client, lotId, qty: params.body.qty_ok, unit: article.unite, purpose: "RESERVE",
       });
     }
     const reservationSnapshot = await snapshotReceiptReservations(client, stockBatchId);
@@ -931,7 +923,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
           - reservedQuantity)) : 0,
       message: inspection === "NON_CONFORME"
         ? "Écart transmis à la Qualité. Isolez les pièces avant la décision."
-        : params.body.quality_status === "LIBERE" ? "Réception enregistrée." : "Réception enregistrée. En attente de libération qualité.",
+        : params.body.quality_status === "LIBERE" ? "Mise au stock enregistrée." : "Mise au stock enregistrée. En attente de libération qualité.",
       non_conformity_id: nonConformityId,
       idempotent_replay: false,
       lane_distribution: laneDistribution,
