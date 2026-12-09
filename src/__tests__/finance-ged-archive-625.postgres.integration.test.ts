@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { repoFindLatestAuthoritativePdfForEntity, repoGetAuthoritativePdf, repoListAuthoritativePdfs } from "../shared/authoritative-documents/authoritative-document.repository";
+import { AUTHORITATIVE_PDF_QUEUE_CHANNEL, repoFindLatestAuthoritativePdfForEntity, repoGetAuthoritativePdf, repoListAuthoritativePdfs, repoQueueAuthoritativePdf } from "../shared/authoritative-documents/authoritative-document.repository";
 
 const integrationUrl = process.env.FINANCE_GED_ARCHIVE_TEST_DATABASE_URL;
 const suite = integrationUrl ? describe : describe.skip;
@@ -91,6 +91,43 @@ suite("#625 finance GED archive PostgreSQL integrity", () => {
       const row = await pool.query("SELECT encode(exact_pdf_bytes, 'hex') AS bytes, exact_pdf_sha256, exact_pdf_size_bytes::int AS size FROM public.authoritative_pdf_archives WHERE idempotency_key = $1", ["finance:concurrent"]);
       expect(row.rows[0]).toMatchObject({ bytes: pdf.toString("hex"), exact_pdf_sha256: pdfSha, size: pdf.byteLength });
     } finally { one.release(); two.release(); }
+  });
+
+  it("notifies only when a new outbox entry becomes durable, without sending document data", async () => {
+    const listener = new pg.Client({ connectionString: integrationUrl });
+    const writer = await pool.connect();
+    const notifications: string[] = [];
+    try {
+      await listener.connect();
+      listener.on("notification", ({ channel, payload }) => {
+        if (channel === AUTHORITATIVE_PDF_QUEUE_CHANNEL) notifications.push(payload ?? "");
+      });
+      await listener.query(`LISTEN ${AUTHORITATIVE_PDF_QUEUE_CHANNEL}`);
+      const document = {
+        entityType: "facture", entityId: "11111111-1111-4111-8111-111111111111",
+        documentKind: "FINANCE_INVOICE_LEGAL_PDF", documentVersion: 1, renderVersion: "finance-legal-issued-v1",
+        idempotencyKey: "finance:queue-notification", title: "Facture légale F-1", originalName: "Facture_F-1_v1.pdf",
+        sourceSnapshot: { legal_number: "F-1" }, sourceRevision: `F-1:${pdfSha}`, exactPdfBytes: pdf, actorUserId: 1,
+      };
+      await writer.query("BEGIN");
+      await repoQueueAuthoritativePdf(writer, document, "a".repeat(64));
+      await listener.query("SELECT 1");
+      expect(notifications).toEqual([]);
+      await writer.query("ROLLBACK");
+      await listener.query("SELECT 1");
+      expect(notifications).toEqual([]);
+      await writer.query("BEGIN");
+      const archive = await repoQueueAuthoritativePdf(writer, document, "a".repeat(64));
+      await writer.query("COMMIT");
+      await expect.poll(() => notifications).toEqual([""]);
+      await expect(repoQueueAuthoritativePdf(writer, document, "a".repeat(64))).resolves.toMatchObject({ id: archive.id });
+      await listener.query("SELECT 1");
+      expect(notifications).toEqual([""]);
+    } finally {
+      await writer.query("ROLLBACK");
+      writer.release();
+      await listener.end();
+    }
   });
 
   it("reads an archived PDF with its exact bytes and durable state through every joined repository lookup", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { backgroundWorkerMode, startBackgroundLifecycle } from "./background-lifecycle";
+import { authoritativePdfOnlyEnabled, backgroundWorkerMode, startBackgroundLifecycle } from "./background-lifecycle";
 import { getBackgroundRuntimeSnapshot } from "./background-runtime-state";
 
 const client = (acquired: boolean) => Object.assign(new EventEmitter(), {
@@ -9,6 +9,15 @@ const client = (acquired: boolean) => Object.assign(new EventEmitter(), {
 });
 
 describe("background worker lifecycle", () => {
+  it("enables GED alone only by explicit opt-in with general workers off and no standby", () => {
+    const options = { CERP_AUTHORITATIVE_PDF_ARCHIVE_ONLY: "1", CERP_BACKGROUND_WORKERS: "off" };
+    expect(authoritativePdfOnlyEnabled(options)).toBe(true);
+    expect(authoritativePdfOnlyEnabled({ ...options, CERP_STANDBY: "true" })).toBe(false);
+    expect(authoritativePdfOnlyEnabled({ CERP_BACKGROUND_WORKERS: "off" })).toBe(false);
+    expect(() => authoritativePdfOnlyEnabled({ ...options, CERP_BACKGROUND_WORKERS: "leader" }))
+      .toThrow("AUTHORITATIVE_PDF_ONLY_REQUIRES_BACKGROUND_WORKERS_OFF");
+  });
+
   it("keeps the legacy behaviour unless explicitly configured", () => {
     expect(backgroundWorkerMode({})).toBe("always");
     expect(backgroundWorkerMode({ CERP_STANDBY: "true" })).toBe("off");

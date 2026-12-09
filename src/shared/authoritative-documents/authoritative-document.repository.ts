@@ -5,6 +5,8 @@ import crypto from "node:crypto";
 import { HttpError } from "../../utils/httpError";
 import type { ArchiveQueueItem, AuthoritativePdfArchiveRecord, AuthoritativePdfCreationInput } from "./authoritative-document.types";
 
+export const AUTHORITATIVE_PDF_QUEUE_CHANNEL = "cerp_authoritative_pdf";
+
 type ArchiveRow = {
   id: string; entity_type: string; entity_id: string; document_kind: string; document_version: number | string; render_version: string;
   idempotency_key: string; title: string; original_name: string; source_snapshot: Record<string, unknown>;
@@ -88,10 +90,15 @@ export async function repoQueueAuthoritativePdf(
     throw new HttpError(409, "OFFICIAL_DOCUMENT_IDEMPOTENCY_CONFLICT", "Cette clé d'idempotence est déjà utilisée avec une autre demande de document.");
   }
   await tx.query(
-    `INSERT INTO public.authoritative_pdf_archive_outbox (archive_id, event_key)
-     VALUES ($1::uuid, $2)
-     ON CONFLICT (archive_id) DO NOTHING`,
-    [mapped.id, `authoritative-pdf:${input.idempotencyKey}`]
+      `WITH queued AS (
+         INSERT INTO public.authoritative_pdf_archive_outbox (archive_id, event_key)
+         VALUES ($1::uuid, $2)
+         ON CONFLICT (archive_id) DO NOTHING
+         RETURNING 1
+       )
+       SELECT pg_notify($3, '') FROM queued
+       WHERE pg_notification_queue_usage() < 0.5`,
+      [mapped.id, `authoritative-pdf:${input.idempotencyKey}`, AUTHORITATIVE_PDF_QUEUE_CHANNEL]
   );
   return mapped;
 }

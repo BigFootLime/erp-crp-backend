@@ -1,4 +1,5 @@
 export type DrainableRecurringTask = Readonly<{
+  trigger: () => void;
   stop: () => Promise<void>;
 }>;
 
@@ -15,6 +16,7 @@ export function startDrainableRecurringTask(
 ): DrainableRecurringTask {
   let stopped = false;
   let active: Promise<void> | null = null;
+  let wakeRequested = false;
   const run = (): void => {
     if (stopped) return;
     if (active) {
@@ -24,14 +26,26 @@ export function startDrainableRecurringTask(
     active = Promise.resolve().then(cycle).catch((error: unknown) => {
       if (options.onError) options.onError(error);
       else console.error(JSON.stringify({ type: "drainable_recurring_task_unhandled", error: error instanceof Error ? error.name : "unknown" }));
-    }).finally(() => { active = null; });
+    }).finally(() => {
+      active = null;
+      if (wakeRequested) {
+        wakeRequested = false;
+        run();
+      }
+    });
   };
   const timer = setInterval(run, intervalMs);
   timer.unref?.();
   if (options.immediate !== false) run();
   return {
+    trigger: () => {
+      if (stopped) return;
+      if (active) wakeRequested = true;
+      else run();
+    },
     stop: async (): Promise<void> => {
       stopped = true;
+      wakeRequested = false;
       clearInterval(timer);
       await active;
     },

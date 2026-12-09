@@ -1,3 +1,4 @@
+import type { Notification } from "pg";
 import pool from "../../config/database";
 import { startDrainableRecurringTask } from "../runtime/drainable-recurring-task";
 import { renderSupplierPurchaseOrderOfficialPdf } from "../../module/commande-fournisseur/services/commande-fournisseur-official-pdf";
@@ -8,7 +9,7 @@ import { renderProformaOfficialPdf } from "../../module/facturation/services/pro
 import { renderCurrentTechnicalDocumentPdf } from "./current-technical-document-pdf";
 import { renderInternalCreationSnapshotPdf } from "./internal-creation-snapshot-pdf";
 import { renderShippedDeliveryOfficialPdf } from "../../module/livraisons/services/delivery-authoritative-document";
-import { repoClaimAuthoritativePdfWork } from "./authoritative-document.repository";
+import { AUTHORITATIVE_PDF_QUEUE_CHANNEL, repoClaimAuthoritativePdfWork } from "./authoritative-document.repository";
 import { AuthoritativePdfProducerRegistry, runClaimedAuthoritativePdfArchive } from "./authoritative-document.service";
 
 function parseInterval(raw: string | undefined): number {
@@ -80,24 +81,69 @@ export async function runAuthoritativePdfArchiveWorkerOnce(
   return items.length;
 }
 
-/** Bounded serial worker; failures remain in the durable outbox for retry. */
-export function startAuthoritativePdfArchiveMaintenance(options: Readonly<{ cycle?: () => Promise<void> }> = {}): () => void | Promise<void> {
+function createQueueListener(wake: () => void) {
+  let closed = false;
+  let connectionAttempt: Promise<void> | undefined;
+  let disconnect: (() => void) | undefined;
+  const onNotification = ({ channel }: Notification) => {
+    if (channel === AUTHORITATIVE_PDF_QUEUE_CHANNEL) wake();
+  };
+
+  const ensureListening = () => {
+    // Keep room for the archive transaction and the runtime leadership session.
+    if (closed || connectionAttempt || disconnect || (pool.options.max ?? 10) < 4) return;
+    connectionAttempt = pool.connect().then(async client => {
+      if (closed) {
+        client.release();
+        return;
+      }
+      const release = () => {
+        if (disconnect !== release) return;
+        disconnect = undefined;
+        client.removeListener("notification", onNotification);
+        client.removeListener("error", release);
+        client.removeListener("end", release);
+        client.release(true); // A LISTEN session must never return to the idle pool.
+      };
+      disconnect = release;
+      client.on("notification", onNotification);
+      client.once("error", release);
+      client.once("end", release);
+      try {
+        await client.query(`LISTEN ${AUTHORITATIVE_PDF_QUEUE_CHANNEL}`);
+      } catch (error) {
+        release();
+        throw error;
+      }
+      if (disconnect === release) wake(); // Recheck the outbox after subscribing.
+    }).catch(() => {
+      console.error(JSON.stringify({ type: "authoritative_pdf_archive_listener_unavailable" }));
+    }).finally(() => { connectionAttempt = undefined; });
+  };
+  return {
+    ensureListening,
+    stop: async () => {
+      closed = true;
+      disconnect?.();
+      await connectionAttempt;
+    },
+  };
+}
+
+/** Notifications wake the FIFO; the periodic cycle still recovers missed signals and retries. */
+export function startAuthoritativePdfArchiveMaintenance(options: Readonly<{ cycle?: () => Promise<void> }> = {}): () => Promise<void> {
+  const interval = parseInterval(process.env.CERP_AUTHORITATIVE_PDF_ARCHIVE_INTERVAL_MS);
+  if (options.cycle) return startDrainableRecurringTask(options.cycle, interval).stop;
   const registry = createAuthoritativePdfProducerRegistry();
   const workerId = `pdf-worker:${process.pid}`;
-  let running = false;
-  const cycle = async () => {
-    if (options.cycle) {
-      await options.cycle();
-      return;
-    }
-    if (running) return;
-    running = true;
-    try { await runAuthoritativePdfArchiveWorkerOnce(registry, workerId); }
-    catch (error) {
-      // Never expose DB paths or PDF source values in logs; durable outbox has
-      // the per-item sanitized failure message for operators.
-      console.error(JSON.stringify({ type: "authoritative_pdf_archive_worker_failed", code: (error as { code?: string } | null)?.code ?? "UNKNOWN" }));
-    } finally { running = false; }
-  };
-  return startDrainableRecurringTask(cycle, parseInterval(process.env.CERP_AUTHORITATIVE_PDF_ARCHIVE_INTERVAL_MS)).stop;
+  const listener = createQueueListener(() => task.trigger());
+  const task = startDrainableRecurringTask(async () => {
+    listener.ensureListening();
+    await runAuthoritativePdfArchiveWorkerOnce(registry, workerId);
+  }, interval, {
+    onError: (error) => console.error(JSON.stringify({
+      type: "authoritative_pdf_archive_worker_failed", code: (error as { code?: string } | null)?.code ?? "UNKNOWN",
+    })),
+  });
+  return async () => { await Promise.all([task.stop(), listener.stop()]); };
 }

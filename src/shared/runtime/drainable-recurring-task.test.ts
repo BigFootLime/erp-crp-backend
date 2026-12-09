@@ -2,6 +2,29 @@ import { describe, expect, it, vi } from "vitest";
 import { startDrainableRecurringTask } from "./drainable-recurring-task";
 
 describe("drainable recurring task", () => {
+  it("wakes immediately, coalesces overlapping notifications and cancels a queued wake on stop", async () => {
+    let finish: (() => void) | undefined;
+    const cycle = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const task = startDrainableRecurringTask(cycle, 60_000, { immediate: false });
+    try {
+      task.trigger();
+      task.trigger();
+      task.trigger();
+      await vi.waitFor(() => expect(cycle).toHaveBeenCalledTimes(1));
+      finish?.();
+      await vi.waitFor(() => expect(cycle).toHaveBeenCalledTimes(2));
+      task.trigger();
+      const stopping = task.stop();
+      finish?.();
+      await stopping;
+      task.trigger();
+      expect(cycle).toHaveBeenCalledTimes(2);
+    } finally {
+      finish?.();
+      await task.stop();
+    }
+  });
+
   it("prevents a new cycle and waits for the active cycle", async () => {
     let finish: (() => void) | undefined;
     const cycle = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
