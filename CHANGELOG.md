@@ -2,6 +2,8 @@
 
 ## Non publié
 
+- Livraisons. Une gamme terminée dont toutes les pièces bonnes ont une entrée en stock validée ne bloque plus les réservations dans les affaires et le panier de préparation, même si l’OF est encore en cours ou en pause. Le contrôle des lots reste obligatoire avant la création du BL prêt à expédier.
+
 - Production. La liste des OF distingue les gammes terminées en attente de mise au stock des OF dont toutes les pièces bonnes ont une entrée validée. Le filtre s’applique avant la pagination.
 - Production · Mise au stock des OF. La lecture et l’écriture vérifient la même unité de stock. Pour une unité vide, reprise de l’historique cohérent ou comptage en pièces pour une pièce technique liée sans historique. L’aperçu indique le besoin d’assemblage restant et la fin prévue de l’OF parent.
 - Tablettes. L’annuaire accepte les demandes d’appairage par QR code confirmées par un superadministrateur. Chaque demande expire après cinq minutes.

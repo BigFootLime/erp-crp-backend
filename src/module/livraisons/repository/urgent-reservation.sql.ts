@@ -1,13 +1,18 @@
+import { OF_FLOW_JOINS } from "../../production/repository/of-flow.sql"
+
 // A recovery replaces borrowed stock. Its planning (even a pending request)
 // must not freeze the donor's remaining physical reservations.
+// Fully received orders may still have an administrative EN_COURS / EN_PAUSE status.
 export function noOpenDeliveryProduction(command: "command" | "cc"): string {
   return `NOT EXISTS (
-    SELECT 1 FROM public.ordres_fabrication production
-    WHERE production.commande_id = ${command}.id
-      AND production.statut::text NOT IN ('ANNULE','TERMINE','CLOTURE')
+    SELECT 1 FROM public.ordres_fabrication o
+    ${OF_FLOW_JOINS}
+    WHERE o.commande_id = ${command}.id
+      AND o.statut::text NOT IN ('ANNULE','TERMINE','CLOTURE')
+      AND flow.flow_stage <> 'DONE'
       AND NOT EXISTS (
         SELECT 1 FROM public.delivery_urgency_recoveries recovery
-        WHERE recovery.recovery_of_id IN (production.id, production.root_of_id)
+        WHERE recovery.recovery_of_id IN (o.id, o.root_of_id)
       )
   )`
 }
