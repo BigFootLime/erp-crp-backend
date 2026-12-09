@@ -11,8 +11,8 @@ export type DeliveryQualityDossierVersion = {
   bon_livraison_id: string;
   version: number;
   status: "FROZEN" | "REVOKED";
-  policy_id: string;
-  policy_sha256: string;
+  policy_id: string | null;
+  policy_sha256: string | null;
   release_preview_sha256: string;
   dossier_sha256: string;
   release_snapshot: DeliveryQualityRelease;
@@ -69,7 +69,8 @@ export async function repoGetDeliveryQualityDossier(
     is_current:
       latest !== null &&
       latest.release_preview_sha256 === release.preview_sha256 &&
-      latest.policy_sha256 === release.policy?.rules_sha256,
+      latest.policy_id === (release.policy?.id ?? null) &&
+      latest.policy_sha256 === (release.policy?.rules_sha256 ?? null),
   };
 }
 
@@ -108,7 +109,7 @@ export async function repoFreezeDeliveryQualityDossier(params: {
     if (release.preview_sha256 !== params.expectedPreviewSha256) {
       throw new HttpError(409, "QUALITY_PREVIEW_STALE", "La decision qualite a change : rechargez le dossier.");
     }
-    if ((release.state !== "READY" && release.state !== "DEROGATED") || !release.policy) {
+    if (release.state !== "READY" && release.state !== "DEROGATED") {
       throw new HttpError(409, "QUALITY_DOSSIER_NOT_RELEASABLE", "Le dossier ne peut etre fige tant que la liberation est bloquee.", { release });
     }
     const versionResult = await client.query<{ version: number }>(
@@ -134,7 +135,7 @@ export async function repoFreezeDeliveryQualityDossier(params: {
          evidence_manifest, freeze_reason, frozen_by, idempotency_key
        ) VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11)
        RETURNING ${DOSSIER_COLUMNS}`,
-      [params.bonLivraisonId, version, release.policy.id, release.policy.rules_sha256, release.preview_sha256, qualitySha256(canonical), JSON.stringify(release), JSON.stringify(release.required_evidence), params.reason, params.actorUserId, params.idempotencyKey]
+      [params.bonLivraisonId, version, release.policy?.id ?? null, release.policy?.rules_sha256 ?? null, release.preview_sha256, qualitySha256(canonical), JSON.stringify(release), JSON.stringify(release.required_evidence), params.reason, params.actorUserId, params.idempotencyKey]
     );
     await client.query("COMMIT");
     return inserted.rows[0]!;

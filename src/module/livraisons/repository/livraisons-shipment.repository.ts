@@ -432,7 +432,7 @@ function buildPreview(
         !snapshot.document_pack.quality_release_preview_sha256 ||
         snapshot.document_pack.quality_release_preview_sha256 !== qualityRelease.preview_sha256 ||
         snapshot.document_pack.quality_release_state !== qualityRelease.state ||
-        snapshot.document_pack.quality_policy_sha256 !== qualityRelease.policy?.rules_sha256)
+        snapshot.document_pack.quality_policy_sha256 !== (qualityRelease.policy?.rules_sha256 ?? null))
     ) {
       blockers.push({
         code: "DOCUMENT_PACK_QUALITY_STALE",

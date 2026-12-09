@@ -143,6 +143,29 @@ describe("delivery quality release gate", () => {
     expect(first.preview_sha256).toBe(later.preview_sha256)
   })
 
+  it("releases a conforming allocation under the standard rules when no policy has been activated", () => {
+    const result = evaluateDeliveryQualityRelease(input({ policy_candidates: [], allow_standard_release: true }))
+
+    expect(result).toMatchObject({ state: "READY", policy: null, reasons: [] })
+    expect(result.targets[0]).toMatchObject({ qty_allowed: 5, release_decision_id: RELEASE_ID })
+  })
+
+  it.each([
+    [{ qty_released: 0 }, "QTY_NOT_RELEASED"],
+    [{ open_nc_without_disposition: 1 }, "OPEN_NON_CONFORMITY"],
+    [{ pending_mandatory_controls: 1 }, "MANDATORY_CONTROL_PENDING"],
+    [{ lot_status: "QUARANTAINE" as const }, "LOT_QUARANTINE"],
+  ])("retains the standard quality blocker %s", (overrides, reason) => {
+    const result = evaluateDeliveryQualityRelease(input({
+      policy_candidates: [],
+      allow_standard_release: true,
+      targets: [target(overrides)],
+    }))
+
+    expect(result.state).toBe("BLOCKED")
+    expect(result.reasons).toContainEqual(expect.objectContaining({ code: reason }))
+  })
+
   it("rejects unknown fields and a tampered signed policy", () => {
     expect(parseDeliveryQualityPolicyRules({ ...rules(), implicit_release: true })).toBeNull()
     const tampered = policy()

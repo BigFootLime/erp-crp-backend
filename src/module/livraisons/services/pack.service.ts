@@ -256,9 +256,6 @@ export async function svcGenerateLivraisonPack(params: {
           current: qualityRelease.preview_sha256,
         })
       }
-      if (!qualityRelease.policy) {
-        throw new HttpError(409, "QUALITY_POLICY_MISSING", "Aucune politique Qualité signée ne permet cette émission.")
-      }
       if (!qualityDossier.is_current || !frozenDossier) {
         throw new HttpError(
           409,
@@ -266,6 +263,8 @@ export async function svcGenerateLivraisonPack(params: {
           "Le dossier qualite fige n'est plus la version courante."
         )
       }
+      const policyId = qualityRelease.policy?.id ?? null
+      const policySha256 = qualityRelease.policy?.rules_sha256 ?? null
 
       await db.query(`INSERT INTO public.documents_clients (id, document_name, type) VALUES ($1, $2, $3)`, [
         blDocumentId,
@@ -382,8 +381,8 @@ export async function svcGenerateLivraisonPack(params: {
           checksum,
           qualityRelease.state,
           qualityRelease.preview_sha256,
-          qualityRelease.policy.id,
-          qualityRelease.policy.rules_sha256,
+          policyId,
+          policySha256,
           JSON.stringify(frozenDossier.release_snapshot),
           frozenDossier.id,
           params.actorUserId,
@@ -432,8 +431,8 @@ export async function svcGenerateLivraisonPack(params: {
           include_documents: includeDocuments,
           quality_release_state: qualityRelease.state,
           quality_release_preview_sha256: qualityRelease.preview_sha256,
-          quality_policy_id: qualityRelease.policy.id,
-          quality_policy_sha256: qualityRelease.policy.rules_sha256,
+          quality_policy_id: policyId,
+          quality_policy_sha256: policySha256,
           quality_dossier_version_id: frozenDossier.id,
           quality_dossier_sha256: frozenDossier.dossier_sha256,
           quality_derogation_ids: qualityRelease.derogation_ids,
@@ -465,8 +464,8 @@ export async function svcGenerateLivraisonPack(params: {
             checksum_sha256: checksum,
             quality_release_state: qualityRelease.state,
             quality_release_preview_sha256: qualityRelease.preview_sha256,
-            quality_policy_id: qualityRelease.policy.id,
-            quality_policy_sha256: qualityRelease.policy.rules_sha256,
+            quality_policy_id: policyId,
+            quality_policy_sha256: policySha256,
             quality_dossier_version_id: frozenDossier.id,
             quality_dossier_sha256: frozenDossier.dossier_sha256,
             quality_derogation_ids: qualityRelease.derogation_ids,

@@ -1,5 +1,23 @@
 # Database Patches
 
+## Libération standard du BL après réception conforme
+
+Appliquer `20261209_bl_reception_standard.sql`, puis
+`20261209_bl_reception_standard_validation.sql` avant la nouvelle API. Les deux
+identifiants de politique restent renseignés pour les dossiers et packs émis
+sous politique signée. Une libération standard conserve la décision du lot et
+le snapshot figé, avec les deux champs de politique à `NULL`.
+
+Le premier patch prend brièvement des verrous exclusifs sur les deux tables
+documentaires, avec une attente maximale de cinq secondes, sans réécriture de
+l’historique. Le second contrôle les contraintes en parcourant les deux tables
+avec un verrou compatible avec les écritures courantes. Mesurer les volumes
+avant application et exécuter `support/20261209_bl_reception_standard.verify.sql`
+après les deux patches. En retour applicatif, conserver le schéma et les preuves
+créées. Une version antérieure bloque le parcours sans politique signée. Pour
+consulter les nouveaux dossiers standard, conserver un Web compatible avec les
+champs de politique facultatifs.
+
 ## Traitements des anciens OF · 20261207_subcontract_source_operation.sql
 
 Appliquer après les deux correctifs de réception du 1er décembre et avant l’API. Le contrôle de clôture utilise le type de la phase source uniquement si la gamme figée omet le type. La migration vérifie l’empreinte de la fonction en place, puis remplace son corps en transaction. Aucun recalcul de l’historique. La recherche utilise la clé primaire de la phase source. Le délai d’attente de verrou est limité à cinq secondes.

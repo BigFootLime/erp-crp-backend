@@ -122,18 +122,20 @@ export async function svcRenderPackCofcPdf(args: {
         underDerogation
           ? `${company ?? "Croix Rousse Precision"} certifie que les pièces livrées au titre du bon de livraison ` +
               `${bl.numero} sont acceptées sous la ou les dérogations approuvées référencées ci-dessous.`
-          : `${company ?? "Croix Rousse Precision"} certifie que les pièces livrées au titre du bon de livraison ` +
+          : quality.policy
+            ? `${company ?? "Croix Rousse Precision"} certifie que les pièces livrées au titre du bon de livraison ` +
               `${bl.numero} sont conformes aux exigences contractuelles et aux contrôles réalisés.`
+            : `${company ?? "Croix Rousse Precision"} atteste que les preuves de libération des lots ` +
+              `du bon de livraison ${bl.numero} ont été vérifiées.`
       )
 
       ctx.section("Décision Qualité", { cohesion: 70 })
       ctx.legalStrip([
         { label: "État", value: underDerogation ? "Sous dérogation" : "Libéré" },
-        {
-          label: "Politique signée",
-          value: quality.policy ? `${quality.policy.code} v${quality.policy.version}` : "—",
-        },
-        { label: "Signature", value: quality.policy?.signature_reference ?? "—" },
+        ...(quality.policy ? [
+          { label: "Politique signée", value: `${quality.policy.code} v${quality.policy.version}` },
+          { label: "Référence de signature", value: quality.policy.signature_reference },
+        ] : [{ label: "Mode de libération", value: "Preuves de lot enregistrées" }]),
       ])
 
       if (quality.derogation_ids.length) {
