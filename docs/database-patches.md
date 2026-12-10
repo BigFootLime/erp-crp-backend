@@ -1,5 +1,11 @@
 # Database Patches
 
+## Photos privées de la messagerie
+
+Appliquer `20261209_chat_photos.sql` dans chaque base de société après le socle de messagerie et avant la nouvelle API. L’ancienne API reste compatible. Le script crée une table vide dont la clé primaire indexe le message. La clé étrangère prend un bref verrou sur `chat_messages` avec une attente limitée à cinq secondes, sans reprise de l’historique. Vérifier la clé primaire, la clé étrangère avec suppression en cascade et les deux contraintes validées avec `support/20261209_chat_photos.verify.sql`.
+
+Le rôle applicatif doit pouvoir lire et insérer les photos. Les lectures vérifient la participation au même titre que les messages. Prévoir jusqu’à 5 Mio par photo dans la base, ses journaux et ses sauvegardes. Pour revenir à l’ancienne API, conserver la table et ses données.
+
 ## Prix de vente de référence à zéro
 
 `20261209_allow_zero_article_sale_price.sql` autorise le zéro dans la fiche article, son historique et l’instantané de commande. Un prix inconnu reste à `NULL`. Appliquer après `20260827_article_sale_price_financial_analysis_672.sql` et avant l’API modifiée.

@@ -343,6 +343,7 @@ function validateChatMessagePayload(payload: unknown, targets: readonly Realtime
       || !isBoundedString(payload.conversation_id, 128) || !isRecord(payload.message)
       || !hasExactKeys(payload.message, [
         "id", "conversation_id", "sender_user_id", "message_type", "content", "created_at",
+        ...(payload.message.has_photo === true ? ["has_photo"] : []),
       ]) || !isBoundedString(payload.message.id, 128)
       || payload.message.conversation_id !== payload.conversation_id
       || !isPositiveSafeInteger(payload.message.sender_user_id)

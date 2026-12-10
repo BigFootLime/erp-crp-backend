@@ -8,7 +8,7 @@ export type GeneratedRouteContract = {
   rbac: readonly string[];
 };
 
-export const GENERATED_ROUTE_SOURCE_SHA256 = "1721c7d1169a99c767fb556f5de978470c6d47ddf376fcd4c978e3e01050d796";
+export const GENERATED_ROUTE_SOURCE_SHA256 = "e9cc34a0c47d9cdf428ff538400f7f362bcdaf429e8676c9eafa5c424d2235c9";
 export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
@@ -3439,7 +3439,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/chat/conversations",
-    "source": "src/module/chat/routes/chat.routes.ts:26",
+    "source": "src/module/chat/routes/chat.routes.ts:30",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3455,7 +3455,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/chat/conversations/{id}/archive",
-    "source": "src/module/chat/routes/chat.routes.ts:38",
+    "source": "src/module/chat/routes/chat.routes.ts:44",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3471,7 +3471,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "delete",
     "path": "/chat/conversations/{id}/group",
-    "source": "src/module/chat/routes/chat.routes.ts:33",
+    "source": "src/module/chat/routes/chat.routes.ts:37",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3487,7 +3487,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/chat/conversations/{id}/group",
-    "source": "src/module/chat/routes/chat.routes.ts:29",
+    "source": "src/module/chat/routes/chat.routes.ts:33",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3503,7 +3503,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/chat/conversations/{id}/group/leave",
-    "source": "src/module/chat/routes/chat.routes.ts:32",
+    "source": "src/module/chat/routes/chat.routes.ts:36",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3519,7 +3519,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/chat/conversations/{id}/group/members",
-    "source": "src/module/chat/routes/chat.routes.ts:30",
+    "source": "src/module/chat/routes/chat.routes.ts:34",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3535,7 +3535,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "delete",
     "path": "/chat/conversations/{id}/group/members/{userId}",
-    "source": "src/module/chat/routes/chat.routes.ts:31",
+    "source": "src/module/chat/routes/chat.routes.ts:35",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3551,7 +3551,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/chat/conversations/{id}/messages",
-    "source": "src/module/chat/routes/chat.routes.ts:34",
+    "source": "src/module/chat/routes/chat.routes.ts:38",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3567,7 +3567,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/chat/conversations/{id}/messages",
-    "source": "src/module/chat/routes/chat.routes.ts:36",
+    "source": "src/module/chat/routes/chat.routes.ts:40",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3582,8 +3582,24 @@ export const GENERATED_ROUTE_INVENTORY = [
   },
   {
     "method": "get",
+    "path": "/chat/conversations/{id}/messages/{messageId}/photo",
+    "source": "src/module/chat/routes/chat.routes.ts:42",
+    "middleware": [
+      "anonymous",
+      "authenticateToken",
+      "moduleAccessGate",
+      "authenticateToken",
+      "getPhoto"
+    ],
+    "authenticated": true,
+    "rbac": [
+      "moduleAccessGate"
+    ]
+  },
+  {
+    "method": "get",
     "path": "/chat/conversations/{id}/participants",
-    "source": "src/module/chat/routes/chat.routes.ts:35",
+    "source": "src/module/chat/routes/chat.routes.ts:39",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3598,8 +3614,27 @@ export const GENERATED_ROUTE_INVENTORY = [
   },
   {
     "method": "post",
+    "path": "/chat/conversations/{id}/photos",
+    "source": "src/module/chat/routes/chat.routes.ts:41",
+    "middleware": [
+      "anonymous",
+      "authenticateToken",
+      "moduleAccessGate",
+      "authenticateToken",
+      "requirePhotoParticipant",
+      "createSecureUpload(\"chat-photo\", { storage: \"memory\" }).single(file)",
+      "sendPhoto"
+    ],
+    "authenticated": true,
+    "rbac": [
+      "moduleAccessGate",
+      "requirePhotoParticipant"
+    ]
+  },
+  {
+    "method": "post",
     "path": "/chat/conversations/{id}/read",
-    "source": "src/module/chat/routes/chat.routes.ts:37",
+    "source": "src/module/chat/routes/chat.routes.ts:43",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3615,7 +3650,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/chat/conversations/direct",
-    "source": "src/module/chat/routes/chat.routes.ts:27",
+    "source": "src/module/chat/routes/chat.routes.ts:31",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3631,7 +3666,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/chat/conversations/group",
-    "source": "src/module/chat/routes/chat.routes.ts:28",
+    "source": "src/module/chat/routes/chat.routes.ts:32",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3647,7 +3682,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/chat/unread-count",
-    "source": "src/module/chat/routes/chat.routes.ts:39",
+    "source": "src/module/chat/routes/chat.routes.ts:45",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -3663,7 +3698,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/chat/users",
-    "source": "src/module/chat/routes/chat.routes.ts:25",
+    "source": "src/module/chat/routes/chat.routes.ts:29",
     "middleware": [
       "anonymous",
       "authenticateToken",

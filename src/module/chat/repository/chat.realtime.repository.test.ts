@@ -116,6 +116,24 @@ describe("chat realtime transaction outbox", () => {
     expect(commitIndex).toBeGreaterThan(actualLastOutboxIndex);
   });
 
+  it("includes only the attachment flag in each realtime notification", async () => {
+    const client = makeClient();
+    mocks.connect.mockResolvedValueOnce(client);
+    await repoSendChatMessage({
+      conversation_id: CONVERSATION_ID,
+      sender_user_id: 1,
+      content: "Bonjour",
+      photo: { mime_type: "image/jpeg", content: Buffer.from("private data") },
+    });
+    const events = client.query.mock.calls.filter(([sql]) => String(sql).includes("INSERT INTO public.erp_outbox_events"));
+    expect(events).toHaveLength(2);
+    for (const [, params] of events) {
+      const payload = String(params?.[4]);
+      expect(JSON.parse(payload).input.payload.message.has_photo).toBe(true);
+      expect(payload).not.toMatch(/Buffer|mime_type|image\/jpeg|private data/);
+    }
+  });
+
   it("rolls the business mutation back when enqueue fails", async () => {
     const client = makeClient({ failOutbox: true });
     mocks.connect.mockResolvedValueOnce(client);
@@ -124,6 +142,7 @@ describe("chat realtime transaction outbox", () => {
       conversation_id: CONVERSATION_ID,
       sender_user_id: 1,
       content: "Bonjour",
+      photo: { mime_type: "image/png", content: Buffer.from("private data") },
     })).rejects.toThrow("OUTBOX_UNAVAILABLE");
 
     const statements = client.query.mock.calls.map(([sql]) => String(sql));
