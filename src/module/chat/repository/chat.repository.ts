@@ -9,7 +9,7 @@ import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime
 import { findAssetIdsByStorageKeys } from "../../operational-media/repository/operational-media.repository";
 import { normalizeStoredImagePath } from "../../../utils/imageStorage";
 
-import type { ChatConversation, ChatDirectConversation, ChatGroupConversation, ChatMessage, ChatUser } from "../types/chat.types";
+import type { ChatConversation, ChatDirectConversation, ChatGroupConversation, ChatMessage, ChatPhoto, ChatUser } from "../types/chat.types";
 
 type DbQueryer = Pick<PoolClient, "query">;
 const CHAT_TRANSACTION_NOOP = Symbol("CHAT_TRANSACTION_NOOP");
@@ -178,6 +178,7 @@ type ConversationRow = {
   other_status: string | null;
   other_profile_picture?: string | null;
   last_message_id: string | null;
+  last_message_has_photo: boolean;
   last_message_sender_user_id: number | null;
   last_message_type: string | null;
   last_message_content: string | null;
@@ -189,6 +190,7 @@ function mapConversation(row: ConversationRow, assets: Map<string, string>): Cha
   const lastMessage: ChatMessage | null = row.last_message_id
     ? {
         id: row.last_message_id,
+        ...(row.last_message_has_photo ? { has_photo: true as const } : {}),
         conversation_id: row.conversation_id,
         sender_user_id: row.last_message_sender_user_id ?? 0,
         sender: null,
@@ -279,6 +281,7 @@ async function repoListConversationsForUser(q: DbQueryer, params: { user_id: num
         ou.profile_picture AS other_profile_picture,
 
         lm.id::text AS last_message_id,
+        EXISTS (SELECT 1 FROM public.chat_message_photos ph WHERE ph.message_id = lm.id) AS last_message_has_photo,
         lm.sender_user_id::int AS last_message_sender_user_id,
         lm.message_type AS last_message_type,
         lm.content AS last_message_content,
@@ -690,6 +693,7 @@ export async function repoCreateGroupConversation(params: {
 }
 
 type ChatMessageRow = {
+  has_photo?: boolean;
   id: string;
   conversation_id: string;
   sender_user_id: number;
@@ -715,6 +719,7 @@ function mapMessage(
     sender,
     message_type: "text",
     content: row.content,
+    ...(row.has_photo ? { has_photo: true as const } : {}),
     created_at: row.created_at,
   };
 }
@@ -739,6 +744,7 @@ export async function repoListChatMessages(params: {
         u.name AS sender_name,
         u.surname AS sender_surname,
         m.message_type::text AS message_type,
+        EXISTS (SELECT 1 FROM public.chat_message_photos ph WHERE ph.message_id = m.id) AS has_photo,
         m.content,
         m.created_at::text AS created_at
       FROM public.chat_messages m
@@ -757,18 +763,7 @@ export async function repoListChatMessages(params: {
 
   // If the user is not a participant, the JOIN returns 0 rows even if messages exist.
   // Confirm membership to decide between "empty conversation" and "not found".
-  const membership = await pool.query<{ ok: number }>(
-    `
-      SELECT 1 AS ok
-      FROM public.chat_conversation_participants
-      WHERE conversation_id = $1::uuid
-        AND user_id = $2::int
-      LIMIT 1
-    `,
-    [params.conversation_id, params.user_id]
-  );
-
-  if (!membership.rows[0]?.ok) return null;
+  if (!(await repoIsChatParticipant(params))) return null;
 
   const rows = res.rows;
   const hasMore = rows.length > limit;
@@ -792,7 +787,34 @@ export async function repoListChatMessages(params: {
   };
 }
 
+export async function repoIsChatParticipant(params: { conversation_id: string; user_id: number }): Promise<boolean> {
+  const membership = await pool.query<{ ok: number }>(
+    `SELECT 1 AS ok FROM public.chat_conversation_participants
+     WHERE conversation_id = $1::uuid AND user_id = $2::int LIMIT 1`,
+    [params.conversation_id, params.user_id]
+  );
+  return membership.rows[0]?.ok === 1;
+}
+
+export async function repoGetChatPhoto(params: {
+  conversation_id: string;
+  message_id: string;
+  user_id: number;
+}): Promise<ChatPhoto | null> {
+  const result = await pool.query<ChatPhoto>(
+    `SELECT ph.mime_type, ph.content
+     FROM public.chat_messages m
+     JOIN public.chat_conversation_participants p ON p.conversation_id = m.conversation_id
+     JOIN public.chat_message_photos ph ON ph.message_id = m.id
+     WHERE m.conversation_id = $1::uuid AND m.id = $2::uuid
+       AND p.user_id = $3::int AND m.deleted_at IS NULL`,
+    [params.conversation_id, params.message_id, params.user_id]
+  );
+  return result.rows[0] ?? null;
+}
+
 export async function repoSendChatMessage(params: {
+  photo?: ChatPhoto;
   conversation_id: string;
   sender_user_id: number;
   content: string;
@@ -814,6 +836,7 @@ export async function repoSendChatMessage(params: {
         WHERE conversation_id = $1::uuid
           AND user_id = $2::int
         LIMIT 1
+        FOR KEY SHARE
       `,
       [params.conversation_id, params.sender_user_id]
     );
@@ -844,6 +867,13 @@ export async function repoSendChatMessage(params: {
 
     const msgRow = msgRes.rows[0];
     if (!msgRow) throw new Error("Failed to insert message");
+    if (params.photo) {
+      await tx.query(
+        `INSERT INTO public.chat_message_photos (message_id, mime_type, content) VALUES ($1::uuid, $2::text, $3::bytea)`,
+        [msgRow.id, params.photo.mime_type, params.photo.content]
+      );
+      msgRow.has_photo = true;
+    }
 
     await tx.query(
       `

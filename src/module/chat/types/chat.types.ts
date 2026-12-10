@@ -14,6 +14,11 @@ export type ChatUser = {
 
 export type ChatMessageType = "text";
 
+export type ChatPhoto = {
+  mime_type: "image/png" | "image/jpeg" | "image/webp";
+  content: Buffer;
+};
+
 export type ChatMessageSender = {
   id: number;
   username: string;
@@ -27,6 +32,7 @@ export type ChatMessage = {
   sender_user_id: number;
   sender: ChatMessageSender | null;
   message_type: ChatMessageType;
+  has_photo?: true;
   content: string;
   created_at: string;
 };

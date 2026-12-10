@@ -3,7 +3,11 @@ import type { RequestHandler } from "express";
 
 import { asyncHandler } from "../../../utils/asyncHandler";
 import { HttpError } from "../../../utils/httpError";
+import { setSecureDownloadHeaders } from "../../../shared/uploads/secure-download";
+import { readChatPhoto } from "../validators/chat-photo";
 import {
+  chatPhotoBodySchema,
+  chatPhotoParamsSchema,
   chatConversationIdParamSchema,
   chatUserIdParamSchema,
   renameGroupConversationBodySchema,
@@ -30,6 +34,8 @@ import {
   svcRemoveGroupMember,
   svcRenameGroupConversation,
   svcSendChatMessage,
+  svcRequireChatParticipant,
+  svcGetChatPhoto,
 } from "../services/chat.service";
 
 function requireUserId(req: Request): number {
@@ -128,6 +134,31 @@ export const sendMessage: RequestHandler = asyncHandler(async (req, res) => {
   const body = sendChatMessageBodySchema.parse(req.body);
   const out = await svcSendChatMessage({ user_id: userId, conversation_id: id, content: body.content });
   res.status(201).json(out);
+});
+
+export const requirePhotoParticipant: RequestHandler = asyncHandler(async (req, _res, next) => {
+  const { id } = chatConversationIdParamSchema.parse(req.params);
+  await svcRequireChatParticipant({ conversation_id: id, user_id: requireUserId(req) });
+  next();
+});
+
+export const sendPhoto: RequestHandler = asyncHandler(async (req, res) => {
+  const { id } = chatConversationIdParamSchema.parse(req.params);
+  const { content } = chatPhotoBodySchema.parse(req.body ?? {});
+  const out = await svcSendChatMessage({
+    conversation_id: id,
+    user_id: requireUserId(req),
+    content: content || "Photo",
+    photo: readChatPhoto(req.file),
+  });
+  res.status(201).json(out);
+});
+
+export const getPhoto: RequestHandler = asyncHandler(async (req, res) => {
+  const { id, messageId } = chatPhotoParamsSchema.parse(req.params);
+  const photo = await svcGetChatPhoto({ conversation_id: id, message_id: messageId, user_id: requireUserId(req) });
+  setSecureDownloadHeaders(res, { filename: `photo.${photo.mime_type.slice(6)}`, mimeType: photo.mime_type });
+  res.send(photo.content);
 });
 
 export const markConversationRead: RequestHandler = asyncHandler(async (req, res) => {

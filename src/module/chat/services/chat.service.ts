@@ -1,7 +1,9 @@
 import { HttpError } from "../../../utils/httpError";
-import type { ChatConversation, ChatMessage, ChatUser } from "../types/chat.types";
+import type { ChatConversation, ChatMessage, ChatPhoto, ChatUser } from "../types/chat.types";
 import {
   repoGetChatConversation,
+  repoGetChatPhoto,
+  repoIsChatParticipant,
   repoGetChatUserById,
   repoGetOrCreateDirectConversation,
   repoGetUnreadCount,
@@ -59,7 +61,18 @@ export async function svcListChatMessages(params: {
   return out;
 }
 
+export async function svcRequireChatParticipant(params: { user_id: number; conversation_id: string }): Promise<void> {
+  if (!(await repoIsChatParticipant(params))) throw new HttpError(404, "CONVERSATION_NOT_FOUND", "Conversation not found");
+}
+
+export async function svcGetChatPhoto(params: { user_id: number; conversation_id: string; message_id: string }): Promise<ChatPhoto> {
+  const photo = await repoGetChatPhoto(params);
+  if (!photo) throw new HttpError(404, "PHOTO_NOT_FOUND", "Photo introuvable.");
+  return photo;
+}
+
 export async function svcSendChatMessage(params: {
+  photo?: ChatPhoto;
   user_id: number;
   conversation_id: string;
   content: string;
@@ -68,6 +81,7 @@ export async function svcSendChatMessage(params: {
     conversation_id: params.conversation_id,
     sender_user_id: params.user_id,
     content: params.content,
+    photo: params.photo,
   });
 
   if (!r) throw new HttpError(404, "CONVERSATION_NOT_FOUND", "Conversation not found");

@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { createSecureUpload } from "../../../shared/uploads/secure-upload";
 
 import { authenticateToken } from "../../auth/middlewares/auth.middleware";
 import {
@@ -16,6 +17,9 @@ import {
   leaveGroupConversation,
   deleteGroupConversation,
   sendMessage,
+  requirePhotoParticipant,
+  sendPhoto,
+  getPhoto,
   archiveConversation,
 } from "../controllers/chat.controller";
 
@@ -34,6 +38,8 @@ router.delete("/conversations/:id/group", deleteGroupConversation);
 router.get("/conversations/:id/messages", listMessages);
 router.get("/conversations/:id/participants", listParticipants);
 router.post("/conversations/:id/messages", sendMessage);
+router.post("/conversations/:id/photos", requirePhotoParticipant, createSecureUpload("chat-photo", { storage: "memory" }).single("file"), sendPhoto);
+router.get("/conversations/:id/messages/:messageId/photo", getPhoto);
 router.post("/conversations/:id/read", markConversationRead);
 router.post("/conversations/:id/archive", archiveConversation);
 router.get("/unread-count", getUnreadCount);

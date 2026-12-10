@@ -1,5 +1,7 @@
 import request from "supertest";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { PNG } from "pngjs";
+import { setUploadScannerForTests } from "../shared/uploads/upload-scanner";
 import { EventEmitter } from "events";
 
 const mocks = vi.hoisted(() => ({
@@ -58,6 +60,88 @@ beforeEach(() => {
   mocks.poolConnect.mockResolvedValue({
     query: withRealtimeOutboxDbMock(mocks.clientQuery),
     release: mocks.clientRelease,
+  });
+});
+
+describe("private chat photos", () => {
+  const conversation = "22222222-2222-4222-8222-222222222222";
+  const message = "11111111-1111-4111-8111-111111111111";
+  const base = `/api/v1/chat/conversations/${conversation}`;
+  const download = `${base}/messages/${message}/photo`;
+  const png = PNG.sync.write(new PNG({ width: 3, height: 2 }));
+  const scan = vi.fn();
+
+  beforeEach(() => {
+    vi.stubEnv("CERP_UPLOAD_SCAN_MODE", "enforce");
+    scan.mockReset().mockResolvedValue({ status: "clean", provider: "test" });
+    setUploadScannerForTests({ name: "test", scan });
+  });
+  afterEach(() => {
+    setUploadScannerForTests(null);
+    vi.unstubAllEnvs();
+  });
+
+  it("checks membership before upload and binds every read to this participant, conversation and live message", async () => {
+    await request(app).post(`${base}/photos`).attach("file", png, "photo.png").expect(404);
+    expect(scan).not.toHaveBeenCalled();
+    expect(mocks.poolConnect).not.toHaveBeenCalled();
+    await request(app).get(download).expect(404);
+    expect(mocks.poolQuery).toHaveBeenLastCalledWith(expect.stringContaining("p.user_id = $3::int AND m.deleted_at IS NULL"), [conversation, message, 1]);
+  });
+
+  it("delivers only the image with private no-store headers and a generic filename", async () => {
+    mocks.poolQuery.mockResolvedValueOnce({ rows: [{ mime_type: "image/png", content: png }] });
+    const res = await request(app).get(download).expect(200);
+    expect(res.body).toEqual(png);
+    expect(res.headers["cache-control"]).toContain("no-store");
+    expect(res.headers["content-disposition"]).toContain("photo.png");
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+  });
+
+  it("refuses invalid images, wrong type, excess size, dimensions and captions without a write", async () => {
+    mocks.poolQuery.mockResolvedValue({ rows: [{ ok: 1 }] });
+    const post = () => request(app).post(`${base}/photos`);
+    await post().attach("file", png, "photo.jpg").expect(415);
+    await post().attach("file", png.subarray(0, 20), "photo.png").expect(415);
+    await post().attach("file", Buffer.alloc(5242881), "photo.png").expect(413);
+    await post().attach("file", PNG.sync.write(new PNG({ width: 4097, height: 1 })), "photo.png").expect(413);
+    await post().field("content", "a".repeat(2001)).attach("file", png, "photo.png").expect(400);
+    await post().field("user_id", "2").attach("file", png, "photo.png").expect(400);
+    expect(mocks.poolConnect).not.toHaveBeenCalled();
+  });
+
+  it.each([["infected", 422], ["unavailable", 503]] as const)("fails closed when the scanner reports %s", async (status, code) => {
+    mocks.poolQuery.mockResolvedValue({ rows: [{ ok: 1 }] });
+    scan.mockResolvedValueOnce({ status, provider: "test" });
+    await request(app).post(`${base}/photos`).attach("file", png, "photo.png").expect(code);
+    expect(scan).toHaveBeenCalledWith(expect.objectContaining({ buffer: png }));
+    expect(mocks.poolConnect).not.toHaveBeenCalled();
+  });
+
+  it("rejects an upload if membership was revoked during scanning", async () => {
+    mocks.poolQuery.mockResolvedValueOnce({ rows: [{ ok: 1 }] });
+    mocks.clientQuery.mockResolvedValue({ rows: [] });
+    await request(app).post(`${base}/photos`).attach("file", png, "photo.png").expect(404);
+    expect(mocks.clientQuery.mock.calls.map(([sql]) => sql)).toContain("ROLLBACK");
+    expect(mocks.clientQuery.mock.calls.flat().join(" ")).not.toContain("INSERT INTO public.chat_messages");
+  });
+
+  it("saves a scanned image and presents a text fallback without sending binary data in JSON", async () => {
+    mocks.poolQuery.mockResolvedValueOnce({ rows: [{ ok: 1 }] });
+    mocks.clientQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("SELECT 1 AS ok")) return { rows: [{ ok: 1 }] };
+      if (sql.includes("INSERT INTO public.chat_messages")) return { rows: [{
+        id: message, conversation_id: conversation, sender_user_id: 1, content: "Photo", created_at: "2026-01-01T10:00:00Z",
+      }] };
+      if (sql.includes("FROM public.users")) return { rows: [{ id: 1, username: "A", name: null, surname: null, profile_picture: null }] };
+      if (sql.includes("SELECT user_id::int")) return { rows: [{ user_id: 1 }] };
+      return { rows: [] };
+    });
+    const res = await request(app).post(`${base}/photos`).attach("file", png, "private.png").expect(201);
+    expect(res.body.message).toMatchObject({ has_photo: true, message_type: "text", content: "Photo" });
+    expect(res.text).not.toMatch(/private.png|Buffer|image\/png/);
+    expect(mocks.clientQuery).toHaveBeenCalledWith(expect.stringContaining("INSERT INTO public.chat_message_photos"), [message, "image/png", png]);
+    expect(mocks.clientQuery).toHaveBeenCalledWith(expect.stringContaining("INSERT INTO public.chat_messages"), [conversation, 1, "Photo"]);
   });
 });
 

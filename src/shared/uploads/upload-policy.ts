@@ -7,6 +7,7 @@ export type UploadUsage =
   | "machine-document"
   | "quality-document"
   | "image"
+  | "chat-photo"
   | "tool-media"
   | "import-tabular"
   | "ged-deferred"
@@ -146,6 +147,11 @@ export const UPLOAD_POLICIES: Readonly<Record<UploadUsage, UploadPolicy>> = Obje
     QUALITY_DOCUMENT_EXTENSIONS
   ),
   image: policy("image", "image", 10 * MIB, 3, IMAGE_EXTENSIONS),
+  "chat-photo": Object.freeze({
+    ...policy("chat-photo", "photo de conversation", 5 * MIB, 1, new Set([".png", ".jpg", ".jpeg", ".webp"])),
+    maxFields: 1,
+    maxFieldBytes: 8192,
+  }),
   "tool-media": policy("tool-media", "média outillage", 25 * MIB, 3, TOOL_MEDIA_EXTENSIONS),
   "import-tabular": policy("import-tabular", "fichier d’import", 25 * MIB, 1, IMPORT_EXTENSIONS),
   // GED and Project Office already apply a stricter class-specific validator.
