@@ -82,6 +82,7 @@ export type ChatMessageCreatedPayload = {
     conversation_id: string;
     sender_user_id: number;
     message_type: "text";
+    has_photo?: true;
     content: string;
     created_at: string;
   };

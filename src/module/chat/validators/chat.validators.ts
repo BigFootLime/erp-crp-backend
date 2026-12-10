@@ -20,6 +20,11 @@ export const chatConversationIdParamSchema = z.object({
 
 export type ChatConversationIdParamDTO = z.infer<typeof chatConversationIdParamSchema>;
 
+export const chatPhotoParamsSchema = chatConversationIdParamSchema.extend({ messageId: z.string().guid() });
+export const chatPhotoBodySchema = z.object({
+  content: z.string().trim().max(2000).refine((value) => !value.includes("\0")).optional(),
+}).strict();
+
 export const chatUserIdParamSchema = z.object({
   userId: z.coerce.number().int().min(1),
 });

@@ -2,6 +2,8 @@
 
 ## Non publié
 
+- Messagerie. Envoi d’une photo privée par message, conservée avec les droits de la conversation. Le patch additif est décrit dans la documentation de migrations.
+
 - Livraisons. Une ancienne attente technique ou disponibilité partielle peut être levée à la lecture quand la ligne a un OF et que tous les OF non annulés de la commande ont un dossier validé, une gamme terminée et une réception complète. Les réservations et les contrôles du lot restent obligatoires.
 
 - Livraisons. Une gamme terminée dont toutes les pièces bonnes ont une entrée en stock validée ne bloque plus les réservations dans les affaires et le panier de préparation, même si l’OF est encore en cours ou en pause. Le contrôle des lots reste obligatoire avant la création du BL prêt à expédier.
