@@ -259,6 +259,8 @@ const pieceCreationPayloadSchema = z.object({
     indice_externe: z.string().trim().min(1).max(20).optional().nullable(),
     sans_indice: z.boolean().optional().default(false),
     motif_modification: z.string().trim().min(1).max(2000).optional().nullable(),
+    type_changement: z.enum(["EVOLUTION", "MODIFICATION"]).optional().nullable(),
+    impact_interchangeabilite: z.boolean().optional(),
     date_effet: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date attendue au format YYYY-MM-DD").optional().nullable(),
     designation: z.string().trim().min(1, "Désignation requise"),
     designation_2: z.string().optional().nullable(),

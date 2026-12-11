@@ -1,5 +1,11 @@
 # Database Patches
 
+## Gestion matière
+
+`20261210_gestion_matiere_centre_frais.sql` exige le centre Découpe du patch `20261119_gamme_atelier.sql`. Le nouveau centre Main-d’œuvre de la famille DECOUPE et le centre Découpe reçoivent chacun un tarif de 40 €/h. Si un tarif différent a déjà pris effet le jour même, le nouveau tarif démarre le lendemain. Les tarifs programmés après cette date restent en place. Les phases de gamme sans centre reçoivent CF-DECOUPE. Les affectations explicites, les montants historiques et les instantanés d’OF restent en place.
+
+Le patch parcourt les opérations et verrouille uniquement les lignes à compléter, avec une attente de cinq secondes et une durée maximale de trente secondes. Vérifier les volumes et exécuter `support/20261210_gestion_matiere_centre_frais.verify.sql`. En retour applicatif, conserver ces affectations et tarifs compatibles avec l’ancienne API. Restaurer les valeurs nulles uniquement à partir des identifiants relevés avant application.
+
 ## Photos privées de la messagerie
 
 Appliquer `20261209_chat_photos.sql` dans chaque base de société après le socle de messagerie et avant la nouvelle API. L’ancienne API reste compatible. Le script crée une table vide dont la clé primaire indexe le message. La clé étrangère prend un bref verrou sur `chat_messages` avec une attente limitée à cinq secondes, sans reprise de l’historique. Vérifier la clé primaire, la clé étrangère avec suppression en cascade et les deux contraintes validées avec `support/20261209_chat_photos.verify.sql`.

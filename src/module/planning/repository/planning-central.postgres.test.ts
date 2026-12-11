@@ -176,6 +176,47 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
     expect((await pool.query('SELECT count(*)::int AS n FROM public.planning_events WHERE of_id=$1',[a.of])).rows[0].n).toBe(0);
   });
 
+  it("enregistre et déplace seulement la phase posée à la main",async()=>{
+    const f=await operationFixture(undefined,undefined,true);
+    const taskId="op:"+f.operations[0],resourceIds=["machine:"+f.machine];
+    const read=()=>readCentralSnapshot({from,to,of_id:f.of,limit:30});
+    const events=async()=>(await pool.query(
+      "SELECT of_operation_id::text AS operation, start_ts FROM public.planning_events WHERE of_id=$1 AND archived_at IS NULL",
+      [f.of],
+    )).rows;
+    const manual=async(earliestStart:string,reschedule=false)=>{
+      const snap=await read(),task=snap.tasks.find(item=>item.id===taskId)!;
+      return createCentralSimulation({revision:snap.revision,from,to,preserveCommitted:true,limitToRequestedTasks:true,
+        changes:[{taskId,expectedVersion:task.version,earliestStart,resourceIds,...(reschedule?{rescheduleCommitted:true as const}:{})}]},
+        audit(),randomUUID());
+    };
+    const placed=await manual(from);
+    expect(placed.result.feasible,JSON.stringify(placed.result.conflicts)).toBe(true);
+    expect(placed.result.changes.map(change=>change.taskId)).toEqual([taskId]);
+    await applyCentralSimulation(placed.id,placed.revision,audit(),randomUUID());
+    expect((await events()).map(event=>event.operation)).toEqual([f.operations[0]]);
+    const moved=await manual("2026-09-08T08:00:00.000Z",true);
+    expect(moved.result.feasible,JSON.stringify(moved.result.conflicts)).toBe(true);
+    expect(moved.result.changes.map(change=>change.taskId)).toEqual([taskId]);
+    await applyCentralSimulation(moved.id,moved.revision,audit(),randomUUID());
+    const persisted=await events();
+    expect(persisted.map(event=>event.operation)).toEqual([f.operations[0]]);
+    expect(persisted[0].start_ts.toISOString()).toBe(moved.result.changes[0].after.start);
+
+    const snapshot=await read(),lastId="op:"+f.operations[2];
+    const last=snapshot.tasks.find(task=>task.id===lastId)!;
+    const skippedPredecessor=await createCentralSimulation({
+      revision:snapshot.revision,from,to,preserveCommitted:true,limitToRequestedTasks:true,
+      changes:[{taskId:lastId,expectedVersion:last.version,earliestStart:"2026-09-10T08:00:00.000Z",resourceIds}],
+    },audit(),randomUUID());
+    expect(skippedPredecessor.result.feasible).toBe(false);
+    expect(skippedPredecessor.result.conflicts).toContainEqual(expect.objectContaining({
+      code:"PREDECESSOR_UNAVAILABLE",taskId:lastId,relatedTaskId:"op:"+f.operations[1],
+    }));
+    expect(skippedPredecessor.result.changes).toEqual([]);
+    expect(await events()).toEqual(persisted);
+  });
+
   it("projects frozen plan identity ahead of the linked version and part record",async()=>{
     const readLegacyValidatedSnapshot = async (ofId:number) => {
       await pool.query("UPDATE public.ordres_fabrication SET technical_readiness='VALIDATED',preparation_rules_version=1 WHERE id=$1",[ofId]);
