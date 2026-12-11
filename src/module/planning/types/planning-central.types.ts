@@ -22,6 +22,7 @@ export type Resource = {
 };
 export type Dependency = {
   predecessorId: string; successorId: string; transferQuantity: number | null;
+  routeSequence?: boolean;
   /** Already released for this successor, not merely reported good. */
   releasedQuantity: number; lagMinutes: number;
 };
