@@ -110,7 +110,13 @@ async function simulationSnapshot(input:SimulationInput,tx:PoolClient) {
   const capacities=new Set(selected.resources.filter(r=>ids.has(r.id)).map(r=>r.capacityId??r.id));
   const capacityResourceIds=selected.resources.filter(r=>ids.has(r.id)||capacities.has(r.capacityId??r.id)).map(r=>r.id);
   const snapshot=await scopeClientUrgency(await readCentralSnapshot({...query,capacityResourceIds,committedCapacityOnly:input.limitToRequestedTasks},tx,false),input,tx);
-  if(input.preserveCommitted)for(const task of snapshot.tasks)if(task.committed)task.locked=true;
+  if(input.preserveCommitted){
+    const explicitMoves=new Set(input.limitToRequestedTasks
+      ? input.changes.filter(change=>change.rescheduleCommitted).map(change=>change.taskId)
+      : []);
+    // Keep all other commitments fixed, including dependent operations on another resource.
+    for(const task of snapshot.tasks)if(task.committed&&!explicitMoves.has(task.id))task.locked=true;
+  }
   if (input.cuttingSurplus) {
     attachCuttingSurplus(snapshot.tasks, await assertCuttingSurplusInput(input, tx), input.cuttingSurplus);
     const moving = new Set(input.changes.map(change => change.taskId));

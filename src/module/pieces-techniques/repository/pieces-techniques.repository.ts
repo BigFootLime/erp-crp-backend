@@ -2019,9 +2019,9 @@ export async function repoCreatePieceTechnique(
         `INSERT INTO public.piece_technique_versions (
            piece_technique_id, indice, plan_reference, indice_externe_original, indice_externe_normalise,
            version_interne, code_metier, statut, is_current, raison_changement, motif_modification, date_application, date_effet,
-           date_revision, created_by, updated_by, manufacturing_mode, assembly_supply_strategy
+           date_revision, created_by, updated_by, manufacturing_mode, assembly_supply_strategy, type_changement, impact_interchangeabilite
          )
-         VALUES ($1::uuid, $2, $3, $4, $5, 1, $6, 'BROUILLON', false, $7, $7, $8::date, $8::date, now(), $9, $9, $10, 'MAKE_TO_ORDER')`,
+         VALUES ($1::uuid, $2, $3, $4, $5, 1, $6, 'BROUILLON', false, $7, $7, $8::date, $8::date, now(), $9, $9, $10, 'MAKE_TO_ORDER', $11, $12)`,
         [
           pieceId,
           indiceExterne ?? "NA",
@@ -2033,6 +2033,8 @@ export async function repoCreatePieceTechnique(
           body.date_effet ?? null,
           actorUserId,
           body.ensemble ? "ASSEMBLY" : "SIMPLE",
+          body.type_changement ?? null,
+          body.impact_interchangeabilite ?? null,
         ]
       );
     }
