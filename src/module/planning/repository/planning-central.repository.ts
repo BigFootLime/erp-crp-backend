@@ -335,17 +335,18 @@ export async function readCentralDependencies(tx: CentralQuery): Promise<Depende
     )
     SELECT predecessor_id,successor_id,transfer_quantity,lag_minutes,
       COALESCE((SELECT sum(b.released_quantity) FROM public.production_transfer_batches b
-        WHERE 'op:'||b.operation_id::text=d.predecessor_id AND 'op:'||b.successor_operation_id::text=d.successor_id),0) AS released_quantity
+        WHERE 'op:'||b.operation_id::text=d.predecessor_id AND 'op:'||b.successor_operation_id::text=d.successor_id),0) AS released_quantity,
+      false AS route_sequence
     FROM public.planning_operation_dependencies d
     UNION ALL
-    SELECT predecessor_id,successor_id,NULL::numeric,0::numeric,0::numeric FROM route r
+    SELECT predecessor_id,successor_id,NULL::numeric,0::numeric,0::numeric,true FROM route r
     WHERE predecessor_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.planning_operation_dependencies d
       WHERE d.successor_id=r.successor_id AND d.predecessor_id LIKE 'op:%')
     UNION ALL
-    SELECT 'program:'||pr.id::text,'op:'||pr.of_operation_id::text,NULL::numeric,0::numeric,0::numeric
+    SELECT 'program:'||pr.id::text,'op:'||pr.of_operation_id::text,NULL::numeric,0::numeric,0::numeric,false
     FROM public.programmations pr WHERE pr.of_operation_id IS NOT NULL AND pr.archived_at IS NULL
     UNION ALL
-    SELECT DISTINCT 'version-program:'||pr.id::text,'op:'||op.id::text,NULL::numeric,0::numeric,0::numeric
+    SELECT DISTINCT 'version-program:'||pr.id::text,'op:'||op.id::text,NULL::numeric,0::numeric,0::numeric,false
     FROM public.piece_version_programming_tasks pr
     JOIN public.ordres_fabrication o ON o.piece_technique_version_id=pr.piece_technique_version_id
     JOIN public.of_operations op ON op.of_id=o.id
@@ -357,7 +358,7 @@ export async function readCentralDependencies(tx: CentralQuery): Promise<Depende
       WHERE value->>'phase'=op.phase::text AND value->>'type_operation' IN ('FRAISAGE','TOURNAGE','REPRISE'))`);
   const dependencies = rows.map(r => ({ predecessorId:String(r.predecessor_id),successorId:String(r.successor_id),
     transferQuantity:r.transfer_quantity == null ? null : num(r.transfer_quantity),
-    releasedQuantity:num(r.released_quantity),lagMinutes:num(r.lag_minutes) }));
+    releasedQuantity:num(r.released_quantity),lagMinutes:num(r.lag_minutes), ...(r.route_sequence === true ? { routeSequence: true } : {}) }));
   const symmetric = await readSymmetricPlanningLinksTx(tx);
   if (!symmetric.length) return dependencies;
   const indexByPair = new Map(dependencies.map((link,index)=>[`${link.predecessorId}/${link.successorId}`,index]));

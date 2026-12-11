@@ -2,6 +2,8 @@
 
 ## Non publié
 
+- Planning. La simulation manuelle engage uniquement les créneaux sélectionnés. Les phases internes peuvent se chevaucher sur des ressources distinctes dans l’ordre de démarrage de la gamme. Les dépendances explicites et la capacité s’appliquent.
+
 - Gammes. Les opérations de microbillage, polissage et gravure laser peuvent être affectées aux postes habituels. Les centres Main-d’œuvre reçoivent un tarif de 40 €/h avec conservation des montants historiques.
 
 - Planning. Une simulation ciblée peut déplacer un créneau explicitement choisi et conserve les autres engagements.

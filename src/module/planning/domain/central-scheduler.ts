@@ -138,6 +138,7 @@ type ScheduleInput = {
   signal?: AbortSignal;
   reserveOperationMargin?: boolean;
   limitToRequestedTasks?: boolean;
+  manualPlacement?: boolean;
   capacityBookings?: CapacityBooking[];
 };
 
@@ -171,7 +172,35 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
   const byId = new Map(input.tasks.map(t => [t.id, t]));
   const resourceMap = new Map(input.resources.map(r => [r.id, r]));
   const requests = new Map(input.requested.map(r => [r.taskId, r]));
-  const { incoming, outgoing } = dependencyIndex(input.dependencies);
+  const isManualRoute = (edge: Dependency) => {
+    if (!input.manualPlacement || !edge.routeSequence) return false;
+    const predecessor = byId.get(edge.predecessorId);
+    const successor = byId.get(edge.successorId);
+    return predecessor?.source === "OPERATION" && successor?.source === "OPERATION" &&
+      predecessor.ofId !== null && predecessor.ofId === successor.ofId && !predecessor.external && !successor.external;
+  };
+  const hasPlacement = (id: string) => {
+    const task = byId.get(id);
+    return requests.has(id) || Boolean(task?.committed || task?.actual?.start || task?.actual?.end);
+  };
+  const dependencies = input.manualPlacement ? (() => {
+    // Keep the relative order of placed phases across gaps in a partially planned route.
+    const routeParents = new Map(input.dependencies.filter(isManualRoute).map(edge => [edge.successorId, edge]));
+    return input.dependencies.flatMap(edge => {
+      if (!isManualRoute(edge)) return [edge];
+      if (!hasPlacement(edge.successorId)) return [];
+      const visited = new Set([edge.successorId]);
+      let predecessorId = edge.predecessorId;
+      while (!hasPlacement(predecessorId)) {
+        const upstream = routeParents.get(predecessorId);
+        if (!upstream || visited.has(predecessorId)) return [];
+        visited.add(predecessorId);
+        predecessorId = upstream.predecessorId;
+      }
+      return [{ ...edge, predecessorId }];
+    });
+  })() : input.dependencies;
+  const { incoming, outgoing } = dependencyIndex(dependencies);
   const affected = input.limitToRequestedTasks ? new Set(requests.keys())
     : dependencyClosure(input.dependencies,[...requests.keys()],'downstream');
   result.affected = [...affected].sort();
@@ -307,12 +336,13 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
         // finish forecast still waits for the balance from an external operation.
         if (d.transferQuantity !== null && d.releasedQuantity >= d.transferQuantity &&
           (!parent?.external || d.releasedQuantity>=t.quantity)) continue;
-        const date = predecessorDate(parent);
-        if (!date || conflicted.has(d.predecessorId)) {
+        const manualRoute = isManualRoute(d);
+        const boundary = manualRoute ? parent?.actual?.start ?? result.forecasts[d.predecessorId]?.start ?? parent?.actual?.end : predecessorDate(parent)?.end;
+        if (!boundary || conflicted.has(d.predecessorId)) {
           const cause=parent?.resourceIssues?.[0]?.message;
           conflict(t.id, "PREDECESSOR_UNAVAILABLE", `${parent?.label ?? 'L’étape précédente'} doit pouvoir être planifiée avant cette opération.${cause ? ' '+cause : ''}`, d.predecessorId); blocked = true; break;
         }
-        earliest = Math.max(earliest, ms(date.end) + d.lagMinutes * 60000);
+        earliest = Math.max(earliest, ms(boundary) + d.lagMinutes * 60000);
       }
       if (blocked) continue;
       // Unresolved physical blockers require a dated availability supplied by the owning module.
@@ -334,10 +364,15 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
     }
   }
   // A fixed downstream commitment that has become impossible is surfaced; never silently moved.
-  for (const d of input.dependencies) {
+  for (const d of dependencies) {
+    if (input.manualPlacement && !affected.has(d.predecessorId)) continue;
     const child = byId.get(d.successorId);
+    const manualRoute = isManualRoute(d);
+    const parent = byId.get(d.predecessorId);
     const before = result.forecasts[d.predecessorId], after = result.forecasts[d.successorId];
-    if ((child?.locked||child?.commitment==='STARTED') && before && after && ms(before.end) + d.lagMinutes * 60000 > ms(after.start) &&
+    const predecessorBoundary = manualRoute ? parent?.actual?.start ?? before?.start ?? parent?.actual?.end : before?.end;
+    const successorStart = manualRoute ? child?.actual?.start ?? after?.start : after?.start;
+    if ((child?.locked||child?.commitment==='STARTED') && predecessorBoundary && successorStart && ms(predecessorBoundary) + d.lagMinutes * 60000 > ms(successorStart) &&
       !(d.transferQuantity !== null && d.releasedQuantity >= d.transferQuantity && (!byId.get(d.predecessorId)?.external||d.releasedQuantity>=child.quantity)))
       conflict(child.id, "LOCKED_DEPENDENCY", "Le créneau verrouillé précède la disponibilité du prérequis.", d.predecessorId);
   }
