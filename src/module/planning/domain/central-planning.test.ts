@@ -84,6 +84,52 @@ describe("capacité et surplus de découpe", () => {
   });
 });
 
+describe("placement manuel des phases", () => {
+  const secondMachine = { ...resource, id: "machine:2" };
+  const cut = task("cut");
+  const machining = task("machining");
+  const labour = task("labour", { resourceIds: [secondMachine.id], eligibleResourceIds: [secondMachine.id] });
+  const edge = (predecessorId: string, successorId: string) => ({
+    predecessorId, successorId, routeSequence: true, transferQuantity: null, releasedQuantity: 0, lagMinutes: 0,
+  });
+
+  it("engage seulement les phases posées, dans l’ordre de démarrage, avec deux machines en parallèle", () => {
+    const later = "2026-09-07T07:00:00.000Z";
+    const result = schedule({ tasks: [cut, machining, labour], resources: [resource, secondMachine], from,
+      dependencies: [edge(cut.id, machining.id), edge(machining.id, labour.id)],
+      limitToRequestedTasks: true, manualPlacement: true,
+      requested: [{ taskId: cut.id, earliestStart: later }, { taskId: labour.id, earliestStart: from }],
+    });
+    expect(result.feasible).toBe(true);
+    expect(result.changes.map(change => [change.taskId, change.after.start])).toEqual([[cut.id, later], [labour.id, later]]);
+  });
+
+  it("garde la contrainte de fin pour une dépendance explicite et le calendrier sur une machine partagée", () => {
+    const input = { tasks: [cut, labour], resources: [resource, secondMachine], from,
+      limitToRequestedTasks: true, manualPlacement: true,
+      requested: [{ taskId: cut.id, earliestStart: from }, { taskId: labour.id, earliestStart: from }],
+    };
+    const explicit = schedule({ ...input, dependencies: [{ ...edge(cut.id, labour.id), routeSequence: false }] });
+    expect(explicit.feasible).toBe(true);
+    expect(explicit.forecasts.labour.start).toBe(explicit.forecasts.cut.end);
+    const sameMachine = schedule({ ...input, tasks: [cut, { ...labour, resourceIds: cut.resourceIds, eligibleResourceIds: cut.eligibleResourceIds }],
+      dependencies: [edge(cut.id, labour.id)],
+    });
+    expect(sameMachine.feasible).toBe(true);
+    expect(sameMachine.forecasts.labour.start).toBe(sameMachine.forecasts.cut.end);
+  });
+
+  it("refuse de déplacer une phase après le début du successeur engagé, même avec une phase entre les deux", () => {
+    const committed = { start: "2026-09-07T07:00:00.000Z", end: "2026-09-07T09:00:00.000Z" };
+    const result = schedule({ tasks: [cut, machining, { ...labour, locked: true, commitment: "COMMITTED", committed }],
+      resources: [resource, secondMachine], dependencies: [edge(cut.id, machining.id), edge(machining.id, labour.id)],
+      from, limitToRequestedTasks: true, manualPlacement: true, requested: [{ taskId: cut.id, earliestStart: "2026-09-07T08:00:00.000Z" }],
+    });
+    expect(result.feasible).toBe(false);
+    expect(result.conflicts).toContainEqual(expect.objectContaining({ code: "LOCKED_DEPENDENCY", taskId: labour.id }));
+  });
+});
+
 describe("planning central — estimation explicable", () => {
   const base = { contextKey: "R:C:FRAISAGE:DMU:P1", routingSetupMinutes: 60, routingUnitMinutes: 10, quantity: 100,
     good: 20, scrap: 5, rework: 2, setupCompletedMinutes: 30, observations: [] };

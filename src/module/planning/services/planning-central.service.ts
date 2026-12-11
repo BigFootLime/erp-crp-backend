@@ -88,8 +88,8 @@ async function simulationSnapshot(input:SimulationInput,tx:PoolClient) {
   let included: Set<string>;
   try {
     const ids = input.changes.map(change => change.taskId);
-    included = dependencyClosure(dependencies,ids,input.limitToRequestedTasks ? 'upstream' : 'both');
-    if (input.limitToRequestedTasks) {
+    included = dependencyClosure(dependencies,ids,input.limitToRequestedTasks && !input.manualPlacement ? 'upstream' : 'both');
+    if (input.limitToRequestedTasks && !input.manualPlacement) {
       // Preserve commitments on other resources that directly depend on a requested step.
       const requested = new Set(ids);
       for (const edge of dependencies) if (requested.has(edge.predecessorId)) included.add(edge.successorId);
@@ -182,7 +182,7 @@ async function createCentralSimulationTx(input: SimulationInput, audit: AuditCon
       if(!task || task.version!==change.expectedVersion)throw stale();
     }
     const result = snapshot ? assertUrgencyResult(commandResult(await computeSchedule({tasks:snapshot.tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,
-      from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks,capacityBookings:snapshot.capacityBookings})),snapshot,input) : noSlotChanges();
+      from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks,manualPlacement:input.manualPlacement,capacityBookings:snapshot.capacityBookings})),snapshot,input) : noSlotChanges();
     const latest=(await tx.query<{revision:string}>('SELECT revision::text FROM public.planning_central_settings WHERE singleton FOR SHARE')).rows[0];
     if(latest.revision!==input.revision)throw stale();
     const {rows}=await tx.query<{id:string}>(`INSERT INTO public.planning_simulations(created_by,base_revision,request,result)
@@ -222,9 +222,13 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
     const current = input.cuttingSurplus && !input.changes.length ? null : await simulationSnapshot(input, tx);
     if (!current) await assertCuttingSurplusInput(input, tx);
     // Recompute from canonical state, never trust a client-supplied or outdated schedule result.
-    const result = current ? assertUrgencyResult(commandResult(await computeSchedule({tasks:current.tasks,resources:current.resources,dependencies:current.dependencies,from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks,capacityBookings:current.capacityBookings})),current,input)
+    const result = current ? assertUrgencyResult(commandResult(await computeSchedule({tasks:current.tasks,resources:current.resources,dependencies:current.dependencies,from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks,manualPlacement:input.manualPlacement,capacityBookings:current.capacityBookings})),current,input)
       : noSlotChanges();
     if(!result.feasible || centralCanonicalJson(result.changes)!==centralCanonicalJson(simulation.result.changes))throw stale();
+    if (input.limitToRequestedTasks) {
+      const requestedIds = new Set(input.changes.map(change => change.taskId));
+      if (result.changes.some(change => !requestedIds.has(change.taskId))) throw stale();
+    }
     // Batch moves can exchange slots; exclusions are checked against the final transaction state.
     await tx.query("SET CONSTRAINTS planning_events_machine_no_overlap,planning_events_poste_no_overlap DEFERRED");
     const tasksById=new Map(current?.tasks.map(t=>[t.id,t]));

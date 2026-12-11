@@ -215,6 +215,19 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
     }));
     expect(skippedPredecessor.result.changes).toEqual([]);
     expect(await events()).toEqual(persisted);
+
+    // The automatic route still orders the chosen phases, even when its middle phase has no placement.
+    await pool.query("DELETE FROM public.planning_operation_dependencies WHERE predecessor_id=ANY($1)", [f.operations.map(id => "op:" + id)]);
+    const partialSnapshot = await read();
+    const partial = await createCentralSimulation({
+      revision:partialSnapshot.revision,from,to,preserveCommitted:true,limitToRequestedTasks:true,manualPlacement:true,
+      changes:[{taskId:lastId,expectedVersion:partialSnapshot.tasks.find(task=>task.id===lastId)!.version,
+        earliestStart:"2026-09-10T08:00:00.000Z",resourceIds}],
+    },audit(),randomUUID());
+    expect(partial.result.feasible,JSON.stringify(partial.result.conflicts)).toBe(true);
+    expect(partial.result.changes.map(change=>change.taskId)).toEqual([lastId]);
+    await applyCentralSimulation(partial.id,partial.revision,audit(),randomUUID());
+    expect((await events()).map(event=>event.operation).sort()).toEqual([f.operations[0],f.operations[2]].sort());
   });
 
   it("projects frozen plan identity ahead of the linked version and part record",async()=>{
