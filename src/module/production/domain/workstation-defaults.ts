@@ -1,9 +1,11 @@
 import { z } from "zod";
 
-export const WORKSTATION_TYPES = ["DECOUPE", "CONTROLE", "EMBALLAGE", "LAVAGE", "ASSEMBLAGE", "MONTAGE", "AUTRE"] as const;
+export const LABOUR_OPERATION_TYPES = ["MICROBILLAGE", "POLISSAGE", "GRAVURE_LASER"] as const;
+export const WORKSTATION_TYPES = ["DECOUPE", "CONTROLE", "EMBALLAGE", "LAVAGE", "ASSEMBLAGE", "MONTAGE", ...LABOUR_OPERATION_TYPES, "AUTRE"] as const;
 export type WorkstationType = typeof WORKSTATION_TYPES[number];
 export const WORKSTATION_LABELS: Record<WorkstationType, string> = {
   DECOUPE: "Découpe", CONTROLE: "Contrôle", EMBALLAGE: "Emballage", LAVAGE: "Lavage", ASSEMBLAGE: "Assemblage", MONTAGE: "Montage", AUTRE: "Autre opération manuelle",
+  MICROBILLAGE: "Microbillage", POLISSAGE: "Polissage", GRAVURE_LASER: "Gravure laser",
 };
 export const WORKSTATION_SETTING = "production.workstation_defaults";
 export const workstationDefaultsSchema = z.object({
