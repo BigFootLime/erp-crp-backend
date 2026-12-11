@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { WORKSTATION_TYPES } from "../../production/domain/workstation-defaults";
 import type { RoutingStep } from "../domain/industrial-capacity";
 type Db = Pick<PoolClient, "query">;
 export type TreatmentAssumption = {
@@ -50,7 +51,7 @@ export async function readIndustrialRouting(db: Db, articles: string[]) {
   ARRAY(SELECT 'machine:' || id::text FROM unnest(qualified.ids) id) ||
   ARRAY(SELECT 'poste:' || p.id::text FROM public.postes p WHERE p.id=op.poste_id AND p.is_active AND p.archived_at IS NULL
     AND (p.machine_id=ANY(qualified.ids) OR (p.machine_id IS NULL AND op.machine_id IS NULL
-      AND op.type_operation::text IN ('DECOUPE','ASSEMBLAGE','MONTAGE','CONTROLE','LAVAGE','EMBALLAGE','AUTRE')))) AS resource_ids
+      AND op.type_operation::text=ANY($2::text[])))) AS resource_ids
   FROM public.articles a JOIN LATERAL(SELECT v.id FROM public.piece_technique_versions v WHERE v.piece_technique_id=a.piece_technique_id AND v.statut='APPLICABLE'
    AND(v.date_application IS NULL OR v.date_application<=CURRENT_DATE) ORDER BY v.date_application DESC NULLS LAST,v.version_interne DESC,v.created_at DESC,v.id LIMIT 1) v ON true
   JOIN public.gammes g ON g.piece_technique_version_id=v.id AND g.is_current JOIN public.pieces_techniques_operations op ON op.gamme_id=g.id
@@ -65,7 +66,7 @@ export async function readIndustrialRouting(db: Db, articles: string[]) {
       AND NOT EXISTS(SELECT 1 FROM public.production_maintenance_holds h WHERE h.machine_id=m.id AND h.resolved_at IS NULL)
     ORDER BY m.id) AS ids) qualified
   WHERE a.id=ANY($1::uuid[]) ORDER BY a.id,op.phase,op.id`,
-      [articles],
+      [articles, WORKSTATION_TYPES],
     )
   ).rows;
 }

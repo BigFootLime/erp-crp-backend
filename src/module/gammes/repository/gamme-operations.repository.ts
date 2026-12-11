@@ -15,7 +15,7 @@ import type { PhysicalConversion } from "../../production/domain/physical-operat
 
 import db from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
-import { isWorkstationType } from "../../production/domain/workstation-defaults";
+import { isWorkstationType, LABOUR_OPERATION_TYPES } from "../../production/domain/workstation-defaults";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import {
   assertGammeEditable,
@@ -311,10 +311,10 @@ async function loadMachine(tx: Pick<PoolClient, "query">, machineId: string | nu
     : null;
 }
 
-async function loadCostCenter(tx: Pick<PoolClient, "query">, cfId: string | null): Promise<CostCenterRef | null> {
+async function loadCostCenter(tx: Pick<PoolClient, "query">, cfId: string | null): Promise<(CostCenterRef & { type_cf: string | null }) | null> {
   if (!cfId) return null;
   const res = await tx.query(
-    `SELECT id::text AS id, code, designation, statut, devise, machine_family_code,
+    `SELECT id::text AS id, code, designation, statut, devise, machine_family_code, type_cf,
             designation_auto, designation_modele
        FROM public.centres_frais WHERE id = $1`,
     [cfId]
@@ -327,6 +327,7 @@ async function loadCostCenter(tx: Pick<PoolClient, "query">, cfId: string | null
         designation: String(row.designation),
         statut: String(row.statut ?? "ACTIF"),
         devise: String(row.devise ?? "EUR"),
+        type_cf: (row.type_cf as string | null) ?? null,
         machine_family_code: (row.machine_family_code as string | null) ?? null,
         designation_auto: Boolean(row.designation_auto),
         designation_modele: (row.designation_modele as string | null) ?? null,
@@ -576,14 +577,25 @@ async function resolveOperation(
   const machineIds = input.machine_ids ?? (input.machine_id === undefined ? existing?.machine_ids ?? null : null);
   const machineId = machineIds !== null ? machineIds.length === 1 ? machineIds[0] : null
     : input.machine_id !== undefined ? input.machine_id : (existing?.machine_id ?? null);
-  const cfId = input.cf_id !== undefined ? input.cf_id : (existing?.cf_id ?? null);
+  const typeOperation = input.type_operation !== undefined ? input.type_operation : existing?.type_operation ?? null;
+  const needsLabourCentre = LABOUR_OPERATION_TYPES.some(type => type === typeOperation);
+  let cfId = input.cf_id !== undefined ? input.cf_id : (existing?.cf_id ?? null);
+  if (needsLabourCentre && (!cfId || (input.cf_id === undefined && typeOperation !== existing?.type_operation))) {
+    const { rows } = await tx.query<{ id: string }>(
+      "SELECT id::text FROM public.centres_frais WHERE upper(btrim(code)) = 'CF-MAIN-OEUVRE' AND statut = 'ACTIF'",
+    );
+    cfId = rows[0]?.id ?? null;
+  }
   const machine = await loadMachine(tx, machineId);
   const costCenter = await loadCostCenter(tx, cfId);
-  const typeOperation = input.type_operation !== undefined ? input.type_operation : existing?.type_operation ?? null;
   const retargeting = !existing || input.machine_ids !== undefined || input.machine_id !== undefined
     || cfId !== existing.cf_id || typeOperation !== existing.type_operation || input.machine_family_code !== undefined;
 
   assertCostCenterSelectable(costCenter, cfId);
+  if (needsLabourCentre && (!costCenter || costCenter.machine_family_code
+    || (costCenter.type_cf?.trim().toUpperCase() !== "MAIN_OEUVRE" && costCenter.code.trim().toUpperCase() !== "CF-MAIN-OEUVRE"))) {
+    throw new HttpError(422, "LABOUR_COST_CENTER_REQUIRED", "Choisissez un centre de frais Main-d’œuvre sans famille machine.", { field: "cf_id" });
+  }
   if (costCenter?.code.toUpperCase() === "CF-PROGRAMMATION" && input.cf_id !== undefined) {
     throw new HttpError(422, "PROGRAMMING_COST_CENTER", "Le centre Programmation est réservé aux temps de programmation.");
   }

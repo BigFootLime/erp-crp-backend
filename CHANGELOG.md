@@ -2,6 +2,8 @@
 
 ## Non publié
 
+- Gammes. Les opérations de microbillage, polissage et gravure laser peuvent être affectées aux postes habituels. Les centres Main-d’œuvre reçoivent un tarif de 40 €/h avec conservation des montants historiques.
+
 - Planning. Une simulation ciblée peut déplacer un créneau explicitement choisi et conserve les autres engagements.
 - Pièces techniques. La création enregistre le type de changement sélectionné. Le patch Gestion matière fixe les tarifs Main-d’œuvre et Découpe à 40 €/h et attribue le centre Découpe aux phases qui n’avaient aucun centre.
 
