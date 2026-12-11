@@ -3,6 +3,7 @@
 import type { RequestHandler } from "express"
 import { z } from "zod"
 import { uuidRouteParam } from "../../../utils/routeParams"
+import { LABOUR_OPERATION_TYPES } from "../../production/domain/workstation-defaults"
 
 const uuid = z.string().guid()
 
@@ -20,6 +21,7 @@ export const operationTypeSchema = z.enum([
   "MONTAGE",
   "CONTROLE",
   "LAVAGE",
+  ...LABOUR_OPERATION_TYPES,
   "SOUS_TRAITANCE",
   "EMBALLAGE",
   "AUTRE",

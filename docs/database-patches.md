@@ -1,5 +1,11 @@
 # Database Patches
 
+## Gammes de finition et tarif Main-d’œuvre
+
+`20261211_gamme_finitions_main_oeuvre.sql` ajoute trois types à la contrainte des opérations et enregistre les tarifs Main-d’œuvre à 40 €/h. Les tarifs déjà en vigueur le jour du changement et les tarifs programmés conservent leurs montants et dates. Le verrou de table pendant le remplacement puis la validation de la contrainte est limité par les délais de cinq secondes pour l’attente et de trente secondes par instruction. Vérifier la contrainte et les tarifs avec le script de support après sauvegarde.
+
+En cas de retour applicatif, mesurer d’abord l’usage des nouveaux types dans les gammes. Un lecteur antérieur peut refuser une gamme qui en contient. Conserver les opérations et les tarifs existants. Si un nouveau code est déjà utilisé, rétablir un lecteur compatible par un correctif applicatif.
+
 ## Gestion matière
 
 `20261210_gestion_matiere_centre_frais.sql` exige le centre Découpe du patch `20261119_gamme_atelier.sql`. Le nouveau centre Main-d’œuvre de la famille DECOUPE et le centre Découpe reçoivent chacun un tarif de 40 €/h. Si un tarif différent a déjà pris effet le jour même, le nouveau tarif démarre le lendemain. Les tarifs programmés après cette date restent en place. Les phases de gamme sans centre reçoivent CF-DECOUPE. Les affectations explicites, les montants historiques et les instantanés d’OF restent en place.

@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { WORKSTATION_TYPES } from "../../production/domain/workstation-defaults";
 
 // A frozen selection before multi-machine routing has only `machine_id`.
 // An explicit empty modern list means every machine of the qualified family.
@@ -21,7 +22,7 @@ export async function readOperationQualifications(tx:Pick<PoolClient,"query">,op
       )
       SELECT op.id::text,NULLIF(btrim(op.machine_family_code),'') AS family,frozen.operation_type,
         CASE WHEN op.poste_id IS NOT NULL AND (p.id IS NULL OR NOT p.is_active OR p.archived_at IS NOT NULL) THEN '{}'::text[]
-          WHEN frozen.operation_type IN ('DECOUPE','ASSEMBLAGE','MONTAGE','CONTROLE','LAVAGE','EMBALLAGE','AUTRE')
+          WHEN frozen.operation_type=ANY($3::text[])
           AND p.id IS NOT NULL AND p.is_active AND p.archived_at IS NULL AND p.machine_id IS NULL AND op.machine_id IS NULL
           THEN ARRAY['poste:'||p.id::text]
           ELSE COALESCE(array_agg(r.id ORDER BY r.id) FILTER(WHERE r.id IS NOT NULL),'{}'::text[]) END AS eligible
@@ -35,6 +36,6 @@ export async function readOperationQualifications(tx:Pick<PoolClient,"query">,op
         ON (r.family=upper(NULLIF(btrim(op.machine_family_code),''))
             OR (NULLIF(btrim(op.machine_family_code),'') IS NULL AND frozen.machine_ids <> '[]'::jsonb))
         AND (frozen.machine_ids IS NULL OR frozen.machine_ids='[]'::jsonb OR frozen.machine_ids ? r.machine_id)
-      WHERE op.id=ANY($1::uuid[]) GROUP BY op.id,p.id,frozen.operation_type`,[operationIds,JSON.stringify(defaultPostes)]);
+      WHERE op.id=ANY($1::uuid[]) GROUP BY op.id,p.id,frozen.operation_type`,[operationIds,JSON.stringify(defaultPostes),WORKSTATION_TYPES]);
   return qualifications;
 }
