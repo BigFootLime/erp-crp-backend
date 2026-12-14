@@ -375,7 +375,7 @@ export type OfDocumentPayload = {
   /** Version du gabarit de rendu. Un changement de gabarit change le binaire. */
   templateVersion: string;
   /** New issuances opt in; stored historic payloads keep their original fonts. */
-  documentCharter?: "module-v1";
+  documentCharter?: "module-v1" | "module-v2";
   snapshotId: string;
   snapshotSha256: string;
   /** Technical, inventory and execution freshness; internal transport metadata, never printed. */
@@ -657,7 +657,9 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
     templateVersion,
     // The charter is versioned with the issued payload. Archives prior to the workshop
     // edition retain their historical font metrics and byte-identical rendering.
-    ...(templateVersion === OF_WORKSHOP_TEMPLATE_VERSION || templateVersion === "of-ordre-fabrication/1.8" ? { documentCharter: "module-v1" as const } : {}),
+    ...(templateVersion === OF_WORKSHOP_TEMPLATE_VERSION
+      ? { documentCharter: "module-v2" as const }
+      : templateVersion === "of-ordre-fabrication/1.8" ? { documentCharter: "module-v1" as const } : {}),
     snapshotId: input.snapshotId,
     snapshotSha256: input.snapshotSha256,
     auteur: input.auteur,

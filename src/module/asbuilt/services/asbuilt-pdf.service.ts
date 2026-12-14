@@ -1,4 +1,6 @@
-import { drawCerpRawSection, renderCerpRawBody } from "../../../shared/pdf/raw-document-body"
+import type { CerpDocumentContext } from "../../../shared/pdf/cerp-document"
+import { renderWorkshopTable } from "../../../shared/pdf/workshop-document-blocks"
+import { drawCerpRawBlock, drawCerpRawSection, renderCerpRawBody } from "../../../shared/pdf/raw-document-body"
 import { documentColors } from "../../../shared/pdf/document-appearance"
 const C = documentColors("qualite")
 
@@ -28,6 +30,78 @@ async function renderPdfToBuffer(args: { creationDate: Date; reference: string; 
   return renderCerpRawBody({ module:"qualite",documentType:"Dossier de lot — conformité",name:args.reference,
     code:args.reference,status:"Traçabilité enregistrée",generatedAt:formatDateFR(args.creationDate.toISOString()),
     title:`Dossier de lot ${args.reference}`,subject:"Dossier as-built et preuves de conformité",creationDate:args.creationDate },args.render)
+}
+
+/** Data here comes only from the authorized snapshot, including its filtered operator names. */
+function renderEvidence(ctx: CerpDocumentContext, p: AsBuiltPreview) {
+  const e = p.enrichment
+  function table(title: string, columns: [string, number][], rows: string[][] | undefined) {
+    if (!rows?.length) return
+    renderWorkshopTable(ctx, {
+      title,
+      bodySize: 9.5,
+      padding: 6,
+      columns: columns.map(([label, flex], index) => ({ key: label, label, flex, bold: index === 0 })),
+      rows: rows.map(row => ({ cells: Object.fromEntries(columns.map(([key], i) => [key, row[i] || "—"])) })),
+    })
+  }
+  table("Définition technique figée", [["OF", 2], ["Indice", 1], ["Plan", 3]], e?.technical_versions.map(v => [
+    v.of_numero, v.indice ?? "—", (v.plan_reference ?? "—") + (v.snapshot_sha256 ? "" : "\nDéfinition figée non documentée"),
+  ]))
+  table("Lots matière réellement consommés", [["Article", 1.5], ["Lot", 2], ["Quantité", 1], ["OF", 1.5], ["Date", 1.2]], e?.consumed_lots.map(c => [
+    c.article_code, c.lot_code + (c.supplier_lot_code ? "\nFournisseur · " + c.supplier_lot_code : ""),
+    n(c.qty, c.unit) + (c.status === "COMPENSATED" ? "\nCompensé" : ""), c.of_numero, formatDateFR(c.effective_at),
+  ]))
+  table("Ordres de fabrication", [["OF", 1.8], ["Pièce", 2.8], ["Statut", 1.4]], p.ofs.map(o => [
+    o.numero, o.piece_code, o.statut,
+  ]))
+  table("Opérations et machines", [["OF et phase", 2.1], ["Machine", 1.2], ["Opérateurs", 1.8], ["Pointages", 1], ["Réalisé / prévu", 1.5]], e?.operations.map(o => [
+    o.of_numero + " · PH" + String(o.phase ?? 0).padStart(2, "0") + (o.designation ? "\n" + o.designation : ""),
+    o.machine_code ?? "—", o.operators.join(", "), String(o.clocking_count), n(o.real_minutes) + " / " + n(o.planned_minutes) + " min",
+  ]))
+  table("Réceptions de production", [["OF", 1.7], ["Date", 1.3], ["Bon", 0.9], ["Rebut", 0.9], ["Retouche", 1], ["Qualité", 1.4]], e?.production_receipts.map(r => [
+    r.of_numero, formatDateFR(r.created_at), n(r.qty_ok), n(r.qty_scrap), n(r.qty_rework), r.quality_status ?? "—",
+  ]))
+  table("Mouvements de stock", [["Mouvement", 1.8], ["Type", 1.1], ["Statut", 1.6], ["Quantité", 1], ["Date", 1.2]], e?.stock_movements.map(m => [
+    m.movement_no ?? m.movement_id, m.movement_type, m.status + (m.reversal_of_id ? "\nCompensation" : ""),
+    n(m.qty, m.unit), formatDateFR(m.effective_at),
+  ]))
+  table("Contrôles qualité", [["Contrôle", 1.7], ["Verdict", 1.2], ["Quantités", 1.9], ["Plan", 1.5], ["Date", 1.25]], e?.controls.map(c => [
+    (c.reference ?? c.control_id) + (c.control_type ? "\n" + c.control_type : ""), c.verdict ?? c.verdict_computed ?? "—",
+    "Contrôlé · " + n(c.qty_controlled, c.unit) + "\nConforme · " + n(c.qty_conforming, c.unit),
+    "v" + (c.plan_version ?? "—") + (c.plan_snapshot_sha256 ? "" : "\nPlan figé non documenté"), formatDateFR(c.control_date),
+  ]))
+  table("Mesures, instruments et certificats", [["Caractéristique", 1.8], ["Mesure et tolérance", 1.7], ["Résultat", 1.1], ["Instrument et certificat", 2.3], ["Date", 1.2]], e?.measurements.map(m => {
+    const tolerance = m.tolerance_min !== null || m.tolerance_max !== null
+      ? "\n[" + n(m.tolerance_min) + " ; " + n(m.tolerance_max) + "]" : ""
+    const certificate = m.instrument_id === null ? "" : m.certificate_valid_at_measure
+      ? "\nCertificat " + (m.certificate_number ?? m.certificate_id?.slice(0, 8) ?? "—") + " valide"
+      : "\nAUCUN CERTIFICAT CONFORME VALIDE À LA DATE"
+    return [m.characteristic, n(m.measured_value, m.unit) + tolerance, m.result ?? "—",
+      (m.instrument_code || "SANS INSTRUMENT DÉCLARÉ") + certificate, formatDateFR(m.measured_at)]
+  }))
+  table("Décisions de libération", [["Décision", 1.4], ["Verdict", 1.2], ["Quantité", 1.2], ["Dérogation", 1.4], ["Date", 1.2]], e?.release_decisions.map(d => [
+    d.decision ?? "—", d.verdict ?? "—", n(d.qty, d.unit), d.derogation_code ?? "—", formatDateFR(d.decided_at),
+  ]))
+  table("Dérogations", [["Code", 1.5], ["Statut et type", 1.7], ["Consommé / maximum", 2], ["Fin de validité", 1.4]], e?.derogations.map(d => [
+    d.code, d.status + (d.derogation_type ? "\n" + d.derogation_type : ""), n(d.consumed_qty, d.unit) + " / " + n(d.max_qty, d.unit), formatDateFR(d.valid_to),
+  ]))
+  table("Non-conformités", [["Référence", 2], ["Statut", 1.5], ["Gravité", 1.5], ["Échéance", 1.3]], p.non_conformities.map(nc => [
+    nc.reference, nc.status, nc.severity, formatDateFR(nc.due_date),
+  ]))
+  table("Allocations de livraison", [["BL", 1.5], ["Désignation", 3], ["Quantité", 1.5]], e?.allocations.map(a => [
+    a.bon_livraison_numero, (a.designation ?? "—") + (a.stock_movement_line_id ? "" : "\nSANS MOUVEMENT DE SORTIE"), n(a.qty, a.unit),
+  ]))
+  table("Bons de livraison", [["BL", 2], ["Statut", 2], ["Réception signée le", 2]], p.bon_livraisons.map(bl => [
+    bl.numero, bl.statut, formatDateFR(bl.reception_date_signature),
+  ]))
+  table("Preuves de livraison", [["BL", 1.7], ["Preuve", 1.5], ["Reçu par", 2], ["Date", 1.3]], e?.delivery_proofs.map(pr => [
+    pr.bon_livraison_numero, pr.proof_type ?? "—", pr.received_by_name ?? "—", formatDateFR(pr.delivered_at),
+  ]))
+  table("Versions précédentes du dossier", [["Version", 1], ["Statut", 1.5], ["Générée par", 2], ["Date", 1.3]], p.pack_versions.map(v => [
+    "v" + v.version, v.status, v.generated_by?.label ?? "—", formatDateFR(v.generated_at),
+  ]))
+  ctx.notes("Les mentions de données manquantes signalent des lacunes dans les preuves disponibles à la date de référence.")
 }
 
 function drawKeyValue(doc: PDFKit.PDFDocument, key: string, value: string) {
@@ -64,6 +138,57 @@ export async function svcRenderAsbuiltPdf(args: {
     reference: p.lot.lot_code,
     render: (doc) => {
       doc.fontSize(10).font("Helvetica")
+      if (drawCerpRawBlock(doc, ctx => {
+        ctx.legalStrip([
+          { label: "Lot", value: p.lot.lot_code },
+          ...(p.lot.supplier_lot_code ? [{ label: "Lot fournisseur", value: p.lot.supplier_lot_code }] : []),
+          { label: "Statut qualité du lot", value: e?.lot_status.current ?? "-" },
+          { label: "Version du dossier", value: String(args.version) },
+        ])
+        ctx.y += 6
+        ctx.fieldsGrid([
+          { label: "Article", value: `${p.lot.article_code} - ${p.lot.article_designation}` },
+          { label: "Périmètre", value: `${p.ofs.length} OF, ${p.bon_livraisons.length} BL, ${e?.controls.length ?? 0} contrôle(s)` },
+          { label: "Auteur autorisé", value: args.signataireLabel },
+          { label: "Généré le", value: formatDateFR(args.generatedAt.toISOString()) },
+          { label: "Date de référence UTC", value: args.generatedAt.toISOString() },
+          ...(p.personal_data_masked ? [{ label: "Données personnelles", value: "Opérateurs pseudonymisés (RGPD)" }] : []),
+        ])
+        if (args.commentaire?.trim()) ctx.notes(`Commentaire : ${args.commentaire.trim()}`)
+
+        const warnings = p.coverage_warnings ?? []
+        if (!warnings.length) {
+          ctx.section("Avertissements de couverture")
+          ctx.notes("Aucune lacune détectée sur le périmètre analysé.")
+        } else {
+          const levels = { info: "Information", warning: "Attention", danger: "Danger" }
+          renderWorkshopTable(ctx, {
+            title: "Avertissements de couverture", padding: 6, bodySize: 9.5,
+            columns: [{ key: "level", label: "Niveau", flex: 1.2, bold: true }, { key: "message", label: "Constat", flex: 4.8 }],
+            rows: warnings.map(w => ({ severity: w.level, cells: { level: levels[w.level] ?? w.level, message: w.message } })),
+          })
+        }
+
+        ctx.section("Synthèse")
+        ctx.legalStrip([
+          { label: "OF liés", value: String(p.ofs.length) },
+          { label: "Lots matière consommés", value: String(e?.consumed_lots.length ?? 0) },
+          { label: "Opérations", value: String(e?.operations.length ?? 0) },
+          { label: "Réceptions de production", value: String(e?.production_receipts.length ?? 0) },
+        ])
+        ctx.y += 5
+        ctx.fieldsGrid([
+          { label: "Mouvements de stock", value: String(e?.stock_movements.length ?? 0) },
+          { label: "Contrôles / mesures", value: `${e?.controls.length ?? 0} / ${e?.measurements.length ?? 0}` },
+          { label: "Allocations de livraison", value: String(e?.allocations.length ?? 0) },
+          { label: "Non-conformités", value: String(p.non_conformities.length) },
+          { label: "Ouvertes", value: String(p.checks.open_non_conformities) },
+          { label: "En retard", value: String(p.checks.overdue_non_conformities) },
+        ])
+        renderEvidence(ctx, p)
+      })) return
+
+      // Existing archive editions retain their original flow and wording.
       drawKeyValue(doc, "Lot :", p.lot.lot_code)
       drawKeyValue(doc, "Article :", `${p.lot.article_code} - ${p.lot.article_designation}`)
       if (p.lot.supplier_lot_code) drawKeyValue(doc, "Lot fournisseur :", p.lot.supplier_lot_code)

@@ -1,3 +1,4 @@
+import { currentPdfPresentation } from "../pdf/document-theme";
 import { archiveDocumentCategory, baseDocumentRenderVersion, hasModuleAppearance } from "../pdf/document-appearance";
 import { renderCerpDocument, type CerpLineRow } from "../pdf/cerp-document";
 import { issuerIdentityLine, issuerLegalMentions } from "../pdf/legal-mentions";
@@ -31,7 +32,9 @@ export async function renderCurrentTechnicalDocumentPdf({
     {
       module: "production",
       category: archiveDocumentCategory(archive.renderVersion, "production"),
-      appearance: hasModuleAppearance(archive.renderVersion) ? undefined
+      // The queue strips the print suffix before calling the frozen technical renderer.
+      appearance: currentPdfPresentation(name).archiveCharter === "module-v2" ? "module-v2"
+        : hasModuleAppearance(archive.renderVersion) ? undefined
         : archive.renderVersion.endsWith("+module-v1") ? "module-v1" : "legacy-v1",
       documentType: name,
       name: source.entity_label,

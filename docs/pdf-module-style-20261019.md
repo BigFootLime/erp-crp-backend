@@ -2,6 +2,10 @@
 
 Work package: `PDF-MODULE-STYLE-20261019`. Proposed issue: Harmonize PDF appearance with ERP module colors without changing document geometry. Local branch: `feature/pdf-module-style-20261019`, based on `origin/dev` (`2ced5cc9`). Integration and deployment belong to the release coordinator; this task does not publish or migrate anything.
 
+## December 2026 follow-up
+
+The [current shared charter](design/pdf-module-charter-1442.md) describes the new `module-v2` editions, measured pagination and renderer compatibility. Historical jobs retain their recorded layout. The following acceptance criteria document the original October work.
+
 ## Acceptance contract
 
 - Keep every OF field, section, box position, width, height, fold mark, page break and body font metric. The user's follow-up explicitly requests softly rounded corners: new panels use a 6 pt radius within the existing bounds, while data-grid lines stay straight.

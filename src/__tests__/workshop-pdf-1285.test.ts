@@ -72,7 +72,7 @@ describe("Workshop OF layout and source boundaries", () => {
   });
   it("prints the generation timestamp only in the footer for new documents", async () => {
     const payload = buildOfDocumentPayload(buildFixtureInput({ templateVersion: OF_WORKSHOP_TEMPLATE_VERSION }));
-    expect(payload.documentCharter).toBe("module-v1");
+    expect(payload.documentCharter).toBe("module-v2");
     const text = content((await renderOfDocument(payload)).buffer);
     expect(text).not.toContain("Éditéle");
     expect(text).toContain("Généré");

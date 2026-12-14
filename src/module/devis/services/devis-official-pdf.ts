@@ -70,15 +70,15 @@ export async function renderDevisOfficialPdf({ archive }: { archive: Authoritati
     ctx.section("Prestations proposées");
     ctx.linesTable({ columns: [
       { key: "pos", label: "N°", flex: .35, align: "right" }, { key: "ref", label: "Référence", flex: 1 }, { key: "designation", label: "Désignation", flex: 2.7 },
-      { key: "quantity", label: "Qté", flex: .65, align: "right" }, { key: "unit", label: "U", flex: .4 }, { key: "price", label: "PU HT", flex: 1, align: "right" },
-      { key: "vat", label: "TVA", flex: .7, align: "right" }, { key: "total", label: "Total HT", flex: 1.1, align: "right" },
+      { key: "quantity", label: "Qté", flex: .65, align: "right" }, { key: "unit", label: "U", flex: ctx.moduleTint ? 0.6 : .4 }, { key: "price", label: "PU HT", flex: 1, align: "right" },
+      { key: "vat", label: "TVA", flex: ctx.moduleTint ? 0.85 : .7, align: "right" }, { key: "total", label: "Total HT", flex: 1.1, align: "right" },
     ], rows, emptyLabel: "Aucune ligne." });
-    ctx.section("Synthèse financière");
+    ctx.section("Synthèse financière", ctx.moduleTint ? { cohesion: 62 } : undefined);
     const top = ctx.y;
     const bottom = Math.max(
       ctx.field("Total HT", money(source.totals.total_ht, source.currency), 38, 135),
       ctx.field("Remise globale", source.totals.global_discount_pct ? percent(source.totals.global_discount_pct) : "—", 208, 135),
-      ctx.field("Total TTC", money(source.totals.total_ttc, source.currency), 416, 140),
+      ctx.total("Total TTC", money(source.totals.total_ttc, source.currency), 416, 140),
     );
     ctx.y = Math.max(top + 34, bottom + 7);
     if (source.public_comment) ctx.notesSection("Conditions et observations", source.public_comment);
