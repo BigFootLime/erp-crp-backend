@@ -1,6 +1,7 @@
 import PDFDocument from "pdfkit"
 import type { DocumentCategory } from "./document-appearance"
-import { currentPdfPresentation, PDF_MODULE_ACCENTS, type PdfModule } from "./document-theme"
+import { currentPdfPresentation, PDF_MODULE_ACCENTS, PDF_MODULE_TINTS, type PdfCharter, type PdfModule } from "./document-theme"
+import { drawModuleHeader, drawModuleSection, moduleFooterLayout, moduleTotalLayout, MODULE_PAPER } from "./module-document-layout"
 import { documentFont, registerInterDocumentFonts } from "./document-fonts"
 
 import { CERP_LOGO_PNG, CERP_LOGO_RATIO } from "./cerp-logo"
@@ -41,7 +42,7 @@ const CLIENT_DOCUMENT_COLORS: DocumentColors = {
 }
 
 function configureFonts(doc: PDFKit.PDFDocument, header: CerpDocumentHeader): void {
-  if (header.appearance !== "clients-v3" && header.appearance !== "module-v1") return
+  if (header.appearance !== "clients-v3" && header.appearance !== "module-v1" && header.appearance !== "module-v2") return
   // Aliases are registered on this document only. Historic jobs retain their metrics.
   registerInterDocumentFonts(doc)
 }
@@ -80,13 +81,24 @@ type FooterGeometry = {
   noteY: number
 }
 
-function measureFooter(header: CerpDocumentHeader): FooterGeometry {
+type PrintFooter = FooterGeometry | ReturnType<typeof moduleFooterLayout>
+
+function measureFooter(header: CerpDocumentHeader): PrintFooter {
   const identity = header.legalIdentity && header.legalIdentity.trim() ? toPdfSafeText(header.legalIdentity.trim()) : null
   const usable = (header.legalMentions ?? []).map((line) => line.trim()).filter(Boolean)
   // Les mentions sont fondues en un seul paragraphe separe par des points medians : sur une
   // bande de pied, un paragraphe par mention gaspillerait la moitie de la hauteur en
   // interlignes.
   const mentions = usable.length ? toPdfSafeText(usable.join("  ·  ")) : null
+
+  if (header.appearance === "module-v2") {
+    const ruler = new PDFDocument({ size: "A4" })
+    configureFonts(ruler, header)
+    const layout = moduleFooterLayout(ruler, header, { x: MARGIN_X, y: FOOTER_BASELINE, width: CONTENT_WIDTH },
+      toPdfSafeText(documentBrandName(header)), identity, mentions, toPdfSafeText)
+    ruler.end()
+    return layout
+  }
 
   if (!identity && !mentions) {
     // Aucun contenu legal : on conserve exactement la geometrie anterieure.
@@ -243,7 +255,7 @@ export function monogramFromName(name: string | null | undefined): string {
 
 export type CerpDocumentHeader = {
   /** Explicit renderer opt-in; never restyles an already-issued historical PDF. */
-  appearance?: "clients-v3" | "module-v1" | "legacy-v1"
+  appearance?: "clients-v3" | PdfCharter | "legacy-v1"
   module?: PdfModule
   /** Earlier explicit category contracts map to the current scoped charter. */
   category?: DocumentCategory
@@ -377,7 +389,7 @@ export class CerpDocumentContext {
     return Math.max(this.fieldOffset, this.doc.heightOfString(toPdfSafeText(label.toUpperCase()), { width, characterSpacing: 0.75 }) + 4)
   }
 
-  constructor(doc: PDFKit.PDFDocument, startY: number, reserve: number = MARGIN_BOTTOM, designVersion: CerpDocumentDesign = "classic-v1", private readonly pageTop = MARGIN_TOP, readonly colors: DocumentColors = CERP_DOC_COLORS) {
+  constructor(doc: PDFKit.PDFDocument, startY: number, reserve: number = MARGIN_BOTTOM, designVersion: CerpDocumentDesign = "classic-v1", private readonly pageTop = MARGIN_TOP, readonly colors: DocumentColors = CERP_DOC_COLORS, readonly moduleTint: string | null = null) {
     this.doc = doc
     this.cursor = startY
     this.reserve = reserve
@@ -428,7 +440,7 @@ export class CerpDocumentContext {
   /** Bandeau d'identifiants : ce qu'un lecteur cherche en premier. */
   legalStrip(cells: Array<{ label: string; value: string | null }>, options: { compact?: boolean } = {}): void {
     if (!cells.length) return
-    if (this.editorial && cells.length > (this.colors === CLIENT_DOCUMENT_COLORS ? 4 : 3)) {
+    if (this.editorial && cells.length > (this.colors === CLIENT_DOCUMENT_COLORS || this.moduleTint ? 4 : 3)) {
       for (let offset = 0; offset < cells.length; offset += 3) {
         this.legalStrip(cells.slice(offset, offset + 3), { compact: offset > 0 || options.compact })
       }
@@ -453,14 +465,18 @@ export class CerpDocumentContext {
     const valueOffset = Math.max(11, Math.max(...labelHeights) + 3)
     const height = paddingV * 2 + valueOffset + Math.max(...valueHeights)
 
-    if (!options.compact) this.cursor += 16
+    if (!options.compact && !this.moduleTint) this.cursor += 16
     this.ensureSpace(height)
 
-    this.doc.save()
-    this.doc.rect(MARGIN_X, this.cursor, CONTENT_WIDTH, height).fill(this.colors.wash)
-    this.doc.restore()
-    this.rule(this.cursor, this.colors.hairline)
-    this.rule(this.cursor + height, this.colors.hairline)
+    if (this.moduleTint) {
+      this.doc.save().roundedRect(MARGIN_X, this.cursor, CONTENT_WIDTH, height, 8).fill(this.colors.wash).restore()
+    } else {
+      this.doc.save()
+      this.doc.rect(MARGIN_X, this.cursor, CONTENT_WIDTH, height).fill(this.colors.wash)
+      this.doc.restore()
+      this.rule(this.cursor, this.colors.hairline)
+      this.rule(this.cursor + height, this.colors.hairline)
+    }
 
     cells.forEach((cell, index) => {
       const x = MARGIN_X + paddingH + cellWidth * index
@@ -484,13 +500,22 @@ export class CerpDocumentContext {
       })
     })
 
-    this.cursor += height
+    this.cursor += height + (this.moduleTint ? 5 : 0)
     this.doc.fillColor(this.colors.ink)
   }
 
   /** Titre de section : capitales espacees suivies d'un filet. */
   section(title: string, options: { cohesion?: number } = {}): void {
     const cohesion = options.cohesion ?? 52
+    if (this.moduleTint) {
+      const label = toPdfSafeText(title)
+      this.cursor += 16
+      this.doc.font(documentFont(this.doc, true)).fontSize(11.5)
+      const height = Math.max(18, this.doc.heightOfString(label, { width: CONTENT_WIDTH - 36 }) + 2)
+      this.ensureSpace(height + 10 + cohesion)
+      this.cursor = drawModuleSection(this.doc, label, ++this.sectionIndex, { x: MARGIN_X, y: this.cursor, width: CONTENT_WIDTH }, this.colors.brand, this.moduleTint)
+      return
+    }
     if (this.editorial) {
       this.cursor += 16
       const height = sectionHeight(this.doc, title, CONTENT_WIDTH, toPdfSafeText)
@@ -579,7 +604,14 @@ export class CerpDocumentContext {
         return sum + this.doc.heightOfString(toPdfSafeText(line), { width: inner })
       }, 0)
     })
-    const height = Math.max(78, 11 + 5 + 11 + Math.max(...heights) + 11)
+    let captionHeight = 16
+    if (this.moduleTint) {
+      this.doc.font(documentFont(this.doc, true)).fontSize(this.labelSize)
+      captionHeight = Math.max(16, ...cards.map((card) =>
+        this.doc.heightOfString(toPdfSafeText(card.caption.toUpperCase()), { width: inner, characterSpacing: 0.9 }) + 5))
+      this.cursor += 3
+    }
+    const height = Math.max(78, 11 + captionHeight + Math.max(...heights) + 11)
 
     this.ensureSpace(height)
     const top = this.cursor
@@ -589,7 +621,11 @@ export class CerpDocumentContext {
       const accent = card.accent ?? index === 0
 
       this.doc.save()
-      if (accent) {
+      if (this.moduleTint) {
+        this.doc.roundedRect(x, top, cardWidth, height, 6)
+        if (accent) this.doc.fill(this.moduleTint)
+        else this.doc.lineWidth(0.8).strokeColor(this.colors.hairlineSoft).stroke()
+      } else if (accent) {
         this.doc.rect(x, top, cardWidth, height).fill(this.colors.wash)
         this.doc.rect(x, top, 1.6, height).fill(this.colors.brand)
       } else {
@@ -604,7 +640,7 @@ export class CerpDocumentContext {
         .fillColor(accent ? this.colors.brand : this.colors.steel)
       this.text(card.caption.toUpperCase(), x + 11, top + 11, { width: inner, characterSpacing: 0.9 })
 
-      let lineY = top + 11 + 16
+      let lineY = top + 11 + captionHeight
       const lines = card.lines?.length ? card.lines : [card.emptyLabel ?? "Non renseignée"]
       lines.forEach((line, lineIndex) => {
         const isFirst = lineIndex === 0 && Boolean(card.lines?.length)
@@ -617,7 +653,7 @@ export class CerpDocumentContext {
       })
     })
 
-    this.cursor = top + height
+    this.cursor = top + height + (this.moduleTint ? 6 : 0)
     this.doc.fillColor(this.colors.ink)
   }
 
@@ -640,7 +676,7 @@ export class CerpDocumentContext {
     const flexTotal = columns.reduce((sum, column) => sum + column.flex, 0)
     const widthOf = (column: CerpLineColumn) => (CONTENT_WIDTH * column.flex) / flexTotal - 8
     const xOf = (index: number) =>
-      MARGIN_X + columns.slice(0, index).reduce((sum, column) => sum + (CONTENT_WIDTH * column.flex) / flexTotal, 0)
+      MARGIN_X + (this.moduleTint ? 4 : 0) + columns.slice(0, index).reduce((sum, column) => sum + (CONTENT_WIDTH * column.flex) / flexTotal, 0)
 
     this.doc.font(documentFont(this.doc, true)).fontSize(this.design.tableHeading)
     const headerHeight = this.editorial ? Math.max(this.design.tableHeadHeight, ...columns.map((column) =>
@@ -648,8 +684,10 @@ export class CerpDocumentContext {
     )) : this.design.tableHeadHeight
 
     const drawHead = () => {
-      if (this.editorial) this.doc.save().rect(MARGIN_X - 5, this.cursor - 5, CONTENT_WIDTH + 10, headerHeight).fill(this.colors.wash).restore()
-      this.doc.font(documentFont(this.doc, this.editorial)).fontSize(this.design.tableHeading).fillColor(this.editorial ? this.colors.graphite : this.colors.steel)
+      if (this.moduleTint) {
+        this.doc.save().roundedRect(MARGIN_X, this.cursor - 5, CONTENT_WIDTH, headerHeight, 5).fill(MODULE_PAPER.table).restore()
+      } else if (this.editorial) this.doc.save().rect(MARGIN_X - 5, this.cursor - 5, CONTENT_WIDTH + 10, headerHeight).fill(this.colors.wash).restore()
+      this.doc.font(documentFont(this.doc, this.editorial)).fontSize(this.design.tableHeading).fillColor(this.moduleTint ? this.colors.paper : this.editorial ? this.colors.graphite : this.colors.steel)
       columns.forEach((column, index) => {
         this.doc.text(toPdfSafeText(column.label.toUpperCase()), xOf(index), this.cursor, {
           width: widthOf(column),
@@ -658,7 +696,7 @@ export class CerpDocumentContext {
           lineBreak: this.editorial,
         })
       })
-      this.rule(this.cursor + headerHeight - 5, this.editorial ? this.colors.hairline : this.colors.ink)
+      if (!this.moduleTint) this.rule(this.cursor + headerHeight - 5, this.editorial ? this.colors.hairline : this.colors.ink)
       this.cursor += headerHeight
     }
 
@@ -681,11 +719,65 @@ export class CerpDocumentContext {
       return { heights, rowHeight }
     }
 
-    this.ensureSpace(this.editorial ? headerHeight + measureRow(rows[0]).rowHeight + 20 : 46)
+    // A row can contain hundreds of lots. An automatic PDFKit break would skip our
+    // repeated headings and move the other cells to the final page.
+    const maxRowHeight = this.bottomLimit - this.pageTop - headerHeight - 20
+    const renderTallRow = (row: CerpLineRow, rowIndex: number) => {
+      const leading = Math.max(this.design.body, this.design.tableMeta) * 1.32
+      const cells = columns.map(column => {
+        const bold = column.key === metaColumn
+        const width = widthOf(column)
+        this.doc.font(documentFont(this.doc, bold)).fontSize(this.design.body)
+        const lines = wrapTextLines(this.doc, toPdfSafeText(row.cells[column.key] || "—"), width)
+          .map(text => ({ text, bold, meta: false }))
+        if (row.meta && bold) {
+          this.doc.font(documentFont(this.doc)).fontSize(this.design.tableMeta)
+          for (const text of wrapTextLines(this.doc, toPdfSafeText(row.meta), width)) {
+            lines.push({ text, bold: false, meta: true })
+          }
+        }
+        return lines
+      })
+      const count = Math.max(...cells.map(lines => lines.length))
+      let offset = 0
+      while (offset < count) {
+        if (offset > 0 || this.bottomLimit - this.cursor < leading + 20) {
+          this.newPage()
+          drawHead()
+          if (offset > 0) {
+            this.doc.font(documentFont(this.doc, true)).fontSize(8.5).fillColor(this.colors.steel)
+            this.text("Suite de la ligne " + (rowIndex + 1), MARGIN_X + 4, this.cursor + 3)
+            this.cursor += 17
+          }
+        }
+        const capacity = Math.max(1, Math.floor((this.bottomLimit - this.cursor - 20) / leading))
+        const size = Math.min(capacity, count - offset)
+        const height = size * leading + 12
+        if (rowIndex % 2) this.doc.save().rect(MARGIN_X, this.cursor, CONTENT_WIDTH, height).fill(MODULE_PAPER.row).restore()
+        columns.forEach((column, index) => {
+          cells[index].slice(offset, offset + size).forEach(({ text, bold, meta }, part) => {
+            this.doc.font(documentFont(this.doc, bold)).fontSize(meta ? this.design.tableMeta : this.design.body)
+              .fillColor(meta ? this.colors.steel : this.colors.ink)
+            this.text(text, xOf(index), this.cursor + 6 + part * leading, { width: widthOf(column), align: column.align ?? "left" })
+          })
+        })
+        offset += size
+        this.cursor += height
+        this.rule(this.cursor, this.colors.hairlineSoft, 0.6)
+      }
+    }
+
+    const firstHeight = this.editorial ? measureRow(rows[0]).rowHeight : 0
+    const firstReserve = this.moduleTint && firstHeight > maxRowHeight ? this.design.body * 3 : firstHeight
+    this.ensureSpace(this.editorial ? headerHeight + firstReserve + 20 : 46)
     drawHead()
 
-    for (const row of rows) {
+    for (const [rowIndex, row] of rows.entries()) {
       const { heights, rowHeight } = measureRow(row)
+      if (this.moduleTint && rowHeight > maxRowHeight) {
+        renderTallRow(row, rowIndex)
+        continue
+      }
 
       // PDFKit decides automatic text page-breaks with floating-point line metrics.
       // Keep an explicit guard beyond the measured row so it can never add a page
@@ -697,6 +789,9 @@ export class CerpDocumentContext {
         drawHead()
       }
 
+      if (this.moduleTint && rowIndex % 2) {
+        this.doc.save().rect(MARGIN_X, this.cursor, CONTENT_WIDTH, rowHeight + 12).fill(MODULE_PAPER.row).restore()
+      }
       const top = this.cursor + 6
       columns.forEach((column, index) => {
         const isMeta = column.key === metaColumn
@@ -764,7 +859,8 @@ export class CerpDocumentContext {
       const height = padding * 2 + chunk.length * lineHeight
 
       this.doc.save()
-      this.doc.rect(MARGIN_X, this.cursor, CONTENT_WIDTH, height).fill(this.colors.wash)
+      if (this.moduleTint) this.doc.roundedRect(MARGIN_X, this.cursor, CONTENT_WIDTH, height, 6).fill(this.colors.wash)
+      else this.doc.rect(MARGIN_X, this.cursor, CONTENT_WIDTH, height).fill(this.colors.wash)
       this.doc.restore()
       this.doc.font(documentFont(this.doc)).fontSize(9.2).fillColor(this.colors.ink)
       chunk.forEach((line, index) => {
@@ -777,6 +873,14 @@ export class CerpDocumentContext {
         this.cursor = this.pageTop
       }
     }
+  }
+
+  /** Utilisé uniquement pour le dernier montant des documents commerciaux. */
+  total(label: string, value: string, x: number, width: number): number {
+    if (!this.moduleTint) return this.field(label, value, x, width)
+    const total = moduleTotalLayout(this.doc, toPdfSafeText(label.toUpperCase()), toPdfSafeText(value), width)
+    total.draw(x, this.cursor)
+    return this.cursor + total.height
   }
 
   /** Paire libelle / valeur, alignee sur la grille des champs. */
@@ -830,12 +934,13 @@ export class CerpDocumentContext {
   /** Cadre de reception : nom, signature, date. Reste solidaire, jamais coupe. */
   signatureBox(title: string, fields: string[]): void {
     const height = 26 + fields.length * 26
-    this.cursor += 14
+    this.cursor += this.moduleTint ? 8 : 14
     this.ensureSpace(height)
 
     this.doc.save()
     this.doc.lineWidth(0.8).strokeColor(this.colors.hairline)
-    this.doc.rect(MARGIN_X, this.cursor, CONTENT_WIDTH, height).stroke()
+    if (this.moduleTint) this.doc.roundedRect(MARGIN_X, this.cursor, CONTENT_WIDTH, height, 8).stroke()
+    else this.doc.rect(MARGIN_X, this.cursor, CONTENT_WIDTH, height).stroke()
     this.doc.restore()
 
     this.doc.font(documentFont(this.doc, true)).fontSize(this.labelSize).fillColor(this.colors.steel)
@@ -962,7 +1067,8 @@ function drawIdentity(doc: PDFKit.PDFDocument, header: CerpDocumentHeader, top: 
 }
 
 function drawRunningHead(doc: PDFKit.PDFDocument, header: CerpDocumentHeader): void {
-  const colors = header.appearance === "module-v1" ? { ...CLIENT_DOCUMENT_COLORS, brand: PDF_MODULE_ACCENTS[header.module ?? "commerce"] }
+  const colors = header.appearance === "module-v2" ? { ...MODULE_PAPER, brand: PDF_MODULE_ACCENTS[header.module ?? "commerce"] }
+    : header.appearance === "module-v1" ? { ...CLIENT_DOCUMENT_COLORS, brand: PDF_MODULE_ACCENTS[header.module ?? "commerce"] }
     : header.appearance === "clients-v3" ? CLIENT_DOCUMENT_COLORS : CERP_DOC_COLORS
   if (header.designVersion === "editorial-v2" || (header.designVersion === "workshop-v3" || header.designVersion === "workshop-v4" || header.designVersion === "structured-v5")) {
     drawEditorialRunningHead(doc, header, { marginX: MARGIN_X, marginTop: MARGIN_TOP, width: CONTENT_WIDTH, colors }, toPdfSafeText)
@@ -993,7 +1099,7 @@ function drawRunningHead(doc: PDFKit.PDFDocument, header: CerpDocumentHeader): v
  * et un filigrane invisible ne protege de rien. L'opacite est choisie assez basse
  * pour rester lisible en noir et blanc sans masquer un chiffre.
  */
-function drawWatermark(doc: PDFKit.PDFDocument, label: string): void {
+function drawWatermark(doc: PDFKit.PDFDocument, label: string, fitPaper = false): void {
   const text = toPdfSafeText(label.toUpperCase())
 
   doc.save()
@@ -1003,17 +1109,24 @@ function drawWatermark(doc: PDFKit.PDFDocument, label: string): void {
   // Taille ajustee pour occuper environ 80 % de la diagonale, quel que soit le mot.
   const target = Math.hypot(PAGE_WIDTH, PAGE_HEIGHT) * 0.8
   doc.fontSize(100)
-  const widthAt100 = doc.widthOfString(text, { characterSpacing: 8 })
-  const size = Math.max(28, Math.min(160, (target / widthAt100) * 100))
+  const spacing = fitPaper ? Math.min(5, 65 / text.length) : 8
+  const widthAt100 = doc.widthOfString(text, { characterSpacing: spacing })
+  // À 38°, tenir compte des deux côtés du rectangle projeté et de l'approche fixe.
+  const angle = 38 * Math.PI / 180
+  const available = (PAGE_WIDTH - 36) / Math.cos(angle) - spacing * text.length
+  const projected = doc.widthOfString(text) + doc.currentLineHeight() * Math.tan(angle)
+  const size = fitPaper
+    ? Math.min(114, (available / projected) * 100)
+    : Math.max(28, Math.min(160, (target / widthAt100) * 100))
   doc.fontSize(size)
 
-  const width = doc.widthOfString(text, { characterSpacing: 8 })
+  const width = doc.widthOfString(text, { characterSpacing: spacing })
   const height = doc.currentLineHeight()
 
   doc.rotate(-38, { origin: [PAGE_WIDTH / 2, PAGE_HEIGHT / 2] })
   doc.text(text, PAGE_WIDTH / 2 - width / 2, PAGE_HEIGHT / 2 - height / 2, {
     lineBreak: false,
-    characterSpacing: 8,
+    characterSpacing: spacing,
   })
   doc.restore()
 
@@ -1024,10 +1137,11 @@ function drawWatermark(doc: PDFKit.PDFDocument, label: string): void {
 function drawFooter(
   doc: PDFKit.PDFDocument,
   header: CerpDocumentHeader,
-  geometry: FooterGeometry,
+  geometry: PrintFooter,
   pageNumber: number,
   totalPages: number
 ): void {
+  if ("draw" in geometry) return geometry.draw(doc, pageNumber, totalPages)
   const y = FOOTER_BASELINE
 
   // Le pied vit **sous** la marge basse : c'est sa raison d'etre. pdfkit, lui, ouvre une
@@ -1107,7 +1221,9 @@ export async function renderCerpDocument(
 ): Promise<Buffer> {
   const policy = currentPdfPresentation(header.documentType, header.module ?? header.category)
   if (!policy.legacy && header.appearance !== "legacy-v1") {
-    header = { ...header, designVersion: "structured-v5", appearance: "module-v1", module: policy.module }
+    const pinned = header.appearance === "module-v1" || header.appearance === "module-v2" ? header.appearance : undefined
+    const appearance = pinned ?? policy.archiveCharter ?? "module-v2"
+    header = { ...header, designVersion: "structured-v5", appearance, module: policy.module }
   }
   const geometry = measureFooter(header)
   const doc = new PDFDocument({
@@ -1120,7 +1236,8 @@ export async function renderCerpDocument(
       Subject: toPdfSafeText(header.subject),
       Creator: `CERP - ${documentBrandMetadataName(header)}`,
       Producer: "CERP",
-      ...(header.appearance === "module-v1" ? { Keywords: `CERP charter=module-v1; module=${header.module}` } : {}),
+      ...(header.appearance === "module-v1" || header.appearance === "module-v2"
+        ? { Keywords: `CERP charter=${header.appearance}; module=${header.module}` } : {}),
       CreationDate: header.creationDate,
     },
   })
@@ -1128,25 +1245,30 @@ export async function renderCerpDocument(
   const chunks: Buffer[] = []
   doc.on("data", (chunk) => chunks.push(chunk as Buffer))
   configureFonts(doc, header)
-  const colors = header.appearance === "module-v1"
+  const colors = header.appearance === "module-v2" ? { ...MODULE_PAPER, brand: PDF_MODULE_ACCENTS[header.module ?? "commerce"] }
+    : header.appearance === "module-v1"
     ? { ...CLIENT_DOCUMENT_COLORS, brand: PDF_MODULE_ACCENTS[header.module ?? policy.module] }
     : header.appearance === "clients-v3" ? CLIENT_DOCUMENT_COLORS : CERP_DOC_COLORS
 
-  const afterIdentity = (header.designVersion === "workshop-v3" || header.designVersion === "workshop-v4" || header.designVersion === "structured-v5")
+  const moduleTint = header.appearance === "module-v2" ? PDF_MODULE_TINTS[header.module ?? policy.module] : null
+  const afterIdentity = moduleTint
+    ? drawModuleHeader(doc, header, { x: MARGIN_X, y: MARGIN_TOP, width: CONTENT_WIDTH }, documentBrandLogo(header),
+        header.monogramName?.trim() ? monogramFromName(header.monogramName) : null, toPdfSafeText)
+    : (header.designVersion === "workshop-v3" || header.designVersion === "workshop-v4" || header.designVersion === "structured-v5")
     ? drawWorkshopDocumentHeader(doc, header, { marginX: MARGIN_X, marginTop: MARGIN_TOP, width: CONTENT_WIDTH }, toPdfSafeText)
     : header.designVersion === "editorial-v2"
     ? drawEditorialDocumentHeader(doc, header, { marginX: MARGIN_X, marginTop: MARGIN_TOP, width: CONTENT_WIDTH, colors }, toPdfSafeText)
     : drawIdentity(doc, header, drawMasthead(doc, header))
 
   const pageTop = header.designVersion === "editorial-v2" || (header.designVersion === "workshop-v3" || header.designVersion === "workshop-v4" || header.designVersion === "structured-v5") ? editorialPageTop(doc, header, CONTENT_WIDTH, toPdfSafeText) : MARGIN_TOP
-  render(new CerpDocumentContext(doc, afterIdentity, geometry.reserve, header.designVersion, pageTop, colors))
+  render(new CerpDocumentContext(doc, afterIdentity, geometry.reserve, header.designVersion, pageTop, colors, moduleTint))
 
   const watermark = header.watermark && header.watermark.trim() ? header.watermark.trim() : null
 
   const range = doc.bufferedPageRange()
   for (let index = 0; index < range.count; index += 1) {
     doc.switchToPage(range.start + index)
-    if (watermark) drawWatermark(doc, watermark)
+    if (watermark) drawWatermark(doc, watermark, Boolean(moduleTint))
     if (index > 0) drawRunningHead(doc, header)
     drawFooter(doc, header, geometry, index + 1, range.count)
   }

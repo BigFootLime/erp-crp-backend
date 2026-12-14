@@ -1,3 +1,4 @@
+import { formatWorkshopDuration } from "../../../shared/pdf/workshop-duration";
 import { documentColors } from "../../../shared/pdf/document-appearance";
 const C = documentColors("systeme");
 import crypto from "node:crypto";
@@ -63,16 +64,19 @@ export function sha256Hex(data: string | Buffer): string {
   return crypto.createHash("sha256").update(data).digest("hex");
 }
 
-// PDF récapitulatif (pdfkit, police Helvetica intégrée — aucun fichier de police requis).
+// Les exports comptables restent en heures décimales. Le PDF sert à la lecture.
 export function buildPayrollPdf(meta: { periodStart: string; periodEnd: string }, rows: PayrollWeekRow[]): Promise<Buffer> {
  const created=new Date();
  return renderCerpDocument({module:"systeme",documentType:"Récapitulatif temps — paie",name:meta.periodStart+" au "+meta.periodEnd,
    code:null,status:"Récapitulatif",generatedAt:created.toLocaleDateString("fr-FR",{timeZone:"Europe/Paris"}),
    title:"Récapitulatif temps — paie",subject:"Temps et heures supplémentaires de la période",creationDate:created},ctx=>{
+   const duration = (minutes: number) => ctx.moduleTint
+     ? (minutes < 0 ? "−" : "") + formatWorkshopDuration(Math.abs(minutes) / 60)
+     : minutesToDecimalHours(minutes);
    ctx.linesTable({columns:[{key:"id",label:"Matricule",flex:1},{key:"name",label:"Salarié",flex:2},{key:"week",label:"Semaine",flex:1.2},
      {key:"work",label:"Trav.",flex:.8},{key:"contract",label:"Contrat",flex:.8},{key:"hs25",label:"HS25",flex:.7},{key:"hs50",label:"HS50",flex:.7},{key:"absence",label:"Abs.",flex:.7}],
      rows:rows.map(r=>({cells:{id:r.matricule,name:(r.surname??"")+" "+(r.name??""),week:r.week_start,
-       work:minutesToDecimalHours(r.worked_minutes),contract:minutesToDecimalHours(r.contract_minutes),hs25:minutesToDecimalHours(r.overtime_25_minutes),
-       hs50:minutesToDecimalHours(r.overtime_50_minutes),absence:minutesToDecimalHours(r.absence_minutes)}})),emptyLabel:"Aucune ligne sur la période."});
+       work:duration(r.worked_minutes),contract:duration(r.contract_minutes),hs25:duration(r.overtime_25_minutes),
+       hs50:duration(r.overtime_50_minutes),absence:duration(r.absence_minutes)}})),emptyLabel:"Aucune ligne sur la période."});
  });
 }

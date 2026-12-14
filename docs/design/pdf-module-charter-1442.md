@@ -23,17 +23,23 @@ The frontend `design-system/pdf/document-kit.tsx` covers all six local React PDF
 
 ## Immutable archives and renderer identity
 
-New queued render jobs store the explicit `+module-v1` presentation suffix in `render_version`. Producers still receive their supported base renderer version. AsyncLocalStorage isolates the selected presentation across concurrent jobs. Historic queued/failed jobs without this suffix retain their previous presentation. Existing archived bytes, snapshots, hashes and GED links are never rewritten.
+New queued render jobs store the explicit `+module-v2` presentation suffix in `render_version`. Producers still receive their supported base renderer version. AsyncLocalStorage isolates the selected presentation across concurrent jobs. Queued and retry jobs with `+module-v1` or without a suffix retain their original presentation. Existing archived bytes, snapshots, hashes and GED links are never rewritten.
 
 An old idempotency key returns its accepted old archive. Comparing base renderer versions permits this replay across the presentation rollout, while a real renderer version difference or changed snapshot/source still conflicts. Exact-byte archives do not receive the suffix: their supplied bytes are authoritative. New finance issuance uses `finance-legal-issued-v2`; existing invoices and credit notes are not reissued for appearance.
 
-New OF payloads carry `documentCharter: module-v1`, included in the snapshot identity. Historical payloads without it retain their original font and layout. The OF business template version remains independent of this presentation identity.
+OF payloads for `of-ordre-fabrication/1.9` carry `documentCharter: module-v2`, included in the snapshot identity. Template 1.8 keeps `module-v1`. Historical payloads without it retain their original font and layout. The OF business template version remains independent of this presentation identity.
 
 New technical sheet snapshots resolve `clients.client_code` through the relation, instead of printing the internal client key. The internal version UUID remains available for traceability in the source identity but is not a displayed business field.
 
 A requested presentation reissue creates an explicit new archive edition with a reason and a new idempotency key. A creation receipt's original factual snapshot is retained in a presentation edition; it must never be reconstructed from current mutable entity data. The original receipt remains accessible.
 
-## Verification
+## December 2026 presentation
+
+`module-document-layout.ts` measures the identity, metadata and footer. It reserves the legal area on each page and repeats headings across page breaks. The current charter uses a compact module badge and alternating row fills. Tall rows may continue over several pages. The finance summary keeps deposits separate from the final payable amount. Workshop and time report durations show hours and minutes while stored units and machine-readable exports remain unchanged.
+
+Versioned snapshots and archive jobs select the layout when rendering. Switch workers and consumers to code that understands both suffixes before publishing new jobs. To roll back a release, stop producers and drain or preserve pending v2 jobs on a compatible worker. Keep the corresponding renderer available for replay. Do not edit archive rows or regenerate earlier editions.
+
+## Initial verification
 
 - Targeted archive, renderer, OF, worker and as-built tests: 73 passed, including concurrent presentation isolation, legacy rendering and idempotent replay.
 - Real server and headless Chromium React PDF renderings: embedded Inter confirmed, A4 geometry, six module colors, long tables, continuation pages and draft watermarks inspected.

@@ -1,10 +1,12 @@
 import {
   CONTENT_WIDTH,
   renderCerpDocument,
+  toPdfSafeText,
   type CerpAddressCard,
   type CerpDocumentContext,
   type CerpLineRow,
 } from "../../../shared/pdf/cerp-document";
+import { moduleTotalLayout } from "../../../shared/pdf/module-document-layout";
 import { formatDateFR, money, percent, quantity, rate, unitPrice } from "../../../shared/pdf/format-fr";
 import { renderWorkshopBoxes,renderWorkshopTable } from "../../../shared/pdf/workshop-document-blocks";
 import { issuerIdentityLine, issuerLegalMentions, issuerPaymentDetails } from "../../../shared/pdf/legal-mentions";
@@ -233,19 +235,41 @@ function summaryBlock(
   const taxX = 38;
   const totalsX = 38 + CONTENT_WIDTH - totalsWidth;
 
-  const taxHeight = 14 + Math.max(1, taxes.length) * 14;
-  const totalsHeight = totals.reduce((sum, row) => sum + (row.strong ? 18 : 15), 0);
-
-  ctx.y += 12;
-  ctx.ensureSpace(Math.max(taxHeight, totalsHeight) + 8);
-  const top = ctx.y;
-
   // ── Ventilation de la TVA : mention obligatoire, base et taxe pour chaque taux applique.
   const cols = [
     { label: "Taux", w: taxWidth * 0.22, align: "left" as const },
     { label: "Base HT", w: taxWidth * 0.39, align: "right" as const },
     { label: "Montant TVA", w: taxWidth * 0.39, align: "right" as const },
   ];
+  const taxRows = taxes.map(tax => {
+    const cells = [rate(tax.ratePercent) ?? "—", money(tax.baseExTax, currency), money(tax.taxAmount, currency)];
+    const height = ctx.moduleTint ? Math.max(14, ...cells.map((cell, index) =>
+      ctx.doc.font(index === 0 ? "Helvetica-Bold" : "Helvetica").fontSize(9)
+        .heightOfString(toPdfSafeText(cell), { width: cols[index].w - 6 }) + 4
+    )) : 14;
+    return { cells, height };
+  });
+  const totalRows = totals.map((row, index) => {
+    const emphasis = ctx.moduleTint && row.strong
+      ? moduleTotalLayout(ctx.doc, toPdfSafeText(row.label), toPdfSafeText(row.value), totalsWidth, index === totals.length - 1) : null;
+    let height = row.strong ? 18 : 15;
+    if (emphasis) height = emphasis.height + 5;
+    else if (ctx.moduleTint) {
+      ctx.doc.font("Helvetica").fontSize(9.5);
+      height = Math.max(height,
+        ctx.doc.heightOfString(toPdfSafeText(row.label), { width: totalsWidth - 104 }) + 5,
+        ctx.doc.heightOfString(toPdfSafeText(row.value), { width: 104 }) + 5);
+    }
+    return { row, height, emphasis };
+  });
+  const taxHeight = (ctx.moduleTint ? 20 : 14) + Math.max(14, taxRows.reduce((n, r) => n + r.height, 0));
+  const totalsHeight = totalRows.reduce((sum, row) => sum + row.height, 0);
+  const reserve = Math.max(taxHeight, totalsHeight) + 8;
+  if (ctx.moduleTint) ctx.section("Récapitulatif", { cohesion: reserve });
+  else ctx.y += 12;
+  ctx.ensureSpace(reserve);
+  const top = ctx.y;
+  if (ctx.moduleTint) ctx.doc.save().roundedRect(taxX - 4, top - 4, taxWidth + 8, 17, 4).fill(ctx.colors.wash).restore();
   ctx.doc.font("Helvetica").fontSize(6.9).fillColor(ctx.colors.steel);
   let colX = taxX;
   for (const col of cols) {
@@ -253,20 +277,20 @@ function summaryBlock(
     colX += col.w;
   }
 
-  ctx.doc.save();
-  ctx.doc.lineWidth(0.8).strokeColor(ctx.colors.ink);
-  ctx.doc.moveTo(taxX, top + 11).lineTo(taxX + taxWidth, top + 11).stroke();
-  ctx.doc.restore();
+  if (!ctx.moduleTint) {
+    ctx.doc.save();
+    ctx.doc.lineWidth(0.8).strokeColor(ctx.colors.ink);
+    ctx.doc.moveTo(taxX, top + 11).lineTo(taxX + taxWidth, top + 11).stroke();
+    ctx.doc.restore();
+  }
 
-  let taxY = top + 16;
-  const rows = taxes.length ? taxes : null;
-  if (!rows) {
+  let taxY = top + (ctx.moduleTint ? 20 : 16);
+  if (!taxRows.length) {
     ctx.doc.font("Helvetica").fontSize(9.5).fillColor(ctx.colors.steel);
     ctx.text("Aucune taxe applicable.", taxX, taxY, { width: taxWidth });
     taxY += 14;
   } else {
-    for (const tax of rows) {
-      const cells = [rate(tax.ratePercent) ?? "—", money(tax.baseExTax, currency), money(tax.taxAmount, currency)];
+    for (const { cells, height } of taxRows) {
       colX = taxX;
       cells.forEach((cell, index) => {
         ctx.doc
@@ -276,13 +300,18 @@ function summaryBlock(
         ctx.text(cell, colX, taxY, { width: cols[index].w - 6, align: cols[index].align });
         colX += cols[index].w;
       });
-      taxY += 14;
+      taxY += height;
     }
   }
 
   // ── Totaux.
   let totalsY = top;
-  for (const row of totals) {
+  for (const { row, height, emphasis } of totalRows) {
+    if (emphasis) {
+      emphasis.draw(totalsX, totalsY);
+      totalsY += height;
+      continue;
+    }
     ctx.doc
       .font(row.strong ? "Helvetica-Bold" : "Helvetica")
       .fontSize(row.strong ? 11 : 9.5)
@@ -295,7 +324,7 @@ function summaryBlock(
     }
     ctx.text(row.label, totalsX, totalsY, { width: totalsWidth - 104 });
     ctx.text(row.value, totalsX + totalsWidth - 104, totalsY, { width: 104, align: "right" });
-    totalsY += row.strong ? 18 : 15;
+    totalsY += height;
   }
 
   ctx.y = Math.max(taxY, totalsY);
@@ -447,7 +476,7 @@ export async function renderFinanceDocument(input: FinanceDocumentInput): Promis
       const hasGlobalDiscount =
         clean(input.totals.globalDiscountAmount) && Number.parseFloat(input.totals.globalDiscountAmount) !== 0;
 
-      ctx.section("Récapitulatif", { cohesion: 74 });
+      if (!ctx.moduleTint) ctx.section("Récapitulatif", { cohesion: 74 });
       summaryBlock(
         ctx,
         taxes,
