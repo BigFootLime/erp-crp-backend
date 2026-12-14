@@ -13,6 +13,7 @@ export type ExpectedReceiptLine=GroupedMaterialLine&{materialBarProposal?:Return
   stockManaged:boolean;qualityRequired:boolean;consumptionMode:string;lotTracking:boolean;due:string|null;destinationId:string|null;price:number|null;currency:string;
   processingPolicy?:'STANDARD'|'PIECES_CONTROLE_EMBALLAGE';toolId?:number|null;offStockService:boolean;
   treatmentReturn?: true;
+  treatmentInstructions?: string[];
   treatmentCustody?: number | null;
   dispatchRequired?: boolean;
   requiredCertificate?: 'CERTIFICAT_MATIERE' | 'CERTIFICAT_TRAITEMENT' | null;
@@ -58,6 +59,10 @@ export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,fil
     COALESCE(l.receipt_consumption_mode,a.consumption_mode,'UNIT') AS "consumptionMode",
     ${subcontractDispatchRequiredSql('l')} AS "dispatchRequired",
     CASE WHEN ${subcontractReturnOrderLineSql('l')} THEN true END AS "treatmentReturn",
+    CASE WHEN l.type='SOUS_TRAITANCE' THEN ARRAY(
+      SELECT e->>'valeur' FROM jsonb_array_elements(COALESCE(l.exigences_qualite,'[]'::jsonb)) e
+      WHERE e->>'type'='SPECIFICATION' AND nullif(e->>'valeur','') IS NOT NULL
+    ) END AS "treatmentInstructions",
     CASE
       WHEN a.article_category='matiere' THEN 'CERTIFICAT_MATIERE'
       WHEN EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=a.id) THEN 'CERTIFICAT_TRAITEMENT'

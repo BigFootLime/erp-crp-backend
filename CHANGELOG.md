@@ -2,6 +2,8 @@
 
 ## Non publié
 
+- Atelier. Contrôle de couverture des bruts et complément, règles propres à la pièce et reprise des phases sélectionnées, traçabilité du tri des traitements, destinations et sachets de produits finis. Le [guide de déploiement](docs/atelier-20261214.md) décrit le correctif SQL préalable.
+
 - Planning. La simulation manuelle engage uniquement les créneaux sélectionnés. Les phases internes peuvent se chevaucher sur des ressources distinctes dans l’ordre de démarrage de la gamme. Les dépendances explicites et la capacité s’appliquent.
 
 - Gammes. Les opérations de microbillage, polissage et gravure laser peuvent être affectées aux postes habituels. Les centres Main-d’œuvre reçoivent un tarif de 40 €/h avec conservation des montants historiques.

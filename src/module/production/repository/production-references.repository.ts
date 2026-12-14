@@ -94,8 +94,15 @@ export type ReceiptStockReference = {
 export async function repoGetReceiptStockReference(params: { ofId: number; movementId: string }): Promise<ReceiptStockReference> {
   // Prove the production boundary before reading Stock: a caller cannot obtain
   // a general lot projection by supplying an unrelated movement identifier.
-  const receipt = await pool.query<{ lot_id: string; lot_code: string }>(
-    `SELECT receipt.lot_id::text AS lot_id, lot.lot_code
+  const receipt = await pool.query<{ lot_id: string; lot_code: string; treatment_code?: string | null }>(
+    `SELECT receipt.lot_id::text AS lot_id, lot.lot_code,
+            (SELECT parent.lot_code FROM public.stock_lot_genealogy_edges edge
+              JOIN public.lots parent ON parent.id=edge.parent_lot_id
+              JOIN public.reception_fournisseur_lignes line ON line.lot_id=parent.id
+              JOIN public.reception_processing_events ev ON ev.receipt_line_id=line.id
+                AND ev.event_type='SUBCONTRACT_FINISHED_STOCK' AND ev.details->>'productionReceiptId'=receipt.id::text
+              WHERE edge.child_lot_id=receipt.lot_id AND edge.operation_type='TRANSFORM'
+              ORDER BY ev.created_at DESC LIMIT 1) AS treatment_code
      FROM public.of_receipts receipt
      JOIN public.lots lot ON lot.id = receipt.lot_id
      WHERE receipt.stock_movement_id = $1::uuid
@@ -128,6 +135,8 @@ export async function repoGetReceiptStockReference(params: { ofId: number; movem
     article_designation: row.article_designation,
     of_references: row.of_references,
     mp_references: row.mp_references,
-    tr_references: row.tr_references,
+    tr_references: linked.treatment_code
+      ? Array.from(new Set([linked.treatment_code, ...row.tr_references.filter(code=>code.trim() && code!=="—")]))
+      : row.tr_references,
   };
 }

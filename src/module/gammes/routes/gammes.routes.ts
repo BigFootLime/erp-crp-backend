@@ -9,6 +9,8 @@ import { Router } from "express"
 import { authenticateToken } from "../../auth/middlewares/auth.middleware"
 import { requireMethodesCapability } from "../../methodes/middlewares/methodes-authorization.middleware"
 import {
+  previewOperationSettings,
+  applyOperationSettings,
   addGammeOperation,
   createGammeRevision,
   deleteGammeOperation,
@@ -36,6 +38,11 @@ import {
 
 const router = Router()
 router.use(authenticateToken)
+
+router.post("/:gammeId/operations/:operationId/atelier/preview",
+  requireMethodesCapability("gamme_operation_write"), validate(operationIdParamSchema), previewOperationSettings)
+router.post("/:gammeId/operations/:operationId/atelier/apply",
+  requireMethodesCapability("gamme_operation_write"), validate(operationIdParamSchema), applyOperationSettings)
 
 router.patch("/:gammeId", validate(gammeIdParamSchema), validate(updateGammeSchema), updateGamme)
 

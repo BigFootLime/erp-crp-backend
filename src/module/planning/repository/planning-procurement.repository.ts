@@ -176,10 +176,10 @@ export async function savePlanningProcurementTx(tx:PoolClient,ofId:number,body:z
      }else{
       const purchase = current.service.purchases.find(candidate => candidate.id === entry.sourceRef);
       if (!purchase) throw new HttpError(409, "SUBCONTRACT_PROCUREMENT_CHANGED", "La prestation a changé. Relisez la préparation.");
-      const policy = await readSubcontractMaterialPolicy(tx, purchase, current.service.of.technicalVersion);
+      const policy = await readSubcontractMaterialPolicy(tx, purchase, current.service.of.technicalVersion, offer?.id ?? input.catalogueId, entry.operationId);
       const origins = purchase.materialProvider === "SUPPLIER" ? [] : current.service.origins;
       const created=await createMaterialDraftsTx(tx,[{...line,supplierId:input.supplierId!,type:'SOUS_TRAITANCE',
-       documentRequirements:policy.documents,
+       requirements:policy.requirements,documentRequirements:policy.documents,
        subcontract:{operationId:entry.operationId!,materialOriginId:origins.length===1?origins[0].id:null,
         snapshot:{purchase,planningForecast:true,unit:unit!,...policy.snapshot,quantity:entry.missing,technicalHash:current.material.technicalHash}}} satisfies MaterialDraftLine],audit);
       orders.push(...created);createdOrders.push(...created);actions.push('Commande fournisseur en brouillon : prix, exigences et origines à confirmer avant validation.');

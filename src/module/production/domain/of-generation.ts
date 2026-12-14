@@ -1,3 +1,4 @@
+import { pieceOperationSource, operationPackagingSql } from "../../gammes/repository/workshop-settings.sql";
 import {createPreparationDraftTree} from './preparation-generation';
 import { assignGeneratedWorkstationDefaults } from '../repository/workstation-defaults.repository';
 import {synchronizeDraftChildrenTx} from '../repository/preparation-children.repository';
@@ -334,8 +335,8 @@ export async function copyPieceOperationsToOf(tx: Queryable, params: {
         COALESCE(pto.taux_horaire, 0)::numeric(12,2) AS hourly_rate_applied,
         pto.taux_horaire_source AS hourly_rate_source,
         pto.taux_horaire_effective_at AS hourly_rate_effective_at,
-        COALESCE(pto.tp, 0)::numeric(12,3) AS tp,
-        COALESCE(pto.tf_unit, 0)::numeric(12,3) AS tf_unit,
+        COALESCE(pto.tp, 0)::numeric(16,6) AS tp,
+        COALESCE(pto.tf_unit, 0)::numeric(16,6) AS tf_unit,
         COALESCE(pto.qte, 1)::numeric(12,3) AS qte,
         COALESCE(pto.coef, 1)::numeric(10,3) AS coef,
         ROUND(COALESCE(pto.tf_unit,0) * COALESCE(pto.qte,1) * COALESCE(pto.coef,1), 4)::numeric(12,4)
@@ -346,14 +347,14 @@ export async function copyPieceOperationsToOf(tx: Queryable, params: {
           3
         )::numeric(12,3) AS temps_total_planned,
         'TODO'::of_operation_status AS status,
-        pto.designation_2 AS notes,
+        COALESCE(NULLIF(btrim(pto.consignes),''), pto.designation_2) AS notes,
         pto.id AS source_piece_operation_id,
         pto.conversion_input_qty,
         pto.conversion_output_qty
-      FROM public.pieces_techniques_operations pto
+      FROM ${pieceOperationSource("pto")}
       LEFT JOIN public.centres_frais cf ON cf.id = pto.cf_id
-      WHERE pto.piece_technique_id = $2::uuid
-        AND (pto.gamme_id = $3::uuid OR ($3::uuid IS NULL AND pto.gamme_id IS NULL))
+      WHERE pto_source.piece_technique_id = $2::uuid
+        AND (pto_source.gamme_id = $3::uuid OR ($3::uuid IS NULL AND pto_source.gamme_id IS NULL))
         AND NOT (pto.id = ANY($4::uuid[]))
       ORDER BY pto.phase ASC, pto.id ASC
     `,
@@ -534,14 +535,14 @@ export async function loadApplicableTechnicalSnapshot(
             'temps_fabrication', op.temps_fabrication, 'temps_total', op.temps_total,
             'cout_mo', op.cout_mo,
             'consignes', op.consignes
-          ) || jsonb_strip_nulls(jsonb_build_object('machine_ids',op.machine_ids,'programmation_minutes',op.programmation_minutes))
+          ) || ${operationPackagingSql("op")} || jsonb_strip_nulls(jsonb_build_object('machine_ids',op.machine_ids,'programmation_minutes',op.programmation_minutes))
             ORDER BY op.phase, op.id)
-          FROM public.pieces_techniques_operations op
+          FROM ${pieceOperationSource("op")}
           LEFT JOIN public.production_machine_families fam ON fam.code = op.machine_family_code
           LEFT JOIN public.machines mac ON mac.id = op.machine_id
           LEFT JOIN public.centres_frais ccf ON ccf.id = op.cf_id
-          WHERE op.piece_technique_id = pt.id
-            AND (op.gamme_id = g.id OR (g.id IS NULL AND op.gamme_id IS NULL))
+          WHERE op_source.piece_technique_id = pt.id
+            AND (op_source.gamme_id = g.id OR (g.id IS NULL AND op_source.gamme_id IS NULL))
         ), '[]'::jsonb),
         'nomenclature', COALESCE((
           SELECT jsonb_agg(jsonb_build_object(

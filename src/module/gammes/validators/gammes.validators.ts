@@ -1,3 +1,4 @@
+import { packagingPolicySchema } from "../../stock/domain/finished-packaging"
 // src/module/gammes/validators/gammes.validators.ts
 // GPAO B2.2 — validators des gammes + opérations de gamme.
 import type { RequestHandler } from "express"
@@ -133,6 +134,7 @@ const operationCore = z
     coef: z.coerce.number().min(0).max(1_000).optional().nullable(),
     prix: z.coerce.number().min(0).optional().nullable(),
     consignes: z.string().max(4000).optional().nullable(),
+    packaging_policy: packagingPolicySchema.optional().nullable(),
   })
   .merge(rejectedInputs)
 

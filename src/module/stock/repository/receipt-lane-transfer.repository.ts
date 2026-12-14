@@ -22,22 +22,38 @@ type Route = {
 export async function routeReceiptLaneDistributionTx(
   tx: Pick<PoolClient, "query">,
   input: { receipt_id: string; article_id: string; lot_id: string; stock_level_id: string;
-    stock_batch_id: string; location_id: string; distribution: ReceiptLaneDistribution },
+    stock_batch_id: string; location_id: string; distribution: ReceiptLaneDistribution;
+    order_type?: string | null; internal_order_purpose?: string | null },
   audit: AuditContext,
 ): Promise<ReceiptLaneDistribution> {
   const destinations = await getActiveStockLaneDestinationsTx(tx);
   if (!destinations) return input.distribution;
-  const mapping = (await tx.query<{ magasin_id: string; emplacement_id: number; unit: string }>(`SELECT
-    e.magasin_id::text,e.id::int AS emplacement_id,u.code AS unit
+  const mapping = (await tx.query<{ magasin_id: string; emplacement_id: number; unit: string;
+    magasin_code: string; emplacement_code: string; is_storage: boolean; source_lane: string | null }>(`SELECT
+    e.magasin_id::text,e.id::int AS emplacement_id,u.code AS unit,
+    m.code AS magasin_code, e.code AS emplacement_code, role.lane AS source_lane,
+    (m.is_active AND e.is_active AND e.allow_inbound AND NOT e.is_scrap AND e.location_type='STORAGE') AS is_storage
     FROM public.stock_levels sl JOIN public.units u ON u.id=sl.unit_id
     JOIN public.emplacements e ON e.location_id=sl.location_id
+    JOIN public.magasins m ON m.id=e.magasin_id
+    LEFT JOIN public.stock_lane_locations role ON role.location_id=e.location_id
     WHERE sl.id=$1::uuid AND sl.article_id=$2::uuid AND sl.location_id=$3::uuid`,
     [input.stock_level_id, input.article_id, input.location_id])).rows[0];
   if (!mapping) throw new HttpError(409, "RECEIPT_LANE_SOURCE_UNMAPPED", "Reliez l'emplacement de réception à son magasin.");
   const routes: Route[] = [];
   const routeId = randomUUID();
   for (const destination of input.distribution.destinations) {
-    const target = destinations.find(item => item.lane === destination.lane)!;
+    // An internal stock receipt already has its own NEW-PF location. The global
+    // FREE destination would immediately move these parts away from it. Keep
+    // contract reservations, assembly and customer delivery on the normal route.
+    const retainLocation = input.order_type === "INTERNE" && input.internal_order_purpose !== "CONTRACT"
+      && destination.lane === "FREE" && !destination.reservations.length && mapping.magasin_code === "NEW-PF";
+    if (retainLocation && (!mapping.is_storage || (mapping.source_lane && mapping.source_lane !== "FREE"))) {
+      throw new HttpError(409, "INTERNAL_ORDER_DESTINATION_CONFLICT", "Emplacement NEW-PF incompatible avec le stock interne.");
+    }
+    const target: StockLaneDestination = retainLocation
+      ? { ...mapping, lane: "FREE", valid: mapping.is_storage, location_id: input.location_id }
+      : destinations.find(item => item.lane === destination.lane)!;
     let levelId = input.stock_level_id, batchId = input.stock_batch_id, movementId: string | null = null;
     const reservationTransfers: Route["reservations"] = [];
     if (target.location_id !== input.location_id) {

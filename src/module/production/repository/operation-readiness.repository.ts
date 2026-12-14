@@ -1,3 +1,4 @@
+import { blankCoverage, blankShortfallMessage } from "../domain/blank-coverage";
 import { programmingPreparationCurrent, type ProgrammingPreparation } from "../domain/operation-programming";
 import type {PoolClient} from "pg";
 import { EMPTY_CUT_CANDIDATE_SQL } from "./empty-cut.sql";
@@ -137,6 +138,16 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     const entry={label:need.designation,availableBlanks:perBlank>0?Math.floor((usable+need.consumed-(need.consumptionAdjustment??0))/perBlank+1e-9):0,allowPartial:need.allowPartial,shortfallAccepted:need.shortfallAccepted,blockers:[...new Set(reasons)]};
     materialFacts.set(need.operationId,[...(materialFacts.get(need.operationId)??[]),entry]);
   }
+  // A shortage alone must not immobilise the pieces that the workshop
+  // can physically produce. Specification, lots, origin and quality remain
+  // blocking. The existing allow_partial option still governs transfers.
+  const cutsWithStock=new Set([...materialFacts].filter(([id,materials])=>
+    rowsById.get(id)?.kind==="DECOUPE" && materials.length>0 &&
+    materials.every(m=>m.availableBlanks>=1 && !m.blockers.length)).map(([id])=>id))
+  const strictMaterial=missingMaterial.filter(missing=>{
+    const need=coverage.needs.find(need=>need.key===missing.key)
+    return missing.blockers.length>0 || !need?.operationId || !cutsWithStock.has(need.operationId)
+  })
   const statuses=['HORS_SERVICE','OUT_OF_SERVICE','MAINTENANCE','EN_MAINTENANCE','IN_MAINTENANCE','INDISPONIBLE'];
   // Carry explained scrap through consecutive phases without changing the nominal target.
   const scrapAdjustedTargets = new Map<string, number>();
@@ -166,7 +177,8 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
         ? Math.min(...componentCoverage.items.map(item => Number(item.quantityPerParent)>0
           ? Math.floor((item.consumedQuantity+item.usable)/Number(item.quantityPerParent)+1e-9) : 0)) : undefined,
       componentsMissing:row?.kind==='ASSEMBLAGE'&&componentMissing,materials:materialFacts.get(op.id)??[],
-      wholeOfMaterialBlockers:[...missingMaterial.map(n=>n.missing===0
+       permitCoveredBlanks: cutsWithStock.has(op.id),
+      wholeOfMaterialBlockers:[...strictMaterial.map(n=>n.missing===0
         ? `${n.designation} · ${n.blockers.join(" ")}`
         : `${n.designation} : ${n.missing} ${n.unit??''} à couvrir physiquement.${n.blockers.length?' '+n.blockers.join(' '):''}`),...(originBlock?[originBlock]:[])],
       predecessors:predecessorEdges.map(d=>{
@@ -209,10 +221,19 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       &&operationNeeds.every(n=>n.debitRule?.form==='BAR'&&n.unit?.trim().toLowerCase()==='mm')
       &&dependencies.some(edge=>edge.predecessor===op.id&&dossier.operations.some(next=>next.id===edge.successor&&next.phase>op.phase&&next.status!=='CANCELLED'));
     const readiness = evaluateOperationReadiness(facts);
+    const blanks=row?.kind==="DECOUPE" ? blankCoverage({
+      route:physicalRoute,cutId:op.id,targetBlanks:targetQuantity,finishedQuantity:finishingQuantity,
+      good:Number(row.good??0)+(opening?.quantityGood??0),processed:facts.processedQuantity,
+      reservedAndConsumedBlanks:facts.materials.map(m=>m.blockers.length?0:m.availableBlanks),
+      cutClosed:op.status==="DONE",barYield
+    }) : null
+    if(blanks?.missingPieces && !blanks.cutClosed && readiness.canStart)
+      readiness.warnings.push({code:"BLANK_SHORTFALL",message:blankShortfallMessage(blanks),
+        action:"Compléter l’approvisionnement",target:"matiere"})
     const canReopenEmpty = Boolean(row?.unused_cut && !opening && op.status === 'DONE' && !facts.processedQuantity
       && ['EN_COURS','EN_PAUSE'].includes(dossier.executionStatus)
       && readiness.blockers.every(b => b.code === 'OPERATION_UNAVAILABLE'));
-    return {...readiness,canReopenEmpty,cuttingOperation:row?.kind==='DECOUPE',machineId:row?.machine_id??null,materialOperation:operationNeeds.some(n=>n.debitRule?.form!=='UNIT'||n.consumed<n.required),
+    return {...readiness,...(blanks?{blanks}:{}),canReopenEmpty,cuttingOperation:row?.kind==='DECOUPE',machineId:row?.machine_id??null,materialOperation:operationNeeds.some(n=>n.debitRule?.form!=='UNIT'||n.consumed<n.required),
       ...(barYield?.cutId === op.id ? {piecesPerBlank: barYield.conversion.output} : {}),
       assemblyOperation:row?.kind==='ASSEMBLAGE',quantityKind,barSurplusAllowed,
       ...(opening?{openingCheckpoint:{...opening}}:{}),
@@ -274,7 +295,7 @@ export async function assertMaterialOperationStartTx(tx:PoolClient,ofId:number,o
   if (reopenEmpty && (!expectedVersion || !operation.canReopenEmpty))
     throw new HttpError(409,'OPERATION_REOPEN_UNAVAILABLE','Cette découpe ne peut plus être reprise. Actualisez le dossier et vérifiez les déclarations et les opérations suivantes.');
   if(!operation.canStart && !reopenEmpty)throw new HttpError(409,'OPERATION_NOT_READY','Cette opération ne peut pas encore démarrer.',{operation});
-  if(acknowledgedWarnings!==undefined && operation.warnings.some(w=>!acknowledgedWarnings.includes(w.code)))
+  if(operation.warnings.some(w=>(acknowledgedWarnings!==undefined || w.code==='BLANK_SHORTFALL') && !acknowledgedWarnings?.includes(w.code)))
     throw new HttpError(409,'OPERATION_WARNINGS_REQUIRED','Prenez connaissance des alertes de passage partiel avant de démarrer.',{operation});
   return {version:current.version,operation,acknowledgedWarnings:acknowledgedWarnings??[],reopenEmpty};
 }

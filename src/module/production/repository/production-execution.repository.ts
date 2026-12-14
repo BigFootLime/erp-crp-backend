@@ -1,3 +1,4 @@
+import { previewCutClosure } from "../domain/blank-coverage";
 import { INDEPENDENT_OF_SQL } from "./independent-of.sql";
 import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 import {syncProvisionalSubcontractDraftsTx} from '../../subcontract/subcontract-draft-sync.repository';
@@ -25,6 +26,7 @@ import {assertMaterialOperationStartTx,usesOperationReadiness,lockMaterialExecut
 import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 import {workshopQuantityTolerance} from '../domain/operation-readiness';
 import {readWipOpeningCheckpointForOperationTx} from "../wip-opening/wip-opening-read.repository";
+import { resolveExecutionWorkstation, assertManualWorkstationUnchanged } from "./execution-workstation.repository";
 import { HttpError } from "../../../utils/httpError";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import type { CreateAuditLogBodyDTO } from "../../audit-logs/validators/audit-logs.validators";
@@ -987,11 +989,11 @@ async function lockExecutionContext(
     throw new HttpError(404, "OF_NOT_FOUND", "Ordre de fabrication introuvable.", { of_id: params.of_id });
   }
 
-  let operation: { id: string; status: string; phase: number; of_id: string; machine_id:string|null } | null = null;
+  let operation: { id: string; status: string; phase: number; of_id: string; poste_id:string|null; machine_id:string|null } | null = null;
   if (params.operation_id) {
-    const opRes = await tx.query<{ id: string; status: string; phase: number; of_id: string; machine_id:string|null; external: boolean }>(
+    const opRes = await tx.query<{ id: string; status: string; phase: number; of_id: string; poste_id:string|null; machine_id:string|null; external: boolean }>(
       `
-        SELECT op.id::text AS id, op.status::text AS status, op.phase, op.of_id::text AS of_id, op.machine_id::text AS machine_id,
+        SELECT op.id::text AS id, op.status::text AS status, op.phase, op.of_id::text AS of_id, op.machine_id::text AS machine_id, op.poste_id::text AS poste_id,
                ${subcontractOperationSql("op", "o")} AS external
         FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id
         WHERE op.id = $1::uuid
@@ -1173,6 +1175,7 @@ export async function repoStartExecution(params: {
       machine_id: assignedMachine,
     });
 
+    const assignedPoste = await resolveExecutionWorkstation(client, operation, assignedMachine, params.body.poste_id);
     if (!materialAuthorization) assertOfExecutable(of.statut);
     if (reopen && operation?.status !== "DONE")
       throw new HttpError(409, "OPERATION_REOPEN_UNAVAILABLE", "Cette découpe a déjà changé d’état.");
@@ -1249,7 +1252,7 @@ export async function repoStartExecution(params: {
         params.body.of_id,
         params.body.operation_id ?? null,
         assignedMachine,
-        params.body.poste_id ?? null,
+        assignedPoste,
         params.operatorUserId,
         timeType,
         activity.code,
@@ -1589,6 +1592,11 @@ export async function repoTransitionSegment(params: {
 
     const body = params.body as ChangeExecutionBodyDTO & IncidentExecutionBodyDTO;
 
+    if ((params.kind === "RESUME" || params.kind === "CHANGE") && current.operation_id && (current.poste_id || body.poste_id)) {
+      await assertManualWorkstationUnchanged(client, current.operation_id, body.poste_id ?? current.poste_id!,
+        body.machine_id === undefined ? current.machine_id : body.machine_id);
+    }
+
     // 1) Clôture du segment courant. La convention [début, fin) garantit que la
     // minute de bascule n'est comptée qu'une fois.
     const closed = resumingPause?{rows:[{duration_minutes:null,end_ts:current.end_ts}]}:await client.query<{ duration_minutes: number | null; end_ts: string }>(
@@ -1783,6 +1791,7 @@ export type FinishOperationPreview = {
   remaining_after: number;
   will_stop_segment: boolean;
   will_complete_operation: boolean;
+  simple_validation_allowed?: boolean;
   final_operation: boolean;
   stock_receipt_allowed?: false;
   requires_quality_decision: boolean;
@@ -1918,6 +1927,12 @@ async function buildFinishPreview(
   const remainingAfter = remainingBefore - declared.qty_good - declared.qty_scrap-(guarded?declared.qty_rework+declared.qty_pending_control:0);
 
   const warnings: string[] = [];
+  if (params.body.complete_operation && authorization?.operation.blanks) {
+    // Cutting yields are registered at the physical debit, including any
+    // subsequent corrections. Without that debit a piece total is not proof.
+    const shortfall = previewCutClosure(authorization.operation.blanks);
+    if (shortfall) warnings.push(shortfall);
+  }
   if (declared.qty_scrap > 0) {
     warnings.push(
       "Le rebut déclaré sera transmis à la Qualité pour décision. Aucune non-conformité n'est créée automatiquement ici."
@@ -1972,6 +1987,12 @@ async function buildFinishPreview(
     will_complete_operation: Boolean(params.body.complete_operation),
     final_operation: finalOperation,
     ...(commonSplitOutput ? { stock_receipt_allowed: false as const } : {}),
+    // The usual stock reminder is displayed on the quick form. Any
+    // extra warning, quantity gap or exceptional routing needs explicit review.
+    simple_validation_allowed: Boolean(params.body.complete_operation && params.body.stop_active_segment &&
+      activeRes.rows[0] && remainingAfter === 0 && !commonSplitOutput && warnings.length === 1 &&
+      params.body.qty_good_total !== undefined && declared.qty_scrap === 0 && declared.qty_rework === 0 &&
+      declared.qty_pending_control === 0 && already.qty_pending_control === 0),
     requires_quality_decision: declared.qty_scrap > 0 || declared.qty_pending_control > 0,
     warnings,
   };

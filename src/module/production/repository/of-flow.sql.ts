@@ -23,8 +23,19 @@ export function ofReceiptStateSql(ofId: "o.id" | "$1::bigint") {
 export const OF_FLOW_JOINS = `
   CROSS JOIN LATERAL (
     SELECT COUNT(*)::int AS total_ops,
-           COUNT(*) FILTER (WHERE op.status = 'DONE')::int AS done_ops
+           COUNT(*) FILTER (WHERE op.status = 'DONE')::int AS done_ops,
+           (array_agg(step.data ORDER BY op.phase,op.id) FILTER (WHERE op.status <> 'DONE'))[1] AS next_step,
+           (array_agg(step.data ORDER BY op.phase DESC,op.id DESC))[1] AS final_step
     FROM public.of_operations op
+    LEFT JOIN public.pieces_techniques_operations source ON source.id=op.source_piece_operation_id
+    CROSS JOIN LATERAL (SELECT jsonb_build_object(
+      'id',op.id,'phase',op.phase,'designation',op.designation,'status',op.status::text,
+      'type_operation',COALESCE(source.type_operation::text,(
+        SELECT frozen->>'type_operation' FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(o.technical_snapshot->'operations')='array'
+          THEN o.technical_snapshot->'operations' ELSE '[]'::jsonb END) frozen
+        WHERE frozen->>'phase'=op.phase::text LIMIT 1))
+    ) AS data) step
     LEFT JOIN public.of_revisions rev ON rev.id = op.revision_id
     WHERE op.of_id = o.id AND op.status::text <> 'CANCELLED'
       AND (op.revision_id IS NULL OR rev.statut = 'ACTIVE')
@@ -34,6 +45,11 @@ export const OF_FLOW_JOINS = `
   ) ops
   CROSS JOIN LATERAL (
     SELECT CASE
+      WHEN o.statut IN ('PLANIFIE','EN_COURS','EN_PAUSE')
+        AND ops.next_step->>'type_operation' = 'CONTROLE' THEN 'CONTROL'
+      WHEN o.statut IN ('PLANIFIE','EN_COURS','EN_PAUSE')
+        AND ops.next_step->>'id' = ops.final_step->>'id'
+        AND ops.final_step->>'type_operation' = 'EMBALLAGE' THEN 'STOCK'
       WHEN o.statut NOT IN ('EN_COURS', 'EN_PAUSE', 'TERMINE', 'CLOTURE')
         OR ops.total_ops = 0 OR ops.done_ops <> ops.total_ops THEN 'ACTIVE'
       WHEN (

@@ -1,3 +1,4 @@
+import { assertOrderBlankPromise } from "../../commande-client/repository/commande-ar-readiness.repository";
 import type { PoolClient } from "pg";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
@@ -150,6 +151,7 @@ export async function reviseDeliveryPromises(affaireId: number, input: ReviseDel
         if (!currentAllocation || Math.abs(currentAllocation.quantity - root.initial_quantity) > 0.000001)
             throw new HttpError(409, "PROMISE_ORDER_QUANTITY_CHANGED", "La quantité commerciale a été modifiée depuis l'AR. Réconciliez l'avenant de commande avant de répartir les dates.");
         assertPromiseParts(input.parts, root.initial_quantity - root.shipped_quantity);
+        await assertOrderBlankPromise(tx,root.commande_id,root.line_id);
         const before = (await tx.query<Pick<Part, "id" | "quantity" | "due_date" | "shipped_quantity">>(`SELECT p.id::text,p.quantity::float8,p.due_date::text,
       COALESCE((SELECT sum(s.quantity) FROM public.delivery_promise_shipments s WHERE s.part_id=p.id),0)::float8 AS shipped_quantity
       FROM public.delivery_promise_parts p WHERE p.root_id=$1::uuid AND p.retired_at IS NULL ORDER BY p.due_date,p.id FOR UPDATE`, [root.id])).rows;
@@ -199,6 +201,7 @@ export async function recordDeliveryPromiseEvidence(affaireId: number, input: Re
             if (!address.rowCount) throw new HttpError(409, "PROMISE_SITE_NOT_ORDER_ADDRESS", "Le site doit être le destinataire vérifié de la commande.");
             await tx.query("INSERT INTO public.delivery_promise_site_evidence(root_id,delivery_address_id,actor_id,request_key,request) VALUES($1::uuid,$2::uuid,$3,$4,$5::jsonb)", [root.id, input.delivery_address_id, audit.user_id, `${input.request_key}:site`, JSON.stringify({ affaireId, ...input })]);
         }
+        if (input.departure_due_date) await assertOrderBlankPromise(tx,root.commande_id,root.line_id);
         if (input.departure_due_date) await tx.query(`INSERT INTO public.delivery_promise_departure_events(root_id,part_id,root_version,due_date,actor_id,request_key,request,reason)
           VALUES($1::uuid,$2::uuid,$3,$4::date,$5,$6,$7::jsonb,$8)`, [root.id, part.id, root.version, input.departure_due_date, audit.user_id, input.request_key, JSON.stringify({ affaireId, ...input }), input.reason]);
         await tx.query("UPDATE public.delivery_promise_roots SET version=version+1 WHERE id=$1::uuid", [root.id]);

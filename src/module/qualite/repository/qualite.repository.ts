@@ -2465,7 +2465,7 @@ export async function repoCreateNonConformity(params: { body: CreateNonConformit
   return out;
 }
 
-export async function repoCreateNonConformityTx(tx: PoolClient, params: { body: CreateNonConformityBodyDTO; audit: AuditContext }): Promise<string> {
+export async function repoCreateNonConformityTx(tx: PoolClient, params: { body: CreateNonConformityBodyDTO; audit: AuditContext; isolatedQuantity?: { qty: number; unit: string } }): Promise<string> {
     const { audit } = params;
     const body = await resolveNcControlContext(tx, params.body);
     // Match invoice issuance scope ordering: delivery key before lot key. This
@@ -2519,14 +2519,14 @@ export async function repoCreateNonConformityTx(tx: PoolClient, params: { body: 
           closed_at,
           closed_by,
           created_by,
-          updated_by
-        )
-        VALUES (
+        updated_by, qty, unite
+      )
+      VALUES (
           COALESCE($1, public.quality_generate_nc_reference()),
           $2::bigint,$3::bigint,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8,
           $9::uuid,$10::uuid,$11::uuid,$12::uuid,
           $13,$14::quality_nc_severity,$15::quality_nc_status,$16,$17::timestamptz,
-          $18,$19,$20,$21,$22::date,NULL,NULL,$23,$24
+          $18,$19,$20,$21,$22::date,NULL,NULL,$23,$24,$25,$26
         )
         RETURNING id::text AS id, reference
       `,
@@ -2555,7 +2555,8 @@ export async function repoCreateNonConformityTx(tx: PoolClient, params: { body: 
         body.due_date ?? null,
         audit.user_id,
         audit.user_id,
-      ]
+      params.isolatedQuantity?.qty ?? null, params.isolatedQuantity?.unit ?? null,
+    ]
     );
     const id = ins.rows[0]?.id;
     if (!id) throw new Error("Failed to create non conformity");

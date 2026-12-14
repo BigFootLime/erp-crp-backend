@@ -1,3 +1,5 @@
+import { packagingForOfSql, readPackagingPolicy } from "./receipt-packaging.repository"
+import { internalReceiptLocation, receiptPieceIdentitySql } from "./internal-receipt-location";
 import { resolveReceiptArticle } from "./production-receipt-unit.repository";
 import pool from "../../../config/database";
 import { readStockLaneRoutingTx } from "../../stock/repository/stock-lane-routing.repository";
@@ -7,6 +9,7 @@ import { HttpError } from "../../../utils/httpError";
 import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 
 export type OfReceiptContext = {
+  packaging_policy?: ReturnType<typeof readPackagingPolicy>;
   of: {
     id: number;
     numero: string;
@@ -22,6 +25,7 @@ export type OfReceiptContext = {
     commande_ligne_id: number | null;
     order_type: string | null;
     client_code: string | null;
+    internal_location_code: string | null;
   };
   article_id: string;
   unite: string | null;
@@ -82,6 +86,7 @@ export type OfTraceability = {
 
 export async function repoGetOfReceiptContext(params: { of_id: number }): Promise<OfReceiptContext> {
   type OfRow = {
+    packaging_policy: unknown;
     id: string;
     numero: string;
     piece_technique_id: string;
@@ -97,12 +102,14 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
     commande_ligne_id: number | null;
     order_type: string | null;
     client_code: string | null;
+    own_product: boolean | null;
   };
 
   const ofRes = await pool.query<OfRow>(
     `
       SELECT
         o.id::text AS id,
+        ${packagingForOfSql("o")} AS packaging_policy,
         o.numero,
         o.piece_technique_id::text AS piece_technique_id,
         o.article_id::text AS article_id,
@@ -116,9 +123,10 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
         o.commande_id::bigint::int AS commande_id,
         o.commande_ligne_id::bigint::int AS commande_ligne_id,
         commande.order_type::text AS order_type,
-        pt.code_client::text AS client_code
+        ${receiptPieceIdentitySql}
       FROM public.ordres_fabrication o
       JOIN public.pieces_techniques pt ON pt.id = o.piece_technique_id
+      LEFT JOIN public.clients piece_client ON piece_client.client_id = pt.client_id
       LEFT JOIN public.commande_client commande ON commande.id = o.commande_id
       WHERE o.id = $1::bigint
       LIMIT 1
@@ -190,7 +198,8 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
     `SELECT value_text FROM public.erp_settings WHERE key = 'stock.default_receipt_location' LIMIT 1`
   );
   const configuredDefaultLocationId = defaultSetting.rows[0]?.value_text ?? null;
-  const internalLocationId = ofRow.order_type === "INTERNE" && ofRow.client_code
+  const locationCode = internalReceiptLocation(ofRow);
+  const internalLocationId = locationCode
     ? (
         await pool.query<{ location_id: string }>(
           `
@@ -198,16 +207,17 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
             FROM public.emplacements emplacement
             JOIN public.magasins magasin ON magasin.id = emplacement.magasin_id
             WHERE COALESCE(magasin.code, magasin.code_magasin) = 'NEW-PF'
+              AND magasin.is_active AND emplacement.allow_inbound AND NOT emplacement.is_scrap
               AND emplacement.code = $1
               AND emplacement.is_active = true
               AND emplacement.location_id IS NOT NULL
             LIMIT 1
           `,
-          [ofRow.client_code]
+          [locationCode]
         )
       ).rows[0]?.location_id ?? null
     : null;
-  const defaultLocationId = internalLocationId ?? configuredDefaultLocationId;
+  const defaultLocationId = ofRow.order_type === "INTERNE" ? internalLocationId : configuredDefaultLocationId;
   const laneRouting = await readStockLaneRoutingTx(pool);
   const finishedGoodsLocationId = laneRouting.routing_active
     ? laneRouting.destinations.find(destination => destination.lane === "FREE")?.location_id ?? null : null;
@@ -219,21 +229,7 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
     already_covered: commercial.quantity.quantiteLivree + commercial.quantity.stockReserve + commercial.quantity.couvertAutresOf,
     delivered_or_reserved: commercial.quantity.quantiteLivree + commercial.quantity.stockReserve,
   } : null;
-  // Match reserveProducedComponentForParentOf: only active, unexpired holds cover this requirement.
-  const assemblyTargets = (await pool.query<OfReceiptContext["assembly_targets"][number]>(`
-    SELECT parent.id::int AS of_id, parent.numero AS number, parent.date_fin_prevue::text AS due_date,
-      sum(greatest(0, requirement.required_qty - COALESCE(coverage.reserved, 0)))::float8 AS remaining_quantity
-    FROM public.of_component_requirements requirement
-    JOIN public.ordres_fabrication parent ON parent.id = requirement.consuming_of_id
-    LEFT JOIN LATERAL (
-      SELECT sum(r.qty_reserved) AS reserved
-      FROM public.stock_reservations r
-      WHERE r.of_component_requirement_id = requirement.id AND r.status = 'ACTIVE'
-        AND (r.expires_at IS NULL OR r.expires_at > statement_timestamp())
-    ) coverage ON true
-    WHERE requirement.component_of_id = $1 AND requirement.status IN ('OPEN', 'COVERED')
-    GROUP BY parent.id, parent.numero, parent.date_fin_prevue
-    ORDER BY min(requirement.created_at), parent.id`, [ofId])).rows;
+  const assemblyTargets = await readReceiptAssemblyTargets(pool, ofId);
   const magasinsRes = await pool.query<{ id: string; code: string; name: string; is_active: boolean }>(
     `
       SELECT
@@ -279,13 +275,15 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
       commande_id: ofRow.commande_id === null ? null : Number(ofRow.commande_id),
       commande_ligne_id: ofRow.commande_ligne_id === null ? null : Number(ofRow.commande_ligne_id),
       order_type: ofRow.order_type,
-      client_code: ofRow.client_code,
+      client_code: ofRow.own_product ? null : ofRow.client_code,
+      internal_location_code: locationCode,
     },
     article_id: article.id,
     unite: article.unite,
     received_qty_ok: receivedQty,
     qty_ok_receivable: qtyOkReceivable,
     default_location_id: defaultLocationId,
+    packaging_policy: readPackagingPolicy(ofRow.packaging_policy),
     delivery_affairs: await readOfDeliveryAffairs(pool, ofId),
     finished_goods_location_id: finishedGoodsLocationId,
     final_output_coverage: finalOutputCoverage,
@@ -438,4 +436,22 @@ export async function repoGetOfTraceability(params: { of_id: number }): Promise<
       location_id: r.location_id,
     })),
   };
+}
+
+export async function readReceiptAssemblyTargets(tx: Pick<import("pg").PoolClient,"query">, ofId: number) {
+  // Match reserveProducedComponentForParentOf: only active, unexpired holds cover this requirement.
+  return (await tx.query<OfReceiptContext["assembly_targets"][number]>(`
+    SELECT parent.id::int AS of_id, parent.numero AS number, parent.date_fin_prevue::text AS due_date,
+      sum(greatest(0, requirement.required_qty - COALESCE(coverage.reserved, 0)))::float8 AS remaining_quantity
+    FROM public.of_component_requirements requirement
+    JOIN public.ordres_fabrication parent ON parent.id = requirement.consuming_of_id
+    LEFT JOIN LATERAL (
+      SELECT sum(r.qty_reserved) AS reserved
+      FROM public.stock_reservations r
+      WHERE r.of_component_requirement_id = requirement.id AND r.status = 'ACTIVE'
+        AND (r.expires_at IS NULL OR r.expires_at > statement_timestamp())
+    ) coverage ON true
+    WHERE requirement.component_of_id = $1 AND requirement.status IN ('OPEN', 'COVERED')
+    GROUP BY parent.id, parent.numero, parent.date_fin_prevue
+    ORDER BY min(requirement.created_at), parent.id`, [ofId])).rows;
 }

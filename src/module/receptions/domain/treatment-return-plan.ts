@@ -37,7 +37,7 @@ export function assertTreatmentReturnPlanEvidence(plan: Plan, sources: ReturnPla
       const directlyComparable = !spec.requires_instrument && !spec.method && !spec.acceptance_rule;
       const aspect = directlyComparable && spec.characteristic_type === "VISUAL" && spec.expected_boolean === true
         && spec.value_kind === "BOOLEAN" && /^(aspect|retour-traitement-aspect)$/i.test(spec.key) && count === 1;
-      if (aspect && source.recorded?.appearance === "OK") continue;
+      if (aspect && (source.recorded?.appearance === "OK" || source.recorded?.goodAppearanceConfirmed === true)) continue;
       const dimension = isDirectPlanDimension(spec);
       const originalNumbers = new Set(source.proofs.flatMap(proof => proof.measurements)
         .filter(point => point.characteristicKey === spec.key).map(point => point.sampleNo));

@@ -106,10 +106,21 @@ export const operatorControlSchema = z.object({
 });
 export type OperatorControlBody = z.infer<typeof operatorControlSchema>;
 
+const returnBags = z.array(z.object({
+  pieces: z.number().int().positive().max(1000000),
+  lane: z.enum(["DELIVERY", "ASSEMBLY"]),
+  affaire_id: z.number().int().positive().optional(),
+}).strict().refine(bag => !bag.affaire_id || bag.lane === "DELIVERY")).min(1).max(250).optional();
+
 export const subcontractReturnControlSchema = z.object({
+  manual_bags: returnBags,
   idempotencyKey: z.string().uuid(),
   expectedVersion: z.number().int().min(1),
   sourceIssueId: z.string().uuid(),
+  quantityGood: z.number().int().nonnegative().safe().optional(),
+  goodAppearanceConfirmed: z.boolean().optional(),
+  requirementsConfirmed: z.boolean().optional(),
+  disposition: z.enum(["AS_IS", "SUPPLIER_NC"]).optional(),
   appearance: z.enum(["OK", "NOK"]),
   verdict: z.enum(["CONFORME", "NON_CONFORME"]),
   measurements: z.array(z.object({
@@ -131,6 +142,7 @@ export const subcontractReturnControlSchema = z.object({
 }).strict();
 
 export const supplierSubcontractReturnControlSchema = z.object({
+  manual_bags: returnBags,
   idempotencyKey:z.string().uuid(),
   expectedVersion:z.number().int().min(1),
   materialProvider:z.literal("SUPPLIER"),

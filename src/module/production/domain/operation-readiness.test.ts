@@ -92,3 +92,13 @@ describe('déclaration des quantités effectivement autorisées',()=>{
   it('permet la fin sans nouveau delta après déclaration de tout le lot',()=>expect(()=>assertOperationQuantityCeiling({...facts,available:0,consumedAvailable:0,good:0,scrap:0})).not.toThrow());
   it('le fraisage ne consomme pas une seconde fois la matière de la découpe',()=>expect(()=>assertOperationQuantityCeiling({...facts,consumedAvailable:null,available:20})).not.toThrow());
 });
+
+describe("Lancement des bruts utilisables",()=>{
+  it("permet le débit disponible mais jamais le manque",()=>{
+    const result=evaluateOperationReadiness({...base,permitCoveredBlanks:true,materials:[{...base.materials[0],allowPartial:false}]})
+    expect(result).toMatchObject({canStart:true,partial:true,availableQuantity:60,declarableQuantity:60})
+    expect(evaluateOperationReadiness({...base,permitCoveredBlanks:true,materials:[{...base.materials[0],availableBlanks:0}]}).canStart).toBe(false)
+    expect(evaluateOperationReadiness({...base,permitCoveredBlanks:true,materials:[{...base.materials[0],blockers:["Certificat absent"]}]}).canStart).toBe(false)
+    expect(evaluateOperationReadiness({...base,permitCoveredBlanks:true,wholeOfMaterialBlockers:["Origine interdite"]}).canStart).toBe(false)
+  })
+})

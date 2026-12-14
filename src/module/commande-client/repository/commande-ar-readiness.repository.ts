@@ -1,3 +1,4 @@
+import { readOrderBlankLimits } from "../../production/repository/order-blank-limits.repository";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
 
@@ -75,13 +76,14 @@ export async function assertOrderManufacturingPlanned(db: Db, orderId: number) {
 }
 
 /** Validate the physical cover at issuance time, including legacy AR_PRET orders. */
-export async function readOrderArCoverage(db: Db, orderId: number) {
+export async function readOrderArCoverage(db: Db, orderId: number, lineId?: number) {
+  const limits = await readOrderBlankLimits(db, orderId, lineId);
   const coverage = (
-    await db.query<{ has_of: boolean; complete: boolean }>(
+    await db.query<{ has_of: boolean; complete: boolean; missing_blanks?: number }>(
       `
         WITH lines AS (
           SELECT l.id, l.quantite, l.article_id
-          FROM public.commande_ligne l WHERE l.commande_id = $1
+          FROM public.commande_ligne l WHERE l.commande_id = $1 AND ($3::bigint IS NULL OR l.id=$3)
         ), manufacturing AS (
           SELECT o.* FROM public.ordres_fabrication o
           WHERE o.statut::text <> 'ANNULE'
@@ -148,11 +150,15 @@ export async function readOrderArCoverage(db: Db, orderId: number) {
           GROUP BY r.commande_ligne_id
         ), made AS (
           SELECT o.commande_ligne_id,
-            sum(greatest(o.quantite_lancee - o.quantite_rebut - greatest(
+            sum(greatest(least(o.quantite_lancee - o.quantite_rebut,
+              CASE WHEN o.technical_readiness IS DISTINCT FROM 'VALIDATED'
+                AND EXISTS(SELECT 1 FROM jsonb_to_recordset($2::jsonb) AS sibling(line bigint) WHERE sibling.line=o.commande_ligne_id)
+                THEN 0 ELSE COALESCE(cap.pieces,o.quantite_lancee) END) - greatest(
               o.quantite_bonne,
               coalesce((SELECT sum(out.qty_ok) FROM public.of_output_lots out WHERE out.of_id = o.id), 0)
             ), 0)) qty
           FROM manufacturing o
+          LEFT JOIN jsonb_to_recordset($2::jsonb) AS cap(id bigint,pieces numeric) ON cap.id=o.id
           WHERE o.parent_of_id IS NULL AND o.statut::text NOT IN ('TERMINE', 'CLOTURE')
           GROUP BY o.commande_ligne_id
         ), delivered AS (
@@ -165,6 +171,12 @@ export async function readOrderArCoverage(db: Db, orderId: number) {
         )
         SELECT
           EXISTS(SELECT 1 FROM manufacturing) AS has_of,
+          (SELECT COALESCE(sum(greatest(0,l.quantite-COALESCE(d.qty,0)-COALESCE(s.qty,0)-COALESCE(m.qty,0))),0)::float8
+             FROM lines l
+             LEFT JOIN stock s ON s.commande_ligne_id=l.id
+             LEFT JOIN made m ON m.commande_ligne_id=l.id
+             LEFT JOIN delivered d ON d.commande_ligne_id=l.id
+             WHERE l.id IN (SELECT cap.line FROM jsonb_to_recordset($2::jsonb) AS cap(line bigint))) AS missing_blanks,
           EXISTS(SELECT 1 FROM lines) AND NOT EXISTS(
             SELECT 1 FROM lines l
             LEFT JOIN stock s ON s.commande_ligne_id = l.id
@@ -174,14 +186,26 @@ export async function readOrderArCoverage(db: Db, orderId: number) {
               OR greatest(l.quantite - COALESCE(d.qty, 0), 0) > COALESCE(s.qty, 0) + COALESCE(m.qty, 0)
           ) AS complete
       `,
-      [orderId],
+      [orderId, JSON.stringify(limits),lineId??null],
     )
   ).rows[0];
   return coverage;
 }
 
+function assertBlankLimit(coverage: {missing_blanks?: number} | undefined) {
+  const missing = Number(coverage?.missing_blanks ?? 0)
+  if (missing > 0) throw new HttpError(409,"COMMAND_AR_BLANK_SHORTFALL",
+    "Bruts insuffisants pour promettre le solde de "+missing+" pièce(s). Complétez la matière ou planifiez un OF de complément avant de confirmer la livraison.",
+    { missing_pieces: missing })
+}
+
+export async function assertOrderBlankPromise(db: Db, orderId: number, lineId?: number) {
+  assertBlankLimit(await readOrderArCoverage(db,orderId,lineId))
+}
+
 export async function assertOrderArReady(db: Db, orderId: number) {
   const coverage = await readOrderArCoverage(db, orderId);
+  assertBlankLimit(coverage);
   if (coverage?.has_of) await assertOrderManufacturingPlanned(db, orderId);
   if (!coverage?.complete) {
     throw new HttpError(

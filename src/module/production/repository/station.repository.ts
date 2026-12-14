@@ -1,3 +1,4 @@
+import { WORKSHOP_INSTRUCTION_JOINS } from "./workshop-instructions.sql";
 import { INDEPENDENT_OF_SQL } from "./independent-of.sql";
 import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 // Repository du poste opérateur tablette (#159).
@@ -1452,7 +1453,7 @@ export async function repoDossier(params: {
              op.status::text AS operation_status, op.temps_total_planned, op.temps_total_real,
              op.machine_id, op.poste_id, op.notes AS operation_notes,
              op.source_piece_operation_id, op.tp, op.tf_unit, op.qte, op.coef,
-             source.type_operation::text AS operation_type,
+             workshop.kind AS operation_type, workshop.instruction, workshop.program,
              (
                SELECT sum(q.qty_good)::float8 FROM public.production_quantity_declarations q
                WHERE q.operation_id = (
@@ -1467,6 +1468,7 @@ export async function repoDossier(params: {
         FROM public.ordres_fabrication o
         JOIN public.of_operations op ON op.of_id = o.id
         LEFT JOIN public.pieces_techniques_operations source ON source.id = op.source_piece_operation_id
+        ${WORKSHOP_INSTRUCTION_JOINS}
        WHERE o.id = $1 AND op.id = $2 AND ${INDEPENDENT_OF_SQL}
     )
     SELECT
@@ -1509,16 +1511,11 @@ export async function repoDossier(params: {
       ), '[]'::jsonb) AS documents,
 
       -- Instruction de l'opération : consignes de la gamme + dossier atelier.
-      COALESCE((
-        SELECT jsonb_agg(jsonb_build_object(
-                 'source', 'GAMME', 'phase', pto.phase, 'designation', pto.designation,
-                 'designation_2', pto.designation_2, 'consignes', pto.consignes,
-                 'type_operation', pto.type_operation, 'tp', pto.tp, 'tf_unit', pto.tf_unit
-               ) ORDER BY pto.phase)
-          FROM public.pieces_techniques_operations pto
-         WHERE pto.piece_technique_id = b.piece_technique_id
-           AND (b.source_piece_operation_id IS NULL OR pto.id = b.source_piece_operation_id)
-      ), '[]'::jsonb) AS instructions,
+      jsonb_build_array(jsonb_build_object(
+        'source','GAMME','phase',b.phase,'designation',b.operation_designation,
+        'designation_2',NULL,'consignes',b.instruction,'numero_programme',b.program,
+        'type_operation',b.operation_type,'tp',b.tp,'tf_unit',b.tf_unit
+      )) AS instructions,
 
       -- Documents du dossier atelier versionné (dernière version).
       COALESCE((

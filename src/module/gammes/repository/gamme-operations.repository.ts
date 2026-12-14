@@ -1,3 +1,5 @@
+import { pieceOperationSource, operationPackagingSql, saveDraftPackaging } from "./workshop-settings.sql"
+import type { PackagingPolicy } from "../../stock/domain/finished-packaging"
 // Opérations de gamme — création, modification, suppression, numérotation,
 // réordonnancement et publication.
 //
@@ -91,6 +93,9 @@ const OP_JOIN_COLS = `
 `;
 
 export type GammeOperationDTO = {
+  packaging_policy?: PackagingPolicy | null;
+  workshop_override?: boolean;
+  workshop_revision?: string;
   machine_ids: string[] | null;
   machine_names: string[];
   programmation_minutes: number | null;
@@ -213,6 +218,9 @@ function mapOperation(row: Record<string, unknown>, at: string): GammeOperationD
     amelioration_continue: (row.amelioration_continue as string | null) ?? null,
     machine_family_code: (row.machine_family_code as string | null) ?? null,
     machine_family_libelle: (row.machine_family_libelle as string | null) ?? null,
+    packaging_policy: (row.packaging_policy as PackagingPolicy | null) ?? null,
+    workshop_override: row.workshop_override === true,
+    workshop_revision: row.workshop_revision as string | undefined,
     famille_programme_requis: Boolean(row.famille_programme_requis),
     numero_programme: (row.numero_programme as string | null) ?? null,
     tp: toNum(row.tp, 0),
@@ -386,10 +394,11 @@ export async function repoListGammeOperations(gammeId: string): Promise<GammeOpe
   const gamme = await db.query(`SELECT 1 FROM public.gammes WHERE id = $1`, [gammeId]);
   if (gamme.rowCount === 0) throw new HttpError(404, "NOT_FOUND", "Gamme introuvable");
   const res = await db.query(
-    `SELECT ${OP_COLS}, ${OP_JOIN_COLS}
-       FROM public.pieces_techniques_operations o
-       ${OP_JOINS}
-      WHERE o.gamme_id = $1
+    `SELECT ${OP_COLS}, ${OP_JOIN_COLS}, (${operationPackagingSql("o")})->'packaging_policy' AS packaging_policy, o_workshop.settings ? 'values' AS workshop_override,
+       concat(o_source.updated_at::text,'/',o_workshop.updated_at::text) AS workshop_revision
+       FROM ${pieceOperationSource("o")}
+        ${OP_JOINS}
+        WHERE o_source.gamme_id = $1
       ORDER BY o.ordre NULLS LAST, o.phase NULLS LAST, o.id`,
     [gammeId]
   );
@@ -454,6 +463,7 @@ export async function repoNextPhase(gammeId: string, afterOperationId: string | 
 /* -------------------------------------------------------------------------- */
 
 export type OperationWriteInput = {
+  packaging_policy?: PackagingPolicy | null;
   machine_ids?: string[];
   programmation_minutes?: number | null;
   amelioration_continue?: string | null;
@@ -752,7 +762,7 @@ async function resolveOperation(
 
 async function reloadOperation(operationId: string): Promise<GammeOperationDTO> {
   const res = await db.query(
-    `SELECT ${OP_COLS}, ${OP_JOIN_COLS} FROM public.pieces_techniques_operations o ${OP_JOINS} WHERE o.id = $1`,
+    `SELECT ${OP_COLS}, ${OP_JOIN_COLS}, (${operationPackagingSql("o")})->'packaging_policy' AS packaging_policy FROM ${pieceOperationSource("o")} ${OP_JOINS} WHERE o_source.id = $1`,
     [operationId]
   );
   const row = res.rows[0];
@@ -839,6 +849,7 @@ export async function repoCreateGammeOperation(
       ]
     );
     createdId = res.rows[0].id;
+    await saveDraftPackaging(client,createdId,input.type_operation ?? null,input.packaging_policy,audit.user_id);
     if (insertion) {
       const order = insertion.rows.map(row => row.id);
       order.splice(position + 1, 0, createdId);
@@ -908,7 +919,8 @@ export async function repoUpdateGammeOperation(
       await client.query(`UPDATE public.pieces_techniques_operations
         SET programmation_minutes=$2,updated_at=now(),updated_by=$3 WHERE id=$1`,
         [operationId, input.programmation_minutes, audit.user_id]);
-      await insertAudit(client, audit, "gammes.operations.update", "gamme_operation", operationId, {
+
+    await insertAudit(client, audit, "gammes.operations.update", "gamme_operation", operationId, {
         gamme_id: gammeId,
         programmation_minutes_avant: current.programmation_minutes,
         programmation_minutes_apres: input.programmation_minutes,
@@ -994,6 +1006,7 @@ export async function repoUpdateGammeOperation(
         input.physical_conversion?.output ?? null,
       ]
     );
+    await saveDraftPackaging(client,operationId,input.type_operation !== undefined ? input.type_operation : existing.type_operation,input.packaging_policy,audit.user_id);
     await insertAudit(client, audit, "gammes.operations.update", "gamme_operation", operationId, {
       gamme_id: gammeId,
       phase_avant: existing.phase,
