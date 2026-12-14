@@ -87,9 +87,14 @@ export async function readSubcontractFlows(
   const nonconformingOrigins = new Set<string>();
   const conceded = new Map<string, number>();
   const sortedGood = new Map<string, number>();
+  const departures = new Map<string, Pick<SubcontractReturn, "issueSequence" | "issueQuantity" | "issueLot">>();
   for (const row of rows) {
     if (!row.receipt_line_id || budget.has(row.receipt_line_id)) continue;
     for (const source of await readSubcontractReturnSources(tx, row.receipt_line_id)) {
+      if (source.issueSequence) {
+        departures.set(source.originId, { issueSequence: source.issueSequence,
+          issueQuantity: source.issueQuantity, issueLot: source.lotCode });
+      }
       if (!source.recorded || source.proofStatus === "MISSING" || source.proofStatus === "UNDETERMINED") uncheckedOrigins.add(source.originId);
       if (source.recorded?.verdict === "NON_CONFORME") {
         nonconformingOrigins.add(source.originId);
@@ -145,6 +150,8 @@ export async function readSubcontractFlows(
     if (row.receipt_line_id) budget.set(row.receipt_line_id, Math.max(0, available - good));
     return {
       id: row.id,
+      ...departures.get(row.id),
+      ...(nonconforming && !unchecked ? { isolated: Math.max(0, row.qty - (sortedGood.get(row.id) ?? 0) - (conceded.get(row.id) ?? 0)) } : {}),
       packageId: row.package_id,
       operationId: row.of_operation_id,
       receiptLineId: row.receipt_line_id,

@@ -1,3 +1,4 @@
+import { allowedAfterSortingTx, EXPLICIT_OPERATION_HOLD } from "./operation-nc-scope";
 import { blankCoverage, blankShortfallMessage } from "../domain/blank-coverage";
 import { programmingPreparationCurrent, type ProgrammingPreparation } from "../domain/operation-programming";
 import type {PoolClient} from "pg";
@@ -22,7 +23,7 @@ import { OPERATION_DEPENDENCY_EDGES, readOperationProgress } from "./of-operatio
 import { barMachiningYield, physicalOperationTargets, physicalOutputForInput } from "../domain/physical-operation-quantities";
 import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 
-type OperationRow = {unused_cut:boolean;source_operation:object|null;version_id:string|null;programming_preparation?:ProgrammingPreparation;id:string;kind:string|null;machine_id:string|null;machine_status:string|null;machine_unavailable:boolean;good:number;scrap:number;pending:number;rework:number;updated_at:string;program_required:boolean;program_ready:boolean;quality_blocked:boolean;inspection_missing:boolean;conversion_input_qty:number|null;conversion_output_qty:number|null};
+type OperationRow = {unused_cut:boolean;source_operation:object|null;version_id:string|null;programming_preparation?:ProgrammingPreparation;id:string;kind:string|null;machine_id:string|null;machine_status:string|null;machine_unavailable:boolean;good:number;scrap:number;pending:number;rework:number;updated_at:string;program_required:boolean;program_ready:boolean;open_nc_ids:string[];quality_blocked:boolean;inspection_missing:boolean;conversion_input_qty:number|null;conversion_output_qty:number|null};
 type DependencyRow = {successor:string;predecessor:string;label:string;status:string;good:number;transferred:number;minimum:number|null;partial:boolean};
 
 export async function usesOperationReadiness(tx:DossierDb,ofId:number){
@@ -77,7 +78,8 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
             AND pr.status='DONE' AND NULLIF(btrim(pr.program_reference),'') IS NOT NULL)
          ELSE NULLIF(btrim(frozen.value->>'numero_programme'),'') IS NOT NULL END)
       AS program_ready,
-      (EXISTS(SELECT 1 FROM public.non_conformity nc WHERE nc.of_id=o.id AND nc.status::text NOT IN ('CLOSED','CANCELLED'))
+      ARRAY(SELECT nc.id::text FROM public.non_conformity nc WHERE nc.of_id=o.id AND nc.status::text NOT IN ('CLOSED','CANCELLED')) AS open_nc_ids,
+      (${EXPLICIT_OPERATION_HOLD}
         OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'preparation_evidence'->'documents','[]')) doc
           WHERE NOT EXISTS(SELECT 1 FROM public.ged_document_versions v WHERE v.id::text=doc->>'version_id' AND v.status='APPLICABLE'))
         OR (frozen.value->>'type_operation'='CONTROLE' AND NOT (${IMPORTED_INSPECTION_EVIDENCE_SQL}) AND NOT EXISTS(SELECT 1 FROM public.quality_control_plan p
@@ -120,6 +122,8 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
   const physicalRouteIndex = new Map(physicalRoute.map((operation, index) => [operation.id, index]));
   const external=await readSubcontractFlows(tx,predecessorIds);
   const externalTransfers=await readExternalTransfers(tx,external);
+  const openNcIds = operations[0]?.open_nc_ids ?? [];
+  const sorted = await allowedAfterSortingTx(tx, ofId, openNcIds, externalTransfers, dependencies);
   const supplier=await readSupplierSubcontractAvailabilityTx(tx,predecessorIds);
   const materialFacts=new Map<string,OperationReadinessFacts['materials']>();
   const componentCoverage=operations.some(op=>op.kind==='ASSEMBLAGE')?await readOfComponentCoverageTx(tx,ofId,true):null;
@@ -172,7 +176,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       planningConfirmationRequired:dossier.status==='COMPLETE' && dossier.executionStatus==='BROUILLON' && op.status!=='RUNNING',
       planned:op.planned||['RUNNING','DONE'].includes(op.status),machineBlocked:row?.machine_unavailable===true||statuses.includes(row?.machine_status??''),
       preparationMissing:coverage.needs.some(n=>!n.id||!n.operationId||!n.reviewed)||coverage.previousNeeds.length>0,
-       programRequired:!noProgramming&&row?.program_required===true,programReady:noProgramming||row?.program_ready===true,qualityBlocked:!row||row.quality_blocked,inspectionMissing:row?.inspection_missing===true,
+       programRequired:!noProgramming&&row?.program_required===true,programReady:noProgramming||row?.program_ready===true,qualityBlocked:!row||row.quality_blocked||(openNcIds.length>0&&!sorted.has(op.id)),inspectionMissing:row?.inspection_missing===true,
       componentCeiling:row?.kind==='ASSEMBLAGE' && componentCoverage?.items.length
         ? Math.min(...componentCoverage.items.map(item => Number(item.quantityPerParent)>0
           ? Math.floor((item.consumedQuantity+item.usable)/Number(item.quantityPerParent)+1e-9) : 0)) : undefined,

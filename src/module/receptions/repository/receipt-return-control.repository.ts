@@ -58,6 +58,7 @@ export async function readReceiptReturnControl(receptionId: string, lineId: stri
       ON m.id=(e.details->>'quarantineOutboundMovementId')::uuid AND m.status='POSTED'
     WHERE e.receipt_line_id=$1::uuid AND e.event_type=$2 GROUP BY 1`, [lineId,SUBCONTRACT_CUSTOMER_RELEASE])).rows;
   const sources = details.map(source => ({
+    issueSequence: source.issueSequence, issueQuantity: source.issueQuantity,
     issueId: source.issueId, proofStatus: source.proofStatus, quantity: source.quantity, unit: source.unit, lotCode: source.lotCode,
     proofs: source.proofs.map(proof => ({
       controlId: proof.controlId, operationId: proof.operationId, mode: proof.mode,

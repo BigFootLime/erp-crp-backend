@@ -1,4 +1,8 @@
 export type SubcontractReturn = {
+  issueSequence?: number;
+  issueQuantity?: number;
+  issueLot?: string;
+  isolated?: number;
   id: string;
   packageId: string;
   operationId: string;

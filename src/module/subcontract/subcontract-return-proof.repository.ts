@@ -25,6 +25,8 @@ type ReturnSourceRow = {
   requiredOperations: string[] | null;
   originId: string;
   issueId: string;
+  issueSequence?: number;
+  issueQuantity?: number;
   ofId: number;
   operationId: string;
   quantity: number;
@@ -40,6 +42,9 @@ export async function readSubcontractReturnSources(tx: Queryable, lineId: string
   const { rows } = await tx.query<ReturnSourceRow>(
     "SELECT b.id::text AS \"originId\", issue.id::text AS \"issueId\",op.of_id::int AS \"ofId\", " +
     "op.id::text AS \"operationId\",b.quantity::float8,issue.unit,lot.lot_code AS \"lotCode\"," +
+    "issue.qty::float8 AS \"issueQuantity\", (SELECT count(*)::int FROM public.subcontract_work_package_ledger prior " +
+    "WHERE prior.package_id=issue.package_id AND prior.event_type='ISSUE' " +
+    "AND (prior.created_at,prior.id)<=(issue.created_at,issue.id)) AS \"issueSequence\", " +
     "CASE WHEN paper.idempotency_key IS NOT NULL THEN 'REQUIRED' ELSE scope.response->>'proofScope' END AS \"proofScope\", " +
     "scope.response->'machiningOperationIds' AS \"requiredOperations\", " +
     "COALESCE(evidence.proofs,'[]'::jsonb)||COALESCE(paper.response->'proofs','[]'::jsonb) AS proofs,checked.recorded " +

@@ -2,6 +2,8 @@
 
 ## Non publié
 
+- Atelier. La reprise reste plafonnée aux pièces libérées et transférées après tri. Les écarts isolés sont distingués des pièces en attente de contrôle. Les retours identifient le départ et les réceptions en stock conservent leur répartition pour l'impression.
+
 - Atelier. Contrôle de couverture des bruts et complément, règles propres à la pièce et reprise des phases sélectionnées, traçabilité du tri des traitements, destinations et sachets de produits finis. Le [guide de déploiement](docs/atelier-20261214.md) décrit le correctif SQL préalable.
 
 - Planning. La simulation manuelle engage uniquement les créneaux sélectionnés. Les phases internes peuvent se chevaucher sur des ressources distinctes dans l’ordre de démarrage de la gamme. Les dépendances explicites et la capacité s’appliquent.
