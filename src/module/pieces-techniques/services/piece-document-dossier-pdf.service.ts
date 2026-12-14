@@ -6,7 +6,8 @@ const C = documentColors("production");
 // Le rendu prend en entrée EXACTEMENT le payload que l'aperçu écran consomme
 // (`PieceDocumentDossier`). Aucune requête, aucun recalcul : ce fichier ne sait que
 // dessiner. C'est ce qui garantit qu'un dossier imprimé ne peut pas contredire l'écran.
-import { drawCerpRawSection, renderCerpRawBody } from "../../../shared/pdf/raw-document-body";
+import { renderWorkshopTable } from "../../../shared/pdf/workshop-document-blocks";
+import { drawCerpRawBlock, drawCerpRawSection, renderCerpRawBody } from "../../../shared/pdf/raw-document-body";
 
 import {
   DOCUMENT_SLOT_STATE_LABELS,
@@ -86,17 +87,30 @@ export async function renderPieceDocumentDossierPdf(args: {
     doc.fillColor(C.ink);
 
     heading(doc, "Pièce");
-    keyValue(doc, "Code pièce :", d.piece.code_piece || "-");
-    keyValue(doc, "Désignation :", d.piece.designation || "-");
-    keyValue(
-      doc,
-      "Client :",
-      d.piece.client_id ? `${d.piece.client_name ?? "-"} (${d.piece.client_id})` : "Pièce standard (aucun client)"
-    );
-    keyValue(doc, "Indice :", d.version.indice ? `${d.version.indice} — ${d.version.statut ?? "-"}` : "-");
-    keyValue(doc, "Pièce critique :", d.piece.piece_critique ? "Oui" : "Non");
-    if (d.piece.piece_critique && d.piece.piece_critique_motif) {
-      keyValue(doc, "Motif de criticité :", d.piece.piece_critique_motif);
+    if (!drawCerpRawBlock(doc, ctx => {
+      ctx.fieldsGrid([
+        { label: "Code pièce", value: d.piece.code_piece || "-" },
+        { label: "Désignation", value: d.piece.designation || "-" },
+        { label: "Client", value: d.piece.client_id ? `${d.piece.client_name ?? "-"} (${d.piece.client_id})` : "Pièce standard (aucun client)" },
+        { label: "Indice", value: d.version.indice ? `${d.version.indice} — ${d.version.statut ?? "-"}` : "-" },
+        { label: "Pièce critique", value: d.piece.piece_critique ? "Oui" : "Non" },
+      ]);
+      if (d.piece.piece_critique && d.piece.piece_critique_motif) {
+        ctx.notes(`Motif de criticité : ${d.piece.piece_critique_motif}`);
+      }
+    })) {
+      keyValue(doc, "Code pièce :", d.piece.code_piece || "-");
+      keyValue(doc, "Désignation :", d.piece.designation || "-");
+      keyValue(
+        doc,
+        "Client :",
+        d.piece.client_id ? `${d.piece.client_name ?? "-"} (${d.piece.client_id})` : "Pièce standard (aucun client)"
+      );
+      keyValue(doc, "Indice :", d.version.indice ? `${d.version.indice} — ${d.version.statut ?? "-"}` : "-");
+      keyValue(doc, "Pièce critique :", d.piece.piece_critique ? "Oui" : "Non");
+      if (d.piece.piece_critique && d.piece.piece_critique_motif) {
+        keyValue(doc, "Motif de criticité :", d.piece.piece_critique_motif);
+      }
     }
 
     heading(doc, "Politique documentaire appliquée");
@@ -137,34 +151,67 @@ export async function renderPieceDocumentDossierPdf(args: {
     }
 
     heading(doc, "Synthèse");
-    keyValue(doc, "Documents requis :", String(d.summary.required_total));
-    keyValue(doc, "Fournis :", String(d.summary.present_total));
-    keyValue(doc, "Manquants :", String(d.summary.missing_total));
-    keyValue(doc, "Obsolètes :", String(d.summary.obsolete_total));
-    keyValue(doc, "Dossier complet :", d.summary.complete ? "Oui" : "Non");
-
-    heading(doc, "Détail par type de document");
-    if (d.slots.length === 0) {
-      doc.text(winAnsi("Aucun type de document au référentiel."));
+    if (!drawCerpRawBlock(doc, ctx => {
+      ctx.legalStrip([
+        { label: "Documents requis", value: String(d.summary.required_total) },
+        { label: "Fournis", value: String(d.summary.present_total) },
+        { label: "Manquants", value: String(d.summary.missing_total) },
+        { label: "Obsolètes", value: String(d.summary.obsolete_total) },
+      ]);
+      ctx.fieldsGrid([{ label: "Dossier complet", value: d.summary.complete ? "Oui" : "Non" }]);
+    })) {
+      keyValue(doc, "Documents requis :", String(d.summary.required_total));
+      keyValue(doc, "Fournis :", String(d.summary.present_total));
+      keyValue(doc, "Manquants :", String(d.summary.missing_total));
+      keyValue(doc, "Obsolètes :", String(d.summary.obsolete_total));
+      keyValue(doc, "Dossier complet :", d.summary.complete ? "Oui" : "Non");
     }
 
-    for (const slot of d.slots) {
-      doc.moveDown(0.35);
-      const mark = STATE_MARK[slot.state] ?? "[?]";
-      doc.font("Helvetica-Bold").fontSize(10);
-      doc.text(winAnsi(`${mark} ${slot.document_type_label}${slot.required ? " (requis)" : ""}`));
-      doc.font("Helvetica").fontSize(9).fillColor(C.graphite);
-      doc.text(winAnsi(`État : ${DOCUMENT_SLOT_STATE_LABELS[slot.state]} — ${slot.state_detail}`), { width: 500 });
-      if (slot.reason_label) doc.text(winAnsi(`Pourquoi : ${slot.reason_label}`), { width: 500 });
-      if (slot.document) {
-        doc.text(
-          winAnsi(
-            `Fichier : ${slot.document.original_name} (${slot.document.mime_type ?? "type inconnu"}, déposé le ${formatDateTimeFR(slot.document.created_at)})`
-          ),
-          { width: 500 }
-        );
+    if (!drawCerpRawBlock(doc, ctx => {
+      renderWorkshopTable(ctx, {
+        title: "Détail par type de document", bodySize: 9.5, padding: 6,
+        columns: [
+          { key: "type", label: "Document", flex: 1.5, firstLineBold: true },
+          { key: "state", label: "État et justification", flex: 2 },
+          { key: "file", label: "Fichier", flex: 1.9 },
+        ],
+        rows: d.slots.map(slot => ({
+          cells: {
+            type: `${STATE_MARK[slot.state] ?? "[?]"} ${slot.document_type_label}${slot.required ? " (requis)" : ""}`,
+            state: `${DOCUMENT_SLOT_STATE_LABELS[slot.state]} — ${slot.state_detail}` +
+              (slot.reason_label ? `\nPourquoi : ${slot.reason_label}` : ""),
+            file: slot.document
+              ? `${slot.document.original_name}\n${slot.document.mime_type ?? "type inconnu"}, déposé le ${formatDateTimeFR(slot.document.created_at)}`
+              : "—",
+          },
+          continuationLabel: slot.document_type_label,
+        })),
+        emptyLabel: "Aucun type de document au référentiel.",
+      });
+    })) {
+      heading(doc, "Détail par type de document");
+      if (d.slots.length === 0) {
+        doc.text(winAnsi("Aucun type de document au référentiel."));
       }
-      doc.fillColor(C.ink);
+
+      for (const slot of d.slots) {
+        doc.moveDown(0.35);
+        const mark = STATE_MARK[slot.state] ?? "[?]";
+        doc.font("Helvetica-Bold").fontSize(10);
+        doc.text(winAnsi(`${mark} ${slot.document_type_label}${slot.required ? " (requis)" : ""}`));
+        doc.font("Helvetica").fontSize(9).fillColor(C.graphite);
+        doc.text(winAnsi(`État : ${DOCUMENT_SLOT_STATE_LABELS[slot.state]} — ${slot.state_detail}`), { width: 500 });
+        if (slot.reason_label) doc.text(winAnsi(`Pourquoi : ${slot.reason_label}`), { width: 500 });
+        if (slot.document) {
+          doc.text(
+            winAnsi(
+              `Fichier : ${slot.document.original_name} (${slot.document.mime_type ?? "type inconnu"}, déposé le ${formatDateTimeFR(slot.document.created_at)})`
+            ),
+            { width: 500 }
+          );
+        }
+        doc.fillColor(C.ink);
+      }
     }
 
     doc.moveDown(1);

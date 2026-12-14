@@ -1,3 +1,4 @@
+import { withArchivePdfPresentation } from "../../../shared/pdf/document-theme"
 import { pdfPageTexts } from "../../../__tests__/helpers/pdf-text";
 /**
  * Rendu reel du bon de livraison et du certificat de conformite.
@@ -226,22 +227,26 @@ function preview(overrides: Partial<LivraisonPackPreview> = {}): LivraisonPackPr
 }
 
 describe("bon de livraison PDF — rendu reel", () => {
-  it("scenario 1 (BL expedie, 2 lignes) : reception complete sur deux pages", async () => {
-    const bytes = await svcRenderPackBonLivraisonPdf({ preview: preview(), version: 1 })
-    keep("50-bl-expedie", bytes)
-
-    expect(bytes.byteLength).toBeGreaterThan(1000)
-    expect(countPages(bytes)).toBe(2)
-
-    const pages = drawnPages(bytes)
-    const text = pages.join("\n")
-    expect(pages).toHaveLength(2)
-    expect(pages[1]).toContain("RÉCEPTION")
-    expect(pages[1]).toContain("Page 2 / 2")
-    expect(text).toContain("BL-2026-0142")
-    expect(text).toContain("Page 1 / 2")
-    expect(text).toContain("Page 2 / 2")
-  }, 60_000)
+  it.each([["module-v1", 2], ["module-v2", 1]] as const)(
+    "BL expédié de deux lignes, édition %s sur %i page(s) avec la réception complète",
+    async (charter, count) => {
+      const render = () => svcRenderPackBonLivraisonPdf({ preview: preview(), version: 1 })
+      const document = await withArchivePdfPresentation("bon-livraison", "bon-livraison-v1+" + charter, render)
+      if (charter === "module-v2") keep("50-bl-expedie", document)
+      expect(document.byteLength).toBeGreaterThan(1000)
+      expect(countPages(document)).toBe(count)
+      const pages = drawnPages(document)
+      expect(pages).toHaveLength(count)
+      for (const [index, page] of pages.entries()) {
+        expect(page).toContain("BL-2026-0142")
+        expect(page).toContain(`Page ${index + 1} / ${count}`)
+      }
+      for (const label of ["RÉCEPTION", "Nom et qualité", "Date", "Signature"]) {
+        expect(pages[count - 1]).toContain(label)
+      }
+    },
+    60_000
+  )
 
   it("n'imprime jamais l'identifiant technique du client", async () => {
     // Regression : l'ancienne version ecrivait `ID: <uuid>` sous la raison sociale, sur un
@@ -444,15 +449,13 @@ describe("bon de livraison PDF — rendu reel", () => {
   }, 60_000)
 
   it("les mentions ne coutent aucune page et ne repoussent pas le cadre de réception", async () => {
-    // Les mentions vivent dans le pied de chaque page et le cadre de réception reste entier sur une seconde page.
     const bytes = await svcRenderPackBonLivraisonPdf({ preview: preview(), version: 1 })
-    expect(countPages(bytes)).toBe(2)
-
+    expect(countPages(bytes)).toBe(1)
     const pages = drawnPages(bytes)
-    expect(pages).toHaveLength(2)
-    expect(pages[1]).toContain("RÉCEPTION")
-    expect(pages[1]).toContain("Pénalités de retard")
-    expect(pages[1]).toContain("Page 2 / 2")
+    expect(pages).toHaveLength(1)
+    for (const label of ["RÉCEPTION", "Signature", "Pénalités de retard", "Page 1 / 1"]) {
+      expect(pages[0]).toContain(label)
+    }
   }, 60_000)
 
   it("répète l'identité légale et les mentions sur chaque page", async () => {
@@ -512,27 +515,28 @@ describe("certificat de conformite PDF — rendu reel", () => {
     includeDocuments: false,
   }
 
-  it("scenario 5 (certificat nominal) : signature et tracabilite portees sur deux pages", async () => {
-    const bytes = await svcRenderPackCofcPdf({ preview: preview(), ...COFC })
-    keep("54-cofc-nominal", bytes)
-
-    expect(countPages(bytes)).toBe(2)
-    const pages = drawnPages(bytes)
-    const text = pages.join("\n")
-    expect(pages).toHaveLength(2)
-    expect(pages[1]).toContain("Établi par")
-    expect(pages[1]).toContain("Page 2 / 2")
-    expect(text).toContain("BL-2026-0142")
-    expect(text).toContain("MV-2026-0771")
-    expect(text).toContain("LOT-2026-0001")
-    expect(text).toContain("Page 1 / 2")
-    expect(text).toContain("Page 2 / 2")
-
-    // Le vocabulaire interne des mouvements est traduit : un client ne lit pas `OUT`/`POSTED`.
-    expect(text).toContain("Sortie")
-    expect(text).toContain("Comptabilisé")
-    expect(text).not.toMatch(/\bPOSTED\b/)
-  }, 60_000)
+  it.each([["module-v1", 2], ["module-v2", 1]] as const)(
+    "certificat %s sur %i page(s) avec la signature et la traçabilité",
+    async (charter, count) => {
+      const bytes = await withArchivePdfPresentation("bon-livraison", "cofc-v1+" + charter, () =>
+        svcRenderPackCofcPdf({ preview: preview(), ...COFC })
+      )
+      if (charter === "module-v2") keep("54-cofc-nominal", bytes)
+      expect(countPages(bytes)).toBe(count)
+      const pages = drawnPages(bytes)
+      expect(pages).toHaveLength(count)
+      expect(pages[count - 1]).toContain("Établi par")
+      for (const [index, page] of pages.entries()) {
+        expect(page).toContain(`Page ${index + 1} / ${count}`)
+      }
+      const text = pages.join("\n")
+      for (const label of ["BL-2026-0142", "MV-2026-0771", "LOT-2026-0001", "Sortie", "Comptabilisé"]) {
+        expect(text).toContain(label)
+      }
+      expect(text).not.toMatch(/\bPOSTED\b/)
+    },
+    60_000
+  )
 
   it("laisse un code de mouvement inconnu tel quel plutot que d'inventer un libelle", async () => {
     const p = preview()

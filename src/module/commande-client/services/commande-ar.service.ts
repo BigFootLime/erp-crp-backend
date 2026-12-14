@@ -318,9 +318,9 @@ export async function buildCommandeArPdfBuffer(params: {
         emptyLabel: "Aucune ligne sur cette commande.",
       });
 
-      ctx.section("Totaux", { cohesion: 32 });
+      ctx.section("Totaux", { cohesion: ctx.moduleTint ? 58 : 32 });
       const totalHtBottom = ctx.field("Total HT", formatCurrencyEUR(params.totalHt), 38, half);
-      const totalTtcBottom = ctx.field(
+      const totalTtcBottom = ctx.total(
         "Total TTC",
         formatCurrencyEUR(params.totalTtc),
         38 + half + 16,

@@ -1,3 +1,4 @@
+import { formatWorkshopDuration } from "../../../shared/pdf/workshop-duration";
 import type { CerpDocumentContext } from "../../../shared/pdf/cerp-document";
 import { formatQuantity, type OfDocumentPayload } from "../domain/of-document";
 
@@ -35,8 +36,8 @@ export function renderEditorialOfOperations(ctx: CerpDocumentContext, payload: O
         {label:"Machine", value:phase.machine ?? phase.familyLabel},
         {label:"Centre / famille", value:[phase.centre,phase.familyLabel].filter(Boolean).join(" — ") || null},
         ...(phase.programme || phase.programmeManquant ? [{label:"Programme", value:phase.programme ?? "À obtenir avant lancement"}] : []),
-        {label:"Temps par pièce", value:`${decimalHours(phase.tempsUnitaireH)} h / pièce`},
-        {label:"Temps de réglage", value:`${decimalHours(phase.preparationH)} h`},
+        {label:"Temps par pièce", value:ctx.moduleTint ? formatWorkshopDuration(phase.tempsUnitaireH) : `${decimalHours(phase.tempsUnitaireH)} h / pièce`},
+        {label:"Temps de réglage", value:ctx.moduleTint ? formatWorkshopDuration(phase.preparationH) : `${decimalHours(phase.preparationH)} h`},
         {label:"Quantité de base", value:formatQuantity(phase.quantiteBase)},
         {label:"Fabrication prévue", value:phase.fabricationLabel},
         {label:"Charge totale", value:phase.finalLabel},

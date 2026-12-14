@@ -1,3 +1,5 @@
+import { pdfPageTexts } from "./helpers/pdf-text";
+import { withArchivePdfPresentation } from "../shared/pdf/document-theme";
 import { describe, expect, it, vi } from "vitest";
 import { svcRenderAsbuiltPdf } from "../module/asbuilt/services/asbuilt-pdf.service";
 import { renderPieceDocumentDossierPdf } from "../module/pieces-techniques/services/piece-document-dossier-pdf.service";
@@ -17,6 +19,51 @@ function pdf(bytes: Buffer, multiPage = false) {
 }
 
 describe("Secondary PDF families / immutable layout fixtures", () => {
+  it.each(["module-v1", "module-v2"])("retains the evidence and masked names in %s", async charter => {
+    const of = { of_numero: "OF-DEMO-24" };
+    const unit = { qty: 6, unit: "u" };
+    const delivery = { bon_livraison_numero: "BL-DEMO-22" };
+    const date = at.toISOString();
+    const preview = {
+      lot: { lot_code: "LOT-DEMO-018", article_code: "BAG-022", article_designation: "Bague usinée", supplier_lot_code: "MAT-001" },
+      personal_data_masked: true,
+      ofs: [{ numero: of.of_numero, statut: "TERMINE", piece_code: "BAG-022" }],
+      bon_livraisons: [{ numero: delivery.bon_livraison_numero, statut: "SHIPPED", reception_date_signature: date }],
+      non_conformities: [{ reference: "NC-012", status: "CLOSED", severity: "LOW", due_date: date }],
+      pack_versions: [{ version: 1, status: "GENERATED", generated_at: date, generated_by: { label: "Recette PDF" } }],
+      checks: { open_non_conformities: 0, overdue_non_conformities: 0 },
+      coverage_warnings: [{ level: "danger", message: "Vérifier le certificat du pied à coulisse." }],
+      enrichment: {
+        lot_status: { current: "LIBERE" },
+        technical_versions: [{ ...of, indice: "C", plan_reference: "PLAN-042", snapshot_sha256: null }],
+        consumed_lots: [{ ...of, ...unit, effective_at: date, article_code: "MAT-PI-11", supplier_lot_code: "MAT-001", lot_code: "L-MAT-012", status: "COMPENSATED" }],
+        operations: [{ ...of, operators: ["OP-ANON-42"], designation: "Rectification", phase: 10, machine_code: "RECT-001", clocking_count: 2, real_minutes: 20, planned_minutes: 25 }],
+        production_receipts: [{ ...of, created_at: date, qty_ok: 6, qty_scrap: 0, qty_rework: 1, quality_status: "OK" }],
+        stock_movements: [{ ...unit, movement_type: "OUT", movement_no: "MV-042", status: "POSTED", effective_at: date }],
+        controls: [{ reference: "CQ-025", control_type: "Contrôle final", verdict_computed: "PASS", control_date: date, plan_version: 3, plan_snapshot_sha256: null, qty_controlled: 6, qty_conforming: 6, unit: "u" }],
+        measurements: [
+          { characteristic: "Diamètre", tolerance_min: 7.98, tolerance_max: 8.02, measured_value: 8.01, unit: "mm", measured_at: date, result: "OK", instrument_code: "PIED-08", instrument_id: "8", certificate_valid_at_measure: false },
+          { characteristic: "Longueur", tolerance_min: 19.9, tolerance_max: 20.1, measured_value: 20, unit: "mm", measured_at: date, result: "OK", instrument_code: "MIC-01", instrument_id: "1", certificate_number: "CERT-018", certificate_valid_at_measure: true },
+        ],
+        release_decisions: [{ ...unit, decision: "Contrôle", verdict: "OK", decided_at: date, derogation_code: "DER-041" }],
+        derogations: [{ code: "DER-041", status: "CLOSED", consumed_qty: 1, max_qty: 1, unit: "u", valid_to: date }],
+        allocations: [{ ...delivery, ...unit, designation: "Bague usinée", stock_movement_line_id: null }],
+        delivery_proofs: [{ ...delivery, delivered_at: date, received_by_name: "Atelier démo", proof_type: "Signature" }],
+      },
+    } as unknown as Parameters<typeof svcRenderAsbuiltPdf>[0]["preview"];
+    const bytes = await withArchivePdfPresentation("asbuilt", "dossier+" + charter, () =>
+      svcRenderAsbuiltPdf({ preview, version: 2, generatedAt: at, signataireLabel: "Recette PDF", commentaire: "Échantillon fictif." })
+    );
+    const pages = pdfPageTexts(bytes);
+    expect(pages.length).toBeGreaterThan(1);
+    const text = pages.join(" ").normalize("NFD").replace(/[\u0300-\u036f\s]/g, "").toUpperCase();
+    for (const token of ["OP-ANON-42", "PSEUDONYMISES", "PLAN-042", "L-MAT-012", "RECT-001", "MV-042",
+      "CQ-025", "MIC-01", "CERT-018", "AUCUNCERTIFICATCONFORMEVALIDE", "DER-041", "BL-DEMO-22",
+      "SANSMOUVEMENTDESORTIE", "NC-012", "GENERATED", "DEFINITIONFIGEENONDOCUMENTEE"]) {
+      expect(text).toContain(token);
+    }
+  });
+
   it.each([1, 30])("as-built with %i linked OFs and coverage warnings", async count => {
     const preview = {
       lot: { lot_code: "LOT-STYLE-001", article_code: "PT-STYLE-001", article_designation: "Bague de démonstration", supplier_lot_code: null },
@@ -47,6 +94,15 @@ describe("Secondary PDF families / immutable layout fixtures", () => {
       matricule: `DEMO-${i + 1}`, name: "Démonstration", surname: "PDF", week_start: "2026-10-05", week_end: "2026-10-11",
       worked_minutes: 2400, contract_minutes: 2100, overtime_25_minutes: 300, overtime_50_minutes: 0, absence_minutes: 0,
     }))), true);
+  });
+  it("prints workshop durations on the payroll recap without changing the CSV units", async () => {
+    const bytes = await buildPayrollPdf({ periodStart: "2026-10-01", periodEnd: "2026-10-31" }, [{
+      matricule: "DEMO-01", name: "Essai", surname: "Équipe", week_start: "2026-10-05", week_end: "2026-10-11",
+      worked_minutes: 90, contract_minutes: 48, overtime_25_minutes: 15, overtime_50_minutes: 30, absence_minutes: 0,
+    }]);
+    const text = pdfPageTexts(bytes).join("").replace(/\s+/g, "");
+    for (const label of ["1h30min", "48min", "15min", "30min"]) expect(text).toContain(label);
+    expect(text).not.toContain("1.50");
   });
   it("project status with empty and populated sections", async () => {
     const report = {

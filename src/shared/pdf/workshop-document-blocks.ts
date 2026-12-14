@@ -1,4 +1,5 @@
-import { CERP_DOC_COLORS as C, CONTENT_WIDTH, toPdfSafeText, type CerpDocumentContext } from "./cerp-document"
+import { MODULE_PAPER } from "./module-document-layout"
+import { CERP_DOC_COLORS, CONTENT_WIDTH, toPdfSafeText, type CerpDocumentContext } from "./cerp-document"
 import { sectionHeight } from "./editorial-document-blocks"
 
 const X = 38
@@ -98,15 +99,23 @@ export function renderWorkshopBoxes(ctx: CerpDocumentContext, boxes: readonly Wo
     return
   }
   ctx.ensureSpace(height + 10)
+  const C = ctx.moduleTint ? MODULE_PAPER : CERP_DOC_COLORS
   const top = ctx.y
   measured.forEach((item, index) => {
     const x = X + index * (width + gap)
-    if (item.box.backgroundColor)
-      ctx.doc.save().rect(x, top, width, height).fill(item.box.backgroundColor).restore()
-    ctx.doc.save().rect(x, top, width, headingHeight).fill(C.graphite).restore()
-    ctx.doc.font("Helvetica-Bold").fontSize(10).fillColor(C.paper)
+    if (ctx.moduleTint) {
+      // La teinte planning figée par client reste visible sur l'ensemble du bloc.
+      ctx.doc.save().roundedRect(x, top, width, height, 7).clip()
+      if (item.box.backgroundColor) ctx.doc.rect(x, top, width, height).fill(item.box.backgroundColor)
+      ctx.doc.rect(x, top, width, headingHeight).fill(ctx.moduleTint).restore()
+    } else {
+      if (item.box.backgroundColor) ctx.doc.save().rect(x, top, width, height).fill(item.box.backgroundColor).restore()
+      ctx.doc.save().rect(x, top, width, headingHeight).fill(C.graphite).restore()
+    }
+    ctx.doc.font("Helvetica-Bold").fontSize(10).fillColor(ctx.moduleTint ? C.ink : C.paper)
     item.title.forEach((line, i) => ctx.text(line, x + pad, top + headingPad + i * 12, { width: width - pad * 2 }))
-    ctx.doc.save().lineWidth(0.8).strokeColor(C.graphite).rect(x, top, width, height).stroke().restore()
+    if (ctx.moduleTint) ctx.doc.save().lineWidth(0.8).strokeColor(C.hairline).roundedRect(x, top, width, height, 7).stroke().restore()
+    else ctx.doc.save().lineWidth(0.8).strokeColor(C.graphite).rect(x, top, width, height).stroke().restore()
     let y = top + headingHeight + pad
     const columns = item.box.columns ?? 1
     const dividerX = x + pad + item.fieldWidths[0] + gap / 2
@@ -132,12 +141,17 @@ export function renderWorkshopBoxes(ctx: CerpDocumentContext, boxes: readonly Wo
 }
 
 export type WorkshopTableColumn = { key: string; label: string; flex: number; bold?: boolean; firstLineBold?: boolean; align?: "left" | "right" }
-export type WorkshopTableRow = { cells: Record<string, string>; continuationLabel?: string }
+export type WorkshopTableRow = {
+  cells: Record<string, string>
+  continuationLabel?: string
+  severity?: "info" | "warning" | "danger"
+}
 
 /** A titled handwriting area without a redundant empty table heading. */
 export function renderWorkshopWritingArea(ctx: CerpDocumentContext, title: string, height = 52): void {
   ctx.section(title, { cohesion: height + 10 })
-  ctx.doc.save().lineWidth(0.65).strokeColor(C.graphite).rect(X, ctx.y, CONTENT_WIDTH, height).stroke().restore()
+  if (ctx.moduleTint) ctx.doc.save().lineWidth(0.75).strokeColor(ctx.colors.hairline).roundedRect(X, ctx.y, CONTENT_WIDTH, height, 6).stroke().restore()
+  else ctx.doc.save().lineWidth(0.65).strokeColor(CERP_DOC_COLORS.graphite).rect(X, ctx.y, CONTENT_WIDTH, height).stroke().restore()
   ctx.y += height + 12
 }
 
@@ -177,15 +191,17 @@ export function renderWorkshopTable(ctx: CerpDocumentContext, table: {
   if (table.title) ctx.section(table.title, { cohesion: headHeight + firstReserve + 10 })
   if (!rows.length) { ctx.notes(table.emptyLabel ?? "Aucune donnée enregistrée."); return }
 
+  const C = ctx.moduleTint ? MODULE_PAPER : CERP_DOC_COLORS
   const grid = (top: number, height: number, background?: string) => {
     if (background) ctx.doc.save().rect(X, top, CONTENT_WIDTH, height).fill(background).restore()
-    ctx.doc.save().lineWidth(0.65).strokeColor(C.graphite).rect(X, top, CONTENT_WIDTH, height).stroke()
+    ctx.doc.save().lineWidth(0.65).strokeColor(ctx.moduleTint ? C.hairline : C.graphite).rect(X, top, CONTENT_WIDTH, height).stroke()
     positions.slice(1).forEach(x => ctx.doc.moveTo(x, top).lineTo(x, top + height).stroke())
     ctx.doc.restore()
   }
   const drawHead = () => {
-    grid(ctx.y, headHeight, C.wash)
-    ctx.doc.font("Helvetica-Bold").fontSize(8.5).fillColor(C.graphite)
+    if (ctx.moduleTint) ctx.doc.save().roundedRect(X, ctx.y, CONTENT_WIDTH, headHeight, 5).fill(MODULE_PAPER.table).restore()
+    else grid(ctx.y, headHeight, C.wash)
+    ctx.doc.font("Helvetica-Bold").fontSize(8.5).fillColor(ctx.moduleTint ? C.paper : C.graphite)
     head.forEach((lines, index) => lines.forEach((line, i) => ctx.text(line, positions[index] + pad, ctx.y + pad + i * 11,
       { width: widths[index] - pad * 2, align: columns[index].align ?? "left" })))
     ctx.y += headHeight
@@ -208,10 +224,12 @@ export function renderWorkshopTable(ctx: CerpDocumentContext, table: {
       const capacity = Math.max(1, Math.floor((ctx.contentBottom - ctx.y - pad * 2 - 8) / leading))
       const chunk = Math.min(count - offset, capacity)
       const height = Math.min(ctx.contentBottom - ctx.y - 8, Math.max(minimum, chunk * leading + pad * 2))
-      grid(ctx.y, height)
+      grid(ctx.y, height, ctx.moduleTint && rowIndex % 2 ? MODULE_PAPER.row : undefined)
       columns.forEach((column, index) => {
+        const severity = ctx.moduleTint && index === 0 ? row.severity : undefined
+        const ink = severity === "danger" ? "#B91C1C" : severity === "warning" ? "#92400E" : C.ink
         lines[index].slice(offset, offset + chunk).forEach((line, i) => {
-          ctx.doc.font(column.bold || (column.firstLineBold && offset + i === 0) ? "Helvetica-Bold" : "Helvetica").fontSize(body).fillColor(C.ink)
+          ctx.doc.font(column.bold || (column.firstLineBold && offset + i === 0) ? "Helvetica-Bold" : "Helvetica").fontSize(body).fillColor(ink)
           ctx.text(line, positions[index] + pad, ctx.y + pad + i * leading, { width: widths[index] - pad * 2, align: column.align ?? "left" })
         })
       })

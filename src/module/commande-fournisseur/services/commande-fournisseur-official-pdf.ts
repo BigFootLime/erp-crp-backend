@@ -123,11 +123,11 @@ export async function renderSupplierPurchaseOrderOfficialPdf(input: { archive: A
       columns: [
         { key: "pos", label: "N°", flex: 0.35, align: "right" }, { key: "reference", label: "Référence", flex: 1.05 },
         { key: "designation", label: "Désignation", flex: 2.5 }, { key: "quantity", label: "Qté", flex: 0.7, align: "right" },
-        { key: "unit", label: "U", flex: 0.45 }, { key: "price", label: "PU HT", flex: 1, align: "right" },
-        { key: "vat", label: "TVA", flex: 0.7, align: "right" }, { key: "total", label: "Total HT", flex: 1.1, align: "right" },
+        { key: "unit", label: "U", flex: ctx.moduleTint ? 0.6 : 0.45 }, { key: "price", label: "PU HT", flex: 1, align: "right" },
+        { key: "vat", label: "TVA", flex: ctx.moduleTint ? 0.85 : 0.7, align: "right" }, { key: "total", label: "Total HT", flex: 1.1, align: "right" },
       ], rows, emptyLabel: "Aucune ligne active.",
     });
-    ctx.section("Totaux");
+    ctx.section("Totaux", ctx.moduleTint ? { cohesion: 98 } : undefined);
     const totalTop = ctx.y;
     const subtotalBottom = Math.max(
       ctx.field("Total HT", money(source.totals.total_ht, source.currency), 38, 140),
@@ -137,7 +137,7 @@ export async function renderSupplierPurchaseOrderOfficialPdf(input: { archive: A
     ctx.y = Math.max(totalTop + 34, subtotalBottom + 8);
     const totalBottom = Math.max(
       ctx.field("TVA", money(source.totals.total_vat, source.currency), 38, 190),
-      ctx.field("Total TTC", money(source.totals.total_ttc, source.currency), 275, 244)
+      ctx.total("Total TTC", money(source.totals.total_ttc, source.currency), 275, 244)
     );
     ctx.y = Math.max(ctx.y, totalBottom + 7);
     if (source.public_comment) ctx.notesSection("Instructions", source.public_comment);
