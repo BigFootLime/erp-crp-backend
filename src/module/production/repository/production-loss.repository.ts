@@ -1,3 +1,4 @@
+import {readOperationReadinessTx} from './operation-readiness.repository';
 import type { PoolClient } from 'pg';
 import pool from '../../../config/database';
 import { HttpError } from '../../../utils/httpError';
@@ -36,8 +37,11 @@ export async function readLossesTx(tx: Db, ofId: number) {
         loss: number;
         covered: number;
         potential: boolean;
+        material: boolean;
     }>(`
-    SELECT o.id::text,o.designation AS label,o.status::text,o.phase,COALESCE((SELECT sum(qty_scrap) FROM public.production_quantity_declarations WHERE operation_id=o.id),0)::float8 AS loss,
+    SELECT o.id::text,o.designation AS label,o.status::text,o.phase,
+      EXISTS(SELECT 1 FROM public.of_material_needs n WHERE n.operation_id=o.id AND n.of_id=o.of_id
+        AND n.superseded_at IS NULL AND n.need_kind='MATIERE') AS material,COALESCE((SELECT sum(qty_scrap) FROM public.production_quantity_declarations WHERE operation_id=o.id),0)::float8 AS loss,
       COALESCE((SELECT sum(c.quantity) FROM public.production_loss_complements c JOIN public.ordres_fabrication f ON f.id=c.complement_of_id
         WHERE c.source_operation_id=o.id AND f.statut::text<>'ANNULE'),0)::float8 AS covered,
       EXISTS(SELECT 1 FROM public.production_material_debits d WHERE d.operation_id=o.id AND d.quantity_kind='POTENTIAL' AND d.compensates_id IS NULL
@@ -63,10 +67,26 @@ export async function readLossesTx(tx: Db, ofId: number) {
         reference: demand.reference, dueDate: demand.dueDate, quantity: demand.quantity,
         candidates: demand.candidates.map(({clientId: _client, ...candidate}) => candidate),
     }));
-    return { of, commercialShortfall, shortfall, shortfalls, assignments: shortfall.assignments,
+    // Never call a conversion deficit a scrap declaration. Raw blanks
+    // are not individual finished pieces. Reuse the complement ledger with
+    // an explicit basis and its own snapshot in finished-piece units.
+    const cuts=operations.some(op=>op.material) && of.status!=="ANNULE"
+      ? (await readOperationReadinessTx(tx,ofId)).operations.flatMap(op=>
+          op.blanks && op.blanks.missingPieces>0 ? [{operationId:op.id,phase:op.phase,label:op.label,...op.blanks}]:[])
+      : []
+    const limiting=cuts.sort((a,b)=>a.coveredPieces-b.coveredPieces || a.phase-b.phase)[0]
+    const blankComplements=complements.filter(c=>c.status!=="ANNULE" && cuts.some(cut=>c.operationId===cut.operationId))
+      .reduce((n,c)=>n+Number(c.quantity),0)
+    const blankShortage=limiting ? {...limiting,
+      coveredByComplements:blankComplements,
+      toPrepare:limiting.cutClosed && !shortfalls.length && !shortfall.assignments.length &&
+        !shortfall.settlementPending && of.status!=="CLOTURE" ?
+        Math.max(0, Math.min(limiting.missingPieces,of.launched-of.produced)-blankComplements):0
+    } : null
+    return { of, blankShortage, commercialShortfall, shortfall, shortfalls, assignments: shortfall.assignments,
         settlementPending: shortfall.settlementPending, candidateOrders: shortfalls[0]?.candidates ?? [],
         operations: operations.map(op => ({ ...op, remaining: Math.max(0, op.loss - op.covered) })), complements,
-        version: materialPropertiesFingerprint({ of, operations, complements, shortfalls, assignments: shortfall.assignments }) };
+        version: materialPropertiesFingerprint({ of, operations, complements, blankShortage, shortfalls, assignments: shortfall.assignments }) };
 }
 export async function readProductionLosses(ofId: number) {
     const tx = await pool.connect();
@@ -116,7 +136,7 @@ export async function createLossComplementTx(tx: PoolClient, ofId: number, body:
             throw new HttpError(409,'PRODUCTION_SHORTFALL_CAPACITY','Quantité insuffisante sur l’OF de reprise.');
         return writeShortfallAssignment(tx,ofId,demand,body,audit);
     }
-    const request = { ofId, operationId: body.operationId, quantity: body.quantity, reason: body.reason, actor: audit.user_id,
+    const request = { ofId, ...(body.basis==='BLANKS'?{basis:'BLANKS'}:{}), operationId: body.operationId, quantity: body.quantity, reason: body.reason, actor: audit.user_id,
     };
     const previous = (await tx.query<{
         complement_of_id: number;
@@ -135,13 +155,18 @@ export async function createLossComplementTx(tx: PoolClient, ofId: number, body:
     const operation = current.operations.find(op => op.id === body.operationId);
     if (!operation)
         throw new HttpError(404, 'OF_OPERATION_NOT_FOUND', 'Opération introuvable dans cet OF.');
-    assertDefinitiveLoss({ ...operation, quantity: body.quantity });
+    if(body.basis==="BLANKS"){
+      const gap=current.blankShortage
+      if(!gap || operation.id!==gap.operationId || !gap.cutClosed || operation.status!=="DONE" ||
+          !Number.isSafeInteger(body.quantity) || body.quantity<1 || body.quantity>gap.toPrepare)
+        throw new HttpError(409,"BLANK_COMPLEMENT_EXCEEDS_SHORTFALL","Le manque de bruts ne justifie plus cette quantité. Actualisez le bilan avant de confirmer.")
+    } else assertDefinitiveLoss({ ...operation, quantity: body.quantity });
     const generated = await createRecursiveOrdresFabrication(tx, { source_type: 'MANUAL', commande_id: current.of.commande_id, commande_numero: null,
         commande_ligne_id: current.of.commande_ligne_id, livraison_affaire_id: current.of.affaire_id, client_id: current.of.client_id,
         root_article_id: current.of.article_id, root_piece_technique_id: current.of.piece_technique_id, root_pinned_version_id: current.of.piece_technique_version_id,
         qty_to_produce: body.quantity, user_id: audit.user_id, force_preparation: true });
     await tx.query(`INSERT INTO public.production_loss_complements(source_of_id,source_operation_id,complement_of_id,quantity,loss_snapshot,reason,request_key,request_payload,created_by)
-      VALUES($1,$2::uuid,$3,$4,$5::jsonb,$6,$7::uuid,$8::jsonb,$9)`, [ofId, body.operationId, generated.root_of_id, body.quantity, JSON.stringify(operation), body.reason, body.idempotencyKey, JSON.stringify(request), audit.user_id]);
+      VALUES($1,$2::uuid,$3,$4,$5::jsonb,$6,$7::uuid,$8::jsonb,$9)`, [ofId, body.operationId, generated.root_of_id, body.quantity, JSON.stringify(body.basis==="BLANKS"?{...operation,basis:"BLANKS",blanks:current.blankShortage}:operation), body.reason, body.idempotencyKey, JSON.stringify(request), audit.user_id]);
     await preparationAudit(tx, audit, ofId, 'production.loss.complement', { operation, complement_of_id: generated.root_of_id, quantity: body.quantity, reason: body.reason });
     await preparationAudit(tx, audit, generated.root_of_id, 'production.of.create', { source_of_id: ofId, source_operation_id: body.operationId, quantity: body.quantity, reason: body.reason, preparation_required: true });
     return { ofId: generated.root_of_id, replayed: false };

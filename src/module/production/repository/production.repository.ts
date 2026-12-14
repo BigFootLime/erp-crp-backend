@@ -1,3 +1,4 @@
+import { WORKSHOP_INSTRUCTION_JOINS } from "./workshop-instructions.sql";
 import type { CutPlan } from '../domain/of-cut-plan';
 import { OF_FLOW_JOINS, ofReceiptStateSql } from "./of-flow.sql";
 import { confirmDraftCutPlanTx, saveCutPlanTx } from './of-cut-plan.repository';
@@ -3065,6 +3066,8 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
     phase: number;
     designation: string;
     type_operation: string | null;
+    consignes: string | null;
+    numero_programme: string | null;
     active_revision: boolean;
     declared_good: number | null;
     declared_processed: number | null;
@@ -3109,7 +3112,7 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
         op.of_id::text AS of_id,
         op.phase::int AS phase,
         op.designation,
-        source.type_operation::text AS type_operation,
+        workshop.kind AS type_operation, workshop.instruction AS consignes, workshop.program AS numero_programme,
         (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE')) AS active_revision,
         declaration.good AS declared_good,
         declaration.processed AS declared_processed,
@@ -3146,6 +3149,7 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
       FROM of_operations op
       JOIN ordres_fabrication o ON o.id = op.of_id
       LEFT JOIN public.pieces_techniques_operations source ON source.id=op.source_piece_operation_id
+      ${WORKSHOP_INSTRUCTION_JOINS}
       LEFT JOIN LATERAL (
         SELECT sum(qty_good)::float8 AS good, sum(qty_good+qty_scrap+qty_rework+qty_pending_control)::float8 AS processed
           FROM public.production_quantity_declarations WHERE operation_id=op.id
@@ -3182,6 +3186,8 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
     phase: row.phase,
     designation: row.designation,
     type_operation: row.type_operation,
+    consignes: row.consignes,
+    numero_programme: row.numero_programme,
     active_revision: row.active_revision,
     declared_good: row.declared_good,
     declared_processed: row.declared_processed,
@@ -3283,6 +3289,7 @@ export async function repoListOrdresFabrication(filters: ListOfQueryDTO): Promis
     quantite_rebut: number;
     statut: OrdreFabricationListItem["statut"];
     flow_stage: OrdreFabricationListItem["flow_stage"];
+    workshop_phase: OrdreFabricationListItem["workshop_phase"];
     priority: OrdreFabricationListItem["priority"];
     date_lancement_prevue: string | null;
     date_fin_prevue: string | null;
@@ -3325,6 +3332,7 @@ export async function repoListOrdresFabrication(filters: ListOfQueryDTO): Promis
         ops.total_ops,
         ops.done_ops,
         flow.flow_stage,
+        CASE flow.flow_stage WHEN 'CONTROL' THEN ops.next_step WHEN 'STOCK' THEN ops.final_step END AS workshop_phase,
         o.technical_readiness
       FROM ordres_fabrication o
       JOIN pieces_techniques pt ON pt.id = o.piece_technique_id
@@ -3364,6 +3372,7 @@ export async function repoListOrdresFabrication(filters: ListOfQueryDTO): Promis
     quantite_rebut: Number(r.quantite_rebut),
     statut: r.statut,
     flow_stage: r.flow_stage,
+    workshop_phase: r.workshop_phase,
     priority: r.priority,
     date_lancement_prevue: r.date_lancement_prevue,
     date_fin_prevue: r.date_fin_prevue,

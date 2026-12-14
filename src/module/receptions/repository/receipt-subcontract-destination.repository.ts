@@ -1,3 +1,5 @@
+import type { OfReceiptBodyDTO } from "../../production/validators/production.validators";
+import { readOfDeliveryAffairs } from "../../production/repository/of-document-commercial.repository";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { generateStockLotCode } from "../../../shared/codes/stock-lot-code.service";
@@ -94,9 +96,11 @@ export async function routeConformingSubcontractReturn(tx: PoolClient, input: Re
   acceptedLot?: { id: string; articleId: string };
   customerId?: string;
   supplierMaterial?: true;
+  manualBags?: OfReceiptBodyDTO["manual_bags"];
 }) {
   const operation = await readOperation(tx, input.ofId, input.operationId);
   if (!operation.final || (await readSubcontractSuccessors(tx, input.operationId)).length) {
+    if (input.manualBags?.length) throw new HttpError(409,"SUBCONTRACT_WIP_NO_PACKAGING","Ce retour poursuit sa gamme sans mise en stock finale.");
     const result = { destination: "NEXT_OPERATION" as const };
     if (!input.acceptedLot) await processingEvent(tx, input.lineId, input.actor, SUBCONTRACT_WIP_RELEASED, {
       ...result, originIds: input.sources.map(origin => origin.originId), quantity: input.quantity,
@@ -128,9 +132,10 @@ export async function routeConformingSubcontractReturn(tx: PoolClient, input: Re
   const version = (await tx.query<{ updated_at: string }>(`UPDATE public.ordres_fabrication SET
     quantite_bonne=$2,updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1 RETURNING updated_at::text`,
   [input.ofId, posted.previous + input.quantity, input.actor.user_id])).rows[0].updated_at;
+  const affairs = (await readOfDeliveryAffairs(tx,input.ofId)).map(({affaire_id,reference})=>({affaire_id,reference}));
   const receipt = await createOfReceiptTx(tx, {
     of_id: input.ofId, idempotency_key: input.idempotencyKey, audit: input.actor, treatmentReturn: true,
-    body: { article_id: lot.articleId, qty_ok: input.quantity, qty_scrap: 0, qty_rework: 0, unite: input.unit,
+    body: { manual_bags:input.manualBags, article_id: lot.articleId, qty_ok: input.quantity, qty_scrap: 0, qty_rework: 0, unite: input.unit,
       location_id: source.location_id, lot_id: lot.id, lot_mode: "EXISTING", quality_status: "LIBERE",
       expected_of_updated_at: new Date(version).toISOString(), commentaire: input.acceptedLot
         ? "Retour terminal accepté sous dérogation client" : "Retour conforme de la dernière opération de traitement" },
@@ -149,7 +154,9 @@ export async function routeConformingSubcontractReturn(tx: PoolClient, input: Re
       throw new HttpError(409, "SUBCONTRACT_CONCESSION_CUSTOMER_DEMAND_REQUIRED", "La réservation doit appartenir au client qui a accepté la dérogation.");
   }
   const result = { destination: "FINISHED_STOCK" as const, productionReceiptId: receipt.receipt_id,
-    stockLotId: lot.id, laneDistribution: receipt.lane_distribution };
+    stockLotId: lot.id, laneDistribution: receipt.lane_distribution,
+    ...(receipt.label_batches?.length ? {labels: { ofId:input.ofId, lotId:lot.id, lotCode:receipt.lot_code,
+      movementId:receipt.stock_movement_id, unit:input.unit, batches:receipt.label_batches, affairs }} : {}) };
   await processingEvent(tx, input.lineId, input.actor, SUBCONTRACT_FINISHED_STOCK, { ...result, operationId: input.operationId,
     originIds: input.sources.map(origin => origin.originId),
     originQuantities: Object.fromEntries(input.sources.map(origin => [origin.originId, origin.quantity])),

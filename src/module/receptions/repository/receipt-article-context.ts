@@ -53,3 +53,10 @@ export const receiptOperatorKindSql = `CASE WHEN a.article_category='matiere' AN
       AND plan.piece_version_id IS NULL AND plan.operation_code IS NULL
       AND (plan.article_id IS NOT NULL OR plan.piece_technique_id IS NOT NULL OR plan.famille_id IS NOT NULL))
   THEN 'MP' END`;
+
+// The supplier order and the receipt must require the same certificate.
+// In both queries the alias "a" denotes public.articles.
+export const receiptRequiredCertificateSql = `CASE
+      WHEN a.article_category='matiere' THEN 'CERTIFICAT_MATIERE'
+      WHEN EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=a.id) THEN 'CERTIFICAT_TRAITEMENT'
+      ELSE NULL END`;

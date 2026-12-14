@@ -7,6 +7,12 @@ import { PAPER_SUBCONTRACT_ISSUE_COMMAND, type PaperDepartureProof } from "./sub
 export const SUBCONTRACT_RETURN_VERIFIED = "SUBCONTRACT_RETURN_VERIFIED";
 
 type RecordedReturn = {
+  quantityGood?: number;
+  quantityIsolated?: number;
+  goodAppearanceConfirmed?: boolean;
+  requirementsConfirmed?: boolean;
+  comment?: string;
+  disposition?: "AS_IS" | "SUPPLIER_NC";
   verdict: "CONFORME" | "NON_CONFORME";
   appearance: "OK" | "NOK";
   nonConformityId: string | null;

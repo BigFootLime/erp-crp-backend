@@ -28,6 +28,11 @@ export type SupplierPurchaseOrderSnapshot = {
     position: number; reference: string | null; designation: string; unit: string | null;
     quantity: string; unit_price_ht: string | null; discount_pct: string | null;
     vat_pct: string | null; net_ht: string | null; need_date: string | null;
+    stock_unit?: string | null; conversion_factor?: string | null; lead_days?: number | null;
+    required_certificate?: "CERTIFICAT_MATIERE" | "CERTIFICAT_TRAITEMENT" | null;
+    quality_requirements?: { type: string; valeur?: string; obligatoire?: boolean }[];
+    expected_documents?: string[];
+    internal_source?: { article: string | null; order: string | null };
   }>;
   totals: { total_ht: string; total_discount: string; total_vat: string; freight_ht: string; total_ttc: string };
   issuer: LegalParty;
@@ -71,6 +76,55 @@ export function supplierPoPriceSupplement(line: SupplierPurchaseOrderSnapshot['l
   return supplement===0 ? null : supplement;
 }
 
+const qualityLabels: Record<string, string> = {
+  BON_LIVRAISON: "Bon de livraison", CERTIFICAT_MATIERE: "Certificat matière (CCPU)", CERTIFICAT_TRAITEMENT: "Certificat de traitement",
+  CERTIFICAT_CONFORMITE: "Certificat de conformité", LOT: "Lot", COULEE: "Coulée",
+  PLAN_INDICE: "Plan et indice", CONTROLE_RECEPTION: "Contrôle à réception",
+  SPECIFICATION: "Spécification", AUTRE: "Autre exigence",
+}
+
+type SupplierLine = SupplierPurchaseOrderSnapshot["lines"][number]
+
+export function supplierPoLineDetails(line: SupplierLine, draft = false, currency = "EUR"): string | null {
+  const bar = /^barres?$/i.test(line.unit?.trim() ?? "")
+  const stockUnit = line.stock_unit?.trim()
+  const details: string[] = []
+  if (draft && line.internal_source) {
+    const {article, order} = line.internal_source
+    if (article) details.push(`Article CRP · ${article}`)
+    if (order) details.push(`Besoin de l’OF · ${order}`)
+  }
+  if (bar && stockUnit && /^(mm|m|cm)$/i.test(stockUnit) && Number(line.conversion_factor) > 0) {
+    details.push(`Longueur commandée · ${quantity(line.conversion_factor!)} ${stockUnit} par barre`)
+  }
+  if (line.need_date) details.push(`Date demandée · ${formatDateFR(line.need_date)}`)
+  if (line.lead_days != null) details.push(`Délai indicatif · ${line.lead_days} jour${line.lead_days > 1 ? "s" : ""}`)
+  const mandatory = new Set<string>()
+  const optional = new Set<string>()
+  for (const item of line.quality_requirements ?? []) {
+    const label = qualityLabels[item.type] ?? "Exigence"
+    const value = item.valeur?.trim()
+      .replace(/^diametre_mm\s*:/, "Diamètre ·")
+      .replace(/^longueur_mm\s*:/, bar ? "Longueur de brut ·" : "Longueur ·")
+      .replace(/^largeur_mm\s*:/, "Largeur ·")
+      .replace(/^(?:hauteur|epaisseur)_mm\s*:/, key => key.startsWith("hauteur") ? "Hauteur ·" : "Épaisseur ·")
+    const text = !value ? label : item.type === "SPECIFICATION" ? value : `${label} · ${value}`
+    ;(item.obligatoire === false ? optional : mandatory).add(text)
+  }
+  if (mandatory.size) details.push(mandatory.size > 2 ? "Exigences obligatoires\n" + [...mandatory].join("\n") : "Exigences obligatoires · " + [...mandatory].join(" / "))
+  if (optional.size) details.push("À titre facultatif · " + [...optional].join(" / "))
+  const documents = new Set<string>()
+  if (line.required_certificate) documents.add(qualityLabels[line.required_certificate])
+  for (const name of line.expected_documents ?? []) {
+    if (name?.trim()) documents.add(qualityLabels[name] ?? name.trim())
+  }
+  if (documents.size) details.push("À joindre à la livraison · " + [...documents].join(" / "))
+  if (line.discount_pct != null && Number(line.discount_pct) > 0) details.push(`Remise · ${percent(line.discount_pct)}`)
+  const extra = supplierPoPriceSupplement(line)
+  if (extra != null) details.push(`Complément HT · ${money(extra, currency)}`)
+  return details.join("\n") || null
+}
+
 /** Renders only data frozen in the archive snapshot — never a live PO row. */
 export async function renderSupplierPurchaseOrderOfficialPdf(input: { archive: AuthoritativePdfArchiveRecord }): Promise<Buffer> {
   const source = snapshotOf(input.archive);
@@ -78,17 +132,23 @@ export async function renderSupplierPurchaseOrderOfficialPdf(input: { archive: A
   const supplierAddress = businessAddressLines(source.supplier.address);
   const draft = source.status.trim().toUpperCase() === "BROUILLON";
   const archivedAt = archiveCreationDate(input.archive);
-  const rows: CerpLineRow[] = source.lines.map((line) => ({
+  const specifications: Array<{position: number; details: string}> = []
+  const rows: CerpLineRow[] = source.lines.map((line) => {
+    const details = supplierPoLineDetails(line, draft, source.currency)
+    // A table row cannot span pages. Keep long technical requirements together
+    // under their line number in a section that can flow onto the next page.
+    const separate = details && (details.length > 150 || details.split("\n").length > 3)
+    if (details && separate) specifications.push({position:line.position, details})
+    return {
     cells: {
       pos: String(line.position), reference: line.reference ?? "—", designation: line.designation,
       quantity: quantity(line.quantity), unit: line.unit ?? "—", price: line.unit_price_ht != null ? unitPrice(line.unit_price_ht, source.currency) : "—",
       vat: line.vat_pct ? percent(line.vat_pct) : "—", total: line.net_ht ? money(line.net_ht, source.currency) : "—",
     },
-    meta: [line.need_date ? `Besoin : ${formatDateFR(line.need_date)}` : null,
-      line.discount_pct!=null && Number(line.discount_pct)>0 ? `Remise : ${percent(line.discount_pct)}` : null,
-      supplierPoPriceSupplement(line)!=null ? `Complément HT : ${money(supplierPoPriceSupplement(line)!,source.currency)}` : null].filter(Boolean).join("\n") || null,
+    meta: separate ? `Voir les précisions de la ligne ${line.position}` : details,
     metaColumn: "designation",
-  }));
+    }
+  });
   return renderCerpDocument({
       module: "commerce",
     documentType: "Bon de commande fournisseur", name: source.code, code: source.code,
@@ -103,7 +163,8 @@ export async function renderSupplierPurchaseOrderOfficialPdf(input: { archive: A
   }, (ctx) => {
     ctx.legalStrip([
       { label: "Fournisseur", value: supplierName }, { label: "Code fournisseur", value: source.supplier.code },
-      { label: "Besoin", value: source.need_date ? formatDateFR(source.need_date) : null },
+      { label: "Date demandée", value: source.need_date ? formatDateFR(source.need_date) :
+        source.lines.some(line => line.need_date) ? "Voir lignes" : "À convenir" },
       { label: "Devise", value: source.currency },
     ]);
     if (supplierAddress.length) ctx.addressCards([{ caption: "Adresse fournisseur", lines: supplierAddress, accent: true }]);
@@ -127,6 +188,7 @@ export async function renderSupplierPurchaseOrderOfficialPdf(input: { archive: A
         { key: "vat", label: "TVA", flex: ctx.moduleTint ? 0.85 : 0.7, align: "right" }, { key: "total", label: "Total HT", flex: 1.1, align: "right" },
       ], rows, emptyLabel: "Aucune ligne active.",
     });
+    for (const item of specifications) ctx.notesSection(`Précisions de la ligne ${item.position}`, item.details)
     ctx.section("Totaux", ctx.moduleTint ? { cohesion: 98 } : undefined);
     const totalTop = ctx.y;
     const subtotalBottom = Math.max(

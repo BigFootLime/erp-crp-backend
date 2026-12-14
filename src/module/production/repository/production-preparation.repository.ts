@@ -1,3 +1,4 @@
+import { pieceOperationSource, operationPackagingSql } from "../../gammes/repository/workshop-settings.sql";
 import {readProcurementWarningsTx} from '../../planning/repository/planning-procurement-readiness';
 import { applicableBomScopeSql } from "../../pieces-techniques/repository/bom-version-scope.sql";
 import { prepareOperationResources } from './workstation-defaults.repository';
@@ -336,8 +337,8 @@ export async function evaluateOfPreparation(tx: Db, id: number) {
       'documents',COALESCE((SELECT jsonb_agg(to_jsonb(docs) ORDER BY docs.id,docs.role) FROM docs),'[]'),
       'operations',COALESCE((SELECT jsonb_agg(
         to_jsonb(op) - ARRAY['amelioration_id','amelioration_continue','machine_ids','programmation_minutes','gamme_source_operation_id']
-        || jsonb_strip_nulls(jsonb_build_object('machine_ids',op.machine_ids,'programmation_minutes',op.programmation_minutes))
-        ORDER BY op.phase,op.id) FROM public.pieces_techniques_operations op WHERE op.gamme_id=(SELECT id FROM g)),'[]'),
+        || ${operationPackagingSql("op")} || jsonb_strip_nulls(jsonb_build_object('machine_ids',op.machine_ids,'programmation_minutes',op.programmation_minutes))
+        ORDER BY op.phase,op.id) FROM ${pieceOperationSource("op")} WHERE op_source.gamme_id=(SELECT id FROM g)),'[]'),
       'components',COALESCE((SELECT jsonb_agg(to_jsonb(b)||jsonb_build_object('child_code',COALESCE(cp.code_piece,ca.code),'child_designation',COALESCE(cp.designation,ca.designation)) ORDER BY b.rang,b.id) FROM public.pieces_techniques_nomenclature b LEFT JOIN public.pieces_techniques cp ON cp.id=b.child_piece_technique_id LEFT JOIN public.articles ca ON ca.id=b.child_article_id WHERE ${applicableBomScopeSql('b', '$2::uuid', '$1::uuid')}),'[]'),
       'quality_plan',(SELECT to_jsonb(qp) FROM qp),
       -- Keep the historical empty feedback counter in PostgreSQL's JSONB order.

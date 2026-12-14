@@ -241,6 +241,7 @@ export const ligneInputSchema = ligneInputObjectSchema.superRefine((val, ctx) =>
 // the creation schema, which would silently rewrite prices, quantities' type
 // or requirements that the caller did not send.
 const lignePatchSchema = ligneInputObjectSchema.partial().extend({
+  treatment_comment: z.string().trim().max(1000).optional(),
   type: z.enum(LIGNE_TYPES).optional(),
   prix_unitaire_ht: money.nullable().optional(),
   remise_pct: pct.optional(),

@@ -11,6 +11,7 @@ export type OperationReadinessFacts = {
   symmetricSplit?: { commonNumber: string; waiting: boolean; routeMatches: boolean; quantityCeiling?: number };
   preparationMissing: boolean; programRequired: boolean; programReady: boolean; qualityBlocked: boolean;
    componentsMissing: boolean; inspectionMissing?: boolean; wholeOfMaterialBlockers?: string[];
+  permitCoveredBlanks?: boolean;
   materials: Array<{label: string; availableBlanks: number; allowPartial: boolean; shortfallAccepted?: boolean; blockers: string[]}>;
   predecessors: Array<{id: string; label: string; done: boolean; good: number; accountedForByScrap?: boolean; transferred: number; partial: boolean; minimum: number; requireTransfer?: "conversion" | boolean}>;
 };
@@ -58,7 +59,7 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
   for (const m of f.materials) {
     ceiling = Math.min(ceiling, Math.max(0, Math.floor(m.availableBlanks)));
     for (const reason of m.blockers) block("MATERIAL_BLOCKED", `${m.label} : ${reason}`, "Vérifier les lots réservés", "matiere");
-    if (!m.allowPartial && !m.shortfallAccepted && m.availableBlanks < f.targetQuantity) block("FULL_MATERIAL_REQUIRED", `${m.label} : ${m.availableBlanks} brut${m.availableBlanks === 1 ? '' : 's'} utilisable${m.availableBlanks === 1 ? '' : 's'} sur ${f.targetQuantity} requis pour cette phase.`, "Couvrir le manque matière", "matiere");
+    if (!f.permitCoveredBlanks && !m.allowPartial && !m.shortfallAccepted && m.availableBlanks < f.targetQuantity) block("FULL_MATERIAL_REQUIRED", `${m.label} : ${m.availableBlanks} brut${m.availableBlanks === 1 ? '' : 's'} utilisable${m.availableBlanks === 1 ? '' : 's'} sur ${f.targetQuantity} requis pour cette phase.`, "Couvrir le manque matière", "matiere");
   }
   for (const p of f.predecessors) {
     // An explicit released transfer is required for an unfinished predecessor.

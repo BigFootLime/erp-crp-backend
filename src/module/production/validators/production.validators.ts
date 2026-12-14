@@ -308,6 +308,11 @@ export const ofReceiptBodySchema = z
     quality_reason: z.string().trim().min(3).max(1000).optional().nullable(),
     expected_of_updated_at: z.string().datetime({ offset: true }),
     commentaire: z.string().trim().min(1).max(2000).optional().nullable(),
+    manual_bags: z.array(z.object({
+      pieces: z.number().int().positive().max(1000000),
+      lane: z.enum(["DELIVERY", "ASSEMBLY"]),
+      affaire_id: z.number().int().positive().optional(),
+    }).strict()).min(1).max(250).optional(),
     label_batches: z.array(z.object({
       pieces: z.number().int().positive().max(1000000),
       copies: z.number().int().positive().max(250),
@@ -325,6 +330,11 @@ export const ofReceiptBodySchema = z
     )) {
       ctx.addIssue({ code: "custom", path: ["receipt_inspection"],
         message: "Vérifiez le résultat du contrôle, le statut du nouveau lot et les quantités en écart." });
+    }
+    if (body.manual_bags && (body.label_batches || body.quality_status !== "LIBERE" ||
+      body.manual_bags.some(bag => bag.affaire_id && bag.lane !== "DELIVERY") ||
+      body.manual_bags.reduce((total,bag)=>total+bag.pieces,0)>body.qty_ok)) {
+      ctx.addIssue({code:"custom", path:["manual_bags"],message:"Vérifiez les pistes et les quantités des sachets."})
     }
     if (body.label_batches && (body.label_batches.reduce((total, batch) => total + batch.pieces * batch.copies, 0) !== body.qty_ok
       || body.label_batches.reduce((total, batch) => total + batch.copies, 0) > 250)) {
@@ -359,7 +369,7 @@ export const createOfReceiptSchema = z.object({
 export type OfReceiptBodyDTO = z.infer<typeof ofReceiptBodySchema>;
 
 export const listOfQuerySchema = z.object({
-  flow_stage: z.enum(["ACTIVE", "STOCK", "DONE"]).optional(),
+  flow_stage: z.enum(["ACTIVE", "CONTROL", "STOCK", "DONE"]).optional(),
   q: z.string().optional(),
   client_id: z.string().trim().min(1).max(3).optional(),
   affaire_id: z.coerce.number().int().positive().optional(),

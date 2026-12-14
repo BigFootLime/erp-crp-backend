@@ -20,11 +20,15 @@ export function finishedSubcontractQuantitySql(line: string) {
 }
 
 export function disposedSubcontractQuarantineSql(line: string) {
-  return `COALESCE((SELECT sum(d.qty) FROM public.reception_processing_events e
+  return `(COALESCE((SELECT sum(d.qty) FROM public.reception_processing_events e
     JOIN public.non_conformity nc ON nc.id=(e.details->>'nonConformityId')::uuid AND nc.status::text NOT IN('CANCELLED')
     JOIN public.non_conformity_dispositions d ON d.non_conformity_id=nc.id AND d.disposition_type IN ('SCRAP','RETURN_SUPPLIER')
     JOIN public.stock_movements m ON m.id=d.stock_movement_id AND m.status='POSTED'
-    WHERE e.receipt_line_id=${line} AND e.event_type='${SUBCONTRACT_QUARANTINE_STOCK}'),0)`;
+    WHERE e.receipt_line_id=${line} AND e.event_type='${SUBCONTRACT_QUARANTINE_STOCK}'),0)
+    + COALESCE((SELECT sum((e.details->>'quantity')::numeric) FROM public.reception_processing_events e
+      JOIN public.stock_movements m ON m.id=(e.details->>'movementId')::uuid AND m.status='POSTED'
+      WHERE e.receipt_line_id=${line} AND e.event_type='${SUBCONTRACT_QUARANTINE_STOCK}'
+        AND e.details->>'disposition'='AS_IS' AND e.details->>'nonConformityId' IS NULL),0))`;
 }
 
 export async function readSubcontractFinishedLotEvidence(tx: Pick<PoolClient, "query">, lotId: string) {
