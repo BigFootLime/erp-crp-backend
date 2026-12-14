@@ -88,7 +88,8 @@ export type PosteDetail = PosteListItem & {
 };
 
 export type OrdreFabricationListItem = {
-  flow_stage: "ACTIVE" | "STOCK" | "DONE";
+  flow_stage: "ACTIVE" | "CONTROL" | "STOCK" | "DONE";
+  workshop_phase?: { id: string; phase: number; designation: string; type_operation: string | null; status: string } | null;
   id: number;
   numero: string;
   affaire_id: number | null;
@@ -140,6 +141,8 @@ export type OfOperation = {
   phase: number;
   designation: string;
   type_operation?: string | null;
+  consignes?: string | null;
+  numero_programme?: string | null;
   active_revision?: boolean;
   declared_good?: number | null;
   declared_processed?: number | null;

@@ -1,3 +1,5 @@
+import { packagingForOfSql, planReceiptLabels } from "./receipt-packaging.repository"
+import { internalReceiptLocation, receiptPieceIdentitySql } from "./internal-receipt-location";
 import { readOfDeliveryAffairs } from "./of-document-commercial.repository";
 import type { PoolClient } from "pg";
 import { createHash, randomUUID } from "crypto";
@@ -176,9 +178,10 @@ async function resolveEmplacementByLocationId(
 
 async function ensureInternalOrderReceiptDestination(
   client: Pick<PoolClient, "query">,
-  params: { client_code: string; actor_user_id: number }
+  params: { location_code: string; actor_user_id: number }
 ): Promise<{ magasin_id: string; emplacement_id: number; location_id: string; warehouse_id: string }> {
-  const clientCode = params.client_code.trim();
+  const clientCode = params.location_code.trim();
+  const owner = clientCode === "CRP" ? "CRP" : `client ${clientCode}`;
   if (!clientCode) {
     throw new HttpError(422, "INTERNAL_ORDER_CLIENT_CODE_REQUIRED", "La pièce technique doit porter un numéro client pour définir son emplacement NEW-PF.");
   }
@@ -203,12 +206,12 @@ async function ensureInternalOrderReceiptDestination(
   const locationRes = await client.query<{ id: string }>(
     `
       INSERT INTO public.locations (warehouse_id, code, description)
-      VALUES ($1::uuid,$2::citext,$3)
+      VALUES ($1::uuid,$2,$3)
       ON CONFLICT (warehouse_id, code)
       DO UPDATE SET description = COALESCE(public.locations.description, EXCLUDED.description)
       RETURNING id::text AS id
     `,
-    [magasin.warehouse_id, locationCode, `Stock produit fini client ${clientCode}`]
+    [magasin.warehouse_id, locationCode, `Stock produit fini ${owner}`]
   );
   const locationId = locationRes.rows[0]?.id;
   if (!locationId) throw new Error("Failed to ensure internal order stock location");
@@ -223,17 +226,17 @@ async function ensureInternalOrderReceiptDestination(
       ON CONFLICT (magasin_id, code)
       DO UPDATE SET
         location_id = COALESCE(public.emplacements.location_id, EXCLUDED.location_id),
-        is_active = true,
-        allow_inbound = true,
         updated_at = now(),
         updated_by = EXCLUDED.updated_by
+      WHERE public.emplacements.is_active AND public.emplacements.allow_inbound
+        AND NOT public.emplacements.is_scrap AND public.emplacements.location_type = 'STORAGE'
       RETURNING id::int AS id, location_id::text AS location_id
     `,
-    [magasin.id, clientCode, `Client ${clientCode}`, locationId, params.actor_user_id]
+    [magasin.id, clientCode, clientCode === "CRP" ? "Produits finis CRP" : `Client ${clientCode}`, locationId, params.actor_user_id]
   );
   const emplacement = emplacementRes.rows[0] ?? null;
   if (!emplacement || emplacement.location_id !== locationId) {
-    throw new HttpError(409, "INTERNAL_ORDER_DESTINATION_CONFLICT", `L'emplacement NEW-PF ${clientCode} est lié à un autre lieu de stock.`);
+    throw new HttpError(409, "INTERNAL_ORDER_DESTINATION_CONFLICT", `L'emplacement NEW-PF ${clientCode} est indisponible ou lié à un autre lieu de stock.`);
   }
 
   return {
@@ -417,7 +420,9 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       piece_technique_version_id: string | null;
       order_type: string | null;
       internal_order_purpose: string | null;
+      packaging_policy: unknown;
       client_code: string | null;
+      own_product: boolean | null;
       quantite_bonne: number;
       statut: string;
       updated_at: string;
@@ -425,6 +430,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       `
         SELECT
           fabrication.numero,
+        ${packagingForOfSql("fabrication")} AS packaging_policy,
           fabrication.piece_technique_id::text AS piece_technique_id,
           fabrication.article_id::text AS article_id,
           fabrication.affaire_id::bigint::int AS affaire_id,
@@ -433,15 +439,16 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
           fabrication.piece_technique_version_id::text AS piece_technique_version_id,
           commande.order_type::text AS order_type,
           commande.internal_order_purpose::text AS internal_order_purpose,
-          piece.code_client::text AS client_code,
+          ${receiptPieceIdentitySql},
           fabrication.quantite_bonne::float8 AS quantite_bonne,
           fabrication.statut::text AS statut,
           fabrication.updated_at::text AS updated_at
         FROM public.ordres_fabrication fabrication
-        JOIN public.pieces_techniques piece ON piece.id = fabrication.piece_technique_id
+        JOIN public.pieces_techniques pt ON pt.id = fabrication.piece_technique_id
+        LEFT JOIN public.clients piece_client ON piece_client.client_id = pt.client_id
         LEFT JOIN public.commande_client commande ON commande.id = fabrication.commande_id
         WHERE fabrication.id = $1::bigint
-        FOR UPDATE OF fabrication
+        FOR UPDATE OF fabrication FOR SHARE OF pt
       `,
       [params.of_id]
     );
@@ -504,7 +511,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
     const receiptLocation = automaticLocation ?? params.body.location_id;
     const map = isInternalOrder && !params.treatmentReturn
       ? await ensureInternalOrderReceiptDestination(client, {
-          client_code: ofRow.client_code ?? "",
+          location_code: internalReceiptLocation(ofRow) ?? "",
           actor_user_id: params.audit.user_id,
         })
       : receiptLocation
@@ -858,7 +865,8 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       ? await calculateReceiptLaneAssignment(client, stockBatchId, String(params.body.qty_ok), reservationSnapshot) : null;
     const laneDistribution = allocation ? await routeReceiptLaneDistributionTx(client, { receipt_id: receiptId,
       article_id: article.id, lot_id: lotId, stock_level_id: stockLevelId, stock_batch_id: stockBatchId,
-      location_id: map.location_id, distribution: allocation }, params.audit) : null;
+      location_id: map.location_id, distribution: allocation,
+      order_type: !params.treatmentReturn ? ofRow.order_type : null, internal_order_purpose: ofRow.internal_order_purpose }, params.audit) : null;
     const documentsOnLabels = new Map<number, number>();
     for (const batch of params.body.label_batches ?? []) {
       if (batch.affaire_id) documentsOnLabels.set(batch.affaire_id,
@@ -905,6 +913,11 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
     const reservedQuantity = laneDistribution?.destinations.reduce((sum, destination) =>
       sum + (destination.lane === "FREE" ? 0n : parseCumpDecimal(destination.quantity)), 0n) ?? 0n;
 
+    const labelBatches = params.body.quality_status === "LIBERE"
+      ? await planReceiptLabels(client, {
+          policy: ofRow.packaging_policy, distribution: laneDistribution, quantity: params.body.qty_ok,
+          manual: params.body.manual_bags?.map(bag => ({ ...bag, copies: 1 })) ?? params.body.label_batches,
+        }) : params.body.label_batches
     const receiptResult: OfReceiptResult = {
       receipt_id: receiptId,
       lot_id: lotId,
@@ -927,7 +940,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       non_conformity_id: nonConformityId,
       idempotent_replay: false,
       lane_distribution: laneDistribution,
-      ...(params.body.label_batches ? { label_batches: params.body.label_batches } : {}),
+      ...(labelBatches ? { label_batches: labelBatches } : {}),
     };
 
     await client.query(

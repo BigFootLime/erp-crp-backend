@@ -1,3 +1,8 @@
+import { z } from "zod"
+import { resolveAccessProfile } from "../../access-control/services/access-control.service"
+import { roleHasOfCapability } from "../../production/domain/of-rbac"
+import { workshopPreview, workshopApply } from "../validators/workshop.validators"
+import { previewWorkshopSettings, changeWorkshopSettings } from "../repository/workshop-settings.repository"
 import { gammeProfitabilitySVC } from "../services/gammes.service";
 import { profitabilityQuerySchema } from "../validators/gammes.validators";
 // src/module/gammes/controllers/gammes.controller.ts
@@ -212,3 +217,24 @@ export const publishGamme: RequestHandler = async (req, res, next) => {
 }
 
 export const readGammeProfitability:RequestHandler=async(req,res,next)=>{try{const {quantity}=profitabilityQuerySchema.parse({query:req.query}).query;res.json(await gammeProfitabilitySVC(parseUuidRouteParam(req.params,"gammeId"),quantity));}catch(error){next(error);}};
+
+async function workshopTarget(req: Request) {
+  const audit=buildAuditContext(req)
+  const profile=await resolveAccessProfile(audit.user_id)
+  const canRevise=Boolean(profile && (profile.is_superadmin ||
+    (profile.modules.some(m=>m.module_key==="production" && m.allowed) && roleHasOfCapability(req.user?.role,"revise"))))
+  return {gammeId:parseUuidRouteParam(req.params,"gammeId"),operationId:parseUuidRouteParam(req.params,"operationId"),canRevise}
+}
+
+export const previewOperationSettings: RequestHandler = async(req,res,next)=>{
+  try {
+    res.json(await previewWorkshopSettings(await workshopTarget(req),workshopPreview.parse(req.body)))
+  }catch(error){ next(error) }
+}
+export const applyOperationSettings: RequestHandler = async(req,res,next)=>{
+  try {
+    const key=z.string().uuid().safeParse(req.headers["idempotency-key"])
+    if (!key.success) throw new HttpError(400,"IDEMPOTENCY_KEY_REQUIRED","Indiquez la clé de confirmation de cette modification.")
+    res.json(await changeWorkshopSettings(await workshopTarget(req),workshopApply.parse(req.body),key.data,buildAuditContext(req)))
+  }catch(error){ next(error) }
+}

@@ -1,3 +1,4 @@
+import { receiptRequiredCertificateSql } from "../../receptions/repository/receipt-article-context";
 import type { PoolClient } from "pg";
 import { applyAcknowledgementPricesTx } from "./supplier-acknowledgement.repository";
 import { readCatalogueLinePriceTx,readCatalogueOrderQuantityTx,assertCatalogueMinimumsTx } from "./catalogue-line-pricing.repository";
@@ -89,8 +90,8 @@ type SupplierPoCreationSnapshot = Record<string, unknown>;
 
 /**
  * Builds the PO's official source snapshot from persisted rows, in the same
- * create transaction. Internal notes, actor context and procurement links are
- * deliberately absent: an official supplier PDF is an external document.
+ * create transaction. Keep the OF and our article code on the internal creation draft only.
+ * No internal notes, links or actor context belong on the supplier copy.
  */
 async function buildSupplierPoCreationSnapshot(tx: DbQueryer, commandeId: string, enforceQualification = false, issuanceTime?:string): Promise<SupplierPoCreationSnapshot> {
   const header = await tx.query<Record<string, unknown>>(
@@ -111,14 +112,20 @@ async function buildSupplierPoCreationSnapshot(tx: DbQueryer, commandeId: string
   const h = header.rows[0];
   if (!h) throw new HttpError(404, "COMMANDE_FOURNISSEUR_NOT_FOUND", "Commande fournisseur introuvable.");
   const lines = await tx.query<Record<string, unknown>>(
-    `SELECT position::int, reference_fournisseur AS reference, designation, unite AS unit,
-            quantite::text AS quantity, prix_unitaire_ht::text AS unit_price_ht,
-            remise_pct::text AS discount_pct, tva_pct::text AS vat_pct,
-            round(round(quantite * prix_unitaire_ht, 2) - round(quantite * prix_unitaire_ht * remise_pct / 100, 2) + frais_ht, 2)::text AS net_ht,
-            date_besoin::text AS need_date
-       FROM public.commande_fournisseur_ligne
-      WHERE commande_id = $1::uuid AND statut_ligne = 'ACTIVE'
-      ORDER BY position ASC`,
+    `SELECT l.position::int, l.reference_fournisseur AS reference, l.designation, l.unite AS unit,
+            l.quantite::text AS quantity, l.prix_unitaire_ht::text AS unit_price_ht,
+            l.remise_pct::text AS discount_pct, l.tva_pct::text AS vat_pct,
+            round(round(l.quantite * l.prix_unitaire_ht, 2) - round(l.quantite * l.prix_unitaire_ht * l.remise_pct / 100, 2) + l.frais_ht, 2)::text AS net_ht,
+            l.date_besoin::text AS need_date, l.delai_jours AS lead_days,
+            l.unite_stock AS stock_unit, l.coef_conversion::text AS conversion_factor,
+            l.exigences_qualite AS quality_requirements, l.documents_attendus AS expected_documents,
+            ${receiptRequiredCertificateSql} AS required_certificate,
+            a.code AS article_code, o.numero AS of_number
+       FROM public.commande_fournisseur_ligne l
+       LEFT JOIN public.articles a ON a.id = l.article_id
+       LEFT JOIN public.ordres_fabrication o ON o.id = l.of_id
+      WHERE l.commande_id = $1::uuid AND l.statut_ligne = 'ACTIVE'
+      ORDER BY l.position ASC`,
     [commandeId]
   );
   const issuedAt=issuanceTime??String(h.issued_at);
@@ -146,6 +153,14 @@ async function buildSupplierPoCreationSnapshot(tx: DbQueryer, commandeId: string
       unit: line.unit == null ? null : String(line.unit), quantity: String(line.quantity), unit_price_ht: line.unit_price_ht == null ? null : String(line.unit_price_ht),
       discount_pct: line.discount_pct == null ? null : String(line.discount_pct), vat_pct: line.vat_pct == null ? null : String(line.vat_pct),
       net_ht: line.net_ht == null ? null : String(line.net_ht), need_date: line.need_date == null ? null : String(line.need_date),
+      lead_days: line.lead_days, stock_unit: line.stock_unit, conversion_factor: line.conversion_factor,
+      quality_requirements: Array.isArray(line.quality_requirements) ? line.quality_requirements.map(item => ({
+        type: item?.type, valeur: item?.valeur, obligatoire: item?.obligatoire,
+      })) : [],
+      expected_documents: Array.isArray(line.expected_documents) ? line.expected_documents : [],
+      required_certificate: line.required_certificate ?? null,
+      ...(!enforceQualification && h.statut === "BROUILLON" && (line.article_code || line.of_number)
+        ? { internal_source: { article: line.article_code, order: line.of_number } } : {}),
     })),
     totals: { total_ht: String(h.total_ht), total_discount: String(h.total_remise), total_vat: String(h.total_tva), freight_ht: String(h.freight_ht), total_ttc: String(h.total_ttc) },
     issuer,
@@ -184,7 +199,7 @@ export async function queueSupplierPurchaseOrderCreationPdfTx(
     entityId: input.commandeId,
     documentKind: "SUPPLIER_PURCHASE_ORDER",
     documentVersion: 1,
-    renderVersion: "supplier-po-pdf-v1+style-20261019",
+    renderVersion: "supplier-po-pdf-v2+style-20261019",
     idempotencyKey: `commande-fournisseur:${input.commandeId}:creation:v1`,
     title: `Bon de commande fournisseur ${input.code}`,
     originalName: authoritativePdfFilename(["BCF", input.code, "v1"]),
@@ -1173,6 +1188,29 @@ export async function repoUpdateLigne(
     );
     if (!exists.rows[0]) throw new HttpError(404, "LIGNE_NOT_FOUND", "Ligne introuvable sur cette commande.");
     await assertSubcontractLineIdentityTx(client,ligneId,body.patch);
+    if (body.patch.treatment_comment !== undefined || body.patch.exigences_qualite || body.patch.documents_attendus) {
+      const prepared = (await client.query<{fixed: string[]; documents: string[]; active: boolean}>(`
+        SELECT s.preparation_snapshot#>'{treatment,requirements}' AS fixed,
+          s.preparation_snapshot#>'{treatment,documents}' AS documents, l.statut_ligne='ACTIVE' AS active
+        FROM public.subcontract_purchase_origins s
+        JOIN public.commande_fournisseur_ligne l ON l.id=s.line_id AND l.type='SOUS_TRAITANCE'
+        WHERE s.line_id=$1::uuid AND s.preparation_snapshot ? 'treatment'`, [ligneId])).rows[0];
+      if (body.patch.treatment_comment !== undefined) {
+        if (!prepared?.active || !Array.isArray(prepared.fixed) || Object.keys(body.patch).length !== 1)
+          throw new HttpError(409, "TREATMENT_COMMENT_SCOPE_REQUIRED", "Complétez séparément la ligne active du traitement préparé.");
+        const existing = (await client.query<{entries: {type:string;valeur:string}[]}>(`
+          SELECT exigences_qualite AS entries FROM public.commande_fournisseur_ligne WHERE id=$1::uuid`, [ligneId])).rows[0].entries;
+        if (!Array.isArray(existing) || !existing.every(e => e.type === "SPECIFICATION" &&
+          (prepared.fixed.includes(e.valeur) || e.valeur.startsWith("Complément · "))))
+          throw new HttpError(409, "TREATMENT_REQUIREMENT_CHANGED", "Vérifiez les exigences spécifiques de la ligne avant de modifier le complément.");
+        const extra: string[] = [];
+        const chars = Array.from(body.patch.treatment_comment);
+        for (let k=0; k<chars.length; k+=140) extra.push("Complément · " + chars.slice(k,k+140).join(""));
+        body.patch.exigences_qualite = [...prepared.fixed, ...extra].map(valeur => ({type:"SPECIFICATION", valeur, obligatoire:true}));
+      } else if (prepared && (body.patch.exigences_qualite || body.patch.documents_attendus)) {
+        throw new HttpError(409, "TREATMENT_REQUIREMENTS_LOCKED", "Les exigences de la pièce et le certificat sont conservés. Utilisez le complément du traitement.");
+      }
+    }
 
     const allocation=(await client.query<{qty:number}>(`SELECT COALESCE(sum(CASE WHEN besoin_type='OF_MATERIAL' THEN quantite_couverte ELSE quantite_couverte*$2 END),0)::float8 AS qty
       FROM public.commande_fournisseur_ligne_besoin WHERE ligne_id=$1::uuid AND NOT annule`,[ligneId,exists.rows[0].coef_conversion??1])).rows[0];
@@ -1837,7 +1875,7 @@ export async function repoQueueSupplierPoOfficialDocument(
     const edition=Number(currentArchive.rows[0]?.edition??1);
     const archive = await queueFrozenCommercialPdfArchive(client, {
       entityType: "commande-fournisseur", entityId: id, documentKind: "SUPPLIER_PURCHASE_ORDER",
-      documentVersion: edition, renderVersion: "supplier-po-pdf-v1+style-20261019", idempotencyKey, title: `Bon de commande fournisseur ${code}`,
+      documentVersion: edition, renderVersion: "supplier-po-pdf-v2+style-20261019", idempotencyKey, title: `Bon de commande fournisseur ${code}`,
       originalName: authoritativePdfFilename(["BCF", code, `v${edition}`]),
       sourceRevision,
       sourceSnapshot:{...sourceSnapshot,frozen_document:{id:frozen.id,version:Number(frozen.version)}},actorUserId:audit.user_id,

@@ -1,3 +1,4 @@
+import { treatmentRequirements } from "../commande-fournisseur/domain/treatment-purchase-requirements";
 import {effectivePreparationVersionSql} from '../production/repository/effective-preparation-version.sql';
 import {preparationAudit} from '../production/repository/production-preparation.repository';
 import type { PoolClient } from 'pg';
@@ -32,17 +33,44 @@ type Purchase = {
     materialProvider?: MaterialProvider;
     planVersionId?: string | null;
 };
-export async function readSubcontractMaterialPolicy(tx: Db, purchase: Purchase, pieceVersionId: string | null) {
-    if (!purchase.materialProvider) return { snapshot: {}, documents: [] };
-    const plan = purchase.planVersionId && pieceVersionId ? await readSubcontractPlanTx(tx, {
+export async function readSubcontractMaterialPolicy(
+    tx: Db, purchase: Purchase, pieceVersionId: string | null, catalogueId?: string | null, operationId?: string | null,
+) {
+    const plan = purchase.materialProvider && purchase.planVersionId && pieceVersionId ? await readSubcontractPlanTx(tx, {
         pieceVersionId, versionId: purchase.planVersionId,
     }) : null;
+    const source = purchase.article_id && (purchase.type_achat === "TRAITEMENT" || catalogueId)
+      ? (await tx.query<{spec: Parameters<typeof treatmentRequirements>[0]; requirement: string | null; treatment: boolean}>(`
+          SELECT t.spec_canonical AS spec, c.exigence_qualite AS requirement, t.article_id IS NOT NULL AS treatment
+          FROM public.articles a
+          LEFT JOIN public.articles_traitement t ON t.article_id=a.id
+          LEFT JOIN public.fournisseur_catalogue c ON c.id=$2::uuid AND c.article_id=a.id AND c.actif
+          WHERE a.id=$1::uuid`, [purchase.article_id, catalogueId ?? null])).rows[0] : undefined;
+    // Only the instruction of the OF operation is public. Do not copy free-form shop notes.
+    const instruction = source?.treatment && operationId ? (await tx.query<{value: string | null}>(`
+        SELECT CASE WHEN (setting.settings->'values') ? 'consignes' THEN setting.settings#>>'{values,consignes}'
+          WHEN frozen.item IS NOT NULL THEN frozen.item->>'consignes' ELSE pt.consignes END AS value
+        FROM public.of_operations op JOIN public.ordres_fabrication ord ON ord.id=op.of_id
+        LEFT JOIN public.workshop_operation_settings setting ON setting.of_operation_id=op.id
+        LEFT JOIN public.pieces_techniques_operations pt ON pt.id=op.source_piece_operation_id
+        LEFT JOIN LATERAL (SELECT item FROM jsonb_array_elements(COALESCE(ord.technical_snapshot->'operations','[]'::jsonb)) item
+          WHERE item->>'phase'=op.phase::text LIMIT 1) frozen ON true
+        WHERE op.id=$1::uuid`, [operationId])).rows[0]?.value : null;
+    const requirements = source?.treatment ? treatmentRequirements(source.spec, source.requirement, instruction) : [];
     const documents = purchase.materialProvider === "SUPPLIER"
         ? ["BON_LIVRAISON", "CERTIFICAT_CONFORMITE", "CERTIFICAT_MATIERE"]
-        : ["BON_LIVRAISON", "CERTIFICAT_CONFORMITE"];
-    if (!plan) return { snapshot: { materialProvider: purchase.materialProvider }, documents };
+        : purchase.materialProvider ? ["BON_LIVRAISON", "CERTIFICAT_CONFORMITE"] : [];
+    if (source?.treatment) {
+        if (!documents.includes("BON_LIVRAISON")) documents.push("BON_LIVRAISON");
+        documents.push("CERTIFICAT_TRAITEMENT");
+    }
+    const snapshot = {
+        ...(purchase.materialProvider && { materialProvider: purchase.materialProvider }),
+        ...(source?.treatment && { treatment: { requirements, documents } }),
+    };
+    if (!plan) return { snapshot, documents, requirements };
     const { storageKey: _storageKey, ...frozenPlan } = plan;
-    return { snapshot: { materialProvider: purchase.materialProvider, plan: frozenPlan }, documents };
+    return { snapshot: { ...snapshot, plan: frozenPlan }, documents, requirements };
 }
 
 export async function readSubcontractProcurementTx(tx: Db, ofId: number, selectionOverride?: SubcontractSelection) {
@@ -111,11 +139,12 @@ export async function readSubcontractProcurementTx(tx: Db, ofId: number, selecti
         forfait: number | null;
         minimumInvoice: number | null;
         minimumQuantity: number | null;
+    qualityRequirement: string | null;
     }>(`
     SELECT c.id::text,c.article_id::text AS "articleId",c.fournisseur_id::text AS "supplierId",COALESCE(f.nom,f.raison_sociale) AS "supplierName",
       (profile.preferred_catalogue_id IS NOT DISTINCT FROM c.id) AS preferred,
       c.unite AS unit,c.prix_unitaire::float8 AS price,c.devise AS currency,c.delai_jours AS delay,c.reference_fournisseur AS reference,
-      c.forfait_ht::float8 AS forfait,c.minimum_facturation_ht::float8 AS "minimumInvoice",c.moq::float8 AS "minimumQuantity"
+      c.forfait_ht::float8 AS forfait,c.minimum_facturation_ht::float8 AS "minimumInvoice",c.moq::float8 AS "minimumQuantity",c.exigence_qualite AS "qualityRequirement"
     FROM public.fournisseur_catalogue c JOIN public.fournisseurs f ON f.id=c.fournisseur_id
     LEFT JOIN public.article_procurement_profile profile ON profile.article_id=c.article_id
     WHERE c.article_id=ANY($1::uuid[]) AND c.actif AND f.actif IS NOT FALSE AND COALESCE(f.status,'') NOT IN ('archive','inactif')
@@ -220,7 +249,7 @@ export async function prepareSubcontractProcurement(ofId: number, body: Subcontr
             throw new HttpError(422, 'SUBCONTRACT_ORIGIN_INVALID', supplierMaterial
               ? 'La matière est fournie par le sous-traitant. Préparez une seule ligne sans lot CRP.'
               : 'Choisissez une seule ligne pour chaque origine matière engagée dans cet OF.');
-        const policy = await readSubcontractMaterialPolicy(tx, purchase, current.of.technicalVersion);
+        const policy = await readSubcontractMaterialPolicy(tx, purchase, current.of.technicalVersion, offer.id, operation.id);
         const predecessors = current.predecessorState.find(state => state.operationId === operation.id)?.predecessors ?? [];
         assertSubcontractSupplement({ purchaseId: purchase.id, operationId: operation.id, ofQuantity: current.of.quantity,
             lines: current.drafts.filter(d=>!d.forecastOnly), rows: body.rows, predecessors });
@@ -236,7 +265,7 @@ export async function prepareSubcontractProcurement(ofId: number, body: Subcontr
           await preparationAudit(tx,audit,ofId,'production.subcontract.forecast.replaced',{line_ids:ids,reason:body.reason});
         }
         const commands = await createMaterialDraftsTx(tx, body.rows.map(row => ({ type: 'SOUS_TRAITANCE' as const, needId: null, ofId, sourceRef: purchase.id, articleId: purchase.article_id!, designation: `${purchase.designation ?? purchase.nom ?? operation.label} · ${row.originId ? serviceOrigins.find(o => o.id === row.originId)!.label : supplierMaterial ? 'Matière fournie par le sous-traitant' : 'Sans MP directe'}`,
-            supplierId: offer.supplierId, currency: offer.currency, destinationId: body.destinationId, unit: offer.unit, quantity: row.quantity, assigned: 0, price: offer.price, due: body.due, delay: offer.delay, catalogueId: offer.id, supplierReference: offer.reference, requirements: [], documentRequirements: policy.documents, operation: operation.label,
+            supplierId: offer.supplierId, currency: offer.currency, destinationId: body.destinationId, unit: offer.unit, quantity: row.quantity, assigned: 0, price: offer.price, due: body.due, delay: offer.delay, catalogueId: offer.id, supplierReference: offer.reference, requirements: policy.requirements, documentRequirements: policy.documents, operation: operation.label,
             subcontract: { operationId: operation.id, materialOriginId: row.originId, snapshot: { purchase, operation, ...policy.snapshot, unit: offer.unit, origin: row.originId, quantity: row.quantity, reason: body.reason, technicalHash: current.of.hash, predecessors: current.predecessorState.find(s => s.operationId === operation.id) } } })), audit);
         const procurement = await readSubcontractProcurementTx(tx, ofId, { purchaseId: body.purchaseId, operationId: body.operationId,
             catalogueId: body.catalogueId, destinationId: body.destinationId, due: body.due });

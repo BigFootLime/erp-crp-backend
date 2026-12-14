@@ -1,3 +1,4 @@
+import { pieceOperationSource, operationPackagingSql } from "../../gammes/repository/workshop-settings.sql";
 import { applicableBomScopeSql } from "./bom-version-scope.sql";
 
 /** One SQL statement gives a coherent view of the selected technical revision. */
@@ -12,11 +13,11 @@ SELECT jsonb_build_object(
     'phase',op.phase,'designation',op.designation,'type',op.type_operation,
     'machine',COALESCE(m.display_name,m.name),'family',op.machine_family_code,
     'centre',cf.code,'programme',op.numero_programme,'reglage_h',op.tp,'piece_h',op.tf_unit,
-    'base_qty',op.qte,'consignes',op.consignes) ORDER BY op.phase,op.id)
-    FROM public.pieces_techniques_operations op
+    'base_qty',op.qte,'consignes',op.consignes) || ${operationPackagingSql("op")} ORDER BY op.phase,op.id)
+    FROM ${pieceOperationSource("op")}
     LEFT JOIN public.machines m ON m.id=op.machine_id
     LEFT JOIN public.centres_frais cf ON cf.id=op.cf_id
-    WHERE op.piece_technique_id=p.id AND
+    WHERE op_source.piece_technique_id=p.id AND
       (op.gamme_id=g.id OR (g.id IS NULL AND op.gamme_id IS NULL AND NOT EXISTS(
         SELECT 1 FROM public.gammes scoped JOIN public.piece_technique_versions sv ON sv.id=scoped.piece_technique_version_id
           WHERE sv.piece_technique_id=p.id)))), '[]'::jsonb),

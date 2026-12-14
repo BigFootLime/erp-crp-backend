@@ -8,7 +8,7 @@ export type GeneratedRouteContract = {
   rbac: readonly string[];
 };
 
-export const GENERATED_ROUTE_SOURCE_SHA256 = "e9cc34a0c47d9cdf428ff538400f7f362bcdaf429e8676c9eafa5c424d2235c9";
+export const GENERATED_ROUTE_SOURCE_SHA256 = "f6c18b0a100799207675801176f9154e9a19c50f0960af0c56e2ce600c89c5e6";
 export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
@@ -10126,7 +10126,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/gammes/{gammeId}",
-    "source": "src/module/gammes/routes/gammes.routes.ts:40",
+    "source": "src/module/gammes/routes/gammes.routes.ts:47",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -10144,7 +10144,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/gammes/{gammeId}/operations",
-    "source": "src/module/gammes/routes/gammes.routes.ts:58",
+    "source": "src/module/gammes/routes/gammes.routes.ts:65",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -10163,7 +10163,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/gammes/{gammeId}/operations",
-    "source": "src/module/gammes/routes/gammes.routes.ts:80",
+    "source": "src/module/gammes/routes/gammes.routes.ts:87",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -10183,7 +10183,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "delete",
     "path": "/gammes/{gammeId}/operations/{operationId}",
-    "source": "src/module/gammes/routes/gammes.routes.ts:94",
+    "source": "src/module/gammes/routes/gammes.routes.ts:101",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -10203,7 +10203,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/gammes/{gammeId}/operations/{operationId}",
-    "source": "src/module/gammes/routes/gammes.routes.ts:87",
+    "source": "src/module/gammes/routes/gammes.routes.ts:94",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -10213,6 +10213,44 @@ export const GENERATED_ROUTE_INVENTORY = [
       "validate(operationIdParamSchema)",
       "validate(updateGammeOperationSchema)",
       "updateGammeOperation"
+    ],
+    "authenticated": true,
+    "rbac": [
+      "moduleAccessGate",
+      "requireMethodesCapability(gamme_operation_write)"
+    ]
+  },
+  {
+    "method": "post",
+    "path": "/gammes/{gammeId}/operations/{operationId}/atelier/apply",
+    "source": "src/module/gammes/routes/gammes.routes.ts:44",
+    "middleware": [
+      "anonymous",
+      "authenticateToken",
+      "moduleAccessGate",
+      "authenticateToken",
+      "requireMethodesCapability(gamme_operation_write)",
+      "validate(operationIdParamSchema)",
+      "applyOperationSettings"
+    ],
+    "authenticated": true,
+    "rbac": [
+      "moduleAccessGate",
+      "requireMethodesCapability(gamme_operation_write)"
+    ]
+  },
+  {
+    "method": "post",
+    "path": "/gammes/{gammeId}/operations/{operationId}/atelier/preview",
+    "source": "src/module/gammes/routes/gammes.routes.ts:42",
+    "middleware": [
+      "anonymous",
+      "authenticateToken",
+      "moduleAccessGate",
+      "authenticateToken",
+      "requireMethodesCapability(gamme_operation_write)",
+      "validate(operationIdParamSchema)",
+      "previewOperationSettings"
     ],
     "authenticated": true,
     "rbac": [
@@ -10298,7 +10336,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/gammes/{gammeId}/operations/next-phase",
-    "source": "src/module/gammes/routes/gammes.routes.ts:66",
+    "source": "src/module/gammes/routes/gammes.routes.ts:73",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -10318,7 +10356,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/gammes/{gammeId}/operations/reorder",
-    "source": "src/module/gammes/routes/gammes.routes.ts:73",
+    "source": "src/module/gammes/routes/gammes.routes.ts:80",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -10338,7 +10376,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/gammes/{gammeId}/profitability",
-    "source": "src/module/gammes/routes/gammes.routes.ts:117",
+    "source": "src/module/gammes/routes/gammes.routes.ts:124",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -10360,7 +10398,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/gammes/{gammeId}/publication",
-    "source": "src/module/gammes/routes/gammes.routes.ts:103",
+    "source": "src/module/gammes/routes/gammes.routes.ts:110",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -10379,7 +10417,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/gammes/{gammeId}/publish",
-    "source": "src/module/gammes/routes/gammes.routes.ts:109",
+    "source": "src/module/gammes/routes/gammes.routes.ts:116",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -10399,7 +10437,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/gammes/{gammeId}/revisions",
-    "source": "src/module/gammes/routes/gammes.routes.ts:49",
+    "source": "src/module/gammes/routes/gammes.routes.ts:56",
     "middleware": [
       "anonymous",
       "authenticateToken",

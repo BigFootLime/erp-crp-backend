@@ -1,3 +1,4 @@
+import { treatmentBags } from "./receipt-treatment-packaging.repository";
 import type { PoolClient } from "pg";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
@@ -93,6 +94,7 @@ export async function readSupplierSubcontractControl(receptionId:string,lineId:s
     }
   }
   return {
+    bags:mayReceive && !scope.accepted ? await treatmentBags(pool,scope.ofId,scope.operationId) : undefined,
     version:scope.version,canRecord:mayReceive&&!scope.accepted,reopenRequired:false,formalQualityRequired:false,sources:[],
     supplierMaterial:{quantity:scope.quantity,lotCode:scope.lotCode,accepted:scope.accepted,
       requiredDocuments:Object.entries(receiptSubcontractDocumentLabels).map(([kind,label])=>({kind,label})),
@@ -173,6 +175,7 @@ export async function recordSupplierSubcontractControl(receptionId:string,lineId
         updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1 AND statut='PLANIFIE'`,[scope.ofId,scope.sentAt,actor.user_id]);
     let distribution;
     if (successor) {
+      if(body.manual_bags?.length) throw new HttpError(409,"SUBCONTRACT_WIP_NO_PACKAGING","Ce retour poursuit sa gamme sans mise en stock finale.");
       await tx.query(`INSERT INTO public.production_transfer_batches
         (operation_id,successor_operation_id,quantity,released_quantity,supplier_subcontract_receipt_line_id,created_by)
         VALUES($1::uuid,$2::uuid,$3,$3,$4::uuid,$5)`,[scope.operationId,successor.id,scope.quantity,lineId,actor.user_id]);
@@ -181,7 +184,7 @@ export async function recordSupplierSubcontractControl(receptionId:string,lineId
         operationId:scope.operationId,sourceLotId:scope.lotId,quantity:scope.quantity});
     } else {
       distribution = await routeConformingSubcontractReturn(tx,{lineId,receptionId,lotId:scope.lotId,ofId:scope.ofId,
-        operationId:scope.operationId,quantity:scope.quantity,unit:"U",actor,sources:[],idempotencyKey:body.idempotencyKey,supplierMaterial:true});
+        operationId:scope.operationId,quantity:scope.quantity,unit:"U",actor,sources:[],idempotencyKey:body.idempotencyKey,manualBags:body.manual_bags,supplierMaterial:true});
       if (distribution.destination!=="FINISHED_STOCK") throw new HttpError(409,"SUBCONTRACT_SUCCEEDING_OPERATION_REQUIRED",
         "Le lot doit être affecté à la phase suivante de la gamme.");
     }

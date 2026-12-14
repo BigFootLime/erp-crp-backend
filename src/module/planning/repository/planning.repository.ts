@@ -25,7 +25,7 @@ import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repos
 import type { CreateAuditLogBodyDTO } from "../../audit-logs/validators/audit-logs.validators";
 import { repoApplyCommandeWorkflowMilestone } from "../../commande-client/repository/commande-client.repository";
 import { canActOnCommandeWorkflowCheckpoint } from "../../commande-client/domain/commande-client-rbac";
-import { assertOrderManufacturingPlanned } from "../../commande-client/repository/commande-ar-readiness.repository";
+import { assertOrderManufacturingPlanned, assertOrderBlankPromise } from "../../commande-client/repository/commande-ar-readiness.repository";
 import type { AppNotification } from "../../notifications/types/notifications.types";
 import { roleCanForcePlanningOverlap } from "../domain/planning-rbac";
 import type {
@@ -1059,8 +1059,9 @@ async function maybePromoteOfAndCommandeAfterPlanning(params: {
   // slot; a later planning event will retry the promotion from fresh evidence.
   try {
     await assertOrderManufacturingPlanned(params.tx, commandeId);
+    if (!internalOrder) await assertOrderBlankPromise(params.tx,commandeId);
   } catch (error) {
-    if (error instanceof HttpError && ["PLANNING_REQUIRES_OF", "PLANNING_REQUIRES_PLANNED_OF"].includes(error.code)) {
+    if (error instanceof HttpError && ["PLANNING_REQUIRES_OF", "PLANNING_REQUIRES_PLANNED_OF", "COMMAND_AR_BLANK_SHORTFALL"].includes(error.code)) {
       return [];
     }
     throw error;
@@ -1377,6 +1378,17 @@ export async function repoValidatePlanningForAr(params: {
           for (const of of prepared) await confirmOfScheduleTx(client, Number(of.id), params.audit.user_id);
         }
         await assertOrderManufacturingPlanned(client, commandeId);
+        if (!internalOrder) {
+          try { await assertOrderBlankPromise(client,commandeId); }
+          catch (error) {
+            if (!(error instanceof HttpError) || error.code !== "COMMAND_AR_BLANK_SHORTFALL") throw error;
+            // Keep the approved schedule for the physically covered part.
+            // Neither the commercial milestone nor an AR prompt is authorised.
+            await client.query("RELEASE SAVEPOINT planning_validate_commande");
+            skipped.push({commande_id:commandeId,numero:row.numero,reason:"WORKFLOW_NOT_ADVANCED",message:error.message});
+            continue;
+          }
+        }
         transition = await repoApplyCommandeWorkflowMilestone({
           tx: client,
           commande_id: commandeId,

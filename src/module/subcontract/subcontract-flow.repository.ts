@@ -1,3 +1,4 @@
+import { inspectedGoodQuantity } from "../receptions/domain/treatment-distribution";
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../utils/httpError";
@@ -85,12 +86,14 @@ export async function readSubcontractFlows(
   const uncheckedOrigins = new Set<string>();
   const nonconformingOrigins = new Set<string>();
   const conceded = new Map<string, number>();
+  const sortedGood = new Map<string, number>();
   for (const row of rows) {
     if (!row.receipt_line_id || budget.has(row.receipt_line_id)) continue;
     for (const source of await readSubcontractReturnSources(tx, row.receipt_line_id)) {
       if (!source.recorded || source.proofStatus === "MISSING" || source.proofStatus === "UNDETERMINED") uncheckedOrigins.add(source.originId);
       if (source.recorded?.verdict === "NON_CONFORME") {
         nonconformingOrigins.add(source.originId);
+        sortedGood.set(source.originId, inspectedGoodQuantity(source));
         const approvals = await approvedCustomerSubcontractOrigins(tx, row.receipt_line_id, source.originId);
         let accepted = 0;
         for (const approval of approvals) {
@@ -136,13 +139,10 @@ export async function readSubcontractFlows(
   const returns: SubcontractReturn[] = rows.map((row) => {
     const unchecked = uncheckedOrigins.has(row.id);
     const nonconforming = nonconformingOrigins.has(row.id);
-    const released = nonconforming ? Math.min(row.qty, conceded.get(row.id) ?? 0)
-      : row.receipt_line_id && !unchecked ? Math.min(row.qty, budget.get(row.receipt_line_id) ?? 0) : 0;
-    if (row.receipt_line_id && !nonconforming)
-      budget.set(
-        row.receipt_line_id,
-        Math.max(0, (budget.get(row.receipt_line_id) ?? 0) - released),
-      );
+    const available = row.receipt_line_id ? budget.get(row.receipt_line_id) ?? 0 : 0;
+    const good = unchecked ? 0 : Math.min(nonconforming ? sortedGood.get(row.id) ?? 0 : row.qty, available);
+    const released = unchecked ? 0 : Math.min(row.qty, good + (conceded.get(row.id) ?? 0));
+    if (row.receipt_line_id) budget.set(row.receipt_line_id, Math.max(0, available - good));
     return {
       id: row.id,
       packageId: row.package_id,
@@ -162,7 +162,7 @@ export async function readSubcontractFlows(
             "Rattacher ce retour historique à sa réception avant tout transfert.",
           ]
         : [
-            ...(!nonconforming ? reasons.get(row.receipt_line_id) ?? [] : []),
+            ...(!nonconforming || sortedGood.get(row.id) ? reasons.get(row.receipt_line_id) ?? [] : []),
             ...(unchecked ? ["Vérifiez l’aspect du retour de traitement avant de continuer."] : []),
             ...(nonconforming && released <= 0 ? ["Le retour non conforme reste soumis à sa disposition Qualité."] : []),
             ...(row.transferred > released
@@ -223,6 +223,11 @@ export async function assertSubcontractOriginQuality(tx: Db, origin: {originId: 
     return;
   }
   let allowed = 0;
+  const source = (await readSubcontractReturnSources(tx, origin.receiptLineId)).find(item => item.originId === origin.originId);
+  if (source && inspectedGoodQuantity(source) > 0) {
+    const gate = await assertReceiptLotQualityEligibility({client:tx,lotId:origin.lotId,receiptLineId:origin.receiptLineId,qty:0,unit:origin.unit});
+    allowed = Math.min(gate.target.qty_released, inspectedGoodQuantity(source));
+  }
   for (const lot of approvals) {
     try {
       const gate = await assertOperationalLotQualityEligibility({client:tx,lotId:lot.lotId,qty:0,unit:lot.unit,purpose:"RESERVE"});

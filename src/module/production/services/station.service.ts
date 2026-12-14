@@ -1102,6 +1102,7 @@ export async function svcDossier(params: {
             designation: i.designation,
             designation_2: i.designation_2,
             consignes: i.consignes,
+            numero_programme: i.numero_programme,
             type_operation: i.type_operation,
             tp: i.tp,
             tf_unit: i.tf_unit,
