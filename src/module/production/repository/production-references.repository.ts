@@ -1,3 +1,4 @@
+import { z } from "zod";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { listConsolidatedInventorySVC } from "../../stock/services/stock.service";
@@ -79,7 +80,21 @@ export async function repoListProductionReferencePieceVersions(pieceId: string):
   return { items: result.rows };
 }
 
+const storedBatches = z.array(z.object({
+  pieces: z.number().int().positive().safe(), copies: z.number().int().min(1).max(250),
+  lane: z.enum(["FREE", "DELIVERY", "ASSEMBLY"]).nullable(),
+  affaire_id: z.number().int().positive().optional(),
+})).nonempty();
+
+type SavedLabelPlan = {
+  batches: z.infer<typeof storedBatches>;
+  unit: string | null;
+  quantity: number;
+  affairs: Array<{ affaire_id: number; reference: string }>;
+};
+
 export type ReceiptStockReference = {
+  receipt_labels?: SavedLabelPlan;
   lot_id: string;
   lot_code: string;
   client_code: string | null;
@@ -94,7 +109,11 @@ export type ReceiptStockReference = {
 export async function repoGetReceiptStockReference(params: { ofId: number; movementId: string }): Promise<ReceiptStockReference> {
   // Prove the production boundary before reading Stock: a caller cannot obtain
   // a general lot projection by supplying an unrelated movement identifier.
-  const receipt = await pool.query<{ lot_id: string; lot_code: string; treatment_code?: string | null }>(
+  const receipt = await pool.query<{
+    lot_id: string; lot_code: string; treatment_code?: string | null;
+    unit: string | null; label_batches: unknown;
+    printable: boolean; quantity: number;
+  }>(
     `SELECT receipt.lot_id::text AS lot_id, lot.lot_code,
             (SELECT parent.lot_code FROM public.stock_lot_genealogy_edges edge
               JOIN public.lots parent ON parent.id=edge.parent_lot_id
@@ -102,8 +121,18 @@ export async function repoGetReceiptStockReference(params: { ofId: number; movem
               JOIN public.reception_processing_events ev ON ev.receipt_line_id=line.id
                 AND ev.event_type='SUBCONTRACT_FINISHED_STOCK' AND ev.details->>'productionReceiptId'=receipt.id::text
               WHERE edge.child_lot_id=receipt.lot_id AND edge.operation_type='TRANSFORM'
-              ORDER BY ev.created_at DESC LIMIT 1) AS treatment_code
+              ORDER BY ev.created_at DESC LIMIT 1) AS treatment_code,
+       receipt.result_payload->'label_batches' AS label_batches,
+       receipt.request_payload->>'unite' AS unit, receipt.qty_ok::float8 AS quantity,
+       (receipt.quality_status='LIBERE' AND lot.lot_status='LIBERE'
+         AND movement.status='POSTED' AND movement.movement_type='IN'
+         AND receipt.qty_ok>0
+         AND NOT EXISTS (SELECT 1 FROM public.stock_movements reversal
+                         WHERE reversal.reversal_of_id=movement.id AND reversal.status='POSTED')
+         AND receipt.qty_ok <= (SELECT SUM(b.qty_total) FROM public.stock_batches b
+                               WHERE b.lot_id=receipt.lot_id)) AS printable
      FROM public.of_receipts receipt
+     JOIN public.stock_movements movement ON movement.id=receipt.stock_movement_id
      JOIN public.lots lot ON lot.id = receipt.lot_id
      WHERE receipt.stock_movement_id = $1::uuid
        AND receipt.of_id = $2::bigint
@@ -126,7 +155,22 @@ export async function repoGetReceiptStockReference(params: { ofId: number; movem
   const row = inventory.items.find((item) => item.lot_id === linked.lot_id);
   if (!row) throw new HttpError(404, "OF_RECEIPT_STOCK_REFERENCE_NOT_FOUND", "Référence stock indisponible pour cette réception.");
 
+  // Reopen the stored dispatch. A later modification of the PT, a stock
+  // consolidation or a new receipt on the same lot cannot change its bags.
+  let saved: SavedLabelPlan | undefined;
+  const parsed = storedBatches.safeParse(linked.label_batches);
+  if (linked.printable && parsed.success &&
+      parsed.data.reduce((n, batch) => n + batch.pieces * batch.copies, 0) === linked.quantity) {
+    const ids = [...new Set(parsed.data.flatMap(batch => batch.affaire_id ? [batch.affaire_id] : []))];
+    const affairs = ids.length ? (await pool.query<SavedLabelPlan["affairs"][number]>(
+      `SELECT id::int AS affaire_id, reference FROM public.affaire
+        WHERE id=ANY($1::bigint[]) AND reference IS NOT NULL ORDER BY id`, [ids],
+    )).rows : [];
+    if (affairs.length === ids.length)
+      saved = { batches: parsed.data, unit: linked.unit, quantity: linked.quantity, affairs };
+  }
   return {
+    ...(saved ? { receipt_labels: saved } : {}),
     lot_id: linked.lot_id,
     lot_code: linked.lot_code,
     client_code: row.client_code,

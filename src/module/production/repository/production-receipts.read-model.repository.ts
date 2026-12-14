@@ -64,6 +64,7 @@ export type OfTraceability = {
   receipts: Array<{
     receipt_id: string | null;
     stock_movement_id: string;
+    has_label_batches: boolean;
     movement_no: string | null;
     status: string;
     posted_at: string | null;
@@ -350,6 +351,7 @@ export async function repoGetOfTraceability(params: { of_id: number }): Promise<
   const receiptsRes = await pool.query<{
     receipt_id: string | null;
     stock_movement_id: string;
+    has_label_batches: boolean;
     movement_no: string | null;
     status: string;
     posted_at: string | null;
@@ -372,6 +374,10 @@ export async function repoGetOfTraceability(params: { of_id: number }): Promise<
       SELECT
         r.id::text AS receipt_id,
         m.id::text AS stock_movement_id,
+        COALESCE(r.of_id=$2::bigint AND r.lot_id=ml.lot_id AND r.quality_status='LIBERE'
+          AND l.lot_status='LIBERE' AND m.status='POSTED'
+          AND jsonb_typeof(r.result_payload->'label_batches')='array'
+          AND r.result_payload->'label_batches' <> '[]'::jsonb, false) AS has_label_batches,
         m.movement_no,
         m.status,
         m.posted_at::text AS posted_at,
@@ -401,7 +407,7 @@ export async function repoGetOfTraceability(params: { of_id: number }): Promise<
       ORDER BY m.posted_at DESC NULLS LAST, m.effective_at DESC, m.id DESC
       LIMIT 200
     `,
-    [String(params.of_id)]
+    [String(params.of_id), params.of_id]
   );
 
   return {
@@ -417,6 +423,7 @@ export async function repoGetOfTraceability(params: { of_id: number }): Promise<
     receipts: receiptsRes.rows.map((r) => ({
       receipt_id: r.receipt_id,
       stock_movement_id: r.stock_movement_id,
+      has_label_batches: r.has_label_batches,
       movement_no: r.movement_no,
       status: r.status,
       posted_at: r.posted_at,

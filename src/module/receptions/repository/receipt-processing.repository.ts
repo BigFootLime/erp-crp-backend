@@ -80,6 +80,7 @@ export type ProcessingLine = {
   stocked: number;
   disposed: number;
   openNc: number;
+  isolatedForSupplierNc?: number;
   controlId: string | null;
   blocking: string[];
   stage: ReturnType<typeof receiptProcessingState>["stage"];
@@ -155,6 +156,22 @@ export async function readProcessingLine(
       ${receiptOperatorKindSql} AS "operatorKind",
       coalesce(cl.exigences_qualite,'[]'::jsonb) AS "operatorRequirements",
       (COALESCE(d.disposed,0)+${disposedSubcontractQuarantineSql("l.id")})::float8 AS disposed,COALESCE(d.open_nc,0)::integer AS "openNc",
+      CASE WHEN COALESCE(d.open_nc,0)>0 THEN (
+        SELECT COALESCE(sum(LEAST(bal.isolated, nc.qty)),0)::float8 FROM public.non_conformity nc
+        JOIN public.lots quarantine ON quarantine.id=nc.lot_id AND quarantine.lot_status='QUARANTAINE'
+        JOIN LATERAL (
+          SELECT sum(b.qty_total) AS isolated FROM public.stock_batches b
+          JOIN public.stock_levels level ON level.id=b.stock_level_id
+          JOIN public.emplacements place ON place.location_id=level.location_id AND place.location_type='QUARANTINE'
+          WHERE b.lot_id=quarantine.id
+        ) bal ON bal.isolated>0
+        WHERE nc.reception_ligne_id=l.id AND nc.status::text NOT IN ('CANCELLED','CLOSED') AND nc.qty>0
+          AND upper(btrim(nc.unite))=upper(btrim(l.unite)) AND nc.lot_id<>l.lot_id AND EXISTS(
+            SELECT 1 FROM public.reception_processing_events e
+            WHERE e.receipt_line_id=l.id AND e.event_type='SUBCONTRACT_QUARANTINE_STOCK'
+              AND e.details->>'nonConformityId'=nc.id::text AND e.details->>'lotId'=nc.lot_id::text
+              AND e.details->>'disposition'='SUPPLIER_NC')
+      ) ELSE 0 END AS "isolatedForSupplierNc",
        l.article_id::text AS "articleId",a.code AS "articleCode",COALESCE(l.designation,a.designation) AS designation,
        ${receiptArticleContextSql('a','lot.client_proprietaire_id')} AS "flowContext",
       l.stock_article_id::text AS "stockArticleId",mp.code AS "stockArticleCode",COALESCE(f.nom,f.raison_sociale,'') AS "supplierName",c.code AS "orderCode",
@@ -280,6 +297,9 @@ export async function readProcessingLine(
     )
       progress.stage = "DONE";
     if (subcontract) {
+      // Keep the open NC in the blocked queue. Already sorted quantities
+      // physically in quarantine are not waiting for another inspection.
+      progress.queues.TO_CONTROL = Math.max(0, progress.queues.TO_CONTROL - (row.isolatedForSupplierNc ?? 0));
       progress.queues.TO_PACK = 0;
       progress.queues.TO_STOCK = 0;
       if (progress.stage === "TO_PACK" || progress.stage === "TO_STOCK") progress.stage = "TO_CONTROL";
