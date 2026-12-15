@@ -1,4 +1,5 @@
 import { receiptRequiredCertificateSql } from "../../receptions/repository/receipt-article-context";
+import { RETURN_AWARE_PREVIEW_LEVELS_SQL } from "../../stock/repository/customer-return-preview.sql";
 import type { PoolClient } from "pg";
 import { applyAcknowledgementPricesTx } from "./supplier-acknowledgement.repository";
 import { readCatalogueLinePriceTx,readCatalogueOrderQuantityTx,assertCatalogueMinimumsTx } from "./catalogue-line-pricing.repository";
@@ -2157,25 +2158,26 @@ export async function repoPreviewPropositions(body: PropositionsPreviewBodyDTO):
     const res = await db.query(
       `SELECT sl.id AS stock_level_id, sl.article_id, sl.min_qty::text, sl.reorder_qty::text,
               sl.lead_time_days, sl.supplier_id,
-              (sl.qty_total - sl.qty_reserved)::text AS disponible,
+              sl.usable_qty::text AS disponible,
               a.code AS article_code, a.designation, a.unite,
               f.id AS f_id, COALESCE(f.code, f.code_fournisseur) AS f_code,
               COALESCE(f.nom, f.raison_sociale) AS f_nom, f.status AS f_status, f.actif AS f_actif,
               cat.id AS catalogue_id, cat.prix_unitaire::text AS cat_prix, cat.devise AS cat_devise,
               cat.delai_jours AS cat_delai, cat.moq::text AS cat_moq, cat.actif AS cat_actif,
               cat.fournisseur_id AS cat_fournisseur_id
-         FROM public.stock_levels sl
+         FROM ${RETURN_AWARE_PREVIEW_LEVELS_SQL} sl
          JOIN public.articles a ON a.id = sl.article_id
-         LEFT JOIN public.fournisseurs f ON f.id = sl.supplier_id
          LEFT JOIN LATERAL (
            SELECT c.* FROM public.fournisseur_catalogue c
             WHERE c.article_id = sl.article_id AND c.actif
-            ORDER BY (c.fournisseur_id = sl.supplier_id) DESC, c.prix_unitaire ASC NULLS LAST
+              AND (sl.supplier_id IS NULL OR c.fournisseur_id = sl.supplier_id)
+            ORDER BY c.prix_unitaire ASC NULLS LAST, c.id
             LIMIT 1
          ) cat ON TRUE
+         LEFT JOIN public.fournisseurs f ON f.id = COALESCE(sl.supplier_id, cat.fournisseur_id)
         WHERE sl.managed_in_stock IS TRUE
           AND sl.min_qty IS NOT NULL AND sl.min_qty > 0
-          AND (sl.qty_total - sl.qty_reserved) < sl.min_qty
+          AND sl.usable_qty < sl.min_qty
           AND NOT EXISTS (
             SELECT 1 FROM public.commande_fournisseur_ligne_besoin b
              WHERE b.besoin_type = 'STOCK_LEVEL' AND b.besoin_ref = sl.id::text AND NOT b.annule)
@@ -2222,7 +2224,6 @@ export async function repoPreviewPropositions(body: PropositionsPreviewBodyDTO):
         continue;
       }
       if (ligne.prix_unitaire_ht == null) alertes.push("PRIX_MANQUANT");
-      lignes.push({ ...ligne, alertes, ...(r.f_id ? {} : {}) });
       // fournisseur porté via groupement ci-dessous
       (ligne as PropositionLigne & { __fournisseur?: FournisseurMini; __devise?: string }).__fournisseur = {
         id: fournisseurId,
@@ -2232,12 +2233,13 @@ export async function repoPreviewPropositions(body: PropositionsPreviewBodyDTO):
         actif: r.f_actif ?? null,
       };
       (ligne as PropositionLigne & { __devise?: string }).__devise = r.cat_devise ?? "EUR";
+      lignes.push(ligne);
     }
   }
 
   if (body.origines.includes("RUPTURE_OF")) {
     const values: unknown[] = [body.limit];
-    let ofFilter = `upper(COALESCE(o.statut, '')) NOT IN ('TERMINE','TERMINEE','CLOTURE','CLOTUREE','ANNULE','ANNULEE','ARCHIVE')`;
+    let ofFilter = `upper(COALESCE(o.statut::text, '')) NOT IN ('TERMINE','TERMINEE','CLOTURE','CLOTUREE','ANNULE','ANNULEE','ARCHIVE')`;
     if (body.of_ids && body.of_ids.length > 0) {
       values.push(body.of_ids);
       ofFilter = `o.id = ANY($${values.length}::bigint[])`;
@@ -2255,13 +2257,14 @@ export async function repoPreviewPropositions(body: PropositionsPreviewBodyDTO):
          FROM public.ordres_fabrication o
           JOIN public.pieces_techniques_achats pta ON pta.piece_technique_id = o.piece_technique_id
          LEFT JOIN public.articles a ON a.id = pta.article_id
-         LEFT JOIN public.fournisseurs f ON f.id = pta.fournisseur_id
          LEFT JOIN LATERAL (
            SELECT c.* FROM public.fournisseur_catalogue c
             WHERE c.article_id = pta.article_id AND c.actif
-            ORDER BY (c.fournisseur_id = pta.fournisseur_id) DESC, c.prix_unitaire ASC NULLS LAST
+              AND (pta.fournisseur_id IS NULL OR c.fournisseur_id = pta.fournisseur_id)
+            ORDER BY c.prix_unitaire ASC NULLS LAST, c.id
             LIMIT 1
          ) cat ON TRUE
+         LEFT JOIN public.fournisseurs f ON f.id = COALESCE(pta.fournisseur_id, cat.fournisseur_id)
         WHERE ${ofFilter}
           AND pta.type_achat NOT IN ('SOUS_TRAITANCE','TRAITEMENT','CONSOMMABLE')
           AND NOT EXISTS (

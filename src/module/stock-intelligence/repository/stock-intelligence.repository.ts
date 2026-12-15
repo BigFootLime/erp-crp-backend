@@ -1,3 +1,4 @@
+import { RETURN_AWARE_STOCK_SQL } from "../../stock/repository/customer-return-availability.sql";
 import crypto from "node:crypto";
 import type { PoolClient } from "pg";
 
@@ -223,7 +224,7 @@ async function loadScopes(query: StockIntelligenceOverviewQueryDTO, queryer: Que
             max(v.updated_at)::text AS freshness_at
        FROM public.stock_levels sl
        JOIN public.articles a ON a.id=sl.article_id
-       JOIN public.v_stock_availability_225 v ON v.stock_level_id=sl.id
+       JOIN ${RETURN_AWARE_STOCK_SQL} v ON v.stock_level_id=sl.id
        LEFT JOIN public.units u ON u.id=sl.unit_id
        LEFT JOIN public.emplacements e ON e.location_id=sl.location_id
        LEFT JOIN public.magasins m ON m.id=e.magasin_id

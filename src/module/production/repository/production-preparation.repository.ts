@@ -1,3 +1,4 @@
+import { RETURN_AWARE_STOCK_SQL } from "../../stock/repository/customer-return-availability.sql";
 import { pieceOperationSource, operationPackagingSql } from "../../gammes/repository/workshop-settings.sql";
 import { linkPublishedInspection, type InspectionBeforePublication, type InspectionPublication } from "../domain/inspection-publication";
 import {readProcurementWarningsTx} from '../../planning/repository/planning-procurement-readiness';
@@ -290,7 +291,7 @@ export async function loadStockCandidates(
       `SELECT a.lot_id::text,l.lot_code,a.article_id::text,l.piece_technique_version_id::text,v.indice,
     CASE WHEN l.origin_stock_scope='OLD' THEN 'OLD' ELSE COALESCE(l.source_scope,l.stock_scope,w.stock_scope,'NEW') END AS stock_scope,
     COALESCE(l.lot_status,'LIBERE') AS lot_status,a.qty_available::float8,a.warehouse_id::text,a.location_id::text,a.stock_level_id::text,a.stock_batch_id::text
-    FROM public.v_stock_availability_225 a JOIN public.lots l ON l.id=a.lot_id
+    FROM ${RETURN_AWARE_STOCK_SQL} a JOIN public.lots l ON l.id=a.lot_id
     JOIN public.warehouses w ON w.id=a.warehouse_id JOIN public.articles article ON article.id=a.article_id
     LEFT JOIN public.piece_technique_versions v ON v.id=l.piece_technique_version_id
     WHERE article.piece_technique_id=$1::uuid AND a.managed_in_stock AND a.qty_available>0

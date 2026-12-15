@@ -1,3 +1,4 @@
+import { RETURN_AWARE_STOCK_SQL } from "./customer-return-availability.sql";
 import db from "../../../config/database";
 import { stockLotTraceReferenceValuesSql } from "../../../shared/provenance/stock-lot-trace.sql";
 import type {
@@ -77,7 +78,7 @@ export async function repoListConsolidatedInventory(
   }[filters.sortBy ?? "article_code"];
   const direction = sortDirection(filters.sortDir);
   const fromSql = `
-    FROM public.v_stock_availability_225 b
+    FROM ${RETURN_AWARE_STOCK_SQL} b
     JOIN public.articles a ON a.id = b.article_id
     LEFT JOIN public.pieces_techniques piece ON piece.id = a.piece_technique_id
     LEFT JOIN public.clients piece_client ON piece_client.client_id = piece.client_id
@@ -256,7 +257,7 @@ export async function repoListBalances(filters: ListBalancesQueryDTO): Promise<P
   const countRes = await db.query<{ total: number }>(
     `
       SELECT COUNT(*)::int AS total
-      FROM public.v_stock_availability_225 b
+      FROM ${RETURN_AWARE_STOCK_SQL} b
       JOIN public.articles a ON a.id = b.article_id
       LEFT JOIN public.emplacements e ON e.location_id = b.location_id
       LEFT JOIN public.lots lot ON lot.id = b.lot_id
@@ -305,7 +306,7 @@ export async function repoListBalances(filters: ListBalancesQueryDTO): Promise<P
       b.qty_available::float8 AS qty_available,
       b.qty_scrap_recorded::float8 AS qty_scrap_recorded,
       b.updated_at::text AS updated_at
-    FROM public.v_stock_availability_225 b
+    FROM ${RETURN_AWARE_STOCK_SQL} b
     JOIN public.articles a ON a.id = b.article_id
     JOIN public.warehouses w ON w.id = b.warehouse_id
     JOIN public.locations l ON l.id = b.location_id
@@ -417,7 +418,7 @@ export async function repoGetStockAnalytics(filters: ListAnalyticsQueryDTO): Pro
             SUM(b.qty_total)::float8 AS qty_total,
             SUM(b.qty_available)::float8 AS qty_available,
             SUM(b.qty_reserved)::float8 AS qty_reserved
-          FROM public.v_stock_availability_225 b
+          FROM ${RETURN_AWARE_STOCK_SQL} b
           LEFT JOIN public.emplacements e ON e.location_id = b.location_id
           ${currentWhereSql}
           GROUP BY b.article_id
@@ -438,7 +439,7 @@ export async function repoGetStockAnalytics(filters: ListAnalyticsQueryDTO): Pro
           SELECT
             availability.*,
             level.min_qty::float8 AS min_qty
-          FROM public.v_stock_availability_225 availability
+          FROM ${RETURN_AWARE_STOCK_SQL} availability
           JOIN public.stock_levels level ON level.id = availability.stock_level_id
           LEFT JOIN public.emplacements e ON e.location_id = availability.location_id
           ${currentWhereSql}
@@ -458,7 +459,7 @@ export async function repoGetStockAnalytics(filters: ListAnalyticsQueryDTO): Pro
             )::int AS below_minimum_count,
             COUNT(DISTINCT lot_id) FILTER (
               WHERE lot_id IS NOT NULL
-                AND lot_status IN ('EN_ATTENTE', 'QUARANTAINE', 'BLOQUE')
+                AND (lot_status IN ('EN_ATTENTE', 'QUARANTAINE', 'BLOQUE') OR qty_quarantine > 0)
                 AND qty_on_hand > 0
             )::int AS quarantine_lots_count
           FROM scoped_availability
@@ -600,7 +601,7 @@ export async function repoGetStockAnalytics(filters: ListAnalyticsQueryDTO): Pro
             b.article_id,
             SUM(b.qty_total)::float8 AS qty_on_hand,
             SUM(b.qty_available)::float8 AS qty_available
-            FROM public.v_stock_availability_225 b
+            FROM ${RETURN_AWARE_STOCK_SQL} b
           LEFT JOIN public.emplacements e ON e.location_id = b.location_id
           ${currentWhereSqlCombined}
           GROUP BY b.article_id

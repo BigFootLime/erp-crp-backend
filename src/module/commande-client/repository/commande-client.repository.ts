@@ -1,3 +1,4 @@
+import { RETURN_AWARE_STOCK_SQL } from "../../stock/repository/customer-return-availability.sql";
 import { deliveryStrategy, describeDelivery, planDeliveryGroups } from "../domain/commande-delivery-groups";
 import { assertNewOrderClientTx } from "./order-client-eligibility.repository";
 import { syncOrderWorkshopPriorityTx } from "../../production/domain/order-workshop-priority";
@@ -4466,8 +4467,15 @@ async function loadAvailableQtyByArticle(db: PoolClient, params: {
     `
       SELECT
         sl.article_id::text AS article_id,
-        COALESCE(SUM(sl.qty_total - sl.qty_reserved), 0)::float8 AS qty_available
+        COALESCE(SUM(sl.qty_total - sl.qty_reserved - COALESCE(returned.held,0)), 0)::float8 AS qty_available
       FROM public.stock_levels sl
+      LEFT JOIN LATERAL (
+        -- Preserve the legacy stock-level calculation for all unrelated batches.
+        SELECT SUM(GREATEST(0,p.qty_total-p.qty_reserved-p.qty_available)) AS held
+        FROM ${RETURN_AWARE_STOCK_SQL} p
+        JOIN public.delivery_customer_returns cr ON cr.lot_id=p.lot_id
+        WHERE p.stock_level_id=sl.id
+      ) returned ON true
       ${whereSql}
       GROUP BY sl.article_id
     `,
@@ -4704,7 +4712,7 @@ async function loadScopedDeliveryStockCandidates(
         magasin.id::text AS magasin_id,
         emplacement.id::int AS emplacement_id,
         availability.qty_available::float8 AS qty_available
-      FROM public.v_stock_availability_225 availability
+      FROM ${RETURN_AWARE_STOCK_SQL} availability
       JOIN public.warehouses warehouse ON warehouse.id = availability.warehouse_id
       JOIN public.lots lot ON lot.id = availability.lot_id
       JOIN public.emplacements emplacement ON emplacement.location_id = availability.location_id
