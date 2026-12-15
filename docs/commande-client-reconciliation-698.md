@@ -33,5 +33,19 @@ Le contrat de création/mise à jour accepte :
 
 ## Compatibilité aval
 
+### Sauvegarde des lignes dans l’assistant
+
+Les appels authentifiés `POST /api/v1/commandes` (201) et `PATCH /api/v1/commandes/{id}` (200) conservent les droits du module Commandes et le contexte d’entreprise courant. Le champ multipart `data` contient le JSON de la commande complète. Les pièces jointes restent dans `documents[]`.
+
+Avec `return_line_ids: true` dans ce JSON, le reçu contient `id` et `ligne_ids`, tableau d’entiers positifs dans l’ordre exact de soumission. Sans cette option, le reçu conserve uniquement `id`. Pour deux lignes existantes 42 et 17 entre lesquelles on insère une ligne, un exemple fictif de reçu serait `{"id":20,"ligne_ids":[42,59,17]}`. Chaque ligne existante doit garder son propre `lignes[].id` au PATCH suivant. Une nouvelle ligne ou une copie ne porte aucun identifiant. Le serveur refuse un identifiant répété (400) ou étranger (409). Les identifiants omis désignent des suppressions lorsque les liens métier le permettent.
+
+Le PATCH accepte `expected_updated_at` facultatif. Copier à l’identique la chaîne `commande.updated_at` obtenue sur la fiche. Si elle diffère de la version verrouillée, le serveur refuse la sauvegarde avec 409 `COMMANDE_PREVIEW_STALE`. Recharger et rapprocher les modifications. Une création sur contrat rejouée avec la même clé et les mêmes données métier restitue les identifiants par les liens de contrat conservés.
+
+### Confirmation du lancement
+
+`POST /api/v1/commandes/{id}/analyze-stock` renvoie `supply_plan_hash`. L’empreinte protège chaque ligne, son article, sa pièce et sa version, sa demande, sa couverture OLD et NEW, le manque et les décisions d’assemblage. Le disponible inutilisé est exclu. Lors de `POST /api/v1/commandes/{id}/generate-affaires`, renvoyer `expected_supply_plan_hash` et `expected_updated_at` de la décision examinée. Les clients existants peuvent omettre ces champs. Un 409 `COMMANDE_SUPPLY_PLAN_STALE` ou `COMMANDE_PREVIEW_STALE` exige une nouvelle lecture et une validation explicite. Une analyse antérieure à cette évolution peut devoir être renouvelée.
+
+### Services existants
+
 La génération d'affaires, les réservations, la création récursive des OF, les BL, les sorties de stock, les PDF et la facturation restent portés par leurs services existants. Cette évolution ajoute des gardes et transmet la version sélectionnée ; elle ne duplique aucun de ces moteurs.
 

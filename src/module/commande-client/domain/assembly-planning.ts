@@ -465,12 +465,37 @@ export async function planAssemblyRequirements(
     planned_of_quantities_by_path: plannedOfQuantitiesByPath,
     warnings,
   };
-  return { ...value, supply_plan_hash: crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex") };
+  // Extra stock not assigned to this order does not change its manufacturing plan.
+  const committed = {
+    ...value,
+    components: components.map(({ old_available_qty: _old, new_available_qty: _new, ...component }) => component),
+  };
+  return { ...value, supply_plan_hash: crypto.createHash("sha256").update(JSON.stringify(committed)).digest("hex") };
 }
 
-export function computeCommandeSupplyPlanHash(lines: Array<{ commande_ligne_id: number; assembly_plan?: AssemblyPlan | null }>): string {
+type SupplyPlanLine = {
+  commande_ligne_id: number;
+  article_id: string | null;
+  piece_technique_id: string | null;
+  piece_technique_version_id?: string | null;
+  requested_qty: number;
+  old_used_qty: number;
+  new_used_qty: number;
+  shortage_qty: number;
+  assembly_plan?: AssemblyPlan | null;
+};
+
+export function computeCommandeSupplyPlanHash(lines: readonly SupplyPlanLine[]): string {
+  // Keep the allocation order. Fully stocked and non-assembly lines have no nested plan.
   const canonical = lines.map((line) => ({
     commande_ligne_id: line.commande_ligne_id,
+    article_id: line.article_id,
+    piece_technique_id: line.piece_technique_id,
+    piece_technique_version_id: line.piece_technique_version_id ?? null,
+    requested_qty: line.requested_qty,
+    old_used_qty: line.old_used_qty,
+    new_used_qty: line.new_used_qty,
+    shortage_qty: line.shortage_qty,
     supply_plan_hash: line.assembly_plan?.supply_plan_hash ?? null,
   }));
   return crypto.createHash("sha256").update(JSON.stringify(canonical)).digest("hex");

@@ -32,7 +32,55 @@ export const clientContractSchemas:Schema={
   ClientContractCommand:{oneOf:[object({action:{...text,enum:["CREATE"]},...definition}),
     object({action:{...text,enum:["UPDATE"]},...existing,...definition}),object({action:{...text,enum:["CLOSE"]},...existing})],discriminator:{propertyName:"action"}},
 };
+function orderSaveContract(operation: Schema, patch: boolean): Schema {
+  const id = { type: "integer", minimum: 1 };
+  const fields = {
+    return_line_ids: { type: "boolean", default: false, description: "Inclure les identifiants dans l’ordre exact des lignes transmises." },
+    ...(patch ? { expected_updated_at: { type: "string", minLength: 1, maxLength: 128,
+      description: "Valeur exacte de commande.updated_at lue sur la fiche. Une modification concurrente entraîne un refus 409." } } : {}),
+  };
+  const receipt = object({ id, ligne_ids: { type: "array", items: id, minItems: 1, uniqueItems: true,
+    description: "Présent uniquement sur demande. Chaque entrée identifie la ligne soumise au même rang." } }, ["id"]);
+  const responses = { ...operation.responses };
+  if (!patch) delete responses["200"];
+  responses[patch ? "200" : "201"] = {
+    description: "Commande enregistrée. Conserver les identifiants reçus pour les prochaines sauvegardes.",
+    content: { "application/json": { schema: receipt } },
+  };
+  if (patch) responses["404"] = { description: "Commande introuvable." };
+  return {
+    ...operation,
+    description: [operation.description, "Dans le JSON data, return_line_ids=true demande le tableau ligne_ids dans l’ordre de soumission.",
+      patch ? "Reprendre lignes[].id pour chaque ligne existante. Omettre cet identifiant pour les ajouts. expected_updated_at est le jeton facultatif de la dernière lecture." : null,
+    ].filter(Boolean).join("\n\n"),
+    requestBody: {
+      required: true,
+      content: { "multipart/form-data": { schema: object({
+        data: { type: "string", description: "Commande complète sérialisée en JSON. Les options de sauvegarde sont des champs de ce JSON.",
+          "x-cerp-save-options": fields },
+        "documents[]": { type: "array", items: { type: "string", format: "binary" } },
+      }, ["data"]) } },
+    },
+    responses,
+  };
+}
+
 export function clientContractOperation(key:string,operation:Schema):Schema {
+  if (key === "post /commandes" || key === "patch /commandes/{id}") {
+    operation = orderSaveContract(operation, key.startsWith("patch "));
+  }
+  if (key === "post /commandes/{id}/analyze-stock" || key === "post /commandes/{id}/generate-affaires") {
+    const launch = key.endsWith("/generate-affaires");
+    const responses = { ...operation.responses };
+    delete responses["201"];
+    if (launch) responses["409"] = { description: "COMMANDE_PREVIEW_STALE, COMMANDE_SUPPLY_PLAN_STALE ou autre conflit de lancement. Revoir la commande et son analyse." };
+    return { ...operation, responses,
+      description: [operation.description,
+        "L’empreinte supply_plan_hash couvre les identifiants de ligne et de produit, la révision, la demande, les quantités OLD et NEW affectées, le manque et le plan d’assemblage éventuel. Le surplus inutilisé est exclu.",
+        launch ? "Transmettre expected_supply_plan_hash et expected_updated_at de l’aperçu validé. Ces deux champs restent facultatifs pour les anciens clients." : null,
+      ].filter(Boolean).join("\n\n"),
+    };
+  }
   if(key==="get /livraisons/preparation-cart")return {...operation,
     parameters:[...(operation.parameters??[]),{name:"include_contract_scope",in:"query",required:false,
       schema:{type:"boolean",default:false},description:"Opt in to contract_group_key, saved contract_reference and client_code on each reservation. Legacy clients retain the existing response shape."}],
@@ -46,12 +94,14 @@ export function clientContractOperation(key:string,operation:Schema):Schema {
     "x-cerp-delivery-contract-boundary":true,
     responses:{...operation.responses,"409":{description:"MIXED_DELIVERY_CONTRACT, MIXED_DELIVERY_CLIENT or DELIVERY_CONTRACT_LINE_SOURCE_REQUIRED. No partial delivery or stock consumption."}}};
   if(key==="post /commandes")return {...operation,description:[operation.description,
-    "Optional firm contract call in multipart data JSON: client_contract_call = {contract_id, expected_version, idempotency_key}; each line carries client_contract_line_id and the proposed validated article/PT/version/unit, requested quantity and date. Actor/key replay checks the exact parsed body and uploaded file digests. The order, immutable call snapshots, audit and outbox commit together. Reuse the exact request/key after an uncertain result.",
+    "Optional firm contract call in multipart data JSON: client_contract_call = {contract_id, expected_version, idempotency_key}; each line carries client_contract_line_id and the proposed validated article/PT/version/unit, requested quantity and date. Actor/key replay checks the business fields and uploaded file digests independently of return_line_ids. The order, immutable call snapshots, audit and outbox commit together. Reuse the exact request/key after an uncertain result.",
     "Each firm line may explicitly carry client_forecast_allocations = [{forecast_id, expected_version, quantity}]. Estimates must be active and share its contract article family/unit. Allocations cannot exceed either the estimate remainder or firm line quantity. Creation, immutable allocations and estimate version advances share the order transaction and exact replay key. No forecast is consumed implicitly."].filter(Boolean).join("\n\n"),
     "x-cerp-contract-call-binding":ref("ClientContractCallBinding"),"x-cerp-client-forecast-allocation-input":ref("ClientForecastCallAllocationInput"),responses:{...operation.responses,"409":{description:"Stale contract/version/article/forecast, insufficient forecast remainder, conflicting retry key or inactive client. No partial order."},"422":{description:"Call must be firm, valid at the order date, and contain unique available contract articles with quantity and due date; forecast allocations must match that scope."}}};
   if(["patch /commandes/{id}","delete /commandes/{id}","post /commandes/{id}/duplicate"].includes(key))return {...operation,
     description:[operation.description,"A recorded contract call retains its client, contract, line IDs, article/technical version and unit. Quantity/date changes retain the original immutable snapshot. Deletion and duplication are refused; create a new call from the client contract."].filter(Boolean).join("\n\n"),
-    responses:{...operation.responses,"409":{description:"Recorded contract call identity/history must be retained."}}};
+    responses:{...operation.responses,"409":{description:key==="patch /commandes/{id}"
+      ? "COMMANDE_PREVIEW_STALE si la commande a changé. Les lignes rattachées, l’identité et l’historique de l’appel doivent être conservés."
+      : "Recorded contract call identity/history must be retained."}}};
   if(!["get /clients/{id}/contracts","get /clients/{id}/contracts/articles","get /clients/{id}/contracts/{contractId}","get /clients/{id}/contracts/{contractId}/calls","post /clients/{id}/contracts/commands"].includes(key))return operation;
   const response=(name:string,description:string)=>({description,content:{"application/json":{schema:ref(name)}}});
   const parameters:Schema[]=[{name:"id",in:"path",required:true,schema:clientId}];

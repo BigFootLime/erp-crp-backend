@@ -1,9 +1,23 @@
 import { LOT_PRODUCTION_SOURCES_SQL } from "../../../shared/provenance/stock-lot-trace.sql";
+import { RETURN_AWARE_STOCK_SQL } from "./customer-return-availability.sql";
 import { preventManualReturnRelease } from "./customer-return-guard";
 import { lotProperties } from './heat-lot'
 import type { PoolClient } from "pg";import db from "../../../config/database";import { generateStockLotCode } from "../../../shared/codes/stock-lot-code.service";import { HttpError } from "../../../utils/httpError";import type { Paginated, StockLotDetail, StockLotGenealogy, StockLotGenealogyEdge, StockLotListItem } from "../types/stock.types";import type { CreateLotBodyDTO, CreateLotGenealogyBodyDTO, ListLotsQueryDTO, UpdateLotBodyDTO, UpdateLotQualityBodyDTO } from "../validators/stock.validators";import { normalizeLikeQuery, sortDirection } from "./stock-query.repository";import { beginStockCommand, completeStockCommand, insertAuditLog, isPgUniqueViolation, type AuditContext } from "./stock-movement-core.repository";import { lockStockLaneTopology } from "./stock-lane-routing.repository";import { reconcileReleasedConsolidationLot } from "../../production/repository/production-receipt-lot-reconciliation.repository";import { tableColumnExists } from "./stock-schema.repository";
 
 
+
+// A release decision is historical. Quantities are the current position across
+// all warehouses, using the same entitlement and allocation as /stock/balances.
+const LOT_QUANTITIES_SQL = `CROSS JOIN LATERAL (
+  SELECT COALESCE(SUM(v.qty_on_hand),0)::float8 AS quantity_on_hand,
+         COALESCE(SUM(v.qty_reserved),0)::float8 AS quantity_reserved,
+         COALESCE(SUM(v.qty_available),0)::float8 AS qty_available,
+         COALESCE(SUM(v.qty_quarantine),0)::float8 AS qty_quarantine,
+         COALESCE(SUM(v.qty_blocked),0)::float8 AS qty_blocked,
+         COALESCE(SUM(v.qty_depreciated),0)::float8 AS qty_depreciated
+  FROM ${RETURN_AWARE_STOCK_SQL} v
+  WHERE v.lot_id=l.id
+) quantities`;
 
 function lotSortColumn(sortBy: ListLotsQueryDTO["sortBy"]): string {
   switch (sortBy) {
@@ -61,11 +75,22 @@ export async function repoListLots(filters: ListLotsQueryDTO): Promise<Paginated
   const total = countRes.rows[0]?.total ?? 0;
 
   const dataSql = `
+    WITH lot_page AS MATERIALIZED (
+      SELECT l.id
+      FROM public.lots l
+      JOIN public.articles a ON a.id = l.article_id
+      ${whereSql}
+      ORDER BY ${orderBy} ${orderDir}, l.id
+      LIMIT $${values.length + 1}
+      OFFSET $${values.length + 2}
+    )
     SELECT
       l.id::text AS id,
       l.article_id::text AS article_id,
       a.code AS article_code,
       a.designation AS article_designation,
+      a.unite AS unit_code,
+      quantities.*,
       l.lot_code, l.material_properties->>'crp_lot_code' AS crp_lot_code,
       l.lot_status,
       l.lot_status_note,
@@ -76,12 +101,11 @@ export async function repoListLots(filters: ListLotsQueryDTO): Promise<Paginated
       NULLIF(to_jsonb(l) ->> 'quantite_lineaire_totale_mm', '')::float8 AS quantite_lineaire_totale_mm,
       l.updated_at::text AS updated_at,
       l.created_at::text AS created_at
-    FROM public.lots l
+    FROM lot_page page
+    JOIN public.lots l ON l.id = page.id
     JOIN public.articles a ON a.id = l.article_id
-    ${whereSql}
-    ORDER BY ${orderBy} ${orderDir}
-    LIMIT $${values.length + 1}
-    OFFSET $${values.length + 2}
+    ${LOT_QUANTITIES_SQL}
+    ORDER BY ${orderBy} ${orderDir}, l.id
   `;
 
   const rows = await db.query<StockLotListItem>(dataSql, [...values, pageSize, offset]);
@@ -115,8 +139,7 @@ export async function repoGetLot(id: string): Promise<StockLotDetail | null> {
           WHERE rl.article_id=l.article_id AND received.client_proprietaire_id IS NOT DISTINCT FROM l.client_proprietaire_id
             AND (rl.lot_id=l.id OR rl.crp_lot_code=l.material_properties->>'crp_lot_code')
         ), '[]'::jsonb) AS supplier_receipts,
-        (SELECT COALESCE(sum(b.qty_total),0)::float8 FROM public.stock_batches b WHERE b.lot_id=l.id) AS quantity_on_hand,
-        (SELECT COALESCE(sum(b.qty_reserved),0)::float8 FROM public.stock_batches b WHERE b.lot_id=l.id) AS quantity_reserved,
+        quantities.*,
         l.lot_code,
         l.lot_status,
         l.lot_status_note,
@@ -131,6 +154,7 @@ export async function repoGetLot(id: string): Promise<StockLotDetail | null> {
       FROM public.lots l
       JOIN public.articles a ON a.id = l.article_id
       LEFT JOIN public.clients c ON c.client_id = l.client_proprietaire_id
+      ${LOT_QUANTITIES_SQL}
       WHERE l.id = $1::uuid
     `,
     [id]
