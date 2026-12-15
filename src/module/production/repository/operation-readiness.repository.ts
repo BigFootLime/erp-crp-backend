@@ -26,7 +26,7 @@ import { OPERATION_DEPENDENCY_EDGES, readOperationProgress } from "./of-operatio
 import { barMachiningYield, physicalOperationTargets, physicalOutputForInput } from "../domain/physical-operation-quantities";
 import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 
-type OperationRow = {unused_cut:boolean;source_operation:object|null;version_id:string|null;programming_preparation?:ProgrammingPreparation;id:string;kind:string|null;machine_id:string|null;machine_status:string|null;machine_unavailable:boolean;good:number;scrap:number;pending:number;rework:number;updated_at:string;program_required:boolean;program_ready:boolean;open_nc_ids:string[];quality_blocked:boolean;inspection_missing:boolean;conversion_input_qty:number|null;conversion_output_qty:number|null};
+type OperationRow = {unused_cut:boolean;source_operation:object|null;version_id:string|null;programming_preparation?:ProgrammingPreparation;id:string;kind:string|null;machine_id:string|null;machine_status:string|null;machine_unavailable:boolean;good:number;scrap:number;pending:number;rework:number;updated_at:string;program_required:boolean;program_ready:boolean;open_nc_ids:string[];assembly_entry_blocked:boolean;quality_blocked:boolean;inspection_missing:boolean;conversion_input_qty:number|null;conversion_output_qty:number|null};
 type DependencyRow = {successor:string;predecessor:string;label:string;status:string;good:number;transferred:number;minimum:number|null;partial:boolean};
 
 export async function usesOperationReadiness(tx:DossierDb,ofId:number){
@@ -82,6 +82,13 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
             AND pr.status='DONE' AND NULLIF(btrim(pr.program_reference),'') IS NOT NULL)
          ELSE NULLIF(btrim(frozen.value->>'numero_programme'),'') IS NOT NULL END)
       AS program_ready,
+      -- The stock entry guard also applies to an OF whose first operation
+      -- is cutting. Surface the same conflict before creating a time log.
+      (o.statut IN ('BROUILLON','PLANIFIE','EN_PAUSE')
+       AND EXISTS(SELECT 1 FROM public.of_component_requirements r
+         WHERE r.consuming_of_id=o.id AND r.status IN ('OPEN','BLOCKED'))
+       AND NOT EXISTS(SELECT 1 FROM public.of_release_decisions d
+         WHERE d.of_id=o.id AND d.decision='RELEASED' AND d.override)) AS assembly_entry_blocked,
       ARRAY(SELECT nc.id::text FROM public.non_conformity nc WHERE nc.of_id=o.id AND nc.status::text NOT IN ('CLOSED','CANCELLED')) AS open_nc_ids,
       (${EXPLICIT_OPERATION_HOLD}
         OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'preparation_evidence'->'documents','[]')) doc
@@ -204,7 +211,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
        programRequired:!noProgramming&&row?.program_required===true,programReady:noProgramming||row?.program_ready===true,qualityBlocked:!row||row.quality_blocked||(openNcIds.length>0&&!sorted.has(op.id)),inspectionMissing:row?.inspection_missing===true,
       componentCeiling:kits && assemblyIndex>=0 && routeIndex>=assemblyIndex ? kits.issued : undefined,
       componentIssue:row?.kind==='ASSEMBLAGE' && kits ? kits : undefined,
-      componentsMissing:row?.kind==='ASSEMBLAGE'&&componentMissing,materials:materialFacts.get(op.id)??[],
+      componentsMissing:row?.assembly_entry_blocked===true||(row?.kind==='ASSEMBLAGE'&&componentMissing),materials:materialFacts.get(op.id)??[],
        permitCoveredBlanks: cutsWithStock.has(op.id),
       wholeOfMaterialBlockers:[...strictMaterial.map(n=>n.missing===0
         ? `${n.designation} · ${n.blockers.join(" ")}`

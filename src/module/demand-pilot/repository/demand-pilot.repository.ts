@@ -1,3 +1,4 @@
+import { firmScheduleBound } from "./firm-binding-scope";
 import { createHash, randomUUID } from "node:crypto";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
@@ -17,6 +18,7 @@ const currentWhere = `NOT EXISTS(SELECT 1 FROM public.demand_pilot_revisions n W
 const fields = `r.id::text,r.import_id::text,r.client_id,r.external_site,r.external_order_key,r.external_line_key,r.external_schedule_key,r.source_version,r.source_as_of::text,r.kind,r.quantity::text,r.unit,r.quantity_basis,r.need_date::text,r.article_code,r.article_id::text,r.contract_id::text,r.contract_line_id::text,r.customer_reference,r.comment,r.revision_no,r.diff_type,r.status,r.before_snapshot,r.after_snapshot,r.created_at::text,r.decided_at::text,r.decision_reason,r.scenario_code,r.planner_evidence,r.materialization_ref,r.accepted_need_date::text,
  (SELECT jsonb_build_object('id',o.id,'due_date',o.due_date,'customer_message',o.customer_message,'status',o.status) FROM public.demand_counter_offers o
   WHERE o.revision_id=r.id ORDER BY o.created_at DESC,o.id DESC LIMIT 1) AS counter_offer`;
+const advFields = `${fields},${firmScheduleBound} AS firm_bound`;
 const snapshot = (r: CanonicalRow) => ({
   ...r,
   quantity_basis: r.quantity_basis ?? "TOTAL",
@@ -209,7 +211,7 @@ export async function listDemand(p: {
   values.push(p.pageSize, (p.page - 1) * p.pageSize);
   const data = (
     await pool.query<DemandRow>(
-      `SELECT ${fields} FROM public.demand_pilot_revisions r WHERE ${where.join(" AND ")} ORDER BY r.need_date,r.created_at DESC,r.id LIMIT $${values.length - 1} OFFSET $${values.length}`,
+      `SELECT ${p.portalAccountId ? fields : advFields} FROM public.demand_pilot_revisions r WHERE ${where.join(" AND ")} ORDER BY r.need_date,r.created_at DESC,r.id LIMIT $${values.length - 1} OFFSET $${values.length}`,
       values,
     )
   ).rows;
@@ -233,7 +235,7 @@ export async function getDemand(
     : "";
   const row = (
     await pool.query<DemandRow>(
-      `SELECT ${fields} FROM public.demand_pilot_revisions r WHERE r.id=$1::uuid AND r.client_id=$2${scope}`,
+      `SELECT ${portalAccountId ? fields : advFields} FROM public.demand_pilot_revisions r WHERE r.id=$1::uuid AND r.client_id=$2${scope}`,
       [id, clientId, ...(portalAccountId ? [portalAccountId] : [])],
     )
   ).rows[0];

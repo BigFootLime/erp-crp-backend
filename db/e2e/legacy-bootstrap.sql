@@ -193,7 +193,7 @@ CREATE TABLE public.commande_client (
   statut text NOT NULL DEFAULT 'BROUILLON',
   type_affaire text NOT NULL DEFAULT 'livraison',
   date_commande date NOT NULL DEFAULT CURRENT_DATE,
-  date_livraison_prevue date,
+  -- Delivery dates belong to commande_ligne or commande_cadre_release, never this header.
   total_ht numeric(18,2) NOT NULL DEFAULT 0,
   total_ttc numeric(18,2) NOT NULL DEFAULT 0,
   commentaires text,

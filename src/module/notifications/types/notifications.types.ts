@@ -23,6 +23,17 @@ export type DemandPlanningImpact = {
     order_number: string | null
     bound: boolean
     work_orders: string[]
+    work_order_dates?: Array<{
+      id: number
+      number: string
+      planned_end: string | null
+      planned_gap_days: number | null
+      forecast_date: string | null
+      forecast_phase: number | null
+      forecast_gap_days: number | null
+      forecast_pending: boolean
+      focus_date: string | null
+    }>
   }>
 }
 

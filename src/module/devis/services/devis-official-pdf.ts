@@ -1,6 +1,6 @@
-import { archiveDocumentCategory } from "../../../shared/pdf/document-appearance";
+import { archiveDocumentCategory, baseDocumentRenderVersion } from "../../../shared/pdf/document-appearance";
 import { renderCerpDocument, type CerpLineRow } from "../../../shared/pdf/cerp-document";
-import { formatDateFR, money, percent } from "../../../shared/pdf/format-fr";
+import { formatDateFR, money, percent, quantity, rate, unitPrice } from "../../../shared/pdf/format-fr";
 import { issuerIdentityLine, issuerLegalMentions, type LegalParty } from "../../../shared/pdf/legal-mentions";
 import type { AuthoritativePdfArchiveRecord } from "../../../shared/authoritative-documents/authoritative-document.types";
 import { generalTermsReference, type GeneralTermsSnapshot } from "../../../shared/commercial-terms/commercial-terms.domain";
@@ -47,9 +47,14 @@ export async function renderDevisOfficialPdf({ archive }: { archive: Authoritati
   const customerAddress = businessAddressLines(source.customer.address);
   const draft = source.status.trim().toUpperCase() === "BROUILLON";
   const archivedAt = archiveCreationDate(archive);
+  // Conserver les règles de composition des anciennes éditions en cas de reconstruction.
+  const compact = baseDocumentRenderVersion(archive.renderVersion) === "devis-pdf-v2";
+  const displayedRate = (value: string | null) => value ? (compact ? rate(value) : percent(value)) : null;
   const rows: CerpLineRow[] = source.lines.map((line) => ({
-    cells: { pos: String(line.position), ref: line.reference ?? "—", designation: line.designation, quantity: line.quantity, unit: line.unit ?? "—", price: money(line.unit_price_ht, source.currency), vat: line.vat_pct ? percent(line.vat_pct) : "—", total: money(line.total_ht, source.currency) },
-    meta: line.discount_pct ? `Remise : ${percent(line.discount_pct)}` : null, metaColumn: "designation",
+    cells: { pos: String(line.position), ref: line.reference ?? "—", designation: line.designation, quantity: compact ? quantity(line.quantity) : line.quantity, unit: line.unit ?? "—", price: (compact ? unitPrice : money)(line.unit_price_ht, source.currency), vat: displayedRate(line.vat_pct) ?? "—", total: money(line.total_ht, source.currency) },
+    meta: line.discount_pct && (!compact || !/^[+-]?0+(?:[.,]0+)?$/.test(line.discount_pct))
+      ? "Remise : " + displayedRate(line.discount_pct) : null,
+    metaColumn: "designation",
   }));
   return renderCerpDocument({
       module: "commerce",
@@ -70,14 +75,14 @@ export async function renderDevisOfficialPdf({ archive }: { archive: Authoritati
     ctx.section("Prestations proposées");
     ctx.linesTable({ columns: [
       { key: "pos", label: "N°", flex: .35, align: "right" }, { key: "ref", label: "Référence", flex: 1 }, { key: "designation", label: "Désignation", flex: 2.7 },
-      { key: "quantity", label: "Qté", flex: .65, align: "right" }, { key: "unit", label: "U", flex: ctx.moduleTint ? 0.6 : .4 }, { key: "price", label: "PU HT", flex: 1, align: "right" },
+      { key: "quantity", label: "Qté", flex: compact ? .9 : .65, align: "right" }, { key: "unit", label: "U", flex: ctx.moduleTint ? 0.6 : .4 }, { key: "price", label: "PU HT", flex: compact ? 1.15 : 1, align: "right" },
       { key: "vat", label: "TVA", flex: ctx.moduleTint ? 0.85 : .7, align: "right" }, { key: "total", label: "Total HT", flex: 1.1, align: "right" },
     ], rows, emptyLabel: "Aucune ligne." });
     ctx.section("Synthèse financière", ctx.moduleTint ? { cohesion: 62 } : undefined);
     const top = ctx.y;
     const bottom = Math.max(
       ctx.field("Total HT", money(source.totals.total_ht, source.currency), 38, 135),
-      ctx.field("Remise globale", source.totals.global_discount_pct ? percent(source.totals.global_discount_pct) : "—", 208, 135),
+      ctx.field("Remise globale", displayedRate(source.totals.global_discount_pct) ?? "—", 208, 135),
       ctx.total("Total TTC", money(source.totals.total_ttc, source.currency), 416, 140),
     );
     ctx.y = Math.max(top + 34, bottom + 7);

@@ -79,6 +79,8 @@ export type PieceTechniqueDocument = {
 }
 
 export type PieceTechniqueAffaireLink = {
+  via_of: boolean
+  of_numbers: string[]
   affaire_id: number
   piece_technique_id: string
   role: string

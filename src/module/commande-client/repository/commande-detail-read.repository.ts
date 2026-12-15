@@ -69,10 +69,23 @@ export function createCommandeDetailReadRepository(deps: {
         cc.remise_globale::float8 AS remise_globale,
         cc.total_ht::float8 AS total_ht,
         cc.total_ttc::float8 AS total_ttc,
+        CASE WHEN charge.amount_ht > 0 THEN jsonb_build_object(
+          'currency', charge.currency,
+          'amount_ht', charge.amount_ht,
+          'amount_ttc', fee.amount_ttc,
+          'total_with_charge_ttc', CASE WHEN cc.currency = charge.currency
+            THEN cc.total_ttc + fee.amount_ttc END
+        ) END AS urgency_charge,
         cc.created_at::text AS created_at,
         cc.updated_at::text AS updated_at,
         ${normalizedCommandeStatusSql("st.nouveau_statut")} AS statut
       FROM commande_client cc
+      -- A single accepted charge per order, using the rate frozen on withdrawal.
+      LEFT JOIN public.delivery_urgency_order_charges charge
+        ON charge.commande_id = cc.id AND charge.client_id = cc.client_id
+      LEFT JOIN LATERAL (
+        SELECT charge.amount_ht + ROUND(charge.amount_ht * charge.tax_rate_percent / 100, 2) AS amount_ttc
+      ) fee ON TRUE
       LEFT JOIN LATERAL (
         SELECT ch.nouveau_statut
         FROM commande_historique ch
@@ -114,6 +127,7 @@ export function createCommandeDetailReadRepository(deps: {
       remise_globale: number;
       total_ht: number;
       total_ttc: number;
+      urgency_charge: { currency: string; amount_ht: number; amount_ttc: number; total_with_charge_ttc: number | null } | null;
       created_at: string;
       updated_at: string;
       statut: string;

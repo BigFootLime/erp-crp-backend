@@ -96,20 +96,22 @@ type ExecutionLock = {
   plan_version_id: string | null;
   operator_user_id: number | null;
   started_at: string;
+  endsBeforeStart: boolean;
   updated_at: string;
 };
 
-async function lockExecution(client: PoolClient, id: string): Promise<ExecutionLock> {
+async function lockExecution(client: PoolClient, id: string, endedAt?: string | null): Promise<ExecutionLock> {
   const res = await client.query<ExecutionLock>(
     `
       SELECT id::text AS id, code, equipement_id::text AS equipement_id, operation_type, status,
              plan_version_id::text AS plan_version_id, operator_user_id,
-             started_at::text AS started_at, updated_at::text AS updated_at
+             started_at::text AS started_at, updated_at::text AS updated_at,
+             COALESCE($2::timestamptz, now()) < started_at AS "endsBeforeStart"
       FROM public.metrologie_execution
       WHERE id = $1::uuid
       FOR UPDATE
     `,
-    [id]
+    [id, endedAt ?? null]
   );
   const row = res.rows[0] ?? null;
   if (!row) throw new HttpError(404, "NOT_FOUND", "Exécution métrologique introuvable.");
@@ -223,12 +225,21 @@ export async function repoCreateExecution(params: {
     });
     if (claim.replay && typeof claim.replay.id === "string") return claim.replay.id;
 
-    const equip = await client.query<{ id: string; etat: string; designation: string; specifications: unknown }>(
-      `SELECT id::text AS id, etat, designation, specifications FROM public.metrologie_equipements
+    const equip = await client.query<{ id: string; etat: string; designation: string; specifications: unknown; futureStart: boolean }>(
+      `SELECT id::text AS id, etat, designation, specifications,
+              COALESCE($2::timestamptz, now()) > now() AS "futureStart"
+       FROM public.metrologie_equipements
         WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
-      [equipementId]
+      [equipementId, body.started_at ?? null]
     );
     if (!equip.rows[0]) throw new HttpError(404, "NOT_FOUND", "Équipement introuvable.");
+    if (equip.rows[0].futureStart) {
+      throw new HttpError(
+        422,
+        "METROLOGY_EXECUTION_START_IN_FUTURE",
+        "Le début du contrôle ne peut pas être futur. Pour commencer maintenant, laissez la date du contrôle vide."
+      );
+    }
     if (equip.rows[0].etat === "RETIRED") {
       throw new HttpError(
         409,
@@ -239,7 +250,7 @@ export async function repoCreateExecution(params: {
 
     const instrumentProfile = metrologyProfileCodeFromSpecifications(equip.rows[0].specifications);
     const executionProfile = body.environnement.fiche_metrologie?.profile_code ?? null;
-    if (!executionProfileMatchesEquipment(instrumentProfile, executionProfile)) {
+    if (!executionProfileMatchesEquipment(instrumentProfile, executionProfile, Boolean(body.environnement.fiche_metrologie))) {
       throw new HttpError(
         422,
         "METROLOGY_EXECUTION_PROFILE_MISMATCH",
@@ -650,13 +661,20 @@ export async function repoValidateExecution(params: {
       };
     }
 
-    // 1) Verrouiller équipement, plan et exécution ; vérifier version.
-    const execution = await lockExecution(client, executionId);
+    // 1) Verrouiller l’exécution et vérifier sa version.
+    const execution = await lockExecution(client, executionId, body.ended_at);
     assertOptimisticVersion({
       expectedUpdatedAt: body.expected_updated_at,
       currentUpdatedAt: execution.updated_at,
     });
     assertExecutionTransition(execution.status, "VALIDATED");
+    if (execution.endsBeforeStart) {
+      throw new HttpError(
+        409,
+        "METROLOGY_EXECUTION_END_BEFORE_START",
+        "La fin du contrôle précède son début enregistré. Vérifiez la date de la fiche avant de valider."
+      );
+    }
 
     const equipRes = await client.query<{
       id: string;

@@ -403,7 +403,7 @@ export async function repoAdvOrderChain(orderId: number) {
       COALESCE((SELECT jsonb_agg(jsonb_build_object('id',d.id::text,'category',d.category,'status',d.status,'amount_ttc',d.disputed_amount_ttc::text,'next_action',d.next_action,'due_date',d.due_date::text) ORDER BY d.created_at) FROM public.adv_invoice_disputes d WHERE d.facture_id=f.id),'[]'::jsonb) AS disputes,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('id',pp.id::text,'status',pp.status,'amount_ttc',pp.amount_ttc::text,'promised_date',pp.promised_date::text,'next_action',pp.next_action) ORDER BY pp.created_at) FROM public.adv_payment_promises pp WHERE pp.facture_id=f.id),'[]'::jsonb) AS promises
       FROM public.facture f WHERE f.commande_id=$1 OR EXISTS(SELECT 1 FROM public.facture_source_allocations fsa JOIN public.bon_livraison_ligne bll ON bll.id::text=fsa.source_line_id JOIN public.bon_livraison bl ON bl.id=bll.bon_livraison_id WHERE fsa.facture_id=f.id AND fsa.source_type='DELIVERY_LINE' AND bl.commande_id=$1) ORDER BY f.date_emission,f.id`, [orderId]),
-    db.query(`SELECT id::text,reference,numero FROM public.affaire WHERE commande_id=$1 OR id IN (SELECT affaire_id FROM public.commande_to_affaire WHERE commande_id=$1)`, [orderId]),
+    db.query(`SELECT id::text,reference,reference AS numero FROM public.affaire WHERE commande_id=$1 OR id IN (SELECT affaire_id FROM public.commande_to_affaire WHERE commande_id=$1)`, [orderId]),
     db.query(`SELECT id::text,numero,affaire_id::text FROM public.ordres_fabrication WHERE commande_id=$1 OR commande_ligne_id IN (SELECT id FROM public.commande_ligne WHERE commande_id=$1)`, [orderId]),
   ]);
   const base = order.rows[0];

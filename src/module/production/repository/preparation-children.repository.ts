@@ -1,6 +1,6 @@
 import { generatedPrioritySql } from "../domain/order-workshop-priority";
 import type { PoolClient } from "pg";
-import { ASSEMBLY_PURCHASED_REQUIREMENTS_SQL } from "../../commande-client/domain/assembly-purchased-requirements.sql";
+import { EXISTING_ASSEMBLY_REQUIREMENTS_SQL } from "../../commande-client/domain/assembly-purchased-requirements.sql";
 import { applicableBomScopeSql } from "../../pieces-techniques/repository/bom-version-scope.sql";
 import { effectivePreparationVersionSql } from "./effective-preparation-version.sql";
 import { HttpError } from "../../../utils/httpError";
@@ -88,7 +88,7 @@ export async function synchronizeDraftChildrenTx(
     // per source. A raw-material line on a regular OF stays in material planning.
     if (policy?.includes_purchases) {
       const purchases = (await tx.query<Line>(
-        `WITH selected AS (${ASSEMBLY_PURCHASED_REQUIREMENTS_SQL})
+        `WITH selected AS (${EXISTING_ASSEMBLY_REQUIREMENTS_SQL})
          SELECT s.source_line_id AS id,NULL::text AS child_piece_technique_id,
                 NULL::text AS child_piece_technique_version_id,s.article_id AS child_article_id,
                 s.quantity_per_parent AS quantite,s.designation

@@ -192,6 +192,10 @@ export type NonConformityListItem = {
 };
 
 export type NonConformityDetail = NonConformityListItem & {
+  qty?: number | null;
+  unite?: string | null;
+  reception_ligne_id?: string | null;
+  subcontract_receipt_origin?: import("../../receptions/types/receipt-disposition.types").SubcontractReceiptOrigin | null;
   receipt_disposition_context?: import('../../receptions/types/receipt-disposition.types').ReceiptDispositionContext | null;
   root_cause: string | null;
   impact: string | null;

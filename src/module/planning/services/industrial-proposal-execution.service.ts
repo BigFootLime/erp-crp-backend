@@ -644,7 +644,10 @@ export async function executeIndustrialProposals(
           "industrial_proposal_executions_created_by_request_key_key" ||
           constraint ===
             "industrial_proposal_executions_run_id_proposal_index_key");
-      if (code !== "40001" && code !== "40P01" && !receiptConflict) throw error;
+      // A duplicate click may time out waiting for the run lock while the
+      // first request is still validating. industrialTx already rolled back.
+      // Retry from the receipt lookup with the original user and request key.
+      if (code !== "40001" && code !== "40P01" && code !== "55P03" && !receiptConflict) throw error;
       if (attempt >= 3)
         throw new HttpError(
           409,

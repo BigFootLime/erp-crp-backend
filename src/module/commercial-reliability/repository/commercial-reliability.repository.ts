@@ -393,7 +393,7 @@ async function repoCommercialActivityClients(query: CommercialOverviewQueryDTO) 
        WHERE cc.date_commande BETWEEN $1::date AND $2::date
          AND COALESCE(cc.order_type,'FERME') <> 'INTERNE'
          AND COALESCE(los.nouveau_statut,'BROUILLON') <> 'ANNULE'
-         AND ($3::integer IS NULL OR cc.created_by=$3)
+         AND ($3::integer IS NULL OR (to_jsonb(cc)->>'created_by')::integer=$3)
        UNION
        SELECT $4::text WHERE $4::text IS NOT NULL AND $3::integer IS NULL
      )
@@ -543,7 +543,7 @@ async function repoCommercialExceptions(query: CommercialOverviewQueryDTO) {
          AND COALESCE(bl.date_expedition,bl.date_livraison,bl.date_creation) <= $1::date
        GROUP BY bll.commande_ligne_id
      ), open_lines AS (
-       SELECT cc.id AS commande_id,cc.numero,cc.client_id,cc.created_by AS owner_user_id,cl.delai_client,
+       SELECT cc.id AS commande_id,cc.numero,cc.client_id,(to_jsonb(cc)->>'created_by')::integer AS owner_user_id,cl.delai_client,
               GREATEST(cl.quantite-COALESCE(shipped.qty,0),0)::numeric AS remaining_qty,
               (GREATEST(cl.quantite-COALESCE(shipped.qty,0),0)*cl.prix_unitaire_ht*(1-COALESCE(cl.remise_ligne,0)/100))::numeric(18,2) AS remaining_ht,
               COALESCE(ls.nouveau_statut,'BROUILLON') AS workflow_status
@@ -555,7 +555,7 @@ async function repoCommercialExceptions(query: CommercialOverviewQueryDTO) {
        WHERE COALESCE(ls.nouveau_statut,'BROUILLON') <> 'ANNULE'
          AND ($2::text IS NULL OR cc.client_id=$2)
          AND ($4::text IS NULL OR UPPER(COALESCE(NULLIF(BTRIM(c.devise),''),'EUR'))=$4)
-         AND ($5::integer IS NULL OR cc.created_by=$5)
+         AND ($5::integer IS NULL OR (to_jsonb(cc)->>'created_by')::integer=$5)
      ), raw AS (
        SELECT 'QUOTE_EXPIRED'::text AS code,'HIGH'::text AS priority,'DEVIS'::text AS entity_type,
               d.id::text AS entity_id,d.numero AS label,d.user_id AS owner_user_id,
@@ -622,7 +622,7 @@ async function repoOrderAging(query: CommercialOverviewQueryDTO) {
          AND COALESCE(ls.nouveau_statut,'BROUILLON') <> 'ANNULE'
          AND ($2::text IS NULL OR cc.client_id=$2)
          AND ($3::text IS NULL OR UPPER(COALESCE(NULLIF(BTRIM(c.devise),''),'EUR'))=$3)
-         AND ($4::integer IS NULL OR cc.created_by=$4)
+         AND ($4::integer IS NULL OR (to_jsonb(cc)->>'created_by')::integer=$4)
      ), per_order AS (
        SELECT commande_id,MIN(delai_client) AS earliest_due,SUM(remaining_ht)::numeric(18,2) AS amount_ht
        FROM open_lines WHERE remaining_qty>0 GROUP BY commande_id

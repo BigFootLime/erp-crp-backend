@@ -44,6 +44,7 @@ import {
   sha256Canonical,
 } from "../domain/commande-ar-fingerprint";
 import { customerCommandeComment } from "../domain/commande-public-comment";
+import { COMMANDE_WORKFLOW_STATUS_LABELS, normalizeCommandeWorkflowStatus } from "../workflow/commande-client-workflow.definition";
 import { onlyArPromiseDatesChanged, readArPromiseRevisionProof } from "../domain/commande-ar-revision";
 
 const ACKNOWLEDGEMENT_DOCUMENT_KIND = "CUSTOMER_ORDER_ACKNOWLEDGEMENT";
@@ -66,6 +67,8 @@ export type CommandeArOfficialSnapshot = {
   order_number: string;
   generated_at: string;
   status: string | null;
+  /** Frozen customer-facing text. Older documents rendered the raw status. */
+  status_label?: string;
   customer_name: string | null;
   date_commande: string;
   total_ht: string;
@@ -77,6 +80,11 @@ export type CommandeArOfficialSnapshot = {
   lines: Array<{ designation: string; code_piece: string | null; quantite: string; unite: string | null; prix_unitaire_ht: string; remise_ligne?: number; taux_tva: string | null; total_ttc: string; /** Optional only for historical snapshots. */ delai_client?: string | null; promise_schedule?: {quantity:string;due_date:string}[] }>;
   issuer: LegalParty;
 };
+
+function acknowledgementStatusLabel(status: string | null): string {
+  const canonical = normalizeCommandeWorkflowStatus(status);
+  return canonical ? COMMANDE_WORKFLOW_STATUS_LABELS[canonical] : "Non renseigné";
+}
 
 function formatCurrencyEUR(value: number | string): string {
   return money(value, "EUR");
@@ -207,6 +215,7 @@ export async function buildCommandeArPdfBuffer(params: {
   /** Persisted authoritative archive edition (not PDF renderer/template version). */
   documentVersion?: number;
   statut: string | null;
+  statusLabel?: string;
   totalHt: number | string;
   remiseGlobale?: number;
   totalTtc: number | string;
@@ -244,6 +253,7 @@ export async function buildCommandeArPdfBuffer(params: {
   if (!reference) throw new Error("COMMANDE_AR_REFERENCE_REQUIRED");
   const generatedAt = params.generatedAt ?? new Date();
   const issuer = params.issuer ?? await readIssuerParty({ at: generatedAt.toISOString().slice(0, 10) });
+  const statusLabel = params.statusLabel ?? acknowledgementStatusLabel(params.statut);
   const draft = params.statut?.trim().toUpperCase() === "BROUILLON";
   const rows: CerpLineRow[] = params.lines.map((line) => ({
     cells: {
@@ -270,7 +280,7 @@ export async function buildCommandeArPdfBuffer(params: {
       name: clientName,
       code: reference,
       subtitle: `Version ${params.documentVersion ?? 1} · Référence commande client ${orderNumber}`,
-      status: params.statut ?? "PLANIFIEE",
+      status: statusLabel,
       flag: draft ? "INTERNE / BROUILLON" : null,
       watermark: draft ? "INTERNE / BROUILLON" : null,
       monogramName: clientName,
@@ -286,7 +296,7 @@ export async function buildCommandeArPdfBuffer(params: {
       ctx.legalStrip([
         { label: "Référence commande client", value: orderNumber },
         { label: "Date commande", value: formatDateFR(params.dateCommande) },
-        { label: "Statut", value: params.statut ?? "PLANIFIEE" },
+        { label: "Statut", value: statusLabel },
         { label: "Total TTC", value: formatCurrencyEUR(params.totalTtc) },
       ]);
 
@@ -362,6 +372,7 @@ export async function renderCommandeArOfficialPdf({ archive }: { archive: Author
     // `generated_at` remains inside the frozen business snapshot; the document
     // artifact's header/footer/PDF metadata are the immutable archive time.
     dateCommande: source.date_commande ?? "", generatedAt: archivedAt, statut: source.status ?? null,
+    statusLabel: source.status_label ?? source.status ?? "PLANIFIEE",
     documentVersion: archive.documentVersion,
     totalHt: source.total_ht ?? "0", remiseGlobale: source.remise_globale, totalTtc: source.total_ttc ?? "0", commentaire: source.public_comment ?? null,
     clientEmail: null, clientPhone: null, billAddress: source.bill_address ?? {}, deliveryAddress: source.delivery_address ?? {},
@@ -424,6 +435,7 @@ export async function svcGenerateCommandeAr(params: {
     const officialSnapshot: CommandeArOfficialSnapshot = {
       general_terms: data.general_terms ?? null,
       type: "CUSTOMER_ORDER_ACKNOWLEDGEMENT", acknowledgement_number: data.header.numero, order_number: customerReference,
+      status_label: acknowledgementStatusLabel(data.header.statut),
       generated_at: generatedAt.toISOString(), status: data.header.statut, customer_name: data.header.client_company_name,
       date_commande: data.header.date_commande, total_ht: String(data.header.total_ht), total_ttc: String(data.header.total_ttc),
       ...(data.header.remise_globale ? { remise_globale: data.header.remise_globale } : {}),
@@ -454,7 +466,7 @@ export async function svcGenerateCommandeAr(params: {
         dateCommande: data.header.date_commande,
         generatedAt,
         documentVersion: version_number,
-        statut: data.header.statut,
+        statut: data.header.statut, statusLabel: officialSnapshot.status_label,
         totalHt: data.header.total_ht,
         remiseGlobale: data.header.remise_globale,
         totalTtc: data.header.total_ttc,

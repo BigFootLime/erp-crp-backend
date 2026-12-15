@@ -5,6 +5,7 @@ import { HttpError } from "../../../utils/httpError";
 import { buildAuditContext } from "../../production/controllers/production.controller";
 import { consumableAccountRights } from "../../stock/domain/consumable-access";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
+import { withTreatmentTransfer } from "../domain/receipt-processing";
 import * as repo from "../repository/receipt-processing.repository";
 import * as schema from "../validators/receipt-processing.validators";
 import { repoCreateStockReceipt } from "../repository/receptions.repository";
@@ -41,7 +42,12 @@ function ids(req: Request) {
 }
 function processingResponseLine(req: Request, line: repo.ProcessingLine, canReceive: boolean) {
   const visibleLine = req.terminal ? { ...line, operatorControl: undefined } : line;
-  return { ...visibleLine, allowedActions: repo.receiptAllowedActions(visibleLine, canReceive) };
+  const showTransfers = req.headers.accept?.split(",").some(entry =>
+    entry.trim().split(";")[0] === "application/vnd.cerp.receipt-processing.v2+json"
+  ) ?? false;
+  return withTreatmentTransfer({
+    ...visibleLine, allowedActions: repo.receiptAllowedActions(visibleLine, canReceive),
+  }, showTransfers);
 }
 function treatmentResponseLine(req: Request, line: repo.ProcessingLine, permissions: Awaited<ReturnType<typeof consumableAccountRights>>) {
   const result = processingResponseLine(req, line, permissions.receive);
@@ -57,6 +63,7 @@ export const listProcessing = asyncHandler(async (req, res) => {
     schema.processingQuerySchema.parse(req.query),
     !permissions.documents,
   );
+  res.vary("Accept");
   res.json({
     ...result,
     items: result.items.map(line => treatmentResponseLine(req, line, permissions)),
@@ -68,6 +75,7 @@ export const getProcessing = asyncHandler(async (req, res) => {
   const line = await repo.getProcessingLine(...ids(req));
   if (!permissions.documents && !line.subcontract?.linked && !line.subcontract?.options.length && !line.subcontract?.supplierMaterial)
     throw new HttpError(404, "RECEIPT_LINE_NOT_FOUND", "Ligne de retour de traitement introuvable.");
+  res.vary("Accept");
   res.json({
     ...treatmentResponseLine(req, line, permissions),
     permissions,

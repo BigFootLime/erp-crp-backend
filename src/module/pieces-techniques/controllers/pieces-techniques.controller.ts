@@ -1,6 +1,7 @@
 // src/module/pieces-techniques/controllers/pieces-techniques.controller.ts
 import type { Request, RequestHandler } from "express"
 import db from "../../../config/database"
+import { canReadWorkshopLinks } from "../services/affaire-work-order-access"
 import { repoFindIdempotentPieceCreate } from "../repository/create-drafts.repository"
 import { generatePieceTechniqueBusinessCode } from "../../../shared/codes/code-generator.service"
 import { getDocumentStoragePath, resolveCerpStoragePath } from "../../../utils/cerpStorage"
@@ -252,7 +253,8 @@ export const getPieceTechnique: RequestHandler = async (req, res, next) => {
   try {
     const { id } = idParamSchema.parse({ params: req.params }).params
     const includes = parseIncludeSet(req)
-    const out = await getPieceTechniqueSVC(id, includes)
+    const withOrders = includes.has("affaires") && await canReadWorkshopLinks(req.user?.id, req.businessCompanyAccess?.context.module_keys)
+    const out = await getPieceTechniqueSVC(id, includes, withOrders)
     if (!out) {
       res.status(404).json({ error: "Not found" })
       return
@@ -442,7 +444,8 @@ export const downloadPieceTechniqueDocument: RequestHandler = async (req, res, n
 export const listPieceTechniqueAffaires: RequestHandler = async (req, res, next) => {
   try {
     const { id } = idParamSchema.parse({ params: req.params }).params
-    const out = await listPieceTechniqueAffairesSVC(id)
+    const withOrders = await canReadWorkshopLinks(req.user?.id, req.businessCompanyAccess?.context.module_keys)
+    const out = await listPieceTechniqueAffairesSVC(id, withOrders)
     if (out === null) {
       res.status(404).json({ error: "Not found" })
       return

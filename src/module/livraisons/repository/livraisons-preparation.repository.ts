@@ -1,3 +1,8 @@
+import {
+  customerAcknowledgementBlocker,
+  hasMissingCustomerAcknowledgement,
+  readDeliveryCustomerAcknowledgementSources,
+} from "./delivery-customer-acknowledgement.repository"
 import { readFinalShipmentBlockers } from "../../commande-client/repository/commande-fulfillment.repository"
 import { stockLotTraceReferenceValuesSql } from "../../../shared/provenance/stock-lot-trace.sql";
 import crypto from "node:crypto"
@@ -50,6 +55,7 @@ type PreparationTaskRow = {
   lot_status: string | null
   stock_trace_code: string | null
   qr_payload: string | null
+  source_scope: "OLD" | "NEW" | null
   magasin_code: string | null
   emplacement_code: string | null
   location_id: string | null
@@ -132,6 +138,7 @@ export async function repoGetLivraisonPreparation(
         lot.lot_status,
         lot.stock_trace_code::text AS stock_trace_code,
         lot.qr_payload,
+        COALESCE(reservation.source_scope, lot.source_scope)::text AS source_scope,
         COALESCE(magasin.code, magasin.code_magasin)::text AS magasin_code,
         emplacement.code AS emplacement_code,
         allocation.location_id::text AS location_id,
@@ -217,6 +224,7 @@ export async function repoGetLivraisonPreparation(
       lot_code: row.lot_code,
       lot_status: row.lot_status,
       stock_trace_code: row.stock_trace_code,
+      source_scope: row.source_scope,
       magasin_code: row.magasin_code,
       emplacement_code: row.emplacement_code,
       quantity: Number(row.quantity),
@@ -246,9 +254,13 @@ export async function repoGetLivraisonPreparation(
   const contractBoundary = await readDeliveryContractBoundary(queryable, bonLivraisonId)
   const prepayment = await readDeliveryPrepaymentBoundary(queryable, bonLivraisonId)
   const blocked = Boolean(contractBoundary.blocker || prepayment.blockers.length)
-  // Picking is still allowed until complete. Only the final departure needs the OF closed.
-  const shipmentBlockers = !blocked && header.statut === "READY" && confirmed > 0 && confirmed === tasks.length
-    ? await readFinalShipmentBlockers(queryable, bonLivraisonId) : []
+  // L'AR conditionne le départ, jamais le prélèvement. Même périmètre que l'aperçu d'expédition.
+  const shipmentBlockers: BonLivraisonPreparation["blockers"] = []
+  if (!blocked && header.statut === "READY" && confirmed > 0 && confirmed === tasks.length) {
+    const sources = await readDeliveryCustomerAcknowledgementSources(queryable, bonLivraisonId)
+    if (hasMissingCustomerAcknowledgement(sources)) shipmentBlockers.push(customerAcknowledgementBlocker)
+    else shipmentBlockers.push(...await readFinalShipmentBlockers(queryable, bonLivraisonId))
+  }
   const state = (hasBlockedTask || blocked || shipmentBlockers.length) && header.statut === "READY" ? "BLOCKED" : derivedState
   if (blocked) for (const task of tasks) task.can_confirm = false
 

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as transactions from "./industrial-runs.service";
 import pool from "../../../config/database";
 import { executeIndustrialProposals } from "./industrial-proposal-execution.service";
 import type { AuditContext } from "../repository/planning.repository";
@@ -55,6 +56,25 @@ describe.skipIf(!isolated)(
       );
     });
     afterAll(() => pool.end());
+
+    it("rereads the committed receipt after a concurrent execution lock timed out", async () => {
+      const timeout = Object.assign(new Error("lock timeout"), { code: "55P03" });
+      const transaction = vi.spyOn(transactions, "industrialTx").mockRejectedValueOnce(timeout);
+      try {
+        await expect(executeIndustrialProposals(runId, command, audit)).resolves.toMatchObject({ replayed: true });
+        expect(transaction).toHaveBeenCalledTimes(2);
+        transaction.mockClear().mockRejectedValue(timeout);
+        await expect(executeIndustrialProposals(runId, command, audit))
+          .rejects.toMatchObject({ status: 409, code: "INDUSTRIAL_EXECUTION_BUSY" });
+        expect(transaction).toHaveBeenCalledTimes(3);
+        const other = Object.assign(new Error("unrelated"), { code: "42703" });
+        transaction.mockClear().mockRejectedValue(other);
+        await expect(executeIndustrialProposals(runId, command, audit)).rejects.toBe(other);
+        expect(transaction).toHaveBeenCalledTimes(1);
+      } finally {
+        transaction.mockRestore();
+      }
+    });
 
     it("replays a committed decision only on the exact actor and request key", async () => {
       await expect(

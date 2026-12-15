@@ -409,7 +409,7 @@ export const createExecutionSchema = z.object({
           fiche_metrologie: z
             .object({
               version: z.literal(1),
-              profile_code: z.enum(METROLOGY_PROFILE_CODES),
+              profile_code: z.enum(METROLOGY_PROFILE_CODES).nullable(),
               visa: shortText(120).nullable().default(null),
               etat_mecanique: longText(500).nullable().default(null),
               entretien: longText(500).nullable().default(null),

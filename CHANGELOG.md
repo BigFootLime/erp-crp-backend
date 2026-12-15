@@ -2,6 +2,11 @@
 
 ## Non publié
 
+- Lot C04. Lecture des anciens dossiers OF, correction du calcul des durées lors d’une révision et des transitions de planning et de non-conformité. La reprise reste limitée aux pièces libérées et transférées.
+- Les documents fournisseurs acceptent une exigence sans texte libre. Les nouveaux devis et documents de création présentent les montants et références utiles. Les documents déjà archivés restent inchangés.
+- L’annulation d’un bon partiel conserve les réservations de la commande et impose une nouvelle vérification. La préparation contrôle l’AR avant la génération du dossier d’expédition.
+- Une échéance déjà rattachée ne peut plus créer une seconde commande. La reprise d’une prévision annulée sans conversion préserve son historique. Les requêtes commerciales tiennent compte de la structure effective des bases.
+
 - Ventes et finance. Contrôle du statut du client lors de la création et du premier lancement. Calcul par ligne sur le HT arrondi. Les soldes tiennent compte des règlements alloués, des acomptes et des avoirs. De nouvelles lectures sécurisées accompagnent les proformas.
 - Atelier et logistique. Détail des bruts par matière, pointage commun facultatif, protection du montage et des compléments, traçabilité des traitements, réservations et prélèvements liés au départ. Les contrôles sont répétés au moment de la transaction.
 - Portail. Les demandes conservent leurs décisions après un dépôt identique. Les lectures des promesses et des variations de délai sont filtrées par destinataire et par droit.

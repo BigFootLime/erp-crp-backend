@@ -1,3 +1,4 @@
+import { executeClientForecastCommand } from "../../client/services/client-contract-forecast.service";
 import { createPilotFixtureArticle } from "../../../__tests__/fixtures/demand-pilot.fixture";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -217,6 +218,73 @@ describe.skipIf(!enabled)(
         FROM public.v_client_contract_forecast_coverage cov JOIN public.client_contract_forecasts f ON f.id=cov.forecast_id
         WHERE f.contract_line_id=$1 AND f.month='2027-03-01'`,[lineId]);
       expect(residual.rows[0]).toEqual({converted:4,remaining:6});
+    }, 30000);
+    it.each([
+      { month: "2027-05", cancelled: true, expected: "DONE" },
+      { month: "2027-06", cancelled: false, expected: "REVIEW" },
+    ])("handles an external month with cancelled=$cancelled and preserves its history", async ({ month, cancelled, expected }) => {
+      const audit = {
+        user_id: actor, ip: null, user_agent: null, device_type: null, os: null, browser: null,
+        path: "test-forecast-ownership", page_key: "demand-pilot", client_session_id: null,
+      };
+      const contract = (await pool.query("SELECT version FROM public.client_contracts WHERE id=$1", [contractId])).rows[0];
+      const saved = await executeClientForecastCommand(clientId, contractId, {
+        action: "SAVE", month, expected_contract_version: contract.version,
+        expected_version: null, contract_line_id: lineId, quantity: 12,
+        delivery_due: month + "-02", estimate_date: month + "-02", reason: "Prévision hors pilote",
+      }, randomUUID(), audit);
+      const forecast = saved.result.forecast;
+      if (cancelled) {
+        await executeClientForecastCommand(clientId, contractId, {
+          action: "CANCEL", expected_contract_version: contract.version, forecast_id: forecast.id,
+          expected_version: forecast.version, reason: "Prévision abandonnée",
+        }, randomUUID(), audit);
+      }
+      const batch = await importDemand({
+        clientId, rows: [{ ...row("OUT-" + month, month + "-12"), external_site: prefix + "-" + month, quantity: 16 }],
+        actor: {userId: actor}, idempotencyKey: randomUUID(),
+      });
+      const {id} = (await pool.query(
+        "SELECT id FROM public.demand_pilot_revisions WHERE import_id=$1", [batch.import_id],
+      )).rows[0];
+      const demand = await getDemand(clientId, id);
+      await decideDemand({
+        clientId, id, expectedVersion: demand.revision_no, action: "ACCEPT",
+        actor: { userId: actor }, idempotencyKey: randomUUID(),
+      });
+      if (cancelled) {
+        await processDemandMaterialization(id);
+      } else {
+        // A background worker may already have set REVIEW.
+        const decision = await processDemandMaterialization(id).catch((error: unknown) => {
+          expect(error).toMatchObject({code: "DEMAND_PILOT_FORECAST_OWNERSHIP"});
+          return {skipped: true};
+        });
+        expect(decision).toEqual({skipped: true});
+      }
+      await expect.poll(async () => (await pool.query(
+        "SELECT status FROM public.demand_pilot_materialization_jobs WHERE revision_id=$1", [id],
+      )).rows[0]?.status).toBe(expected);
+      expect(await processDemandMaterialization(id)).toEqual({ skipped: true });
+      const result = await pool.query(
+        `SELECT f.id, f.status, f.quantity::float8 AS quantity, f.version,
+          EXISTS (SELECT 1 FROM public.demand_pilot_forecast_bindings b WHERE b.forecast_id=f.id) AS bound
+        FROM public.client_contract_forecasts f WHERE f.contract_line_id=$1 AND f.month=$2`,
+        [lineId, month + "-01"],
+      );
+      expect(result.rows).toEqual([{
+        id: forecast.id, status: "ACTIVE", quantity: cancelled ? 16 : 12,
+        version: forecast.version + (cancelled ? 2 : 0), bound: cancelled,
+      }]);
+      const {rows} = await pool.query(
+        `SELECT action, previous_snapshot->>'status' AS previous
+           FROM public.client_contract_forecast_events WHERE forecast_id=$1`,
+        [forecast.id],
+      );
+      expect(rows).toHaveLength(cancelled ? 3 : 1);
+      if (cancelled) expect(rows).toEqual(expect.arrayContaining([
+        {action: "CANCEL", previous: "ACTIVE"}, {action: "SAVE", previous: "CANCELLED"},
+      ]));
     }, 30000);
   },
 );
