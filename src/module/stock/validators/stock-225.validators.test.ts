@@ -57,6 +57,15 @@ describe("#225 stock validators", () => {
     }).success).toBe(false);
   });
 
+  it("distinguishes OLD business references from legacy OF submissions without changing them", () => {
+    const body = { kind:"PF", article_id:UUID_A, client_number:"002", quantity:26, finished_bags:[10,10,6],
+      historical_lot_reference:"CLIPPER-42", of_affaire_refs:["AFF-2034"] };
+    const data = historicalImportSchema.parse({body:{...body,historical_reference_type:"AFFAIRE"}});
+    expect(data.body).toMatchObject({...body,historical_reference_type:"AFFAIRE"});
+    expect(historicalImportSchema.parse({body}).body).not.toHaveProperty("historical_reference_type");
+    expect(historicalImportSchema.safeParse({body:{...body,historical_reference_type:"INVALID"}}).success).toBe(false);
+  });
+
   it("validates the OLD historical import contract and consolidated inventory filters", () => {
     expect(historicalImportSchema.safeParse({ body: {
       kind: "PF", client_number: "CLI-01", reference: "PLAN-42", designation: "Pièce reprise", quantity: 2,

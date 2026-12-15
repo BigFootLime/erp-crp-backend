@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { Client, type PoolClient } from "pg";
 
-import pool from "../../config/database";
+import pool, { realtimeGuardPool } from "../../config/database";
 import {
   moduleForRealtimeEntity,
   normalizeRealtimeModuleKey,
@@ -1046,7 +1046,7 @@ export class PostgresRealtimeControlPlane implements RealtimeControlPlane {
   }
 
   async privilegedBackstopStatus(): Promise<RealtimePrivilegedBackstopStatus> {
-    const { rows } = await pool.query<{ expected_count: number; installed_count: number }>(
+    const { rows } = await realtimeGuardPool.query<{ expected_count: number; installed_count: number }>(
       `
         WITH expected_triggers(trigger_name, relation_name, function_name, trigger_type, required_definition) AS (
           VALUES

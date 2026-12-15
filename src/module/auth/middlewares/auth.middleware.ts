@@ -122,7 +122,12 @@ export const authenticateToken: RequestHandler = (req, res, next) => {
         enforceAuthenticatedCompany(req, res, next);
       }).catch(error=>{
         const failure = directoryAuthenticationFailure(error);
-        console.warn(JSON.stringify({ type: "directory_auth_failure", reason: failure.reason, status: failure.status }));
+        const detail = error as DirectoryAuthenticationError;
+        const rejection = [detail?.code, detail?.message].find(
+          value => typeof value === "string" && rejectedDirectorySessionCodes.has(value)
+        );
+        console.warn(JSON.stringify({ type: "directory_auth_failure", reason: failure.reason, status: failure.status,
+          ...(failure.status === 401 && rejection ? { rejection } : {}) }));
         const unavailable = failure.status === 503;
         res.status(unavailable?503:401).json({code:unavailable?'DIRECTORY_UNAVAILABLE':'MFA_REQUIRED',message:unavailable?'L’annuaire commun est momentanément indisponible.':'Une nouvelle connexion est requise.'});
       });return;

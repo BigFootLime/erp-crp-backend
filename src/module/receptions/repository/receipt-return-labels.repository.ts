@@ -95,8 +95,10 @@ export async function readReturnPrintReference(scope:Scope) {
         bag.copies!==expected.copies || bag.affaire_id!==expected.affaire_id
     })) unavailable()
   return {
+    ...(stock.stock_date && {stock_date:stock.stock_date}),
     lot_id:lotId,lot_code:m.lot_code,quality_status:plan.qualityStatus,printable:true as const,
     receipt_labels:{quantity:m.quantity,unit:m.unit,batches:plan.batches,affairs:[]},
+    ...(stock.article_code && {article_code:stock.article_code}),
     article_reference:stock.article_reference,piece_indice:stock.piece_indice,article_designation:stock.article_designation,
     client_code:null,of_references:[m.of_number],mp_references:m.mp_references,tr_references:[m.tr_reference],
   }

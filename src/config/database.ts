@@ -12,7 +12,7 @@ function readPositiveIntEnv(name: string, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-const pool = new Pool({
+const connectionOptions = {
   connectionString: process.env.DATABASE_URL,
   max: readPositiveIntEnv('PG_POOL_MAX', 10),
   connectionTimeoutMillis: readPositiveIntEnv('PG_CONNECTION_TIMEOUT_MS', 5_000),
@@ -22,6 +22,23 @@ const pool = new Pool({
   query_timeout: readPositiveIntEnv('PG_QUERY_TIMEOUT_MS', 25_000),
   lock_timeout: readPositiveIntEnv('PG_LOCK_TIMEOUT_MS', 5_000),
   idle_in_transaction_session_timeout: readPositiveIntEnv('PG_IDLE_TX_TIMEOUT_MS', 15_000),
+};
+const pool = new Pool(connectionOptions);
+
+// The periodic security check must not queue behind business transactions.
+// A failed check still suspends access and requires full reconciliation.
+// At most one extra connection, acquired lazily, never shared with writes.
+export const realtimeGuardPool = new Pool({
+  ...connectionOptions,
+  max: 1,
+  allowExitOnIdle: true,
+  application_name: 'cerp-realtime-guard',
+});
+realtimeGuardPool.on('error', (err) => {
+  logger.error('realtime_guard_pool_error', {
+    failure_code: safeErrorCode(err),
+    error_fingerprint: errorFingerprint(err),
+  });
 });
 
 pool.on('connect', (client) => {
