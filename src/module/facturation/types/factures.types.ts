@@ -19,12 +19,23 @@ export type FactureHeader = {
   created_at: string;
   updated_at: string;
   total_paye_ttc?: number;
+  total_acomptes_ttc?: number;
+  total_rembourse_ttc?: number;
   total_avoirs_ttc?: number;
   reste_a_payer_ttc?: number;
   client?: ClientLite | null;
 };
 
+export type InvoiceSourceLink = {
+  delivery_id: string;
+  delivery_number: string;
+  order_id: number | null;
+  order_number: string | null;
+  customer_reference: string | null;
+};
+
 export type FactureLine = {
+  delivery_sources?: InvoiceSourceLink[];
   id: number;
   facture_id: number;
   ordre: number;
@@ -83,6 +94,8 @@ export type FactureListItem = {
   settlement_status: string;
   client?: ClientLite | null;
   total_paye_ttc?: number;
+  total_acomptes_ttc?: number;
+  total_rembourse_ttc?: number;
   total_avoirs_ttc?: number;
   reste_a_payer_ttc?: number;
 };

@@ -52,9 +52,13 @@ export const createTarificationClient: RequestHandler = async (req, res, next) =
 export const updateTarificationClient: RequestHandler = async (req, res, next) => {
   try {
     const { id } = tarificationIdParamsSchema.parse(req.params);
+    if (!req.body?.expected_updated_at) {
+      res.status(428).json({ code: "TARIFF_VERSION_REQUIRED", message: "Rouvrez le tarif avant de le modifier." });
+      return;
+    }
     const dto = updateTarificationClientBodySchema.parse(req.body);
-    if (Object.keys(dto).length === 0) {
-      res.status(400).json({ error: "No fields to update" });
+    if (!Object.entries(dto).some(([key, value]) => key !== "expected_updated_at" && value !== undefined)) {
+      res.status(400).json({ error: "Aucune modification de tarif." });
       return;
     }
     const out = await svcUpdateTarificationClient(id, dto);

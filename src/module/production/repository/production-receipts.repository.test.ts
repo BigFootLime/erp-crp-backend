@@ -98,7 +98,7 @@ describe("reserveProducedComponentForParentOf", () => {
         if (text.includes("FROM public.stock_batches") && text.includes("available_qty")) {
           return { rows: [{ available_qty: 20 }] };
         }
-        if (text.includes("sum(reservation.qty_reserved)") && !text.includes("UPDATE public.of_component_requirements")) {
+        if (text.includes("coverage.reserved::float8 AS reserved_qty") && !text.includes("UPDATE public.of_component_requirements")) {
           return { rows: [{ reserved_qty: 4 }] };
         }
         if (text.includes("INSERT INTO public.stock_reservations")) return { rows: [{ id: reservationId }] };

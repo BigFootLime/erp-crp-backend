@@ -41,6 +41,7 @@ export async function writeImmutableFactureDocument(
     lines: snapshot.lines.map((line) => ({
       designation: line.designation,
       codePiece: line.code_piece,
+      deliveryReference: line.delivery_reference,
       quantity: line.quantity,
       unit: line.unit,
       unitPriceExTax: line.unit_price_ex_tax,

@@ -85,6 +85,7 @@ export async function readSubcontractFlows(
     reasons = new Map<string, string[]>();
   const uncheckedOrigins = new Set<string>();
   const nonconformingOrigins = new Set<string>();
+  const fullyIsolated = new Set<string>();
   const conceded = new Map<string, number>();
   const sortedGood = new Map<string, number>();
   const departures = new Map<string, Pick<SubcontractReturn, "issueSequence" | "issueQuantity" | "issueLot">>();
@@ -98,6 +99,8 @@ export async function readSubcontractFlows(
       if (!source.recorded || source.proofStatus === "MISSING" || source.proofStatus === "UNDETERMINED") uncheckedOrigins.add(source.originId);
       if (source.recorded?.verdict === "NON_CONFORME") {
         nonconformingOrigins.add(source.originId);
+        if (source.recorded.disposition && source.recorded.quantityGood === 0 &&
+            source.recorded.quantityIsolated === source.quantity) fullyIsolated.add(source.originId);
         sortedGood.set(source.originId, inspectedGoodQuantity(source));
         const approvals = await approvedCustomerSubcontractOrigins(tx, row.receipt_line_id, source.originId);
         let accepted = 0;
@@ -171,7 +174,7 @@ export async function readSubcontractFlows(
         : [
             ...(!nonconforming || sortedGood.get(row.id) ? reasons.get(row.receipt_line_id) ?? [] : []),
             ...(unchecked ? ["Vérifiez l’aspect du retour de traitement avant de continuer."] : []),
-            ...(nonconforming && released <= 0 ? ["Le retour non conforme reste soumis à sa disposition Qualité."] : []),
+            ...(nonconforming && released <= 0 && !fullyIsolated.has(row.id) ? ["Le retour non conforme reste soumis à sa disposition Qualité."] : []),
             ...(row.transferred > released
               ? [
                   "La qualité ne couvre plus les quantités transférées : vérifier les opérations suivantes.",

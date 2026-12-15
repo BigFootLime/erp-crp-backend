@@ -1,3 +1,4 @@
+import { orderExecutionIds } from "./commande-client-execution.sql";
 import type { PoolClient } from "pg"
 
 import { HttpError } from "../../../utils/httpError"
@@ -14,7 +15,7 @@ export type FulfillmentState = {
 
 const INVOICE_LEDGER_STATUSES = ["ISSUED", "PARTIALLY_PAID", "PAID"] as const
 
-export async function loadCommandeFulfillmentState(tx: Queryable, commandeId: number): Promise<FulfillmentState> {
+export async function loadCommandeFulfillmentState(tx: Queryable, commandeId: number, pendingDeliveryId?: string): Promise<FulfillmentState> {
   const result = await tx.query<FulfillmentState>(
     `
       WITH stock_shipped_by_line AS (
@@ -23,7 +24,8 @@ export async function loadCommandeFulfillmentState(tx: Queryable, commandeId: nu
         JOIN public.bon_livraison delivery ON delivery.id = delivery_line.bon_livraison_id
         JOIN public.commande_ligne order_line ON order_line.id = delivery_line.commande_ligne_id
         WHERE order_line.commande_id = $1
-          AND delivery.statut IN ('SHIPPED', 'DELIVERED')
+          AND (delivery.statut IN ('SHIPPED', 'DELIVERED')
+            ${pendingDeliveryId ? "OR (delivery.id=$3::uuid AND delivery.statut='READY')" : ""})
           AND delivery_line.commande_ligne_id IS NOT NULL
         GROUP BY delivery_line.commande_ligne_id
       ),
@@ -105,7 +107,7 @@ export async function loadCommandeFulfillmentState(tx: Queryable, commandeId: nu
             AND COALESCE(invoiced.quantity, 0) + 0.000000001 < receipt_line.quantity
         ) AS fully_invoiced
     `,
-    [commandeId, [...INVOICE_LEDGER_STATUSES]],
+    [commandeId, [...INVOICE_LEDGER_STATUSES], ...(pendingDeliveryId ? [pendingDeliveryId] : [])],
   )
   const state = result.rows[0] ?? {
     has_lines: false,
@@ -147,7 +149,7 @@ export async function assertCommandeProductionStarted(tx: Queryable, commandeId:
             AND statut::text NOT IN ('EN_COURS','TERMINE','CLOTURE')
         )::int AS not_started
       FROM public.ordres_fabrication
-      WHERE commande_id = $1
+      WHERE id IN (${orderExecutionIds})
     `,
     [commandeId]
   )
@@ -167,7 +169,7 @@ export async function assertCommandeProductionCompleted(tx: Queryable, commandeI
             AND statut::text NOT IN ('TERMINE','CLOTURE')
         )::int AS incomplete
       FROM public.ordres_fabrication
-      WHERE commande_id = $1
+      WHERE id IN (${orderExecutionIds})
     `,
     [commandeId]
   )
@@ -183,8 +185,7 @@ export async function assertCommandeQualityReleased(tx: Queryable, commandeId: n
       WITH active_of AS (
         SELECT o.id, GREATEST(COALESCE(o.quantite_bonne, 0), 0)::numeric AS qty_required
         FROM public.ordres_fabrication o
-        LEFT JOIN public.commande_ligne l ON l.id = o.commande_ligne_id
-        WHERE (o.commande_id = $1 OR l.commande_id = $1) AND o.statut::text <> 'ANNULE'
+        WHERE o.id IN (${orderExecutionIds})
       ), release_evidence AS (
         SELECT decision.object_id AS of_id,
                decision.qty,
@@ -268,7 +269,10 @@ export async function assertCommandeQualityReleased(tx: Queryable, commandeId: n
         ) AS unreleased,
         (SELECT COUNT(*)::int
          FROM public.non_conformity nc
-         WHERE nc.of_id IN (SELECT id FROM active_of)
+         WHERE nc.of_id IN (SELECT id FROM active_of
+           UNION SELECT src.id FROM public.ordres_fabrication src
+           LEFT JOIN public.commande_ligne l ON l.id=src.commande_ligne_id
+           WHERE (src.commande_id=$1 OR l.commande_id=$1) AND src.statut<>'ANNULE')
            AND nc.status::text NOT IN ('CLOSED','CANCELLED')
         ) AS open_nc
     `,

@@ -27,7 +27,7 @@ function transaction() {
     if (sql.includes("SELECT p.article_id::text")) return { rows: [{ article_id: article, version_id: params[0] === rootPiece ? rootVersion : childVersion }] };
     if (sql.includes("INSERT INTO public.ordres_fabrication")) {
       const child = sql.includes("source_bom_line_id");
-      const incomplete = sql.includes("'NORMAL'::of_priority");
+      const incomplete = sql.includes("'INCOMPLETE'");
       const id = Number(params[0]);
       orders.set(id, { id, piece_technique_id: child ? childPiece : rootPiece,
         version_id: incomplete ? null : child ? childVersion : rootVersion,
@@ -62,6 +62,7 @@ describe("current preparation policy on draft generation", () => {
     expect(batch.params[11]).toBe(PREPARATION_RULES_VERSION);
     const inserts = tx.calls.filter(c => c.sql.includes("INSERT INTO public.ordres_fabrication"));
     expect(inserts).toHaveLength(2);
+    for (const insert of inserts) expect(insert.sql).toContain("priority_origin");
     expect(inserts[0].params.slice(10)).toEqual([4, rootVersion, 9, PREPARATION_RULES_VERSION]);
     expect(inserts[0].sql).toContain("$14,$13,$13");
     expect(inserts[1].params.slice(14)).toEqual([8, childVersion, 9, 2, PREPARATION_RULES_VERSION]);

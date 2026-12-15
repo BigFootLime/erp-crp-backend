@@ -29,3 +29,24 @@ describe("#469 invoice list historical filters", () => {
     }
   );
 });
+
+describe("Choix d’une facture émise", () => {
+  it("propose un avoir même après un règlement intégral ou partiel", () => {
+    const filters = listFacturesQuerySchema.parse({ purpose: "CREDIT" });
+    expect(buildListWhere(filters, true).whereSql).toBe("WHERE f.document_status = 'ISSUED'");
+  });
+
+  it("limite le paiement aux documents émis qui ont un solde", () => {
+    const filters = listFacturesQuerySchema.parse({ purpose: "PAYMENT", q: "F-04" });
+    const sql = buildListWhere(filters, true);
+    expect(sql.whereSql).toContain("f.document_status = 'ISSUED'");
+    expect(sql.whereSql).toContain("f.settlement_status IN ('UNPAID', 'PARTIALLY_PAID')");
+    expect(sql.values).toEqual(["%F-04%"]);
+  });
+
+  it("conserve le filtre historique des factures émises sans règlement", () => {
+    const filters = listFacturesQuerySchema.parse({ statut: "ISSUED" });
+    expect(buildListWhere(filters, false).whereSql).toContain("f.settlement_status = 'UNPAID'");
+    expect(listFacturesQuerySchema.safeParse({ purpose: "ALL" }).success).toBe(false);
+  });
+});

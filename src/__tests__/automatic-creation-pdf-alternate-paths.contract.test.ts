@@ -56,7 +56,7 @@ describe("automatic creation PDFs: alternate transaction paths", () => {
   it("derives the supplier line net amount from deployed columns", () => {
     const snapshotStart = supplier.indexOf("async function buildSupplierPoCreationSnapshot");
     const snapshot = supplier.slice(snapshotStart, supplier.indexOf("const issuer = await readIssuerParty", snapshotStart));
-    expect(snapshot).toContain("round(round(quantite * prix_unitaire_ht, 2) - round(quantite * prix_unitaire_ht * remise_pct / 100, 2) + frais_ht, 2)::text AS net_ht");
+    expect(snapshot).toContain("round(round(l.quantite * l.prix_unitaire_ht, 2) - round(l.quantite * l.prix_unitaire_ht * l.remise_pct / 100, 2) + l.frais_ht, 2)::text AS net_ht");
     expect(snapshot).not.toContain("net_ht::text,");
   });
 

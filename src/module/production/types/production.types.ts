@@ -169,7 +169,7 @@ export type OfOperation = {
   open_time_log: OfTimeLog | null;
 };
 
-export type OfDeliveryAffair = { affaire_id:number; reference:string; quantity:number; due_date:string|null; confirmed:boolean; source_of_id:number; delivered_quantity:number; remaining_quantity:number };
+export type OfDeliveryAffair = { affaire_id:number; reference:string; quantity:number; due_date:string|null; confirmed:boolean; source_of_id:number; delivered_quantity:number; remaining_quantity:number; quantity_to_allocate?:number };
 
 export type OrdreFabricationDetail = {
   id: number;

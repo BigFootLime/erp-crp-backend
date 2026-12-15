@@ -274,6 +274,21 @@ async function insertAllocations(params: {
   allocations: readonly ResolvedAllocation[];
 }): Promise<void> {
   for (const allocation of params.allocations) {
+    // All invoice locks have already been acquired. A payment targeting the
+    // invoice can be attached without ambiguity to its only active due date.
+    // Keep multi-date invoices and explicitly targeted dates unchanged.
+    let dueId = allocation.dueDateId;
+    if (!dueId && params.allocations.filter(other => other.factureId === allocation.factureId).length === 1) {
+      const due = await params.client.query<{ id: string }>(
+        `SELECT e.id::text FROM public.facture_echeance e
+         WHERE e.facture_id=$1 AND e.status IN ('OPEN','PARTIALLY_PAID','OVERDUE')
+           AND e.amount_allocated + $2::numeric <= e.amount_due
+           AND NOT EXISTS (SELECT 1 FROM public.facture_echeance other
+             WHERE other.facture_id=e.facture_id AND other.id<>e.id AND other.status<>'CANCELLED')
+         FOR UPDATE OF e`, [allocation.factureId, allocation.amount],
+      );
+      dueId = due.rows[0]?.id ?? null;
+    }
     const advanceVat = await freezeAdvanceVat(params.client, {
       invoiceId: allocation.factureId, paymentId: params.paymentId, amount: allocation.amount,
     });
@@ -288,14 +303,14 @@ async function insertAllocations(params: {
       [
         params.paymentId,
         allocation.factureId,
-        allocation.dueDateId,
+        dueId,
         allocation.amount,
         params.actor.userId,
         params.correlationId,
         advanceVat ? JSON.stringify(advanceVat) : null,
       ]
     );
-    if (allocation.dueDateId) {
+    if (dueId) {
       await params.client.query(
         `
           UPDATE public.facture_echeance
@@ -307,7 +322,7 @@ async function insertAllocations(params: {
               END
           WHERE id = $1::uuid
         `,
-        [allocation.dueDateId, allocation.amount]
+        [dueId, allocation.amount]
       );
     }
   }

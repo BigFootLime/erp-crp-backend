@@ -107,6 +107,7 @@ function dispatch(sqlRaw: unknown): { rows: unknown[]; rowCount?: number } {
       total_ht: "120", total_remise: "0", total_tva: "24", freight_ht: "0", total_ttc: "144",
     }] };
   }
+  if (/FROM public\.commande_fournisseur_ligne l\s+LEFT JOIN public\.articles a/.test(sql)) return { rows: [] };
   if (/FROM public\.commande_fournisseur_ligne\s+WHERE commande_id/.test(sql)) return { rows: [] };
   if (/FROM public\.commande_fournisseur_idempotence WHERE cle/.test(sql)) {
     return { rows: state.idemRow ? [state.idemRow] : [] };

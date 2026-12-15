@@ -66,10 +66,22 @@ async function inspectOperationalLotQualityEligibility(params: {
     article_unit: string | null;
     expiry_at: string | null;
     historical_material: boolean;
+    historical_component: boolean;
   }>(
     `
       SELECT lot.lot_code, lot.lot_status::text AS lot_status, article.unite AS article_unit, lot.expiry_at::text,
-        (lot.origin_stock_scope='OLD' AND article.article_category='matiere') AS historical_material
+        (lot.origin_stock_scope='OLD' AND article.article_category='matiere') AS historical_material,
+        (lot.origin_stock_scope='OLD' AND lot.source_scope='OLD'
+         AND article.article_category='fabrique' AND article.article_type='PIECE_TECHNIQUE'
+         AND lot.piece_technique_version_id IS NOT NULL AND EXISTS(
+          SELECT 1 FROM public.stock_reservations s
+          JOIN public.of_component_requirements n ON n.id=s.of_component_requirement_id
+          WHERE s.lot_id=lot.id AND s.status IN ('ACTIVE','CONSUMED')
+            AND s.source_type='OF_COMPONENT' AND s.source_id=n.id::text AND s.of_id=n.consuming_of_id
+            AND n.status<>'CANCELLED' AND n.component_kind='FABRICATED'
+            AND n.component_piece_technique_version_id=lot.piece_technique_version_id
+            AND n.component_article_id=lot.article_id AND s.article_id=lot.article_id
+         )) AS historical_component
       FROM public.lots lot
       JOIN public.articles article ON article.id = lot.article_id
       WHERE lot.id = $1::uuid
@@ -188,10 +200,32 @@ async function inspectOperationalLotQualityEligibility(params: {
   // reservations cannot both spend the same released quantity.
   const commitments = await params.client.query<{ qty: string }>(
     `
-      SELECT (CASE WHEN status='CONSUMED' OR(status='ACTIVE' AND(expires_at IS NULL OR expires_at>now())) THEN qty_reserved ELSE qty_consumed END)::text AS qty
-      FROM public.stock_reservations
-      WHERE lot_id = $1::uuid
-        AND(status IN ('ACTIVE', 'CONSUMED') OR qty_consumed>0)
+      SELECT (CASE
+        -- A closed reservation cannot be edited. A posted return made
+        -- AFTER exhaustion now has a replacement hold. Earlier corrections
+        -- already reduced the then-active reservation and must not count twice.
+        WHEN r.status='CONSUMED' AND r.of_id IS NOT NULL AND r.source_type IN ('OF_COMPONENT','OF')
+          AND r.qty_consumed=r.qty_reserved THEN
+          GREATEST(0,r.qty_reserved-COALESCE((
+            SELECT SUM(original.qty)
+            FROM public.of_material_consumptions original
+            JOIN public.of_material_consumptions inverse
+              ON inverse.id=original.compensated_by_id AND inverse.compensates_id=original.id
+            JOIN public.stock_movements movement
+              ON movement.id=inverse.stock_movement_id AND movement.reversal_of_id=original.stock_movement_id
+            WHERE original.reservation_id=r.id AND original.of_id=r.of_id AND original.lot_id=r.lot_id
+              AND original.article_id=r.article_id AND original.status='COMPENSATED'
+              AND inverse.status='POSTED' AND inverse.qty=original.qty AND inverse.of_id=original.of_id
+              AND inverse.article_id=original.article_id AND inverse.lot_id=original.lot_id
+              AND inverse.unit_code=original.unit_code
+              AND movement.status::text='POSTED' AND movement.movement_type::text='IN'
+              AND movement.source_document_type='STOCK_COMPENSATION' AND movement.posted_at>r.consumed_at
+          ),0))
+        WHEN r.status='CONSUMED' OR(r.status='ACTIVE' AND(r.expires_at IS NULL OR r.expires_at>now())) THEN r.qty_reserved
+        ELSE r.qty_consumed END)::text AS qty
+      FROM public.stock_reservations r
+      WHERE r.lot_id = $1::uuid
+        AND(r.status IN ('ACTIVE', 'CONSUMED') OR r.qty_consumed>0)
       ${params.lockRows ? "FOR SHARE" : ""}
     `,
     [params.lotId]
@@ -199,7 +233,11 @@ async function inspectOperationalLotQualityEligibility(params: {
   // A released OLD material opening can have no Quality 360 control. Its
   // posted opening and current lot balances supply the quantity.
   // Any later control or receipt continues to use its own quality evidence.
-  const historicalOpening = lot.historical_material && lot.lot_status === "LIBERE" &&
+  // A pre-reserved historical finished part may enter an assembly. Require
+  // its posted opening, exact version, and reservation. This never grants a
+  // new quantity or a direct issue against an uninspected finished lot.
+  const alreadyReservedComponent = lot.historical_component && params.qty === 0;
+  const historicalOpening = (lot.historical_material || alreadyReservedComponent) && lot.lot_status === "LIBERE" &&
     params.purpose === "RESERVE" && !params.receiptLineId && !portion && !finishedReturn &&
     !admission && !controls.rows.length
     ? (await params.client.query<{ movement_id: string; physical: number; reserved: number }>(`
@@ -217,6 +255,7 @@ async function inspectOperationalLotQualityEligibility(params: {
           AND EXISTS (SELECT 1 FROM public.stock_movement_lines line
             WHERE line.movement_id=opening.id AND line.lot_id=$1::uuid AND line.qty>0)
           AND NOT EXISTS (SELECT 1 FROM public.reception_fournisseur_lignes line WHERE line.lot_id=$1::uuid)
+          AND NOT EXISTS (SELECT 1 FROM public.stock_movements inverse WHERE inverse.reversal_of_id=opening.id AND inverse.status='POSTED')
         ORDER BY opening.effective_at,opening.id LIMIT 1
       `, [params.lotId])).rows[0]
     : undefined;

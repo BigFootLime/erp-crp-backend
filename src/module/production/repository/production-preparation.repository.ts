@@ -1,4 +1,5 @@
 import { pieceOperationSource, operationPackagingSql } from "../../gammes/repository/workshop-settings.sql";
+import { linkPublishedInspection, type InspectionBeforePublication, type InspectionPublication } from "../domain/inspection-publication";
 import {readProcurementWarningsTx} from '../../planning/repository/planning-procurement-readiness';
 import { applicableBomScopeSql } from "../../pieces-techniques/repository/bom-version-scope.sql";
 import { prepareOperationResources } from './workstation-defaults.repository';
@@ -44,7 +45,7 @@ export async function usesPreparationRules(tx: Db, id?: number) {
   return result.rows[0]?.enabled === true;
 }
 
-export async function assertOfPreparationReady(tx: Db, id: number) {
+export async function assertOfPreparationReady(tx: Db, id: number, beforePublication?: InspectionBeforePublication) {
   // Lock the shared revision before evaluating, so edits cannot race the freeze.
   const of = await loadPreparationOrder(tx, id);
   if (of.version_id)
@@ -52,7 +53,7 @@ export async function assertOfPreparationReady(tx: Db, id: number) {
       "SELECT id FROM public.piece_technique_versions WHERE id=$1::uuid FOR UPDATE",
       [of.version_id],
     );
-  const evaluation = await persistPreparationEvaluation(tx, id);
+  const evaluation = await persistPreparationEvaluation(tx, id, beforePublication);
   if (!evaluation.ready)
     throw new HttpError(
       422,
@@ -81,6 +82,8 @@ export type PreparationOrder = {
   preparation_rules_version: number | null;
   version_selection_mode?: "AUTO" | "MANUAL";
   technical_preparation?: {
+    self_inspection_sheet_id?: string | null;
+    self_inspection_publication?: InspectionPublication | null;
     selected_gamme_id?: string;
     manual_postes?: import("./workstation-defaults.repository").PreparedManualPostes;
     operation_programming?: Record<string, ProgrammingPreparation>;
@@ -269,7 +272,7 @@ export async function loadStockCandidates(
   ).rows;
 }
 
-export async function evaluateOfPreparation(tx: Db, id: number) {
+export async function evaluateOfPreparation(tx: Db, id: number, beforePublication?: InspectionBeforePublication) {
   const of = await loadPreparationOrder(tx, id);
   const profile = (
     await tx.query<{
@@ -407,13 +410,35 @@ export async function evaluateOfPreparation(tx: Db, id: number) {
   const frozenStockReview = of.technical_snapshot_sha256 ? of.technical_preparation?.inherited_stock_review : null;
   const stockReview = frozenStockReview?.source_hash === ownStockReview?.source_hash && frozenStockReview
     ? frozenStockReview : ownStockReview ?? inheritedStockReview ?? frozenStockReview ?? null;
-  const sheet =
+  let sheet =
     (
       await tx.query<{ id: string; state: string; error_code: string | null }>(
         "SELECT id::text,state,error_code FROM public.of_self_inspection_sheets WHERE of_id=$1 AND source_hash=$2",
         [id, sheetHash],
       )
     ).rows[0] ?? null;
+  // A publication may change the approval metadata alone. The approval hash
+  // stays exact. Keep the original signed bytes bound to that single transition.
+  let publication: InspectionPublication | null = null;
+  if (!sheet && sources.quality_plan && of.version_id) {
+    const saved = of.technical_preparation?.self_inspection_publication;
+    const link = of.technical_snapshot_sha256 && saved?.id === of.technical_preparation?.self_inspection_sheet_id
+      ? saved
+      : linkPublishedInspection(beforePublication, { of, sources, decisions, rules_version: rulesVersion }, sheetHash);
+    if (link && link.published_hash === sheetHash) {
+      const match = await tx.query<{ id: string; state: string; error_code: string | null }>(
+        `SELECT id::text,state,error_code FROM public.of_self_inspection_sheets
+          WHERE of_id=$1 AND id=$2::uuid AND source_hash=$3 AND state='READY'
+            AND piece_technique_version_id=$4::uuid AND quality_plan_id=$5::uuid
+            AND (snapshot->'of'->>'quantite_lancee')::numeric=$6::numeric`,
+        [id, link.id, link.issued_hash, of.version_id, sources.quality_plan.id, of.quantite_lancee],
+      );
+      if (match.rows[0]) {
+        publication = link;
+        sheet = match.rows[0];
+      }
+    }
+  }
   const f: PreparationFacts = {
     version_id: of.version_id,
     version_status: sources.version?.statut ?? null,
@@ -614,7 +639,8 @@ export async function evaluateOfPreparation(tx: Db, id: number) {
     rules_version: rulesVersion,
     source_hash: sharedHash,
     stock_hash: stockHash,
-    sheet_hash: sheetHash,
+    sheet_hash: publication?.issued_hash ?? sheetHash,
+    inspection_publication: publication,
     stock_candidates: candidates,
     stock_review: stockReview,
     sheet,
@@ -656,8 +682,8 @@ export async function freezeInheritedPreparation(
   );
 }
 
-export async function persistPreparationEvaluation(tx: Db, id: number) {
-  const evaluation = await evaluateOfPreparation(tx, id);
+export async function persistPreparationEvaluation(tx: Db, id: number, beforePublication?: InspectionBeforePublication) {
+  const evaluation = await evaluateOfPreparation(tx, id, beforePublication);
   await tx.query(
     `INSERT INTO public.of_preparation_evaluations(of_id,piece_technique_version_id,rules_version,source_hash,items,ready)
     VALUES($1,$2::uuid,$3,$4,$5::jsonb,$6) ON CONFLICT(of_id) DO UPDATE SET piece_technique_version_id=excluded.piece_technique_version_id,

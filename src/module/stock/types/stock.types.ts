@@ -432,7 +432,17 @@ export type StockLotGenealogyEdge = {
   created_at: string;
 };
 
+export type StockLotProductionSource = {
+  source_lot_id: string;
+  source_lot_code: string;
+  kind: "MP_LOT" | "TRAITEMENT_LOT";
+  of_id: number;
+  of_number: string;
+  phase: number | null;
+};
+
 export type StockLotGenealogy = {
+  documentary_sources?: StockLotProductionSource[];
   lot: StockLotDetail;
   ancestors: StockLotGenealogyEdge[];
   descendants: StockLotGenealogyEdge[];

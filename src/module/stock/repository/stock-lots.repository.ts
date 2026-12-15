@@ -1,3 +1,4 @@
+import { LOT_PRODUCTION_SOURCES_SQL } from "../../../shared/provenance/stock-lot-trace.sql";
 import { lotProperties } from './heat-lot'
 import type { PoolClient } from "pg";import db from "../../../config/database";import { generateStockLotCode } from "../../../shared/codes/stock-lot-code.service";import { HttpError } from "../../../utils/httpError";import type { Paginated, StockLotDetail, StockLotGenealogy, StockLotGenealogyEdge, StockLotListItem } from "../types/stock.types";import type { CreateLotBodyDTO, CreateLotGenealogyBodyDTO, ListLotsQueryDTO, UpdateLotBodyDTO, UpdateLotQualityBodyDTO } from "../validators/stock.validators";import { normalizeLikeQuery, sortDirection } from "./stock-query.repository";import { beginStockCommand, completeStockCommand, insertAuditLog, isPgUniqueViolation, type AuditContext } from "./stock-movement-core.repository";import { lockStockLaneTopology } from "./stock-lane-routing.repository";import { reconcileReleasedConsolidationLot } from "../../production/repository/production-receipt-lot-reconciliation.repository";import { tableColumnExists } from "./stock-schema.repository";
 
@@ -475,7 +476,10 @@ export async function repoGetLotGenealogy(id: string): Promise<StockLotGenealogy
     `,
     [id]
   );
-  return { lot, ancestors: ancestors.rows, descendants: descendants.rows };
+  const sources = await db.query<NonNullable<StockLotGenealogy["documentary_sources"]>[number]>(
+    LOT_PRODUCTION_SOURCES_SQL, [id]
+  );
+  return { lot, ancestors: ancestors.rows, descendants: descendants.rows, documentary_sources: sources.rows };
 }
 
 

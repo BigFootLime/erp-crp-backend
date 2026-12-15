@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { resolveIdentification } from "../../identification/identification.service";
 import { readOfDeliveryAffairs } from "../repository/of-document-commercial.repository";
 // Service du poste opérateur tablette (#159).
 //
@@ -815,8 +817,32 @@ export async function svcScan(params: {
   station: StationContext;
   body: StationScanDTO;
 }): Promise<Record<string, unknown>> {
-  const resolved = await repoResolveScan(params.body.code, params.body.material_only);
-  if (!resolved) {
+  let code = params.body.code
+  let labelOfId: string | null = null
+  if (/^CERP:/i.test(code.trim())) {
+    const eventId = randomUUID()
+    const result = await resolveIdentification({
+      code,
+      flow: "START_WORK_ORDER",
+      source: "KEYBOARD",
+      expected_entity_types: ["WORK_ORDER"],
+      device_id: params.station.device_id,
+      event_id: eventId,
+      client_scanned_at: new Date().toISOString(),
+    }, {
+      user_id: params.station.user.id,
+      role: params.station.user.role,
+      request_id: null,
+      correlation_id: eventId,
+    })
+    if (!result.ok || result.entity?.type !== "WORK_ORDER") {
+      throw new HttpError(404, "STATION_SCAN_UNRESOLVED", "Étiquette d’OF non reconnue ou indisponible sur ce poste.")
+    }
+    labelOfId = result.entity.id
+    code = result.entity.code
+  }
+  const resolved = await repoResolveScan(code, params.body.material_only);
+  if (!resolved || (labelOfId !== null && String(resolved.of_id) !== labelOfId)) {
     throw new HttpError(
       404,
       "STATION_SCAN_UNRESOLVED",
@@ -1006,6 +1032,7 @@ export async function svcDossier(params: {
         },
         operation: {
           id: core.operation_id,
+          ...(core.series_owner ? {series_owner:String(core.series_owner)} : {}),
           phase: Number(core.phase ?? 0),
           designation: core.operation_designation,
           status: core.operation_status,
@@ -1213,6 +1240,7 @@ export async function svcDossier(params: {
 
     execution: {
       active: r.active_execution ?? null,
+      paused: r.active_execution ? null : r.paused_execution ?? null,
       declarations,
     },
 

@@ -3,6 +3,7 @@ import { z } from "zod";
 export const machiningGroupPairSchema = z.object({
   base_of_id: z.number().int().positive(),
   additional_of_id: z.number().int().positive(),
+  mode: z.enum(["SIMPLE","SERIES"]).optional(),
 }).strict();
 
 export const createMachiningGroupSchema = machiningGroupPairSchema.extend({

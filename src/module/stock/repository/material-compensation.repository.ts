@@ -46,17 +46,50 @@ export async function restoreMaterialReservationTx(tx:PoolClient,input:{reservat
   if(!state)throw new HttpError(409,'STOCK_LEVEL_MISSING','Le stock remis à disposition est introuvable.');
   if(state.qty_on_hand-state.qty_reserved-state.qty_depreciated+1e-9<input.quantity)
     throw new HttpError(409,'MATERIAL_RESERVATION_NOT_RESTORABLE','La quantité remise en stock ne suffit plus à restaurer la réservation.');
-  // The inverse IN has already restored exactly this quantity under the same
-  // lot/stock locks. It returns to the original still-active reservation.
-  await tx.query('UPDATE public.stock_levels SET qty_reserved=qty_reserved+$2,updated_at=now(),updated_by=$3 WHERE id=$1::uuid',[r.stock_level_id,input.quantity,audit.user_id]);
-  await tx.query('UPDATE public.stock_batches SET qty_reserved=qty_reserved+$2 WHERE id=$1::uuid',[r.stock_batch_id,input.quantity]);
-  await tx.query(`UPDATE public.stock_reservations SET qty_consumed=qty_consumed-$2,status='ACTIVE',updated_at=now(),updated_by=$3,reason=$4
-    WHERE id=$1::uuid`,[input.reservationId,input.quantity,audit.user_id,input.reason]);
   const extra=input.releaseExtraQuantity??0;
   if(extra<0||extra>input.quantity)throw new HttpError(409,'MATERIAL_DEBIT_PROOF_MISMATCH','L’extension de réservation ne correspond pas au débit compensé.');
-  if(extra>0){
-    await tx.query('UPDATE public.stock_levels SET qty_reserved=qty_reserved-$2,updated_at=now(),updated_by=$3 WHERE id=$1::uuid',[r.stock_level_id,extra,audit.user_id]);
-    await tx.query('UPDATE public.stock_batches SET qty_reserved=qty_reserved-$2 WHERE id=$1::uuid',[r.stock_batch_id,extra]);
-    await tx.query('UPDATE public.stock_reservations SET qty_reserved=qty_reserved-$2,updated_at=now(),updated_by=$3 WHERE id=$1::uuid',[input.reservationId,extra,audit.user_id]);
+  const restored = Number((input.quantity-extra).toFixed(3));
+  if (restored > 0) {
+    await tx.query('UPDATE public.stock_levels SET qty_reserved=qty_reserved+$2,updated_at=now(),updated_by=$3 WHERE id=$1::uuid',[r.stock_level_id,restored,audit.user_id]);
+    await tx.query('UPDATE public.stock_batches SET qty_reserved=qty_reserved+$2 WHERE id=$1::uuid',[r.stock_batch_id,restored]);
   }
+  if (r.status==='ACTIVE') {
+    await tx.query(`UPDATE public.stock_reservations SET qty_consumed=qty_consumed-$2,qty_reserved=qty_reserved-$5,
+      updated_at=now(),updated_by=$3,reason=$4 WHERE id=$1::uuid`,
+      [input.reservationId,input.quantity,audit.user_id,input.reason,extra]);
+    return input.reservationId;
+  }
+  // An exhausted reservation is immutable, including on an exact reversal.
+  // Keep the original proof and cover only the returned quantity. A second
+  // reversal from the same reservation can extend the first replacement.
+  if (!restored) return null;
+  const args=[input.reservationId,restored,audit.user_id,input.reason];
+  const current=await tx.query<{id:string}>(`UPDATE public.stock_reservations active SET
+      qty_reserved=active.qty_reserved+$2,updated_at=now(),updated_by=$3,reason=$4
+    FROM public.stock_reservations origin WHERE origin.id=$1::uuid AND active.status='ACTIVE'
+      AND active.article_id=origin.article_id AND active.location_id=origin.location_id
+      AND active.stock_batch_id=origin.stock_batch_id AND active.lot_id=origin.lot_id
+      AND active.source_type=origin.source_type AND active.source_id=origin.source_id
+      AND active.of_id=origin.of_id AND active.source_scope IS NOT DISTINCT FROM origin.source_scope
+      AND active.of_component_requirement_id IS NOT DISTINCT FROM origin.of_component_requirement_id
+      AND active.material_need_id IS NOT DISTINCT FROM origin.material_need_id
+      AND active.cut_source_ref IS NOT DISTINCT FROM origin.cut_source_ref
+      AND active.cut_version_id IS NOT DISTINCT FROM origin.cut_version_id
+      AND active.expires_at IS NOT DISTINCT FROM origin.expires_at AND active.qty_prepared=0
+    RETURNING active.id::text`,args);
+  if (current.rows.length===1) return current.rows[0].id;
+  if (!current.rows.length) {
+    const next=await tx.query<{id:string}>(`INSERT INTO public.stock_reservations(
+        article_id, location_id, qty_reserved, source_type, source_id, status, lot_id, stock_batch_id,
+        stock_level_id, source_scope, commande_ligne_id, of_id, of_component_requirement_id,
+        material_need_id, cut_source_ref, cut_version_id, expires_at, correlation_id, created_by, updated_by, reason)
+      SELECT article_id,location_id,$2,source_type,source_id,'ACTIVE',lot_id,stock_batch_id,
+        stock_level_id,source_scope,commande_ligne_id,of_id,of_component_requirement_id,
+        material_need_id,cut_source_ref,cut_version_id,expires_at,correlation_id,$3,$3,$4
+      FROM public.stock_reservations WHERE id=$1::uuid AND status='CONSUMED' AND of_id IS NOT NULL
+        AND bon_livraison_ligne_id IS NULL AND commande_ligne_affaire_allocation_id IS NULL
+      ON CONFLICT DO NOTHING RETURNING id::text`,args);
+    if(next.rows.length===1)return next.rows[0].id;
+  }
+  throw new HttpError(409,'MATERIAL_RESERVATION_NOT_RESTORABLE','Une autre réservation empêche la remise à disposition de ce lot. Actualisez le stock.');
 }

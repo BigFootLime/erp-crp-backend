@@ -1,3 +1,4 @@
+import { repoSuggestProformaSources, repoListProformaReceipts } from "../repository/proforma-guidance.repository";
 import pool from "../../../config/database";
 import type { ProformaDraftBodyDTO, ProformaListQueryDTO } from "../validators/proforma.validators";
 import { buildProformaPreview } from "../repository/proforma-preview.repository";
@@ -18,3 +19,6 @@ export const svcRefreshProforma = (args: Parameters<typeof repoRefreshProforma>[
 export const svcCancelProforma = (args: Parameters<typeof repoCancelProforma>[0]) => repoCancelProforma(args);
 export const svcAssignProformaReceipts = (args: Parameters<typeof repoAssignProformaReceipts>[0]) => repoAssignProformaReceipts(args);
 export const svcReleaseProformaReceipt = (args: Parameters<typeof repoReleaseProformaReceipt>[0]) => repoReleaseProformaReceipt(args);
+
+export const svcSuggestProformaSources = (query: Parameters<typeof repoSuggestProformaSources>[0]) => repoSuggestProformaSources(query);
+export const svcListProformaReceipts = (id: string) => repoListProformaReceipts(id);

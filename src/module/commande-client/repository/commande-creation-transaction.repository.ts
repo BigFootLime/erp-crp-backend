@@ -1,3 +1,4 @@
+import { assertNewOrderClientTx } from "./order-client-eligibility.repository";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
 import type { AppNotification } from "../../notifications/types/notifications.types";
@@ -72,6 +73,7 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
     origin: "cutover" | "client_demand" = "cutover",
   ): Promise<{ id: number; numero: string }> {
     const contractCall = await prepareContractCall(client, input, actorUserId, []);
+    await assertNewOrderClientTx(client,input.client_id);
     await assertDevisDraftIsFresh(client, input.devis_id ?? null, input.source_devis_updated_at ?? null);
     const idRes = await client.query<{ id: string }>("SELECT nextval('public.commande_client_id_seq')::bigint::text AS id");
     const rawId = idRes.rows[0]?.id;
@@ -83,7 +85,7 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
     const inserted = await client.query<{ id: string }>(`
       INSERT INTO commande_client (id,numero,client_id,contact_id,destinataire_id,adresse_facturation_id,emetteur,code_client,date_commande,arc_edi,arc_date_envoi,compteur_affaire_id,type_affaire,order_type,cadre_start_date,cadre_end_date,dest_stock_magasin_id,dest_stock_emplacement_id,mode_port_id,mode_reglement_id,conditions_paiement_id,biller_id,compte_vente_id,commentaire,remise_globale,total_ht,total_ttc,devis_id,source_devis_version_id,creation_flow_version,delivery_prepayment_requirement)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31) RETURNING id::text AS id`, [
-        commandeIdInt, numero, input.client_id ?? null, input.contact_id ?? null, input.destinataire_id ?? null, input.adresse_facturation_id ?? null, input.emetteur ?? null, input.code_client ?? null, input.date_commande, input.arc_edi ?? false, input.arc_date_envoi ?? null, input.compteur_affaire_id ?? null, "livraison", orderType, input.cadre_start_date ?? null, input.cadre_end_date ?? null, input.dest_stock_magasin_id ?? null, input.dest_stock_emplacement_id ?? null, input.mode_port_id ?? null, input.mode_reglement_id ?? null, input.conditions_paiement_id ?? null, input.biller_id ?? null, input.compte_vente_id ?? null, input.commentaire ?? null, input.remise_globale ?? 0, input.total_ht ?? 0, input.total_ttc ?? 0, input.devis_id ?? null, input.source_devis_version_id ?? input.devis_id ?? null, input.creation_flow_version ?? 1, orderType === "INTERNE" ? "NOT_REQUIRED" : input.delivery_prepayment_requirement ?? "NOT_REQUIRED",
+        commandeIdInt, numero, input.client_id ?? null, input.contact_id ?? null, input.destinataire_id ?? null, input.adresse_facturation_id ?? null, input.emetteur ?? null, input.code_client ?? null, input.date_commande, input.arc_edi ?? false, input.arc_date_envoi ?? null, input.compteur_affaire_id ?? null, "livraison", orderType, input.cadre_start_date ?? null, input.cadre_end_date ?? null, input.dest_stock_magasin_id ?? null, input.dest_stock_emplacement_id ?? null, input.mode_port_id ?? null, input.mode_reglement_id ?? null, input.conditions_paiement_id ?? null, input.biller_id ?? null, input.compte_vente_id ?? null, input.commentaire ?? null, orderType === "INTERNE" ? 0 : input.remise_globale ?? 0, 0, 0, input.devis_id ?? null, input.source_devis_version_id ?? input.devis_id ?? null, input.creation_flow_version ?? 1, orderType === "INTERNE" ? "NOT_REQUIRED" : input.delivery_prepayment_requirement ?? "NOT_REQUIRED",
       ]);
     const commandeId = inserted.rows[0]?.id;
     if (!commandeId) throw new Error("Failed to create commande");
@@ -107,6 +109,7 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
     let notifications: AppNotification[] = [];
       const contractCall=await prepareContractCall(client,input,actorUserId,documents);
 
+      await assertNewOrderClientTx(client,input.client_id);
       await assertDevisDraftIsFresh(client, input.devis_id ?? null, input.source_devis_updated_at ?? null);
 
       const idRes = await client.query<{ id: string }>(
@@ -199,9 +202,9 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
         input.biller_id ?? null,
         input.compte_vente_id ?? null,
         input.commentaire ?? null,
-        input.remise_globale ?? 0,
-        input.total_ht ?? 0,
-        input.total_ttc ?? 0,
+        orderType === "INTERNE" ? 0 : input.remise_globale ?? 0,
+        0, // insertCommandeLignes computes both totals before any snapshot
+        0,
         input.devis_id ?? null,
         input.source_devis_version_id ?? input.devis_id ?? null,
         input.creation_flow_version ?? 1,
@@ -220,6 +223,7 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
         creation_flow_version: input.creation_flow_version ?? 1,
         save_intent: input.save_intent ?? "VALIDATE",
         fulfilment_mode: input.fulfilment_mode,
+        skip_sale_price_reference: orderType === "INTERNE",
       });
       if (input.fulfilment_mode === "SUPPLIER_DROPSHIP") {
         if (actorUserId == null) throw new HttpError(401, "UNAUTHORIZED", "Un acteur authentifié est requis pour une commande fournisseur directe.");

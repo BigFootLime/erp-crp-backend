@@ -1,4 +1,6 @@
+import { generatedPrioritySql } from "../domain/order-workshop-priority";
 import type { PoolClient } from "pg";
+import { ASSEMBLY_PURCHASED_REQUIREMENTS_SQL } from "../../commande-client/domain/assembly-purchased-requirements.sql";
 import { applicableBomScopeSql } from "../../pieces-techniques/repository/bom-version-scope.sql";
 import { effectivePreparationVersionSql } from "./effective-preparation-version.sql";
 import { HttpError } from "../../../utils/httpError";
@@ -15,6 +17,7 @@ type Order = {
   affaire_id: number | null;
   root_of_id: number;
   generation_level: number;
+  structure_path: string | null;
   quantity_cumulative: number;
   quantite_lancee: number;
   statut: string;
@@ -27,7 +30,7 @@ type Line = {
   child_piece_technique_version_id: string | null;
   child_article_id: string | null;
   quantite: number;
-  rang: number;
+  designation: string | null;
 };
 
 /** Reconcile by parent and BOM occurrence. Unchanged prepared children retain
@@ -42,7 +45,7 @@ export async function synchronizeDraftChildrenTx(
     const o = (
       await tx.query<Order>(
         `SELECT id::bigint::int,piece_technique_id::text,${effectivePreparationVersionSql("ordres_fabrication")}::text AS version_id,
-      client_id,commande_id::bigint::int,commande_ligne_id::bigint::int,affaire_id::bigint::int,COALESCE(root_of_id,id)::bigint::int AS root_of_id,generation_level,quantity_cumulative::float8,quantite_lancee::float8,statut::text,technical_snapshot_sha256,technical_readiness
+      client_id,commande_id::bigint::int,commande_ligne_id::bigint::int,affaire_id::bigint::int,COALESCE(root_of_id,id)::bigint::int AS root_of_id,generation_level,structure_path,quantity_cumulative::float8,quantite_lancee::float8,statut::text,technical_snapshot_sha256,technical_readiness
       FROM public.ordres_fabrication WHERE id=$1 FOR UPDATE`,
         [ofId],
       )
@@ -64,22 +67,54 @@ export async function synchronizeDraftChildrenTx(
       [o.version_id],
     );
     const policy = (
-      await tx.query<{ assembly_supply_strategy: string }>(
-        "SELECT assembly_supply_strategy FROM public.piece_technique_versions WHERE id=$1::uuid",
-        [o.version_id],
+      await tx.query<{ assembly_supply_strategy: string; assembly: boolean; includes_purchases: boolean }>(
+        `SELECT assembly_supply_strategy,manufacturing_mode='ASSEMBLY' AS assembly,
+           (manufacturing_mode='ASSEMBLY' OR EXISTS(
+             SELECT 1 FROM public.of_component_requirements WHERE consuming_of_id=$2
+               AND component_kind='PURCHASED' AND status<>'CANCELLED')) AS includes_purchases
+           FROM public.piece_technique_versions WHERE id=$1::uuid`,
+        [o.version_id, ofId],
       )
     ).rows[0];
     if (policy?.assembly_supply_strategy === "INTERNAL_CONTRACT") return;
     const lines = (
       await tx.query<Line>(
-        `SELECT id::text,child_piece_technique_id::text,child_piece_technique_version_id::text,child_article_id::text,quantite::float8,rang FROM public.pieces_techniques_nomenclature b WHERE ${applicableBomScopeSql('b', '$2::uuid', '$1::uuid')} ORDER BY rang,id`,
+        `SELECT id::text,child_piece_technique_id::text,child_piece_technique_version_id::text,child_article_id::text,quantite::float8,designation FROM public.pieces_techniques_nomenclature b WHERE ${applicableBomScopeSql('b', '$2::uuid', '$1::uuid')} ORDER BY rang,id`,
         [o.version_id, o.piece_technique_id],
       )
     ).rows;
+    // Generation also creates requirements from the PT purchase list. Use the
+    // same version and legacy fallback as the launch calculation, exactly once
+    // per source. A raw-material line on a regular OF stays in material planning.
+    if (policy?.includes_purchases) {
+      const purchases = (await tx.query<Line>(
+        `WITH selected AS (${ASSEMBLY_PURCHASED_REQUIREMENTS_SQL})
+         SELECT s.source_line_id AS id,NULL::text AS child_piece_technique_id,
+                NULL::text AS child_piece_technique_version_id,s.article_id AS child_article_id,
+                s.quantity_per_parent AS quantite,s.designation
+           FROM selected s JOIN public.pieces_techniques_achats a ON a.id=s.source_line_id::uuid
+          WHERE s.source_kind='PURCHASE' AND s.quantity_per_parent>0
+            AND (($3::boolean AND a.type_achat IN ('COMPOSANT_CATALOGUE','VISSERIE')) OR EXISTS(
+              SELECT 1 FROM public.of_component_requirements r
+               WHERE r.consuming_of_id=$4 AND r.component_kind='PURCHASED' AND r.status<>'CANCELLED'
+                 AND r.structure_path IN ($5::text||'/purchase:'||s.source_line_id,
+                   'workbench/'||$4::bigint::text||'/'||s.source_line_id)))
+          ORDER BY s.source_line_id`,
+        [[o.piece_technique_id], [o.version_id], policy.assembly, ofId, o.structure_path],
+      )).rows;
+      lines.push(...purchases);
+    }
     const retained: number[] = [];
     const requirements: string[] = [];
     for (const line of lines) {
-      const qty = Math.round(o.quantite_lancee * line.quantite * 1000) / 1000;
+      // Generated child slots use the piece path. An OF created later at the
+      // workbench instead uses a local BOM occurrence. Never merge by article.
+      const localPath = `workbench/${ofId}/${line.id}`;
+      const generatedPath = o.structure_path
+        ? `${o.structure_path}/${line.child_piece_technique_id ?? "purchase:" + line.id}`
+        : null;
+      const paths = generatedPath ? [localPath, generatedPath] : [localPath];
+      const qty = Number((o.quantite_lancee * line.quantite).toFixed(6));
       if (qty <= 0)
         throw new HttpError(
           422,
@@ -87,6 +122,7 @@ export async function synchronizeDraftChildrenTx(
           "Une quantité de composant est inférieure à la précision de fabrication.",
         );
       let childId: number | null = null;
+      let fullyReserved = false;
       let childVersion = line.child_piece_technique_version_id;
       let article = line.child_article_id;
       if (line.child_piece_technique_id) {
@@ -112,15 +148,16 @@ export async function synchronizeDraftChildrenTx(
             `SELECT COALESCE(sum(sr.qty_reserved),0)::float8 AS quantity FROM public.of_component_requirements r
           JOIN public.stock_reservations sr ON sr.of_component_requirement_id=r.id AND sr.status IN ('ACTIVE','CONSUMED')
           WHERE r.consuming_of_id=$1 AND r.status<>'CANCELLED'
-            AND (r.structure_path=$2 OR r.component_of_id IN(SELECT id FROM public.ordres_fabrication WHERE parent_of_id=$1 AND source_bom_line_id=$3::uuid))
+            AND (r.structure_path=ANY($2::text[]) OR r.component_of_id IN(SELECT id FROM public.ordres_fabrication WHERE parent_of_id=$1 AND source_bom_line_id=$3::uuid))
             AND NOT EXISTS(SELECT 1 FROM public.of_receipts receipt WHERE receipt.of_id=r.component_of_id AND receipt.lot_id=sr.lot_id)`,
-            [ofId, `workbench/${ofId}/${line.id}`, line.id],
+            [ofId, paths, line.id],
           )
         ).rows[0];
         const manufactureQty = Math.max(
           0,
           Math.round((qty - (external?.quantity ?? 0)) * 1000) / 1000,
         );
+        fullyReserved = Math.abs(qty - (external?.quantity ?? 0)) <= 1e-9;
         if (manufactureQty > 0) {
           const existing = (
             await tx.query<{
@@ -194,8 +231,8 @@ export async function synchronizeDraftChildrenTx(
               prefix: "OF",
             });
             await tx.query(
-              `INSERT INTO public.ordres_fabrication(id,numero,client_id,article_id,piece_technique_id,commande_id,commande_ligne_id,affaire_id,parent_of_id,root_of_id,generation_level,source_bom_line_id,structure_path,quantity_per_parent,quantity_cumulative,quantite_lancee,statut,technical_preparation,preparation_rules_version,created_by,updated_by)
-            VALUES($1,$2,$3,$4::uuid,$5::uuid,$6,$7,$8,$9,$10,$11,$12::uuid,$13,$14,$18,$15,'BROUILLON',jsonb_build_object('selected_version_id',$16::text,'version_selection_mode','AUTO'),$19,$17,$17)`,
+              `INSERT INTO public.ordres_fabrication(id,numero,client_id,article_id,piece_technique_id,commande_id,commande_ligne_id,affaire_id,parent_of_id,root_of_id,generation_level,source_bom_line_id,structure_path,quantity_per_parent,quantity_cumulative,quantite_lancee,statut,priority,priority_origin,technical_preparation,preparation_rules_version,created_by,updated_by)
+            VALUES($1,$2,$3,$4::uuid,$5::uuid,$6,$7,$8,$9,$10,$11,$12::uuid,$13,$14,$18,$15,'BROUILLON',${generatedPrioritySql("$6")},'ORDER',jsonb_build_object('selected_version_id',$16::text,'version_selection_mode','AUTO'),$19,$17,$17)`,
               [
                 childId,
                 numero,
@@ -225,20 +262,48 @@ export async function synchronizeDraftChildrenTx(
         }
       }
       const prior = (
-        await tx.query<{ id: string; required_qty: number }>(
-          `SELECT id::text,required_qty::float8 FROM public.of_component_requirements WHERE consuming_of_id=$1 AND status<>'CANCELLED' AND (structure_path=$2 OR ($3::bigint IS NOT NULL AND component_of_id=$3) OR component_of_id IN(SELECT id FROM public.ordres_fabrication WHERE parent_of_id=$1 AND source_bom_line_id=$4::uuid)) ORDER BY id FOR UPDATE`,
-          [ofId, `workbench/${ofId}/${line.id}`, childId, line.id],
+        await tx.query<{
+          id: string; required_qty: number; component_article_id: string | null;
+          component_of_id: number | null; component_piece_technique_id: string | null;
+          component_piece_technique_version_id: string | null; quantity_per_parent: number;
+          covered_reuse: boolean;
+        }>(
+          `SELECT id::text,required_qty::float8,component_article_id::text,component_of_id::int,
+             component_piece_technique_id::text,component_piece_technique_version_id::text,quantity_per_parent::float8,
+             (r.status='COVERED' AND r.component_kind='FABRICATED' AND EXISTS (
+               SELECT 1 FROM public.ordres_fabrication child
+               WHERE child.id=r.component_of_id AND child.parent_of_id=$1
+                 AND child.source_bom_line_id=$4::uuid AND child.statut='ANNULE'
+                 AND r.required_qty=(
+                   SELECT sum(d.quantity) FROM public.of_stock_reuse_decisions d
+                   JOIN public.stock_reservations sr ON sr.id=d.reservation_id
+                     AND sr.of_component_requirement_id=r.id AND sr.status IN ('ACTIVE','CONSUMED')
+                   WHERE d.of_id=child.id AND d.disposition='REUSE'
+                 )
+             )) AS covered_reuse
+             FROM public.of_component_requirements r WHERE consuming_of_id=$1 AND status<>'CANCELLED' AND (structure_path=ANY($2::text[]) OR ($3::bigint IS NOT NULL AND component_of_id=$3) OR component_of_id IN(SELECT id FROM public.ordres_fabrication WHERE parent_of_id=$1 AND source_bom_line_id=$4::uuid)) ORDER BY id FOR UPDATE`,
+          [ofId, paths, childId, line.id],
         )
       ).rows;
-      if (prior.length > 1)
+      if (prior.length > 1 || (prior[0] && requirements.includes(prior[0].id)))
         throw new HttpError(
           409,
           "COMPONENT_DUPLICATE_REQUIREMENT",
           "Le composant possède plusieurs besoins actifs.",
         );
+      const action = childId ? (article ? "CREATE_CHILD_OF" : "WAIT_TECHNICAL") : "PURCHASE";
       if (prior[0]) {
-        requirements.push(prior[0].id);
-        if (Math.abs(prior[0].required_qty - qty) > 0.000001) {
+        const previous = prior[0];
+        requirements.push(previous.id);
+        // Full stock reuse cancels the draft child. Preserve its audit link only
+        // while the same requirement is backed by all of its reuse decisions.
+        const retainCancelledChild = childId === null && fullyReserved && previous.covered_reuse;
+        if (Math.abs(previous.required_qty - qty) > 1e-9 ||
+            Math.abs(previous.quantity_per_parent - line.quantite) > 1e-9 ||
+            (previous.component_of_id !== childId && !retainCancelledChild) ||
+            previous.component_article_id !== article ||
+            previous.component_piece_technique_id !== line.child_piece_technique_id ||
+            previous.component_piece_technique_version_id !== childVersion) {
           if (
             (
               await tx.query(
@@ -250,18 +315,26 @@ export async function synchronizeDraftChildrenTx(
             throw new HttpError(
               409,
               "COMPONENT_STOCK_RESERVED",
-              "La quantité d’un composant réservé doit être révisée.",
+              "Une modification touche un composant réservé. Révisez sa réservation avant de synchroniser.",
             );
           await tx.query(
-            `UPDATE public.of_component_requirements SET required_qty=$2,shortage_qty=$2,old_reserved_qty=0,new_reserved_qty=0,status='OPEN',updated_at=now() WHERE id=$1::uuid`,
-            [prior[0].id, qty],
+            `UPDATE public.of_component_requirements SET required_qty=$2,shortage_qty=$2,old_reserved_qty=0,new_reserved_qty=0,
+              quantity_per_parent=$3,parent_piece_technique_version_id=$4::uuid,
+              component_article_id=$5::uuid,component_piece_technique_id=$6::uuid,
+              component_piece_technique_version_id=$7::uuid,component_of_id=$8,
+              action=$9,status='OPEN',purchase_requirement=CASE WHEN $9='PURCHASE' THEN
+                jsonb_build_object('article_id',$5::uuid,'quantity',$2::numeric,'designation',$10::text) END,
+              updated_at=now() WHERE id=$1::uuid`,
+            [previous.id, qty, line.quantite, o.version_id, article, line.child_piece_technique_id,
+              childVersion, childId, action, line.designation],
           );
         }
       } else {
         const req = (
           await tx.query<{ id: string }>(
-            `INSERT INTO public.of_component_requirements(consuming_of_id,component_of_id,parent_piece_technique_id,parent_piece_technique_version_id,component_kind,component_article_id,component_piece_technique_id,component_piece_technique_version_id,structure_path,quantity_per_parent,required_qty,shortage_qty,action,created_by)
-          VALUES($1,$2,$3::uuid,$4::uuid,$5,$6::uuid,$7::uuid,$8::uuid,$9,$10,$11,$11,$12,$13) RETURNING id::text`,
+            `INSERT INTO public.of_component_requirements(consuming_of_id,component_of_id,parent_piece_technique_id,parent_piece_technique_version_id,component_kind,component_article_id,component_piece_technique_id,component_piece_technique_version_id,structure_path,quantity_per_parent,required_qty,shortage_qty,action,created_by,purchase_requirement)
+          VALUES($1,$2,$3::uuid,$4::uuid,$5,$6::uuid,$7::uuid,$8::uuid,$9,$10,$11::numeric,$11::numeric,$12,$13,
+            CASE WHEN $12='PURCHASE' THEN jsonb_build_object('article_id',$6::uuid,'quantity',$11::numeric,'designation',$14::text) END) RETURNING id::text`,
             [
               ofId,
               childId,
@@ -274,12 +347,9 @@ export async function synchronizeDraftChildrenTx(
               `workbench/${ofId}/${line.id}`,
               line.quantite,
               qty,
-              childId
-                ? article
-                  ? "CREATE_CHILD_OF"
-                  : "WAIT_TECHNICAL"
-                : "PURCHASE",
+              action,
               userId,
+              line.designation,
             ],
           )
         ).rows[0];

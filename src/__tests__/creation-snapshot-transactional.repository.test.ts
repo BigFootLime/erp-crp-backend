@@ -128,6 +128,8 @@ function customerDuplicateDispatcher(queue: ReturnType<typeof transactionalAutho
     if (shared) return shared;
 
     const statement = String(sql);
+    if (statement.includes("FROM public.clients WHERE client_id=$1 FOR NO KEY UPDATE"))
+      return { rows: [{status:"client",blocked:false,archived:false}] };
     if (statement.includes("FROM commande_client") && statement.includes("WHERE id = $1") && statement.includes("FOR UPDATE")) {
       return { rows: [originalCommande] };
     }

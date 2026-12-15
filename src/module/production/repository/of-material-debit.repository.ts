@@ -1,3 +1,4 @@
+import {assertMixedCutBatch} from '../domain/mixed-bar-cut';
 import {randomUUID} from 'node:crypto';
 import {HttpError} from '../../../utils/httpError';
 import type {AuditContext} from './production.repository';
@@ -60,9 +61,12 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
     const operation=readiness.operations.find(op=>op.id===body.operationId);
     if(!operation||operation.status!=='RUNNING'||(!operation.canStart&&!canRecordBarSurplus(operation)))
       throw new HttpError(409,'MATERIAL_DEBIT_OPERATION_NOT_STARTED','Démarrez cette opération et vérifiez ses prérequis avant de débiter.',{operation});
-    const measured=needs.some(n=>n.debitRule?.form!=='UNIT');
+    const mixed=operation.blanks?.mixedCut;
+  const count=body.good+body.scrap;
+  if (mixed) assertMixedCutBatch(mixed.step,count,operation.remainingQuantity);
+  const measured=needs.some(n=>n.debitRule?.form!=='UNIT');
     const trackedBars = canRecordBarSurplus(operation) && sources.every(s => s.source.bars?.length);
-    const capacity = measured ? operation.maximumActualRemaining : operation.declarableQuantity;
+    const capacity = mixed ? operation.availableQuantity : measured ? operation.maximumActualRemaining : operation.declarableQuantity;
     if (body.good + body.scrap > capacity && !(trackedBars && operation.quantityKind === 'POTENTIAL'))
       throw new HttpError(409,'MATERIAL_DEBIT_QUANTITY_EXCEEDED','La quantité dépasse le plafond autorisé pour cet OF.',{available:capacity});
     const limit = trackedBars ? operation.remainingQuantity : capacity;
@@ -84,9 +88,10 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
       if(s.source.barClosure.discardedQuantity>=MATERIAL_BAR_REUSABLE_MIN_MM&&!s.source.barClosure.acknowledgedLargeRemainder)
         throw new HttpError(409,'MATERIAL_BAR_CLOSURE_WARNING','Le reliquat mesure 150 mm ou plus. Confirmez explicitement son solde ; celui-ci reste possible.');
     }
-    const balances=needs.map(need=>({need,balance:actualDebitBalance({rule:need.debitRule!,blanks:body.good+body.scrap,varianceReason:body.varianceReason,
+    const balances=needs.map(need=>({need,balance:actualDebitBalance({rule:need.debitRule!,blanks:mixed ? Math.ceil(count/(need.debitRule?.piecesPerBlank??1)) : count,varianceReason:body.varianceReason,
       sources:sources.filter(s=>s.need.id===need.id).map(s=>({id:s.source.reservationId,quantity:s.source.quantity,remnant:remnants.find(r=>r.reservationId===s.source.reservationId)?.quantity??0}))})}));
     const yields=needs.flatMap(need=>materialSourceYields({rule:need.debitRule!,good:body.good,scrap:body.scrap,varianceReason:body.varianceReason,requirePhysicalMinimum:surplus>0,
+    piecesPerBlank:mixed ? need.debitRule?.piecesPerBlank??1 : undefined,
       sources:sources.filter(s=>s.need.id===need.id).map(s=>({id:s.source.reservationId,groupKey:s.candidate.lot.batchId,yield:s.source.yield,bars:s.source.bars,
         quantity:s.source.quantity-(remnants.find(r=>r.reservationId===s.source.reservationId)?.quantity??0)}))}));
     for(const remnant of remnants){
@@ -107,15 +112,22 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
     const debitId=randomUUID(),declarationId=randomUUID();
     // The deferred declaration FK allows the measured yield proof to exist
     // before the canonical declaration rechecks its material quantity credit.
-    const surplusNote=surplus>0?`Surplus de découpe : ${surplus} brut(s) conforme(s) au-delà de la quantité prévue.`:null;
+    const mixedNote=mixed ? 'Découpe multi-matière · '+count+' pièce(s) · '+mixed.materials.map(m=>
+    m.label+' '+Math.ceil(count/m.piecesPerBlank)+' brut(s) à '+m.piecesPerBlank+' pièce(s) par brut').join(' · ') : null;
+  const surplusNote=surplus>0?`Surplus de découpe : ${surplus} brut(s) conforme(s) au-delà de la quantité prévue.`:null;
     await tx.query(`INSERT INTO public.production_material_debits(id,of_id,operation_id,technical_version_id,declaration_id,command_key,source_version,note,created_by,quantity_kind)
-      VALUES($1::uuid,$2,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7,$8,$9,$10)`,[debitId,ofId,body.operationId,current.technicalVersion,declarationId,body.idempotencyKey,current.version,[body.note,body.varianceReason,surplusNote].filter(Boolean).join('\n'),audit.user_id,operation.quantityKind]);
+      VALUES($1::uuid,$2,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7,$8,$9,$10)`,[debitId,ofId,body.operationId,current.technicalVersion,declarationId,body.idempotencyKey,current.version,[body.note,body.varianceReason,surplusNote,mixedNote].filter(Boolean).join('\n'),audit.user_id,operation.quantityKind]);
     for(const s of consumed){const source=body.sources.find(source=>source.reservationId===s.reservationId)!;
       const observed=yields.find(y=>y.id===s.reservationId)!;
-      const rule=balances.find(b=>b.need.id===s.needId)!.need.debitRule!;
+      const {need,balance}=balances.find(b=>b.need.id===s.needId)!;
+    const rule=need.debitRule!;
+    // Several holds can fund a single physical blank. The balance allocates
+    // its nominal length once across holds, even if they split a bar.
+    const planned=mixed?balance.sources.find(r=>r.id===s.reservationId)!.planned:
+      quantity((observed.good+observed.scrap)*(rule.unitsPerBlank+rule.kerfPerBlank));
       await tx.query(`INSERT INTO public.production_material_debit_sources(debit_id,need_id,reservation_id,stock_movement_id,planned_qty,actual_qty,cut_qty,discarded_qty,bar_closed,extended_qty,yield_good,yield_scrap)
       VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7,$8,$9,$10,$11,$12)`,[debitId,s.needId,s.reservationId,s.stockMovementId,
-      quantity((observed.good+observed.scrap)*(rule.unitsPerBlank+rule.kerfPerBlank)),s.quantity,source.quantity,discarded(source),Boolean(source.barClosure||source.bars?.some(b=>b.barClosure)),s.extendedQuantity??0,observed.good,observed.scrap]);
+      planned,s.quantity,source.quantity,discarded(source),Boolean(source.barClosure||source.bars?.some(b=>b.barClosure)),s.extendedQuantity??0,observed.good,observed.scrap]);
     }
     const declaration=await repoDeclareQuantity({transactionClient:tx,declarationId,idempotencyKey:body.idempotencyKey,audit,
       ...(surplus>0?{trackedBarDebitId:debitId}:{}),

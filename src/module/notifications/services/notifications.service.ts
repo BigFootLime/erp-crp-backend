@@ -1,3 +1,6 @@
+import { listDepositImpacts } from "../../demand-pilot/repository/notification-impact.repository";
+import { roleHasPlanningCapability } from "../../planning/domain/planning-rbac";
+import { logger } from "../../../shared/observability/logger";
 import type { AppNotification, AppNotificationsList } from "../types/notifications.types";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
@@ -18,6 +21,7 @@ import {
 
 export async function svcListAppNotifications(params: {
   user_id: number;
+  user_role?: string | null;
   query: ListNotificationsQueryDTO;
 }): Promise<AppNotificationsList> {
   const result = await repoListAppNotifications({
@@ -71,6 +75,37 @@ export async function svcListAppNotifications(params: {
     }
     return item;
   });
+  // A planning reader who cannot enter ADV may inspect only the changes on
+  // deposits routed personally to them. Never reactivate an unavailable sales URL.
+  if (allowedByModule.get("planning") === true && roleHasPlanningCapability(params.user_role, "read")) {
+    const ids = result.items.filter(item => item.state !== "EXPIRED" && item.user_id === params.user_id
+      && item.action_unavailable_reason === "FORBIDDEN" && item.kind === "commercial.client-demand.received"
+      && item.entity_type === "CLIENT_DEMAND_DEPOSIT" && item.module_key === "commandes-clients"
+    ).map(item => item.id);
+    if (ids.length > 0) {
+      try {
+        const impacts = await listDepositImpacts(params.user_id,ids);
+        result.items = result.items.map(item => {
+          const impact = impacts.get(item.id);
+          if (!impact) return item;
+          const urgent = impact.advances > 0;
+          const title = urgent ? "Demande client avancée"
+            : impact.change_count ? "Échéances client à examiner"
+            : impact.submitted ? "Dépôt client inchangé" : "Dépôt client à qualifier";
+          const line = impact.lines[0];
+          const summary = urgent && line
+            ? "Avance de " + Math.max(line.advance_days ?? 0,line.commitment_advance_days ?? 0)
+              + " j · " + (line.order_number ?? line.reference)
+            : impact.change_count + (impact.change_count > 1 ? " variations" : " variation");
+          return { ...item, title, message: impact.source_version + " · " + summary,
+            severity: urgent ? "warning" as const : "info" as const, planning_impact: impact };
+        });
+      } catch {
+        // Loss of an optional comparison must not hide other workshop alerts.
+        logger.warn("demand_planning_notification_detail_unavailable", {count: ids.length});
+      }
+    }
+  }
   return result;
 }
 

@@ -485,7 +485,9 @@ describe("#227 — idempotence de création : le double clic ne crée pas deux p
         if (statement === "BEGIN") {
           return { rows: [], rowCount: 0 };
         }
-        if (statement.includes("pg_advisory_xact_lock")) {
+        if (statement.includes("pg_advisory_xact_lock") && statement.includes("'piece-technique-create'")) {
+          // Simulate contention only on the idempotency key. A code reservation in this
+          // transaction is a distinct Postgres lock and must not wait on itself.
           const previous = advisoryTail;
           advisoryTail = new Promise<void>((resolve) => {
             releaseAdvisory = resolve;

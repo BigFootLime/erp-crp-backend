@@ -15,7 +15,7 @@ import { externalCompletion, projectableExternalOrders } from "../domain/externa
 import { readExternalPreparationsTx } from '../../subcontract/subcontract-planning-preparation.repository';
 import {readSubcontractForecastPredecessorsTx} from '../../commande-fournisseur/repository/subcontract-purchase.repository';
 import {provisionalServiceQuantity} from '../domain/procurement-forecast';
-import { readSupplierMaterialOrdersTx } from "./planning-supplier-material.repository";
+import { readAcknowledgedServicesTx, readSupplierMaterialOrdersTx } from "./planning-supplier-material.repository";
 import { readSupplierSubcontractAvailabilityTx } from "../../subcontract/subcontract-supplier-availability.repository";
 
 export async function hydrateExternalPlanning(
@@ -42,6 +42,7 @@ export async function hydrateExternalPlanning(
   const operationIds = external.map(t=>t.operationId!);
   const prepared = await readExternalPreparationsTx(tx,operationIds);
   const sentOrders = await readSupplierMaterialOrdersTx(tx,operationIds);
+  const acknowledged = await readAcknowledgedServicesTx(tx, operationIds);
   const supplierAvailability = await readSupplierSubcontractAvailabilityTx(tx,operationIds);
   const supplierOrders = sentOrders.map(order=>{
     const lots = supplierAvailability.returns.filter(lot=>lot.operation_id===order.operationId && lot.order_line_id===order.orderLineId);
@@ -49,7 +50,7 @@ export async function hydrateExternalPlanning(
       released:Math.min(order.planned,lots.reduce((sum,lot)=>sum+lot.effective,0)),
       lastReturnAt:lots.filter(lot=>lot.effective>0).map(lot=>new Date(lot.created_at).toISOString()).sort().at(-1) ?? null};
   });
-  const suppliers = [...new Set([...flows.map((p) => p.supplierId),...supplierOrders.map(order=>order.supplierId),
+  const suppliers = [...new Set([...flows.map((p) => p.supplierId),...acknowledged.map(p => p.supplierId),...supplierOrders.map(order=>order.supplierId),
     ...[...prepared.values()].flatMap(state=>state.preparations.map(p=>p.supplierId))])];
   const calendars = (
     await tx.query(
@@ -115,7 +116,9 @@ export async function hydrateExternalPlanning(
     const orders = supplierOrders.filter(order=>order.operationId===task.operationId);
     if (!orders.length) task.quantity=provisionalServiceQuantity(task.quantity,progress).quantity;
     const packages = flows.filter((p) => p.operationId === task.operationId);
-    const projectionOrders = projectableExternalOrders({packages,supplierMaterialOrders:orders});
+    const promises = acknowledged.filter(order=>order.operationId===task.operationId)
+      .map(order=>({...order, returned: 0, released: 0, lastReturnAt: null}));
+    const projectionOrders = projectableExternalOrders({packages,supplierMaterialOrders:orders,acknowledgedServices:promises});
     const savedPreparation = prepared.get(task.operationId!);
     // Purchasing keeps its original forecast evidence. Planning projects the
     // current conforming population without rewriting that evidence or any PO.
@@ -146,11 +149,18 @@ export async function hydrateExternalPlanning(
     task.external = {
       packages,
       ...(orders.length ? {supplierMaterialOrders:orders} : {}),
+      ...(promises.length ? {acknowledgedServices:promises} : {}),
       preparations:preparation?.preparations,
       preparationIssues:preparation?.issues,
       ...projection,
       firstBatchReadyAt: firstTransfer ?? null,
     };
+    if (task.committed && projection.fullReadyAt && task.commitment !== "DONE" &&
+        projectionOrders.some(order=>order.promisedDate && order.released<order.planned) &&
+        Date.parse(task.committed.end) < Date.parse(projection.fullReadyAt)) {
+      task.procurementWarnings = [...(task.procurementWarnings ?? []),
+        "Le créneau confirmé se termine avant le retour promis. Replanifiez les opérations suivantes."];
+    }
     task.good = projectionOrders.reduce((n, p) => n + p.released, 0);
     task.released = ready;
     const departed = packages
@@ -161,7 +171,7 @@ export async function hydrateExternalPlanning(
       if (task.commitment !== "DONE") task.commitment = "STARTED";
     }
     task.version = createHash("sha256")
-      .update(task.version + JSON.stringify([packages,preparation,progress,...(orders.length ? [orders,ready] : [])]))
+      .update(task.version + JSON.stringify([packages,preparation,progress,...(promises.length ? [promises] : []),...(orders.length ? [orders,ready] : [])]))
       .digest("hex");
     for (const edge of dependencies.filter((d) => d.predecessorId === task.id))
       edge.releasedQuantity = transfers

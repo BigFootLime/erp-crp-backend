@@ -162,12 +162,22 @@ async function prepareConsolidationMaterial(
   }
   return stock;
 }
+async function seedCuttingFixture() {
+  const f = await seedProductionWorkbenchFixture();
+  await pool.query(
+    "UPDATE public.pieces_techniques_operations SET type_operation='DECOUPE',designation='Découpe' WHERE gamme_id=$1",
+    [f.gamme],
+  );
+  return f;
+}
+
+
 describe.skipIf(!isolated)(
   "Production workbench — real isolated PostgreSQL",
   () => {
     let fixture: Awaited<ReturnType<typeof seedProductionWorkbenchFixture>>;
     beforeAll(async () => {
-      fixture = await seedProductionWorkbenchFixture();
+      fixture = await seedCuttingFixture();
       await pool.query("UPDATE public.app_feature_flags SET enabled=true WHERE key='PRODUCTION_MATERIAL_WORKFLOW'");
     });
     afterAll(async () => {
@@ -197,18 +207,23 @@ describe.skipIf(!isolated)(
       const ready = (await pool.query(`UPDATE public.ordres_fabrication SET statut='TERMINE',quantite_bonne=6,
         commande_id=$2,commande_ligne_id=$3,affaire_id=$4 WHERE id=$1 RETURNING updated_at::text`, [ofId,order,line,affair])).rows[0];
       const locationIds = new Map<string, string>();
-      for (const [lane, suffix] of [["FREE", "LIB"], ["DELIVERY", "DEL"], ["ASSEMBLY", "ASM"]]) {
-        const { location } = await seedWorkbenchStock({ ...f, code: `${f.code}-${suffix}` }, 0, "QUARANTAINE", { withQuality: false });
-        await pool.query(`UPDATE public.emplacements SET location_type='STORAGE', is_active=true, allow_inbound=true, allow_outbound=true
-          WHERE location_id=$1::uuid`, [location]);
-        await pool.query(`INSERT INTO public.stock_lane_locations(location_id,lane,updated_by) VALUES($1::uuid,$2,$3)`,
-          [location,lane,f.audit.user_id]);
-        await pool.query(`INSERT INTO public.stock_lane_destinations(location_id,lane,updated_by) VALUES($1::uuid,$2,$3)`,
-          [location,lane,f.audit.user_id]);
-        locationIds.set(lane, location);
-      }
-
+      const previousDestinations = (await pool.query(
+        "SELECT to_jsonb(d) AS row FROM public.stock_lane_destinations d WHERE lane IN ('FREE','DELIVERY','ASSEMBLY')",
+      )).rows.map(({ row }) => row);
       try {
+        for (const [lane, suffix] of [["FREE", "LIB"], ["DELIVERY", "DEL"], ["ASSEMBLY", "ASM"]]) {
+          const { location } = await seedWorkbenchStock({ ...f, code: `${f.code}-${suffix}` }, 0, "QUARANTAINE", { withQuality: false });
+          await pool.query(`UPDATE public.emplacements SET location_type='STORAGE', is_active=true, allow_inbound=true, allow_outbound=true
+            WHERE location_id=$1::uuid`, [location]);
+          await pool.query(`INSERT INTO public.stock_lane_locations(location_id,lane,updated_by) VALUES($1::uuid,$2,$3)`,
+            [location,lane,f.audit.user_id]);
+          await pool.query(`INSERT INTO public.stock_lane_destinations(location_id,lane,updated_by) VALUES($1::uuid,$2,$3)
+            ON CONFLICT(lane) DO UPDATE SET location_id=EXCLUDED.location_id, updated_by=EXCLUDED.updated_by`,
+            [location,lane,f.audit.user_id]);
+          locationIds.set(lane, location);
+        }
+
+
         const command = {
           of_id: ofId, idempotency_key: randomUUID(), audit: f.audit,
           body: { article_id: f.article, qty_ok: 4, qty_scrap: 0, qty_rework: 0, unite: "u",
@@ -336,6 +351,10 @@ describe.skipIf(!isolated)(
         expect(incident.rows).toEqual([{ description: "Cote hors tolérance", status: "OPEN" }]);
       } finally {
         await pool.query(`DELETE FROM public.stock_lane_destinations WHERE location_id=ANY($1::uuid[])`, [[...locationIds.values()]]);
+        await pool.query(
+          "INSERT INTO public.stock_lane_destinations SELECT * FROM jsonb_populate_recordset(NULL::public.stock_lane_destinations, $1::jsonb) ON CONFLICT(lane) DO NOTHING",
+          [JSON.stringify(previousDestinations)],
+        );
       }
     });
     it("shows explicit material requests before a canonical need exists without changing worklist coverage", async () => {
@@ -380,7 +399,7 @@ describe.skipIf(!isolated)(
       expect(await read()).toMatchObject({material_order_pending:false, material_state:before.material_state});
     });
     it("shows customer material only for a sent or announced call, including a partial supply", async () => {
-      const f = await seedProductionWorkbenchFixture();
+      const f = await seedCuttingFixture();
       await prepareFixture(f);
       const id = f.ids[0];
       const material = await getOfMaterial(id);
@@ -510,7 +529,7 @@ describe.skipIf(!isolated)(
       expect(await getOfMaterial(otherOfId)).toMatchObject({ needs: [expect.objectContaining({ reserved: 0 })] });
     });
     it('allocates another OF against the remaining supplier line and moves it to waiting', async () => {
-      const f=await seedProductionWorkbenchFixture();
+      const f=await seedCuttingFixture();
       await prepareFixture(f);
       const supplier=(await pool.query<{id:string}>(`SELECT id::text FROM public.fournisseurs WHERE code='E2E-FOURN-001'`)).rows[0].id;
       for(const [id,perPiece] of [[f.ids[0],200],[f.ids[1],100]]){
@@ -942,6 +961,27 @@ describe.skipIf(!isolated)(
             )
           ).rows[0].qty,
         ).toBe(21);
+        // A catalogue purchase may sit next to a manufactured BOM line. The
+        // generated requirement keeps its identity and purchase during edits.
+        const purchased = (await tx.query<{ id: string }>(`
+          INSERT INTO public.pieces_techniques_achats(piece_technique_id,piece_technique_version_id,
+            phase,nom,designation,type_achat,article_id,quantite,unite_prix)
+          VALUES($1::uuid,$2::uuid,20,'Entretoise','Entretoise','COMPOSANT_CATALOGUE',$3::uuid,1,'u')
+          RETURNING id::text`, [assembly.piece,assembly.version,child.article])).rows[0];
+        const saved = (await tx.query<{ id: string }>(`
+          INSERT INTO public.of_component_requirements(consuming_of_id,parent_piece_technique_id,
+            parent_piece_technique_version_id,component_kind,component_article_id,structure_path,
+            quantity_per_parent,required_qty,shortage_qty,action,created_by,purchase_requirement)
+          SELECT id,piece_technique_id,$2::uuid,'PURCHASED',$3::uuid,structure_path||'/purchase:'||$4::text,
+            1,7,7,'PURCHASE',$5,jsonb_build_object('quantity',7,'designation','Entretoise','article_id',$3::uuid)
+          FROM public.ordres_fabrication WHERE id=$1 RETURNING id::text`,
+          [generated.root_of_id,assembly.version,child.article,purchased.id,assembly.audit.user_id])).rows[0];
+        await synchronizeDraftChildrenTx(tx, generated.root_of_id, assembly.audit.user_id);
+        await tx.query("UPDATE public.pieces_techniques_achats SET quantite=2 WHERE id=$1::uuid",[purchased.id]);
+        await synchronizeDraftChildrenTx(tx, generated.root_of_id, assembly.audit.user_id);
+        const after = await tx.query(`SELECT id::text,status,required_qty::float8 AS qty,(purchase_requirement->>'quantity')::float8 AS purchase
+          FROM public.of_component_requirements WHERE consuming_of_id=$1 AND component_kind='PURCHASED'`,[generated.root_of_id]);
+        expect(after.rows).toEqual([{id:saved.id,status:'OPEN',qty:14,purchase:14}]);
       } finally {
         await tx.query("ROLLBACK");
         tx.release();
@@ -1239,6 +1279,19 @@ describe.skipIf(!isolated)(
               ).rows[0].quantity,
             ),
           ).toBe(8);
+          const preserved = await fullCover.query(
+            "SELECT status, component_of_id::int AS child FROM public.of_component_requirements WHERE consuming_of_id=$1 AND status<>'CANCELLED'",
+            [parent.ids[2]],
+          );
+          expect(preserved.rows).toEqual([{ status: "COVERED", child: childId! }]);
+          await fullCover.query("SAVEPOINT change_need");
+          await fullCover.query(
+            "UPDATE public.pieces_techniques_nomenclature SET quantite=0.5 WHERE parent_piece_technique_version_id=$1 AND child_piece_technique_version_id=$2",
+            [parent.version, child.version],
+          );
+          await expect(synchronizeDraftChildrenTx(fullCover, parent.ids[2], parent.audit.user_id))
+            .rejects.toMatchObject({ code: "COMPONENT_STOCK_RESERVED" });
+          await fullCover.query("ROLLBACK TO SAVEPOINT change_need");
           await fullCover.query("COMMIT");
         } catch (error) {
           await fullCover.query("ROLLBACK");
@@ -1249,7 +1302,7 @@ describe.skipIf(!isolated)(
       },
     );
     it.each([0, 5])("aggregates same-location material holds with %i surplus and restores unchanged allocations", async (surplus) => {
-      const f = await seedProductionWorkbenchFixture();
+      const f = await seedCuttingFixture();
       await prepareFixture(f);
       const stock = await prepareConsolidationMaterial(f);
       const sources = await Promise.all(f.ids.slice(0, 2).map(async (of_id) => ({
@@ -1308,7 +1361,7 @@ describe.skipIf(!isolated)(
       expect((await pool.query('SELECT status FROM public.stock_reservations WHERE id=$1::uuid', [hold[0].producer_reservation_id])).rows[0].status).toBe('RELEASED');
     });
     it("allocates quarantined receipts only after release and never duplicates the physical stock entry", async () => {
-      const f = await seedProductionWorkbenchFixture();
+      const f = await seedCuttingFixture();
       await prepareFixture(f);
       await prepareConsolidationMaterial(f);
       const sources = await Promise.all(

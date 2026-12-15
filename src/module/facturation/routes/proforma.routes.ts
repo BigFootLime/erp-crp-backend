@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { createProforma, decideDeliveryPrepaymentTerms, getProforma, issueProforma,
+import { suggestProformaSources, listProformaReceipts, createProforma, decideDeliveryPrepaymentTerms, getProforma, issueProforma,
   listProformas, previewExistingProforma, previewProforma,
   previewProformaChanges, refreshProforma, cancelProforma, assignProformaReceipts, releaseProformaReceipt, proformaDocumentHandlers } from "../controllers/proforma.controller";
 import { requireFinanceCapability } from "../middlewares/finance-authorization.middleware";
@@ -9,6 +9,8 @@ router.get("/", requireFinanceCapability("read"), listProformas);
 router.post("/preview", requireFinanceCapability("draft_write"), previewProforma);
 router.post("/", requireFinanceCapability("draft_write"), createProforma);
 router.post("/affaires/:allocationId/terms", requireFinanceCapability("draft_write"), decideDeliveryPrepaymentTerms);
+router.get("/sources", requireFinanceCapability("read"), suggestProformaSources);
+router.get("/:id/receipt-options", requireFinanceCapability("payment_allocate"), listProformaReceipts);
 router.get("/:id", requireFinanceCapability("read"), getProforma);
 router.get("/:id/preview", requireFinanceCapability("read"), previewExistingProforma);
 router.get("/:id/documents", requireFinanceCapability("read"), proformaDocumentHandlers.metadata);

@@ -1,4 +1,7 @@
 import { readOrderBlankLimits } from "../../production/repository/order-blank-limits.repository";
+import { orderExecutionIds, executionOwnerJoins } from "./commande-client-execution.sql";
+import { readUnplannedAssemblyInputs } from "../../planning/repository/assembly-schedule-inputs";
+import { planningOwner } from "../../production/repository/machining-series.sql";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
 
@@ -11,14 +14,12 @@ export async function assertOrderManufacturingPlanned(db: Db, orderId: number) {
       `
         WITH manufacturing AS (
           SELECT o.* FROM public.ordres_fabrication o
-          LEFT JOIN public.commande_ligne l ON l.id = o.commande_ligne_id
-          WHERE (o.commande_id = $1 OR l.commande_id = $1)
-            AND o.statut::text <> 'ANNULE'
+          WHERE o.id IN (${orderExecutionIds})
         ), phases AS (
           SELECT op.id, op.of_id, op.status,
             EXISTS(
               SELECT 1 FROM public.planning_events e
-              WHERE e.of_operation_id = op.id
+              WHERE e.of_operation_id=${planningOwner("op")}
                 AND e.archived_at IS NULL
                 AND e.status::text <> 'CANCELLED'
                 AND e.end_ts > e.start_ts
@@ -66,6 +67,11 @@ export async function assertOrderManufacturingPlanned(db: Db, orderId: number) {
       "Aucun OF actif ne couvre cette commande.",
     );
   }
+  if (!evidence.incomplete) {
+    const [missing] = await readUnplannedAssemblyInputs(db, "order", orderId);
+    if (missing) throw new HttpError(409, "PLANNING_REQUIRES_PLANNED_OF",
+      `Planifiez et terminez les opérations prévues de l’OF composant n° ${missing.supplier} avant le montage de la phase ${missing.phase}.`);
+  }
   if (evidence.incomplete) {
     throw new HttpError(
       409,
@@ -79,13 +85,25 @@ export async function assertOrderManufacturingPlanned(db: Db, orderId: number) {
 export async function readOrderArCoverage(db: Db, orderId: number, lineId?: number) {
   const limits = await readOrderBlankLimits(db, orderId, lineId);
   const coverage = (
-    await db.query<{ has_of: boolean; complete: boolean; missing_blanks?: number }>(
+    await db.query<{ has_of: boolean; complete: boolean; amounts_valid: boolean; missing_blanks?: number }>(
       `
         WITH lines AS (
-          SELECT l.id, l.quantite, l.article_id
-          FROM public.commande_ligne l WHERE l.commande_id = $1 AND ($3::bigint IS NULL OR l.id=$3)
+          SELECT l.id, l.quantite, l.article_id,
+            COALESCE(NULLIF(l.total_ht, 0), net.ht) AS ht,
+            COALESCE(NULLIF(l.total_ttc, 0), round(net.ht * (1 + COALESCE(l.taux_tva, 0) / 100.0), 2)) AS ttc
+          FROM public.commande_ligne l
+          CROSS JOIN LATERAL (
+            SELECT round(l.quantite * l.prix_unitaire_ht * (1 - COALESCE(l.remise_ligne, 0) / 100.0), 2) AS ht
+          ) net
+          WHERE l.commande_id = $1 AND ($3::bigint IS NULL OR l.id=$3)
         ), manufacturing AS (
-          SELECT o.* FROM public.ordres_fabrication o
+          SELECT o.*,producer.id AS execution_id,producer.statut AS execution_status,
+            share.quantity AS assigned,share.received_quantity AS assigned_received,
+            producer.quantite_lancee AS production_target,producer.quantite_rebut AS production_scrap,
+            producer.quantite_bonne AS production_good, bundle.id AS bundle_id,
+            COALESCE((to_jsonb(bundle)->>'producer_own_quantity')::numeric,0) AS producer_share
+          FROM public.ordres_fabrication o
+          ${executionOwnerJoins}
           WHERE o.statut::text <> 'ANNULE'
             AND (o.commande_id = $1 OR o.commande_ligne_id IN (SELECT id FROM lines))
         ), stock AS (
@@ -93,6 +111,12 @@ export async function readOrderArCoverage(db: Db, orderId: number, lineId?: numb
             sum(CASE
               WHEN r.source_type = 'COMMANDE_LIGNE'
                 THEN greatest(r.qty_reserved - r.qty_consumed, 0)
+              -- A partial cart rebinds the whole reservation. Count its
+              -- unprepared balance once, only for a fully reconciled hold.
+              WHEN r.qty_prepared > 0 AND r.qty_prepared = prepared.qty
+                AND prepared.allocated = prepared.qty
+                THEN greatest(r.qty_reserved - r.qty_consumed, 0)
+              WHEN r.qty_prepared > 0 THEN 0
               ELSE LEAST(greatest(r.qty_reserved - r.qty_consumed, 0), COALESCE(prepared.qty, 0))
             END) AS qty
           FROM public.stock_reservations r
@@ -105,7 +129,7 @@ export async function readOrderArCoverage(db: Db, orderId: number, lineId?: numb
             SELECT LEAST(
               prepared_line.quantite,
               COALESCE(sum(prepared_allocation.quantite), 0)
-            ) AS qty
+            ) AS qty, sum(prepared_allocation.quantite) AS allocated
             FROM public.bon_livraison_ligne prepared_line
             JOIN public.bon_livraison prepared_header
               ON prepared_header.id = prepared_line.bon_livraison_id
@@ -150,13 +174,22 @@ export async function readOrderArCoverage(db: Db, orderId: number, lineId?: numb
           GROUP BY r.commande_ligne_id
         ), made AS (
           SELECT o.commande_ligne_id,
-            sum(greatest(least(o.quantite_lancee - o.quantite_rebut,
+            sum(CASE
+              WHEN o.execution_id IS NULL THEN greatest(least(o.quantite_lancee - o.quantite_rebut,
               CASE WHEN o.technical_readiness IS DISTINCT FROM 'VALIDATED'
                 AND EXISTS(SELECT 1 FROM jsonb_to_recordset($2::jsonb) AS sibling(line bigint) WHERE sibling.line=o.commande_ligne_id)
                 THEN 0 ELSE COALESCE(cap.pieces,o.quantite_lancee) END) - greatest(
               o.quantite_bonne,
               coalesce((SELECT sum(out.qty_ok) FROM public.of_output_lots out WHERE out.of_id = o.id), 0)
-            ), 0)) qty
+            ), 0)
+              -- Received shares now require their own physical reservation in
+              -- stock above. The producer's surplus cannot cover them twice.
+              WHEN o.execution_status IN ('TERMINE','CLOTURE') THEN 0
+              WHEN o.production_target-o.production_scrap < o.producer_share + (
+                SELECT sum(part.quantity) FROM public.production_consolidation_allocations part
+                WHERE part.consolidation_id=o.bundle_id AND part.state='ACTIVE') THEN 0
+              ELSE greatest(o.assigned-o.assigned_received,0)
+            END) qty
           FROM manufacturing o
           LEFT JOIN jsonb_to_recordset($2::jsonb) AS cap(id bigint,pieces numeric) ON cap.id=o.id
           WHERE o.parent_of_id IS NULL AND o.statut::text NOT IN ('TERMINE', 'CLOTURE')
@@ -177,6 +210,12 @@ export async function readOrderArCoverage(db: Db, orderId: number, lineId?: numb
              LEFT JOIN made m ON m.commande_ligne_id=l.id
              LEFT JOIN delivered d ON d.commande_ligne_id=l.id
              WHERE l.id IN (SELECT cap.line FROM jsonb_to_recordset($2::jsonb) AS cap(line bigint))) AS missing_blanks,
+          EXISTS(
+            SELECT 1 FROM public.commande_client c
+            WHERE c.id = $1
+              AND c.total_ht = round((SELECT sum(ht) FROM lines) * (1 - COALESCE(c.remise_globale, 0) / 100.0), 2)
+              AND c.total_ttc = c.total_ht + round((SELECT sum(ttc - ht) FROM lines) * (1 - COALESCE(c.remise_globale, 0) / 100.0), 2)
+          ) AS amounts_valid,
           EXISTS(SELECT 1 FROM lines) AND NOT EXISTS(
             SELECT 1 FROM lines l
             LEFT JOIN stock s ON s.commande_ligne_id = l.id
@@ -212,6 +251,12 @@ export async function assertOrderArReady(db: Db, orderId: number) {
       409,
       "COMMAND_AR_COVERAGE_REQUIRED",
       "Chaque ligne restant à livrer doit être couverte par du stock réservé ou par un OF préparé et planifié.",
+    );
+  }
+  if (coverage.amounts_valid === false) {
+    throw new HttpError(
+      409, "COMMAND_AR_AMOUNTS_MISMATCH",
+      "Les totaux de la commande diffèrent des lignes après remise. Vérifiez et enregistrez la commande avant d’émettre l’accusé de réception.",
     );
   }
 }

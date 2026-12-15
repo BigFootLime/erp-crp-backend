@@ -13,6 +13,7 @@ export const COMMANDE_WORKFLOW_STATUSES = [
   "PRODUCTION_TERMINEE",
   "CONTROLE_QUALITE",
   "PRET_LIVRAISON",
+  "MIS_EN_STOCK",
   "LIVRE",
   "FACTURE",
   "ARCHIVE",
@@ -37,6 +38,7 @@ export const COMMANDE_WORKFLOW_STATUS_LABELS: Record<CommandeWorkflowStatus, str
   PRODUCTION_TERMINEE: "Production terminée",
   CONTROLE_QUALITE: "Contrôle qualité",
   PRET_LIVRAISON: "Prêt livraison",
+  MIS_EN_STOCK: "Mis en stock",
   LIVRE: "Livré",
   FACTURE: "Facturé",
   ARCHIVE: "Archivé",
@@ -59,6 +61,7 @@ export const COMMANDE_WORKFLOW_STATUS_ORDER: Record<CommandeWorkflowStatus, numb
   PRODUCTION_TERMINEE: 10,
   CONTROLE_QUALITE: 11,
   PRET_LIVRAISON: 12,
+  MIS_EN_STOCK: 14,
   LIVRE: 13,
   FACTURE: 14,
   ARCHIVE: 15,
@@ -81,6 +84,7 @@ export const COMMANDE_WORKFLOW_TRANSITION_CAUSES = [
   "internal_order_launch",
   "internal_planning_validation",
   "internal_production_launch",
+  "internal_stock_receipt",
   "internal_archive",
   "planning_sync",
   "production_sync",
@@ -125,7 +129,7 @@ const SUPPLIER_FULFILMENT_TRANSITIONS: CommandeWorkflowTransitionRule[] = [
 ];
 
 const CANCELLATION_TRANSITIONS: CommandeWorkflowTransitionRule[] = COMMANDE_WORKFLOW_STATUSES
-  .filter((status) => !["LIVRE", "FACTURE", "ARCHIVE", "ANNULE"].includes(status))
+  .filter((status) => !["MIS_EN_STOCK", "LIVRE", "FACTURE", "ARCHIVE", "ANNULE"].includes(status))
   .map((from) => ({ from, to: "ANNULE", cause: "cancel" }));
 
 export const COMMANDE_WORKFLOW_BLOCKABLE_STATUSES = COMMANDE_WORKFLOW_STATUSES.filter(
@@ -161,6 +165,10 @@ export const COMMANDE_WORKFLOW_TRANSITIONS: readonly CommandeWorkflowTransitionR
   { from: "ATTENTE_OF", to: "ATTENTE_PLANNING", cause: "internal_order_launch" },
   { from: "ATTENTE_PLANNING", to: "PLANNING_VALIDE", cause: "internal_planning_validation" },
   { from: "PLANNING_VALIDE", to: "EN_PRODUCTION", cause: "internal_production_launch" },
+  { from: "PRODUCTION_TERMINEE", to: "MIS_EN_STOCK", cause: "internal_stock_receipt" },
+  { from: "CONTROLE_QUALITE", to: "MIS_EN_STOCK", cause: "internal_stock_receipt" },
+  { from: "PRET_LIVRAISON", to: "MIS_EN_STOCK", cause: "internal_stock_receipt" },
+  { from: "MIS_EN_STOCK", to: "ARCHIVE", cause: "internal_archive" },
   { from: "LIVRE", to: "ARCHIVE", cause: "internal_archive" },
   { from: "ATTENTE_PLANNING", to: "PLANNING_VALIDE", cause: "planning_sync" },
   { from: "AR_ENVOYE", to: "EN_PRODUCTION", cause: "production_sync" },
@@ -199,7 +207,7 @@ export function canCommandeWorkflowTransition(
     return from === "BLOQUE" && context.resume_status === to;
   }
   if (cause === "cancel") {
-    return to === "ANNULE" && !["LIVRE", "FACTURE", "ARCHIVE", "ANNULE"].includes(from);
+    return to === "ANNULE" && !["MIS_EN_STOCK", "LIVRE", "FACTURE", "ARCHIVE", "ANNULE"].includes(from);
   }
   return COMMANDE_WORKFLOW_TRANSITIONS.some(
     (transition) => transition.from === from && transition.to === to && transition.cause === cause
@@ -438,6 +446,7 @@ export const COMMANDE_WORKFLOW_CONTRACT = {
         "PRODUCTION_TERMINEE",
         "CONTROLE_QUALITE",
         "PRET_LIVRAISON",
+        "MIS_EN_STOCK",
         "LIVRE",
         "FACTURE",
         "ARCHIVE",

@@ -277,6 +277,7 @@ function confirmPayload(preview: Record<string, unknown>, overrides: Row = {}) {
     finish_revision_id: REVISION_ID,
     quantite: 1,
     decision: "CREATE",
+    traceability: { certificate_reference: "RC-210-31" },
     preview_hash: preview.preview_hash,
     spec_fingerprint: preview.spec_fingerprint,
     expected_gamme_updated_at: "2026-07-28T08:00:00.000Z",
@@ -415,6 +416,7 @@ describe("#164 création d'un article de traitement depuis Stock", () => {
         piece_technique_version_id: VERSION_ID,
         finish_revision_id: REVISION_ID,
         decision: "CREATE",
+        traceability: { certificate_reference: "RC-210-31" },
         preview_hash: preview.preview_hash,
         spec_fingerprint: preview.spec_fingerprint,
       });
@@ -443,6 +445,7 @@ describe("#164 création d'un article de traitement depuis Stock", () => {
         piece_technique_version_id: VERSION_ID,
         finish_revision_id: REVISION_ID,
         decision: "CREATE",
+        traceability: { certificate_reference: "RC-210-31" },
         preview_hash: preview.preview_hash,
         spec_fingerprint: preview.spec_fingerprint,
       });
@@ -457,6 +460,7 @@ describe("#164 création d'un article de traitement depuis Stock", () => {
       piece_technique_version_id: VERSION_ID,
       finish_revision_id: REVISION_ID,
       decision: "CREATE",
+      traceability: { certificate_reference: "RC-210-31" },
       preview_hash: preview.preview_hash,
       spec_fingerprint: preview.spec_fingerprint,
     };

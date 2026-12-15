@@ -191,6 +191,7 @@ async function installMinimalSchema(db: Pool) {
     CREATE TABLE public.stock_movements (
       doc_type TEXT NULL,
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      reversal_of_id uuid,
       movement_no TEXT NOT NULL,
       movement_type public.movement_type NOT NULL,
       status TEXT NOT NULL,
@@ -297,7 +298,7 @@ async function installMinimalSchema(db: Pool) {
       designation TEXT NOT NULL,
       code_piece TEXT NULL,
       unite TEXT NULL,
-      delai_client TEXT NULL
+      delai_client DATE NULL, delai_interne DATE NULL
     );
     CREATE TABLE public.commande_ligne_affaire_allocation (
       id BIGINT PRIMARY KEY,
@@ -386,6 +387,7 @@ async function installMinimalSchema(db: Pool) {
       affaire_id BIGINT NULL,
       piece_technique_version_id UUID NULL,
       statut TEXT NOT NULL DEFAULT 'EN_COURS',
+      technical_snapshot jsonb,
       quantite_lancee NUMERIC(18,3) NOT NULL DEFAULT 0,
       quantite_bonne NUMERIC(18,3) NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -545,7 +547,7 @@ async function installMinimalSchema(db: Pool) {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       UNIQUE (actor_user_id, idempotency_key)
     );
-    CREATE TABLE public.delivery_promise_roots (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), allocation_id BIGINT NOT NULL UNIQUE);
+    CREATE TABLE public.delivery_promise_roots (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), line_id bigint, allocation_id BIGINT NOT NULL UNIQUE);
     CREATE TABLE public.delivery_promise_parts (id UUID PRIMARY KEY DEFAULT gen_random_uuid(),root_id UUID NOT NULL,quantity NUMERIC NOT NULL,due_date DATE NOT NULL,retired_at TIMESTAMPTZ,created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE public.delivery_promise_shipments (id UUID PRIMARY KEY DEFAULT gen_random_uuid(),part_id UUID NOT NULL,bl_allocation_id UUID NOT NULL,quantity NUMERIC NOT NULL,due_date_at_shipment DATE NOT NULL,UNIQUE(part_id,bl_allocation_id));
     ALTER TABLE public.lots ADD COLUMN origin_stock_scope TEXT NULL, ADD COLUMN stock_scope TEXT NULL;
@@ -565,6 +567,24 @@ async function installMinimalSchema(db: Pool) {
       attempts INTEGER NOT NULL DEFAULT 0,
       UNIQUE (event_type, aggregate_id)
     );
+    CREATE TABLE public.quality_delivery_release_policy (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), code text, version int, status text, rules jsonb,
+      rules_sha256 text, signature_reference text, signed_by int, signed_at timestamptz, valid_from timestamptz,
+      activated_at timestamptz, activated_by int, submitted_at timestamptz, revoked_at timestamptz, superseded_at timestamptz,
+      valid_to timestamptz, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now()
+    );
+    CREATE TABLE public.factureur (
+      biller_id text PRIMARY KEY, biller_name text, house_number text, street text, postal_code text, city text,
+      country text, phone text, email text, default_bank_name text, default_iban text, default_bic text
+    );
+    CREATE TABLE public.authoritative_pdf_archives (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), entity_type text, entity_id text, document_kind text,
+      document_version int, render_version text, idempotency_key text UNIQUE NOT NULL, title text, original_name text,
+      source_snapshot jsonb, source_revision text, snapshot_sha256 text, pdf_sha256 text, pdf_size_bytes bigint,
+      ged_document_id uuid, ged_version_id uuid, archived_at timestamptz, created_at timestamptz DEFAULT now(),
+      created_by int, exact_pdf_bytes bytea, exact_pdf_sha256 text, exact_pdf_size_bytes bigint
+    );
+    CREATE TABLE public.authoritative_pdf_archive_outbox (archive_id uuid PRIMARY KEY, event_key text UNIQUE);
     CREATE TABLE public.erp_audit_logs (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       user_id INTEGER NOT NULL,
@@ -617,6 +637,8 @@ async function clearScenario(db: Pool) {
       public.delivery_promise_roots,
       public.client_contract_calls,
       public.client_contract_legacy_orders,
+      public.authoritative_pdf_archive_outbox,
+      public.authoritative_pdf_archives,
       public.erp_outbox_events,
       public.realtime_stream_enqueue_state,
       public.erp_audit_logs,
@@ -767,12 +789,6 @@ async function seedDeliveryScenario(db: Pool) {
      )`,
     [ids.reservation, ids.article, ids.location, ids.lot, ids.stockLevel, ids.stockBatch]
   );
-  await db.query(
-    `INSERT INTO public.stock_reservation_verifications (
-       reservation_id, verified_qty, scanned_lot_code, snapshot, verified_by
-     ) VALUES ($1::uuid, 5, 'LOT-INT-001', $2::jsonb, 7)`,
-    [ids.reservation, JSON.stringify({ verified_qty: 5, lot_code: "LOT-INT-001", source_scope: "NEW" })]
-  );
 }
 
 async function seedAdditionalDeliveryReservation(
@@ -810,13 +826,16 @@ async function seedAdditionalDeliveryReservation(
      )`,
     [ids.secondReservation, ids.article, ids.location, ids.lot, ids.stockLevel, ids.stockBatch]
   );
-  await db.query(
-    `INSERT INTO public.stock_reservation_verifications (
-       reservation_id, verified_qty, scanned_lot_code, snapshot, verified_by
-     ) VALUES ($1::uuid, 4, 'LOT-INT-001', $2::jsonb, 7)`,
-    [ids.secondReservation, JSON.stringify({ verified_qty: 4, lot_code: "LOT-INT-001", source_scope: "NEW" })]
-  );
 }
+
+// A verification covers the precise set and quantity of the next departure.
+async function scanDeparture(qty: number, reservation: string = ids.reservation, secondQty?: number) {
+  return deliveryRepository.repoVerifyPreparationLot({
+    reservation_id: reservation, qty, scanned_lot_code: "LOT-INT-001",
+    also_verify: secondQty ? [{ reservation_id: ids.secondReservation, qty: secondQty }] : undefined,
+  }, 7);
+}
+
 
 function countValue(row: { count: string } | undefined): number {
   return Number(row?.count ?? 0);
@@ -829,10 +848,53 @@ async function applyPartialDeliveryScope(db: Pool) {
   await db.query(readFileSync(repoPath("db/patches/support/20261010_partial_delivery_reservation_scope_1124.verify.sql"), "utf8"));
 }
 
+async function releaseFixtureReceipt(db: Pool, qty: number) {
+  // NEW stock has its own production receipt, inspection and matching release.
+  await db.query("UPDATE public.stock_batches SET lot_id=$1 WHERE id=$2", [ids.lot, ids.stockBatch]);
+  await db.query(
+    `INSERT INTO public.of_receipts (
+       of_id, actor_user_id, idempotency_key, request_hash, expected_of_updated_at, request_payload,
+       lot_id, qty_ok, stock_level_id, stock_batch_id
+     ) VALUES (101,7,'pg-receipt','pg-approved',now(),'{"lot_mode":"NEW","receipt_inspection":"CONFORME"}',$1,$2,$3,$4)`,
+    [ids.lot, qty, ids.stockLevel, ids.stockBatch],
+  );
+  await db.query(
+    `WITH inspected AS (
+       INSERT INTO public.quality_control (
+         lot_id, of_id, article_id, source_type, source_id, trigger_type, status, verdict, validation_date, qty_released
+       ) VALUES ($1::uuid,101,$2,'LOT',$1::uuid::text,'RECEPTION','VALIDATED','CONFORME',now(),$3)
+       RETURNING id, source_id, qty_released, unite
+     ) INSERT INTO public.quality_release_decision (
+       id, quality_control_id, object_type, object_id, idempotency_key, preview_sha256, qty, unite, decision, verdict, decided_at
+     ) SELECT gen_random_uuid(),id,'LOT',source_id,'pg-receipt','pg-approved',qty_released,unite,'FULL','CONFORME',now()
+       FROM inspected`,
+    [ids.lot, ids.article, qty],
+  );
+}
+
+
+async function prepareFixturePack(db: Pool, id: string) {
+  const policy = await shipmentRepository.readShipmentPolicy(db, id);
+  if (!policy) throw new Error("Missing shipment policy");
+  const { qualityRelease } = policy;
+  expect(policy.preview.blockers.map(b => b.code)).toEqual(["DOCUMENT_PACK_REQUIRED"]);
+  await db.query(
+    `INSERT INTO public.bon_livraison_pack_versions (
+       bon_livraison_id, version, status, checksum_sha256, quality_release_state, quality_release_preview_sha256, quality_policy_sha256
+     ) VALUES ($1,1,'GENERATED','pg-cart-pack',$2,$3,$4)`,
+    [id, qualityRelease.state, qualityRelease.preview_sha256, qualityRelease.policy?.rules_sha256 ?? null],
+  );
+  expect((await shipmentRepository.repoGetLivraisonShipmentPreview(id))?.blockers).toEqual([]);
+  const preview = await deliveryRepository.repoGetLivraisonPreparationPreview(id);
+  if (!preview) throw new Error("Expected a preparation preview");
+  return preview;
+}
+
+
 async function shipPartialFixture(db: Pool, id: string, key: string) {
-  const preview=await deliveryRepository.repoGetLivraisonPreparationPreview(id);
-  if (!preview) throw new Error("Missing partial delivery preview");
-  await db.query("INSERT INTO public.bon_livraison_pack_versions(bon_livraison_id,version,status) VALUES($1,1,'GENERATED')", [id]);
+  const preview = await prepareFixturePack(db, id);
+
+
   const args={bon_livraison_id:id,body:{expected_shipping_version:preview.shipping_version,preview_hash:preview.preview_hash},user_id:7,idempotency_key:key};
   const first=await deliveryRepository.repoShipLivraison(args);
   const replay=await deliveryRepository.repoShipLivraison(args);
@@ -851,6 +913,11 @@ async function installRecoverySchema(db: Pool) {
     ALTER TABLE public.delivery_promise_roots ADD COLUMN initial_due_date date DEFAULT '2026-09-01';
     ALTER TABLE public.stock_reservations ADD COLUMN expires_at timestamptz,ADD COLUMN released_by integer,ADD COLUMN row_version integer DEFAULT 1;
     ALTER TABLE public.bon_livraison ADD COLUMN date_livraison date,ADD COLUMN transporteur text,ADD COLUMN tracking_number text,ADD COLUMN commentaire_client text,ADD COLUMN reception_nom_signataire text,ADD COLUMN reception_date_signature timestamptz;
+    CREATE TABLE public.quality_documents (
+      id uuid PRIMARY KEY, entity_type text, entity_id uuid, document_type text, version int, revision text,
+      original_name text, mime_type text, size_bytes bigint, sha256 text, removed_at timestamptz,
+      decision_evidence boolean, confidentiality text
+    );
     CREATE TABLE public.users(id integer PRIMARY KEY,username text,name text,surname text);
     CREATE TABLE public.adresse_livraison(delivery_address_id uuid PRIMARY KEY,name text,street text,house_number text,postal_code text,city text,country text);
     ALTER TABLE public.commande_ligne ADD COLUMN quantite numeric(18,3) DEFAULT 10,ADD COLUMN article_id uuid,ADD COLUMN piece_technique_version_id uuid;
@@ -860,17 +927,27 @@ async function installRecoverySchema(db: Pool) {
     ALTER TABLE public.lots ADD COLUMN IF NOT EXISTS origin_stock_scope text,ADD COLUMN IF NOT EXISTS stock_scope text,ADD COLUMN piece_technique_version_id uuid,ADD COLUMN expiry_at timestamptz;
     ALTER TABLE public.emplacements ADD COLUMN location_type text DEFAULT 'STORAGE',ADD COLUMN is_scrap boolean DEFAULT false,ADD COLUMN allow_inbound boolean DEFAULT true,ADD COLUMN allow_outbound boolean DEFAULT true;
     CREATE TABLE public.warehouses(id uuid PRIMARY KEY,stock_scope text DEFAULT 'NEW');
-    CREATE TABLE public.pieces_techniques(id uuid PRIMARY KEY,client_id uuid,code_client text,code_piece text);
+    CREATE TABLE public.pieces_techniques(id uuid PRIMARY KEY,commercial_scope text, client_id uuid,code_client text,code_piece text);
     CREATE TABLE public.piece_technique_versions(id uuid PRIMARY KEY,piece_technique_id uuid,indice text);
     CREATE VIEW public.v_technical_stock_compatibility_832 AS SELECT id AS stock_version_id,id AS target_version_id FROM public.piece_technique_versions;
     CREATE TABLE public.affaire(id bigint PRIMARY KEY,reference text,statut text DEFAULT 'OUVERTE',delivery_readiness_state text DEFAULT 'READY_FOR_BL');
-    CREATE TABLE public.old_stock_document_references(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),lot_id uuid,location text);
+    CREATE TABLE public.old_stock_document_references (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), lot_id uuid, location text, type text, label text,
+      created_at timestamptz DEFAULT now(), created_by int
+    );
     CREATE TABLE public.stock_lane_locations(location_id uuid PRIMARY KEY,lane text);
     CREATE TABLE public.stock_lane_destinations(lane text PRIMARY KEY,location_id uuid);
     CREATE TABLE public.stock_command_receipts(actor_user_id integer,idempotency_key text,request_hash text,command_type text,resource_type text,resource_id text,request_payload jsonb,result_payload jsonb,correlation_id uuid,UNIQUE(actor_user_id,idempotency_key));
     CREATE TABLE public.quality_control(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),lot_id uuid,source_type text,source_id text,qty_released numeric DEFAULT 0,qty_held numeric DEFAULT 0,qty_consumed numeric DEFAULT 0,unite text DEFAULT 'u',validation_date timestamptz,verdict text,trigger_type text,reception_ligne_id uuid,control_date timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now());
+    ALTER TABLE public.quality_control ADD COLUMN of_id bigint, ADD COLUMN article_id uuid;
+    ALTER TABLE public.pieces_techniques ADD COLUMN famille_id uuid;
+    CREATE TABLE public.quality_control_plan (
+      id uuid PRIMARY KEY, code text, version int, status text, trigger_type text, article_id uuid,
+      piece_technique_id uuid, piece_version_id uuid, famille_id uuid, operation_code text, fournisseur_id uuid,
+      effective_from timestamptz, effective_to timestamptz
+    );
     CREATE TABLE public.non_conformity(
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), affaire_id bigint, of_id bigint,
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), affaire_id bigint, of_id bigint, bon_livraison_id uuid,
       piece_technique_id uuid, lot_id uuid, description text, severity public.quality_nc_severity,
       status public.quality_nc_status, reference text NOT NULL DEFAULT 'NC-INT-001', reception_ligne_id uuid NULL, control_id uuid NULL,
       detected_by integer, created_by integer, updated_by integer
@@ -887,9 +964,17 @@ async function installRecoverySchema(db: Pool) {
       created_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE TABLE public.articles_matiere(article_id uuid PRIMARY KEY, barre_a_decouper boolean NOT NULL DEFAULT false);
-    CREATE TABLE public.quality_release_decision(id uuid PRIMARY KEY,quality_control_id uuid,derogation_id uuid,decided_at timestamptz);
+    CREATE TABLE public.quality_release_decision (
+      id uuid PRIMARY KEY, quality_control_id uuid, derogation_id uuid, decided_at timestamptz,
+      decision text, idempotency_key text, object_id text, object_type text, preview_sha256 text,
+      qty numeric, unite text, verdict text
+    );
     CREATE TABLE public.quality_derogation(id uuid PRIMARY KEY,status text,valid_to timestamptz);
-    CREATE TABLE public.of_material_consumptions(stock_movement_line_id uuid,reservation_id uuid);
+    CREATE TABLE public.of_material_consumptions(
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), stock_movement_line_id uuid, reservation_id uuid,
+      stock_movement_id uuid, of_id bigint, article_id uuid, lot_id uuid, status text, qty numeric, unit_code text,
+      compensated_by_id uuid, compensates_id uuid
+    );
     CREATE TABLE public.reception_stock_portions(id uuid PRIMARY KEY,source_lot_id uuid,receipt_line_id uuid,stock_quantity numeric,stock_movement_id uuid,packaging_id uuid,stock_lot_id uuid);
     CREATE TABLE public.reception_fournisseur_lignes(id uuid PRIMARY KEY,stock_unit text,lot_id uuid,receipt_quality_required boolean,
       qty_received numeric NOT NULL DEFAULT 0,stock_conversion_coef numeric NULL,processing_reconciliation_required boolean NOT NULL DEFAULT false,processing_policy text NULL);
@@ -958,11 +1043,13 @@ async function installCurrentBoundarySchema(db: Pool) {
     CREATE TABLE public.delivery_urgency_replenishments (recovery_id uuid, receipt_id uuid, reservation_id uuid, lot_id uuid, quantity numeric, created_by integer);
     CREATE TABLE public.of_component_requirements (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(), component_of_id bigint, consuming_of_id bigint,
-      component_article_id uuid, required_qty numeric, status text, created_at timestamptz NOT NULL DEFAULT now()
+      component_kind text, component_piece_technique_version_id uuid, component_article_id uuid, required_qty numeric, status text, created_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE TABLE public.of_operations (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), of_id bigint NOT NULL
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), of_id bigint NOT NULL, revision_id uuid, phase int
     );
+    CREATE TABLE public.of_revisions(id uuid PRIMARY KEY, statut text);
+    CREATE TABLE public.workshop_operation_settings(of_operation_id uuid PRIMARY KEY, settings jsonb);
     CREATE TABLE public.facture_source_allocations (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(), source_type text, source_line_id text,
       allocation_status text, quantity_consumed numeric NOT NULL DEFAULT 0, facture_id uuid NULL
@@ -983,8 +1070,10 @@ async function installCurrentBoundarySchema(db: Pool) {
     );
     CREATE TABLE public.cerp_intercompany_requests (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(), buyer_company_id uuid, buyer_purchase_order_id text,
+      buyer_legal_snapshot jsonb, final_delivery_address_snapshot jsonb, created_at timestamptz DEFAULT now(),
       buyer_sales_order_id text, relation_id uuid, revision integer, supplier_sales_order_id bigint, state text
     );
+    CREATE TABLE public.production_loss_complements(source_of_id bigint, source_operation_id uuid, complement_of_id bigint, quantity numeric);
     CREATE TABLE public.delivery_promise_departure_events (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(), root_id uuid NOT NULL,
       part_id uuid NOT NULL, root_version bigint NOT NULL, due_date date NOT NULL,
@@ -1022,6 +1111,7 @@ async function seedRecovery(db:Pool) {
   await db.query("INSERT INTO public.stock_lane_locations(location_id,lane) VALUES($1,'FREE')",[ids.location]);
   await db.query(`WITH root AS (INSERT INTO public.delivery_promise_roots(allocation_id) VALUES(900) RETURNING id)
     INSERT INTO public.delivery_promise_parts(root_id,quantity,due_date) SELECT id,3,'2026-09-01' FROM root`);
+  await scanDeparture(3);
   const bl=await deliveryRepository.repoCreateLivraisonFromReservations({body:{items:[{reservation_id:ids.reservation,qty:3}]},user_id:7,idempotency_key:'recovery-cancel-bl'});
   await deliveryRepository.repoUpdateLivraisonStatus(bl.id,'CANCELLED',7,{commentaire:'Annulation avant expédition, recette isolée'});
   return bl;
@@ -1096,14 +1186,12 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
         body,
         audit,
         idempotency_key: "of-receipt-idempotency-001",
-        quality_decision_allowed: true,
       }),
       receiptRepository.repoCreateOfReceipt({
         of_id: 101,
         body,
         audit,
         idempotency_key: "of-receipt-idempotency-001",
-        quality_decision_allowed: true,
       }),
     ]);
 
@@ -1384,6 +1472,7 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
     await seedDeliveryScenario(harnessPool);
     await seedAdditionalDeliveryReservation(harnessPool);
 
+    await scanDeparture(3, ids.reservation, 2);
     const result = await deliveryRepository.repoCreateLivraisonFromReservations({
       body: {
         items: [
@@ -1432,6 +1521,8 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
     if (!harnessPool) throw new Error("Integration pool was not initialized");
     await seedDeliveryScenario(harnessPool);
     await seedAdditionalDeliveryReservation(harnessPool, { clientId: ids.otherClient, deliveryAddressId: ids.otherDeliveryAddress });
+    await scanDeparture(1);
+    await scanDeparture(1, ids.secondReservation);
 
     await expect(
       deliveryRepository.repoCreateLivraisonFromReservations({
@@ -1449,6 +1540,8 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
     await clearScenario(harnessPool);
     await seedDeliveryScenario(harnessPool);
     await seedAdditionalDeliveryReservation(harnessPool, { deliveryAddressId: ids.otherDeliveryAddress });
+    await scanDeparture(1);
+    await scanDeparture(1, ids.secondReservation);
 
     await expect(
       deliveryRepository.repoCreateLivraisonFromReservations({
@@ -1467,6 +1560,7 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
   it("permits only one concurrent preparation and ships its reservation exactly once on idempotent retry", async () => {
     if (!harnessPool) throw new Error("Integration pool was not initialized");
     await seedDeliveryScenario(harnessPool);
+    await scanDeparture(5);
     const preparationBody = { items: [{ reservation_id: ids.reservation, qty: 5 }] };
 
     const prepared = await Promise.allSettled([
@@ -1504,14 +1598,10 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
     expect(countValue(preparedBlCount.rows[0])).toBe(1);
 
     const preparation = successfulPreparation.value;
-    const preview = await deliveryRepository.repoGetLivraisonPreparationPreview(preparation.id);
-    if (!preview) throw new Error("Expected a preparation preview");
-    await harnessPool.query(
-      `INSERT INTO public.bon_livraison_pack_versions (bon_livraison_id, version, status) VALUES ($1::uuid, 1, 'GENERATED')`,
-      [preparation.id]
-    );
 
     await harnessPool.query(`WITH root AS (INSERT INTO public.delivery_promise_roots(allocation_id) VALUES(900) RETURNING id) INSERT INTO public.delivery_promise_parts(root_id,quantity,due_date) SELECT id,10,'2026-09-01' FROM root`);
+    await releaseFixtureReceipt(harnessPool, 10);
+    const preview = await prepareFixturePack(harnessPool, preparation.id);
     const shipmentBody = {
       expected_shipping_version: preview.shipping_version,
       preview_hash: preview.preview_hash,
@@ -1581,6 +1671,10 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
 
     // The remaining reservation can form another cart without re-reserving
     // stock or shipping anything during preparation.
+    await expect(deliveryRepository.repoCreateLivraisonFromReservations({
+      body: preparationBody, user_id: 7, idempotency_key: "delivery-no-rescan",
+    })).rejects.toMatchObject({ status: 409, code: "LOT_VERIFICATION_REQUIRED" });
+    await scanDeparture(5);
     const remainder = await deliveryRepository.repoCreateLivraisonFromReservations({
       body: preparationBody, user_id: 7, idempotency_key: "delivery-prepare-remainder",
     });
@@ -1604,12 +1698,17 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
       CREATE UNIQUE INDEX bl_allocations_reservation_226_uq
         ON public.bon_livraison_ligne_allocations(reservation_id) WHERE reservation_id IS NOT NULL`);
     try {
+      await releaseFixtureReceipt(harnessPool, 3);
+      await scanDeparture(1);
       const first=await deliveryRepository.repoCreateLivraisonFromReservations({
         body:{items:[{reservation_id:ids.reservation,qty:1}]},user_id:7,idempotency_key:"partial1124-prepare-one",
       });
       await shipPartialFixture(harnessPool,first.id,"partial1124-ship-one");
       const historical=await harnessPool.query("SELECT * FROM public.bon_livraison_ligne_allocations ORDER BY id");
       const args={body:{items:[{reservation_id:ids.reservation,qty:2}]},user_id:7,idempotency_key:"partial1124-prepare-two"};
+      await expect(deliveryRepository.repoCreateLivraisonFromReservations(args))
+        .rejects.toMatchObject({ status: 409, code: "LOT_VERIFICATION_REQUIRED" });
+      await scanDeparture(2);
       // Reproduce the real obsolete production constraint and transactional rollback.
       await expect(deliveryRepository.repoCreateLivraisonFromReservations(args)).rejects.toMatchObject({code:"23505",constraint:"bl_allocations_reservation_226_uq"});
       expect((await harnessPool.query("SELECT qty_prepared::float8 AS prepared,qty_consumed::float8 AS consumed FROM public.stock_reservations")).rows).toEqual([{prepared:0,consumed:1}]);
@@ -1645,6 +1744,7 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
       body:{items:[{reservation_id:ids.reservation,qty:1},{reservation_id:ids.reservation,qty:1}]},user_id:7,idempotency_key:"partial1124-duplicate-request",
     })).rejects.toMatchObject({code:"DUPLICATE_RESERVATION"});
     expect(countValue((await harnessPool.query<{count:string}>("SELECT count(*)::text AS count FROM public.bon_livraison")).rows[0])).toBe(0);
+    await scanDeparture(1);
     await deliveryRepository.repoCreateLivraisonFromReservations({
       body:{items:[{reservation_id:ids.reservation,qty:1}]},user_id:7,idempotency_key:"partial1124-duplicate-allocation",
     });
@@ -1658,6 +1758,7 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
   it("allows a guarded schema rollback before any partial delivery history exists (#1124)", async () => {
     if (!harnessPool) throw new Error("Integration pool was not initialized");
     await seedDeliveryScenario(harnessPool);
+    await scanDeparture(1);
     await deliveryRepository.repoCreateLivraisonFromReservations({
       body:{items:[{reservation_id:ids.reservation,qty:1}]},user_id:7,idempotency_key:"partial1124-before-history",
     });
@@ -1671,6 +1772,7 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
   it("keeps legacy exact reservation policy when a cart allocation is smaller", async () => {
     if (!harnessPool) throw new Error("Integration pool was not initialized");
     await seedDeliveryScenario(harnessPool);
+    await scanDeparture(5);
     const preparation = await deliveryRepository.repoCreateLivraisonFromReservations({
       body: {items:[{reservation_id:ids.reservation,qty:5}]}, user_id:7,
       idempotency_key:"delivery-prepare-legacy-exact-check",
@@ -1693,15 +1795,16 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
   it("rolls back stock when promise capture refuses the reservation-cart shipment", async () => {
     if (!harnessPool) throw new Error("Integration pool was not initialized");
     await seedDeliveryScenario(harnessPool);
+    await scanDeparture(5);
     const preparation = await deliveryRepository.repoCreateLivraisonFromReservations({
       body: { items: [{ reservation_id: ids.reservation, qty: 5 }] }, user_id: 7,
       idempotency_key: "delivery-promise-rollback-prepare",
     });
-    const preview = await deliveryRepository.repoGetLivraisonPreparationPreview(preparation.id);
-    if (!preview) throw new Error("Expected preparation preview");
-    await harnessPool.query(`INSERT INTO public.bon_livraison_pack_versions(bon_livraison_id,version,status) VALUES($1,1,'GENERATED')`, [preparation.id]);
+
     await harnessPool.query(`WITH root AS (INSERT INTO public.delivery_promise_roots(allocation_id) VALUES(900) RETURNING id)
       INSERT INTO public.delivery_promise_parts(root_id,quantity,due_date) SELECT id,1,'2026-09-01' FROM root`);
+    await releaseFixtureReceipt(harnessPool, 10);
+    const preview = await prepareFixturePack(harnessPool, preparation.id);
     await expect(deliveryRepository.repoShipLivraison({ bon_livraison_id: preparation.id,
       body: { expected_shipping_version: preview.shipping_version, preview_hash: preview.preview_hash },
       user_id: 7, idempotency_key: "delivery-promise-rollback-ship",
@@ -1720,10 +1823,12 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
     const reservation=recovered.reservation_ids[0];
     // This fixture records the physical lot verification before asking the
     // canonical cart to prepare a BL; cancellation is the behavior under test.
-    await db.query(`INSERT INTO public.stock_reservation_verifications(reservation_id,verified_qty,scanned_lot_code,snapshot,verified_by)
-      VALUES($1,3,'LOT-INT-001',$2::jsonb,7)`,[reservation,JSON.stringify({verified_qty:3,lot_code:'LOT-INT-001',source_scope:'OLD'})]);
+
+
+    await scanDeparture(1, reservation);
     const first=await deliveryRepository.repoCreateLivraisonFromReservations({body:{items:[{reservation_id:reservation,qty:1}]},user_id:7,idempotency_key:'partial-cancel-first'});
     await shipPartialFixture(db,first.id,'partial-cancel-first-ship');
+    await scanDeparture(2, reservation);
     const second=await deliveryRepository.repoCreateLivraisonFromReservations({body:{items:[{reservation_id:reservation,qty:2}]},user_id:7,idempotency_key:'partial-cancel-remainder'});
     await expect(deliveryRepository.repoUpdateLivraisonStatus(second.id,'CANCELLED',7,{commentaire:'Reste annulé après expédition partielle'})).resolves.toMatchObject({statut:'CANCELLED'});
     expect((await db.query('SELECT qty_total::float8 AS total,qty_reserved::float8 AS reserved FROM public.stock_levels')).rows).toEqual([{total:2,reserved:0}]);
@@ -1745,8 +1850,9 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
   it.each(['lot','allocation'] as const)('#OBS071 returns a retryable conflict when a writer holds the %s',async(kind)=>{
     const db=harnessPool!;await seedRecovery(db);
     const recovered=await recoverCurrent('cancel-lock-'+kind),reservation=recovered.reservation_ids[0];
-    await db.query(`INSERT INTO public.stock_reservation_verifications(reservation_id,verified_qty,scanned_lot_code,snapshot,verified_by)
-      VALUES($1,3,'LOT-INT-001',$2::jsonb,7)`,[reservation,JSON.stringify({verified_qty:3,lot_code:'LOT-INT-001',source_scope:'OLD'})]);
+
+
+    await scanDeparture(2, reservation);
     const delivery=await deliveryRepository.repoCreateLivraisonFromReservations({body:{items:[{reservation_id:reservation,qty:2}]},user_id:7,idempotency_key:'cancel-held-'+kind});
     const writer=await db.connect();
     try {
@@ -1764,8 +1870,9 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
   it('#OBS071 preserves a reservation shared by another historically prepared BL',async()=>{
     const db=harnessPool!;await seedRecovery(db);
     const recovered=await recoverCurrent('cancel-shared'),reservation=recovered.reservation_ids[0];
-    await db.query(`INSERT INTO public.stock_reservation_verifications(reservation_id,verified_qty,scanned_lot_code,snapshot,verified_by)
-      VALUES($1,3,'LOT-INT-001',$2::jsonb,7)`,[reservation,JSON.stringify({verified_qty:3,lot_code:'LOT-INT-001',source_scope:'OLD'})]);
+
+
+    await scanDeparture(2, reservation);
     const delivery=await deliveryRepository.repoCreateLivraisonFromReservations({body:{items:[{reservation_id:reservation,qty:2}]},user_id:7,idempotency_key:'cancel-shared-first'});
     // Simulate an existing shared preparation, outside the modern one-cart
     // guard, to ensure cancellation cannot discard another document's stock.
@@ -2004,7 +2111,7 @@ describe("#OBS070 delivery quantity projections on isolated PostgreSQL", () => {
       await client.query('UPDATE public.articles SET unite=NULL WHERE id=$1::uuid', [ids.article]);
       for (const caller of callers.filter(caller => caller.name !== 'production')) {
         const resolved = await caller.resolve(client, ids.article, null);
-        expect(typeof resolved === 'string' ? resolved : resolved.unit_id).toBe(ids.unit);
+        expect(resolved).toBe(ids.unit);
         await expect(caller.resolve(client, ids.article, 'unknown-u10')).rejects.toMatchObject({ status: 400, code: 'UNKNOWN_UNIT' });
       }
       await expect(receiptRepository.resolveUnitIdForArticle(client, ids.article, null))
@@ -2038,7 +2145,15 @@ describe("#OBS070 delivery quantity projections on isolated PostgreSQL", () => {
     const fulfilment = await import("../module/commande-client/repository/commande-fulfillment.repository");
     const mocks = [
       vi.spyOn(quality, "repoGetDeliveryQualityRelease").mockResolvedValue({ state: "READY", preview_sha256: "pg-1369-quality", policy: { rules_sha256: "pg-1369-policy" }, derogation_ids: [], targets: [], reasons: [] } as never),
-      vi.spyOn(operational, "assertOperationalLotQualityEligibility").mockResolvedValue(undefined),
+      vi.spyOn(operational, "assertOperationalLotQualityEligibility").mockImplementation(async ({ lotId, qty, purpose }) => ({
+        purpose, already_committed_qty: qty, evaluated_at: new Date().toISOString(),
+        target: {
+          object_type: "LOT", object_id: lotId, label: null, qty_requested: qty, lot_status: "LIBERE",
+          qty_released: qty, qty_consumed: 0, qty_held: 0, open_nc_without_disposition: 0,
+          pending_mandatory_controls: 0, derogation: null,
+        },
+        evidence: { control_ids: [], release_decision_ids: [], derogation_ids: [] },
+      })),
       vi.spyOn(contract, "readDeliveryContractBoundary").mockResolvedValue({ blocker: null, groupKey: null } as never),
       vi.spyOn(prepayment, "lockDeliveryPrepaymentRead").mockResolvedValue(undefined),
       vi.spyOn(prepayment, "lockDeliveryPrepaymentSources").mockResolvedValue(undefined),
@@ -2096,6 +2211,7 @@ describe("#OBS070 delivery quantity projections on isolated PostgreSQL", () => {
         bon_livraison_id,version,status,checksum_sha256,quality_release_state,quality_release_preview_sha256,quality_policy_sha256
       ) VALUES($1,1,'GENERATED','pg-1369-pack','READY','pg-1369-quality','pg-1369-policy')`, [deliveryId]);
       const preview = await shipmentRepository.repoGetLivraisonShipmentPreview(deliveryId);
+      if (!preview) throw new Error("Missing shipment preview");
       expect(preview.can_ship).toBe(true);
       const body = { expected_version: preview.row_version, preview_hash: preview.preview_hash };
       if (refuses) {

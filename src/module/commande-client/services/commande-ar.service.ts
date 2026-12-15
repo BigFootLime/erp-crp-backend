@@ -69,11 +69,12 @@ export type CommandeArOfficialSnapshot = {
   customer_name: string | null;
   date_commande: string;
   total_ht: string;
+  remise_globale?: number;
   total_ttc: string;
   public_comment: string | null;
   bill_address: CommandeArAddress;
   delivery_address: CommandeArAddress;
-  lines: Array<{ designation: string; code_piece: string | null; quantite: string; unite: string | null; prix_unitaire_ht: string; taux_tva: string | null; total_ttc: string; /** Optional only for historical snapshots. */ delai_client?: string | null; promise_schedule?: {quantity:string;due_date:string}[] }>;
+  lines: Array<{ designation: string; code_piece: string | null; quantite: string; unite: string | null; prix_unitaire_ht: string; remise_ligne?: number; taux_tva: string | null; total_ttc: string; /** Optional only for historical snapshots. */ delai_client?: string | null; promise_schedule?: {quantity:string;due_date:string}[] }>;
   issuer: LegalParty;
 };
 
@@ -207,6 +208,7 @@ export async function buildCommandeArPdfBuffer(params: {
   documentVersion?: number;
   statut: string | null;
   totalHt: number | string;
+  remiseGlobale?: number;
   totalTtc: number | string;
   commentaire: string | null;
   clientEmail: string | null;
@@ -219,6 +221,7 @@ export async function buildCommandeArPdfBuffer(params: {
     quantite: number | string;
     unite: string | null;
     prix_unitaire_ht: number | string;
+    remise_ligne?: number;
     taux_tva: number | string | null;
     total_ttc: number | string;
     /** Civil delivery date; absent only from historical archived snapshots. */
@@ -253,7 +256,10 @@ export async function buildCommandeArPdfBuffer(params: {
       total_ttc: formatCurrencyEUR(line.total_ttc),
     },
     // Archived AR sources predating this field keep their original rendering.
-    meta: line.promise_schedule?.length ? line.promise_schedule.map(p=>`${p.quantity} ${line.unite??""} : ${formatCivilDateFR(p.due_date)}`).join(" · ") : line.delai_client === undefined ? null : `Délai de livraison : ${line.delai_client ? formatCivilDateFR(line.delai_client) : "à confirmer"}`,
+    meta: [
+      line.remise_ligne ? `Remise de ligne ${line.remise_ligne.toLocaleString("fr-FR", { maximumFractionDigits: 4 })} %` : null,
+      line.promise_schedule?.length ? line.promise_schedule.map(p=>`${p.quantity} ${line.unite??""} : ${formatCivilDateFR(p.due_date)}`).join(" · ") : line.delai_client === undefined ? null : `Délai de livraison : ${line.delai_client ? formatCivilDateFR(line.delai_client) : "à confirmer"}`,
+    ].filter(Boolean).join(" · ") || null,
     metaColumn: "designation",
   }));
 
@@ -319,6 +325,9 @@ export async function buildCommandeArPdfBuffer(params: {
       });
 
       ctx.section("Totaux", { cohesion: ctx.moduleTint ? 58 : 32 });
+      if (params.remiseGlobale) {
+        ctx.y = ctx.field("Remise globale appliquée", `${params.remiseGlobale.toLocaleString("fr-FR", { maximumFractionDigits: 4 })} %`, 38, half);
+      }
       const totalHtBottom = ctx.field("Total HT", formatCurrencyEUR(params.totalHt), 38, half);
       const totalTtcBottom = ctx.total(
         "Total TTC",
@@ -354,9 +363,9 @@ export async function renderCommandeArOfficialPdf({ archive }: { archive: Author
     // artifact's header/footer/PDF metadata are the immutable archive time.
     dateCommande: source.date_commande ?? "", generatedAt: archivedAt, statut: source.status ?? null,
     documentVersion: archive.documentVersion,
-    totalHt: source.total_ht ?? "0", totalTtc: source.total_ttc ?? "0", commentaire: source.public_comment ?? null,
+    totalHt: source.total_ht ?? "0", remiseGlobale: source.remise_globale, totalTtc: source.total_ttc ?? "0", commentaire: source.public_comment ?? null,
     clientEmail: null, clientPhone: null, billAddress: source.bill_address ?? {}, deliveryAddress: source.delivery_address ?? {},
-    lines: source.lines.map((line) => ({ designation: line.designation, code_piece: line.code_piece ?? null, quantite: line.quantite, unite: line.unite ?? null, prix_unitaire_ht: line.prix_unitaire_ht, taux_tva: line.taux_tva, total_ttc: line.total_ttc, delai_client: line.delai_client,...(line.promise_schedule?.length?{promise_schedule:line.promise_schedule}:{}) })),
+    lines: source.lines.map((line) => ({ designation: line.designation, code_piece: line.code_piece ?? null, quantite: line.quantite, unite: line.unite ?? null, prix_unitaire_ht: line.prix_unitaire_ht, remise_ligne: line.remise_ligne, taux_tva: line.taux_tva, total_ttc: line.total_ttc, delai_client: line.delai_client,...(line.promise_schedule?.length?{promise_schedule:line.promise_schedule}:{}) })),
   });
 }
 
@@ -417,9 +426,10 @@ export async function svcGenerateCommandeAr(params: {
       type: "CUSTOMER_ORDER_ACKNOWLEDGEMENT", acknowledgement_number: data.header.numero, order_number: customerReference,
       generated_at: generatedAt.toISOString(), status: data.header.statut, customer_name: data.header.client_company_name,
       date_commande: data.header.date_commande, total_ht: String(data.header.total_ht), total_ttc: String(data.header.total_ttc),
+      ...(data.header.remise_globale ? { remise_globale: data.header.remise_globale } : {}),
       public_comment: publicComment, bill_address: { name: data.header.bill_name, street: data.header.bill_street, house_number: data.header.bill_house_number, postal_code: data.header.bill_postal_code, city: data.header.bill_city, country: data.header.bill_country },
       delivery_address: { name: data.header.deliv_name, street: data.header.deliv_street, house_number: data.header.deliv_house_number, postal_code: data.header.deliv_postal_code, city: data.header.deliv_city, country: data.header.deliv_country },
-      lines: data.lines.map((line) => ({ designation: line.designation, code_piece: line.code_piece, quantite: String(line.quantite), unite: line.unite, prix_unitaire_ht: String(line.prix_unitaire_ht), taux_tva: line.taux_tva == null ? null : String(line.taux_tva), total_ttc: String(line.total_ttc), delai_client: line.delai_client ?? null,...(line.promise_schedule?.length?{promise_schedule:line.promise_schedule}:{}) })), issuer,
+      lines: data.lines.map((line) => ({ designation: line.designation, code_piece: line.code_piece, quantite: String(line.quantite), unite: line.unite, prix_unitaire_ht: String(line.prix_unitaire_ht), ...(line.remise_ligne ? { remise_ligne: line.remise_ligne } : {}), taux_tva: line.taux_tva == null ? null : String(line.taux_tva), total_ttc: String(line.total_ttc), delai_client: line.delai_client ?? null,...(line.promise_schedule?.length?{promise_schedule:line.promise_schedule}:{}) })), issuer,
     };
     const contentSnapshot = buildCommandeArContentSnapshot(data);
     if (revision && !onlyArPromiseDatesChanged(revision.previous.snapshot, contentSnapshot)) {
@@ -446,6 +456,7 @@ export async function svcGenerateCommandeAr(params: {
         documentVersion: version_number,
         statut: data.header.statut,
         totalHt: data.header.total_ht,
+        remiseGlobale: data.header.remise_globale,
         totalTtc: data.header.total_ttc,
         commentaire: publicComment,
         clientEmail: data.header.client_email,

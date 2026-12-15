@@ -1,3 +1,5 @@
+import { consolidationDueDate } from "./consolidation-date.sql";
+import { componentCoverage, componentSourceIds } from "./component-supply.sql";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
@@ -220,9 +222,10 @@ async function reserveConsolidatedReceipt(
       affaire_id: number | null;
       order_type: string | null;
     }>(
-      `SELECT a.id::text,a.source_of_id::bigint::int,a.quantity::float8,a.received_quantity::float8,a.due_date::text,o.commande_ligne_id::bigint::int,o.affaire_id::bigint::int,c.order_type
+      `SELECT a.id::text,a.source_of_id::bigint::int,a.quantity::float8,a.received_quantity::float8,
+       ${consolidationDueDate("o","a")}::text AS due_date,o.commande_ligne_id::bigint::int,o.affaire_id::bigint::int,c.order_type
      FROM public.production_consolidation_allocations a JOIN public.ordres_fabrication o ON o.id=a.source_of_id LEFT JOIN public.commande_client c ON c.id=o.commande_id
-     WHERE a.consolidation_id=$1::uuid AND a.state='ACTIVE' ORDER BY a.due_date,a.id FOR UPDATE OF a`,
+     WHERE a.consolidation_id=$1::uuid AND a.state='ACTIVE' ORDER BY due_date NULLS LAST,a.source_of_id,a.id FOR UPDATE OF a`,
       [group.id],
     )
   ).rows;
@@ -524,7 +527,7 @@ export async function reserveProducedComponentForParentOf(
             requirement.component_article_id::text AS component_article_id,
             requirement.required_qty::float8 AS required_qty
        FROM public.of_component_requirements requirement
-      WHERE requirement.component_of_id = $1::bigint
+      WHERE requirement.component_of_id IN (${componentSourceIds})
         AND requirement.status IN ('OPEN', 'COVERED')
       ORDER BY requirement.created_at, requirement.id
       FOR UPDATE`,
@@ -575,11 +578,10 @@ export async function reserveProducedComponentForParentOf(
 
   for (const requirement of requirements.rows) {
     const coverageResult = await client.query<{ reserved_qty: number }>(
-      `SELECT COALESCE(sum(reservation.qty_reserved), 0)::float8 AS reserved_qty
-         FROM public.stock_reservations reservation
-        WHERE reservation.of_component_requirement_id = $1::uuid
-          AND reservation.status = 'ACTIVE'
-          AND (reservation.expires_at IS NULL OR reservation.expires_at > statement_timestamp())`,
+      `SELECT coverage.reserved::float8 AS reserved_qty
+         FROM public.of_component_requirements requirement
+         JOIN LATERAL (${componentCoverage}) coverage ON true
+        WHERE requirement.id=$1::uuid`,
       [requirement.id]
     );
     const alreadyReserved = Number(coverageResult.rows[0]?.reserved_qty ?? 0);
@@ -646,13 +648,7 @@ export async function reserveProducedComponentForParentOf(
     await client.query(
       `UPDATE public.of_component_requirements requirement
           SET status = CASE
-                WHEN COALESCE((
-                  SELECT sum(reservation.qty_reserved)
-                    FROM public.stock_reservations reservation
-                   WHERE reservation.of_component_requirement_id = requirement.id
-                     AND reservation.status = 'ACTIVE'
-                     AND (reservation.expires_at IS NULL OR reservation.expires_at > statement_timestamp())
-                ), 0) + 0.000000001 >= requirement.required_qty
+                WHEN (${componentCoverage}) + 0.000000001 >= requirement.required_qty
                   THEN 'COVERED'
                 ELSE 'OPEN'
               END,

@@ -1,3 +1,4 @@
+import { planningOwner } from "./machining-series.sql";
 import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 import type { PoolClient } from "pg";
 
@@ -13,7 +14,7 @@ export const COMMITTED_OPERATION_JOINS = `
       string_agg(DISTINCT COALESCE(m.name,s.label),' · ') AS resource
     FROM public.planning_events e
     LEFT JOIN public.machines m ON m.id=e.machine_id LEFT JOIN public.postes s ON s.id=e.poste_id
-    WHERE e.of_operation_id=p.id AND e.archived_at IS NULL AND e.status<>'CANCELLED' AND e.end_ts>e.start_ts
+    WHERE e.of_operation_id=${planningOwner("p")} AND e.archived_at IS NULL AND e.status<>'CANCELLED' AND e.end_ts>e.start_ts
       AND (e.machine_id IS NOT NULL OR e.poste_id IS NOT NULL)
   ) e ON true
 `;

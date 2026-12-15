@@ -1463,7 +1463,7 @@ export async function recordSubcontractIssueAutocontrol(
   tx: PoolClient,
   input: {
     ofId: number; operationId: string; issueId: string; lotId: string; originLotId: string;
-    unambiguousOfOrigin: boolean; quantity: number; unit: string; machiningPredecessors: string[];
+    unambiguousOfOrigin: boolean; checkedReturnLot: boolean; quantity: number; unit: string; machiningPredecessors: string[];
   },
   actor: QualityActor,
 ) {
@@ -1472,9 +1472,10 @@ export async function recordSubcontractIssueAutocontrol(
       "SELECT qc.id::text,e.new_values AS proof FROM public.quality_control qc " +
       "JOIN public.quality_event_log e ON e.entity_type='CONTROL' AND e.entity_id=qc.id AND e.event_type=$3 " +
       "WHERE qc.of_id=$1 AND qc.operation_id=$2::uuid AND qc.source_type='OF_OPERATION' AND qc.source_id=$2::uuid::text " +
-      "AND (e.new_values->>'lotId'=$4 OR ($5::boolean AND e.new_values->>'lotId' IS NULL)) " +
-      "ORDER BY (e.new_values->>'lotId'=$4) DESC NULLS LAST,e.id DESC LIMIT 1",
-      [input.ofId, operationId, AUTOCONTROL_CONFIRMED, input.originLotId, input.unambiguousOfOrigin],
+      "AND (e.new_values->>'lotId' IN ($4,$6) OR ($5::boolean AND e.new_values->>'lotId' IS NULL)) " +
+      "ORDER BY (e.new_values->>'lotId'=$6) DESC NULLS LAST, (e.new_values->>'lotId'=$4) DESC NULLS LAST,e.id DESC LIMIT 1",
+      [input.ofId, operationId, AUTOCONTROL_CONFIRMED, input.originLotId, input.unambiguousOfOrigin,
+        input.checkedReturnLot ? input.lotId : null],
     )).rows[0];
     const fail = () => new HttpError(409, "SUBCONTRACT_AUTOCONTROL_REQUIRED",
       "Validez l’autocontrôle de l’opération d’usinage pour la quantité et le lot à expédier.", { operationId });
@@ -1494,10 +1495,11 @@ export async function recordSubcontractIssueAutocontrol(
       if (digest !== proof.documentSha256) throw fail();
     }
     const usage = (await tx.query<{ quantity: number; other_origin: boolean }>(
-      "SELECT COALESCE(sum((new_values->>'quantity')::numeric) FILTER (WHERE new_values->>'originLotId'=$3),0)::float8 AS quantity," +
+      "SELECT COALESCE(sum((new_values->>'quantity')::numeric) FILTER (WHERE new_values->>'originLotId'=$3 AND ($5::text IS NULL OR new_values->>'lotId'=$5)),0)::float8 AS quantity," +
       "COALESCE(bool_or(new_values->>'originLotId' IS DISTINCT FROM $3) FILTER (WHERE entity_id=$1::uuid),false) AS other_origin " +
       "FROM public.quality_event_log WHERE entity_type='CONTROL' AND event_type=$2 AND new_values->'proof'->>'operationId'=$4",
-      [row.id, SUBCONTRACT_AUTOCONTROL_ISSUED, input.originLotId, operationId],
+      [row.id, SUBCONTRACT_AUTOCONTROL_ISSUED, input.originLotId, operationId,
+        input.checkedReturnLot && proof.lotId === input.lotId ? input.lotId : null],
     )).rows[0];
     if (usage.other_origin || proof.conformingQuantity + 1e-9 < usage.quantity + input.quantity) throw fail();
     await insertQualityEvent(tx, { entity_type: "CONTROL", entity_id: row.id, event_type: SUBCONTRACT_AUTOCONTROL_ISSUED,

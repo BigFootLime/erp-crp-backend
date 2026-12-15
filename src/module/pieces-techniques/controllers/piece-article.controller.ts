@@ -7,6 +7,7 @@ import { z } from "zod"
 
 import db from "../../../config/database"
 import { HttpError } from "../../../utils/httpError"
+import { generateFabricatedArticleBusinessCode } from "../../../shared/codes/code-generator.service"
 import { repoGetPieceArticlePrincipal } from "../../stock/repository/article-piece-link.repository"
 import type { AuditContext } from "../../stock/repository/stock.repository"
 import { createStockArticleSVC } from "../../stock/services/stock.service"
@@ -53,13 +54,25 @@ function isUniqueViolation(e: unknown): boolean {
 export const getPieceArticlePrincipal: RequestHandler = async (req, res, next) => {
   try {
     const id = uuidSchema.parse(req.params.id)
-    const piece = await db.query("SELECT 1 FROM public.pieces_techniques WHERE id = $1::uuid", [id])
+    const piece = await db.query("SELECT 1 FROM public.pieces_techniques WHERE id = $1::uuid AND deleted_at IS NULL", [id])
     if (piece.rowCount === 0) {
       res.status(404).json({ error: "Pièce technique introuvable" })
       return
     }
     const article = await repoGetPieceArticlePrincipal(id)
-    res.json({ article })
+    if (article) {
+      res.json({ article })
+      return
+    }
+    // Read-only, from the same technical version as the stock creation service.
+    // Incomplete drafts still have a valid "no link" state.
+    let codePreview: string | null = null
+    try {
+      codePreview = await generateFabricatedArticleBusinessCode(db, id)
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.status !== 400) throw error
+    }
+    res.json({ article: null, code_preview: codePreview })
   } catch (err) {
     next(err)
   }

@@ -1,6 +1,33 @@
 export type AppNotificationSeverity = "info" | "success" | "warning" | "error";
 
+export type DemandPlanningImpact = {
+  source_version: string
+  site: string
+  submitted: boolean
+  change_count: number
+  advances: number
+  lines: Array<{
+    reference: string
+    article: string
+    kind: "FIRM" | "FORECAST"
+    removed: boolean
+    previous_date: string | null
+    previous_quantity: number | null
+    previous_unit: string | null
+    requested_date: string
+    quantity: number
+    unit: string
+    advance_days: number | null
+    commitment_date: string | null
+    commitment_advance_days: number | null
+    order_number: string | null
+    bound: boolean
+    work_orders: string[]
+  }>
+}
+
 export type AppNotification = {
+  planning_impact?: DemandPlanningImpact;
   id: string;
   user_id: number;
   kind: string;

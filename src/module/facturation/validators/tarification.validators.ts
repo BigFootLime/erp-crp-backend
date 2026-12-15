@@ -1,6 +1,12 @@
 import { z } from "zod";
 
-const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Invalid date (expected YYYY-MM-DD)");
+const isoDate = z.iso.date({ error: "Indiquez une date valide." });
+const nullableDate = z.preprocess(emptyStringToNull, isoDate.nullable()).optional();
+const periodError = { path: ["valid_to"], message: "La fin de validité doit être égale ou postérieure à la date de début." };
+
+export function validTariffPeriod(values: { valid_from?: string | null; valid_to?: string | null }) {
+  return !values.valid_from || !values.valid_to || values.valid_from <= values.valid_to;
+}
 
 function emptyStringToUndefined(value: unknown) {
   if (typeof value !== "string") return value;
@@ -55,20 +61,21 @@ export const createTarificationClientBodySchema = z.object({
   escompte_pct: z.coerce.number().min(0).max(100).optional().default(0),
   delai_paiement_jours: z.coerce.number().int().min(0).optional().nullable(),
   taux_tva_default: z.coerce.number().min(0).max(100).optional().default(20),
-  valid_from: z.preprocess(emptyStringToNull, isoDate).optional().nullable(),
-  valid_to: z.preprocess(emptyStringToNull, isoDate).optional().nullable(),
-});
+  valid_from: nullableDate,
+  valid_to: nullableDate,
+}).refine(validTariffPeriod, periodError);
 
 export type CreateTarificationClientBodyDTO = z.infer<typeof createTarificationClientBodySchema>;
 
 export const updateTarificationClientBodySchema = z.object({
+  expected_updated_at: z.string().trim().min(1).max(64),
   client_id: z.preprocess(emptyStringToUndefined, z.string().trim().min(1)).optional(),
   remise_globale_pct: z.coerce.number().min(0).max(100).optional(),
   escompte_pct: z.coerce.number().min(0).max(100).optional(),
   delai_paiement_jours: z.coerce.number().int().min(0).optional().nullable(),
   taux_tva_default: z.coerce.number().min(0).max(100).optional(),
-  valid_from: z.preprocess(emptyStringToNull, isoDate).optional().nullable(),
-  valid_to: z.preprocess(emptyStringToNull, isoDate).optional().nullable(),
-});
+  valid_from: nullableDate,
+  valid_to: nullableDate,
+}).refine(validTariffPeriod, periodError);
 
 export type UpdateTarificationClientBodyDTO = z.infer<typeof updateTarificationClientBodySchema>;

@@ -1,3 +1,5 @@
+import { readUrgentOrderStockProof } from "./urgent-stock-proof.repository";
+import { internalStockCovered, internalStockOrderSql, skipInternalShipping } from "./commande-internal-stock.repository";
 import { isDeepStrictEqual } from "node:util";
 import type { PoolClient } from "pg";
 import pool from "../../../config/database";
@@ -160,6 +162,7 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
         "PRODUCTION_TERMINEE",
         "CONTROLE_QUALITE",
         "PRET_LIVRAISON",
+        "MIS_EN_STOCK",
         "LIVRE",
         "FACTURE",
         "ARCHIVE",
@@ -292,8 +295,10 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
         tx: params.tx,
         user_ids: recipientIds,
         kind: "commande.ar_pret",
-        title: `AR pret pour ${commande.numero}`,
-        message: `La commande ${commande.numero} a un planning valide. L'AR peut etre prepare et envoye manuellement.`,
+        title: `AR prêt pour ${commande.numero}`,
+        message: params.cause === "customer_order_launch"
+          ? `Le stock couvre la commande ${commande.numero}. Préparez et envoyez son accusé de réception.`
+          : `La commande ${commande.numero} a un planning validé. Préparez et envoyez son accusé de réception.`,
         severity: "success",
         action_url: `/commandes/${params.commande_id}`,
         action_label: "Preparer l'AR",
@@ -561,6 +566,35 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
     });
   }
 
+  // No planning record is manufactured for a stock-only delivery. The
+  // acknowledgement still needs the Secretariat's generation and real send.
+  async function advanceUrgentStockOrder(tx: Queryable, orderId: number, userId: number, withdrawalId?: string) {
+    const proof = await readUrgentOrderStockProof(tx, orderId, withdrawalId);
+    if (!proof) return false;
+    await prepareStockOnlyCustomerOrderCheckpoints({ tx, commande_id: orderId, user_id: userId });
+    const transition = await repoEnsureCommandeWorkflowStatus({
+      tx, commande_id: orderId, user_id: userId, nouveau_statut: "AR_PRET", cause: "customer_order_launch",
+      commentaire: "Prélèvement urgent confirmé. Le stock couvre la commande et l’accusé de réception reste à envoyer.",
+    });
+    if (!transition.changed) throw new HttpError(409, "URGENCY_WORKFLOW_CHANGED", "Actualisez la commande avant de reprendre.");
+    const eventId = await insertCommandeEvent(tx, {
+      commande_id: orderId, event_type: "WORKFLOW_ACTION", user_id: userId,
+      old_values: { statut: "ATTENTE_PLANNING", checkpoint_code: "planning_validation" },
+      new_values: { statut: "AR_PRET", action: "urgent_stock_handover", next_checkpoint_code: "ar_sent", ...proof },
+    });
+    if (!eventId) throw new Error("COMMANDE_EVENT_INSERT_FAILED");
+    for (const notification of transition.notifications) {
+      await enqueueAppNotificationCreated(tx, notification.user_id, notification, {
+        deduplicationKey: `notification:${notification.id}`,
+      });
+    }
+    await enqueueEntityChanged(tx, {
+      entityType: "COMMANDE_CLIENT", entityId: String(orderId), action: "updated", module: "commandes-clients",
+      at: new Date().toISOString(), invalidateKeys: ["commandes:list", `commandes:detail:${orderId}`, `commandes:workflow:${orderId}`],
+    }, { deduplicationKey: `commande-event:${eventId}` });
+    return true;
+  }
+
   async function prepareStockOnlyCustomerOrderCheckpoints(params: { tx: Queryable; commande_id: number; user_id: number }) {
     await params.tx.query(
       `
@@ -606,6 +640,7 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
     client_id: string | null;
     order_type: string | null;
     fulfilment_mode?: string | null;
+    internal_stock?: boolean;
     statut: CommandeWorkflowStatus;
     raw_statut: string | null;
     ar_sent_at?: string | null;
@@ -704,6 +739,7 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
       client_id: string | null;
       order_type: string | null;
       fulfilment_mode: string | null;
+      internal_stock: boolean;
       raw_statut: string | null;
       ar_sent_at: string | null;
       updated_at: string | null;
@@ -715,6 +751,7 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
           cc.client_id,
           cc.order_type,
           cc.fulfilment_mode,
+          ${internalStockOrderSql} AS internal_stock,
           cc.ar_sent_at::text,
           cc.updated_at::text,
           st.nouveau_statut AS raw_statut
@@ -741,6 +778,7 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
       client_id: row.client_id,
       order_type: row.order_type,
       fulfilment_mode: row.fulfilment_mode,
+      internal_stock: row.internal_stock,
       raw_statut: row.raw_statut,
       ar_sent_at: row.ar_sent_at,
       updated_at: row.updated_at,
@@ -808,7 +846,9 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
     if (isSupplierDropship(fulfilment.rows[0]?.fulfilment_mode)) return;
     const activeAssigned = { value: false };
     for (const checkpoint of COMMANDE_WORKFLOW_CHECKPOINTS) {
-      const status = checkpointSeedStatus(checkpoint.status_when_done, currentStatus, activeAssigned);
+      const status = currentStatus === "MIS_EN_STOCK" && ["delivery", "invoicing"].includes(checkpoint.code)
+        ? "skipped"
+        : checkpointSeedStatus(checkpoint.status_when_done, currentStatus, activeAssigned);
       await tx.query(
         `
           INSERT INTO public.commande_client_workflow_checkpoint (
@@ -883,6 +923,13 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
     checkpoints: ReturnType<typeof mapWorkflowCheckpoint>[],
     viewer?: { user_id: number; user_role: string | null | undefined }
   ) {
+    if (header.internal_stock) {
+      checkpoints = checkpoints.map(cp => cp.checkpoint_code === "delivery"
+        ? { ...cp, label: "Livraison non requise", action_key: null, action_label: null }
+        : cp.checkpoint_code === "quality_control"
+          ? { ...cp, label: "Qualité et mise en stock", action_key: null, action_label: null }
+          : cp);
+    }
     const activeCheckpoint =
       checkpoints.find((checkpoint) => checkpoint.status === "active" || checkpoint.status === "blocked") ??
       checkpoints.find((checkpoint) => checkpoint.status === "pending") ??
@@ -1119,7 +1166,7 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
         responsible_role: before.responsible_role,
         assigned_user_id: before.assigned_user_id,
       })) {
-        throw new HttpError(403, "WORKFLOW_CHECKPOINT_FORBIDDEN", "This checkpoint is assigned to another role or user.");
+        throw new HttpError(403, "WORKFLOW_CHECKPOINT_FORBIDDEN", "Cette étape est attribuée à un autre rôle ou à un autre utilisateur.");
       }
 
       if (body.metadata && ["previous_status_before_block", "stock_only_flow", "flow_version", "commercial_validation"]
@@ -1364,9 +1411,9 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
       assertCommercialOnlyDropship(header.fulfilment_mode);
       await repoEnsureCommandeWorkflowCheckpoints(client, commandeId, header.statut);
 
-      const checkpointRes = await client.query<{ status: string; responsible_role: string; assigned_user_id: number | null }>(
+      const checkpointRes = await client.query<{ status: string; responsible_role: string; assigned_user_id: number | null; stock_only: boolean }>(
         `
-          SELECT status, responsible_role, assigned_user_id::int AS assigned_user_id
+          SELECT status, responsible_role, assigned_user_id::int AS assigned_user_id, metadata @> '{"stock_only_flow":true}'::jsonb AS stock_only
           FROM public.commande_client_workflow_checkpoint
           WHERE commande_id = $1 AND checkpoint_code = $2
           FOR UPDATE
@@ -1381,12 +1428,12 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
         responsible_role: checkpoint.responsible_role,
         assigned_user_id: checkpoint.assigned_user_id,
       })) {
-        throw new HttpError(403, "WORKFLOW_CHECKPOINT_FORBIDDEN", "This checkpoint is assigned to another role or user.");
+        throw new HttpError(403, "WORKFLOW_CHECKPOINT_FORBIDDEN", "Cette étape est attribuée à un autre rôle ou à un autre utilisateur.");
       }
       if (checkpoint.status === "blocked") {
         throw new HttpError(409, "CHECKPOINT_BLOCKED", "Resolve the blocker before running this workflow action");
       }
-      if (checkpoint.status === "done") {
+      if (checkpoint.status === "done" || (checkpoint.status === "skipped" && checkpoint.stock_only && action.key === "validate_planning")) {
         const checkpoints = await loadCommandeWorkflowCheckpoints(client, commandeId);
         return {
           workflow: buildWorkflowView(header, checkpoints, { user_id: userId, user_role: userRole }),
@@ -1407,10 +1454,31 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
       // These milestones cannot be completed by the role panel alone. The
       // readiness proof is recomputed under the command lock, so a direct API
       // call has exactly the same gates as the official planning/AR flows.
-      if (action.key === "validate_planning") await assertOrderManufacturingPlanned(client, commandeId);
+      if (action.key === "validate_planning") {
+        if (header.statut === "ATTENTE_PLANNING" && header.order_type === "FERME" &&
+            await advanceUrgentStockOrder(client, commandeId, userId)) {
+          const checkpoints = await loadCommandeWorkflowCheckpoints(client, commandeId);
+          return {
+            workflow: buildWorkflowView({ ...header, statut: "AR_PRET", raw_statut: "AR_PRET" }, checkpoints,
+              { user_id: userId, user_role: userRole }),
+            idempotent_replay: false,
+          };
+        }
+        await assertOrderManufacturingPlanned(client, commandeId);
+      }
       if (action.key === "start_production") await assertCommandeProductionStarted(client, commandeId);
       if (action.key === "complete_production") await assertCommandeProductionCompleted(client, commandeId);
-      if (action.key === "validate_quality") await assertCommandeQualityReleased(client, commandeId);
+      const stockReceipt = header.internal_stock && action.key === "validate_quality";
+      if (header.internal_stock && (action.key === "mark_delivered" || action.key === "mark_invoiced")) {
+        throw new HttpError(409, "INTERNAL_STOCK_ONLY", "La mise en stock se fait depuis les OF de la commande interne.");
+      }
+      // A hold or a non-conformity may have been opened between the automatic
+      // milestone and manual archive. Do not lose that information.
+      const archiveStock = header.internal_stock && action.key === "archive" && header.statut === "MIS_EN_STOCK";
+      if (action.key === "validate_quality" || archiveStock) await assertCommandeQualityReleased(client, commandeId);
+      if ((stockReceipt || archiveStock) && !(await internalStockCovered(client, commandeId))) {
+        throw new HttpError(409, "INTERNAL_STOCK_INCOMPLETE", "Terminez les OF et réceptionnez toutes les pièces libérées avant l’archivage.");
+      }
       if (action.key === "mark_delivered") await assertCommandeFullyShipped(client, commandeId);
       if (action.key === "mark_invoiced") await assertCommandeFullyInvoiced(client, commandeId);
 
@@ -1430,12 +1498,14 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
         : null;
 
       const internalOrder = String(header.order_type ?? "").toUpperCase() === "INTERNE";
-      const nextCheckpointCode = internalOrder && action.key === "validate_planning"
+      const targetStatus = stockReceipt ? "MIS_EN_STOCK" : action.target_status;
+      const nextCheckpointCode = stockReceipt ? "archive" : internalOrder && action.key === "validate_planning"
         ? "production_launch"
         : action.next_checkpoint_code;
       let transitionCause: CommandeWorkflowTransitionCause = "checkpoint";
       if (internalOrder && action.key === "validate_planning") transitionCause = "internal_planning_validation";
       if (internalOrder && action.key === "start_production") transitionCause = "internal_production_launch";
+      if (stockReceipt) transitionCause = "internal_stock_receipt";
       if (internalOrder && action.key === "archive") transitionCause = "internal_archive";
 
       await client.query(
@@ -1469,14 +1539,15 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
           ]
         );
       }
+      if (stockReceipt) await skipInternalShipping(client, commandeId, userId);
       await activateNextCheckpoint(client, commandeId, nextCheckpointCode);
 
       const transition = await repoEnsureCommandeWorkflowStatus({
         tx: client,
         commande_id: commandeId,
-        nouveau_statut: action.target_status,
+        nouveau_statut: targetStatus,
         cause: transitionCause,
-        commentaire: body.commentaire ?? action.label,
+        commentaire: body.commentaire ?? (stockReceipt ? "Mise en stock complète après libération qualité." : action.label),
         user_id: userId,
       });
       notifications = [...transition.notifications];
@@ -1506,7 +1577,7 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
         event_type: "WORKFLOW_ACTION",
         old_values: { statut: header.statut, checkpoint_code: action.checkpoint_code },
         new_values: {
-          statut: action.target_status,
+          statut: targetStatus,
           action: action.key,
           next_checkpoint_code: nextCheckpointCode,
           stock_analysis: stockAnalysisResult,
@@ -1517,7 +1588,7 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
 
       const checkpoints = await loadCommandeWorkflowCheckpoints(client, commandeId);
       const workflow = buildWorkflowView(
-        { ...header, statut: action.target_status, raw_statut: action.target_status },
+        { ...header, statut: targetStatus, raw_statut: targetStatus },
         checkpoints,
         { user_id: userId, user_role: userRole }
       );
@@ -1547,6 +1618,7 @@ export function createCommandeWorkflowRepository(dependencies: CommandeWorkflowR
     advanceInternalOrderWorkflowAfterGeneration,
     repairLegacyNoOperationPlanningBypass,
     advanceCustomerOrderWorkflowAfterLaunch,
+    advanceUrgentStockOrder,
     prepareStockOnlyCustomerOrderCheckpoints,
     isSupplierDropship,
     assertCommercialOnlyDropship,

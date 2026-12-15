@@ -1,3 +1,5 @@
+import { matchManualOrderReservation } from "./manual-order-reservation.repository"
+import { executionSources } from "../../commande-client/repository/commande-client-execution.sql"
 import { completedDeliveryLine, noOpenDeliveryProduction, WITHDRAWN_URGENT_RESERVATION_SQL } from "./urgent-reservation.sql"
 import { stockLotTraceReferenceValuesSql } from "../../../shared/provenance/stock-lot-trace.sql";
 import fs from "node:fs/promises"
@@ -37,14 +39,12 @@ import {
 import { isLivraisonTransitionAllowed } from "../domain/livraisons-policy"
 import { deliveryContractBoundary, deliveryContractGroupKey } from "../domain/delivery-contract-boundary"
 import { assertDeliveryContractBoundary } from "./delivery-contract-boundary.repository"
-import { readDeliveryContractBoundary } from "./delivery-contract-boundary.repository"
+import { assertDeliveryDraftSources, missingDeliverySource } from "./delivery-draft-sources.repository"
+import { departureMatchesScan, isCurrentLotScan } from "../domain/delivery-lot-verification"
 import {
   assertDeliveryCustomerAcknowledgement,
-  customerAcknowledgementBlocker,
-  hasMissingCustomerAcknowledgement,
-  readDeliveryCustomerAcknowledgementSources,
 } from "./delivery-customer-acknowledgement.repository"
-import { assertDeliveryPrepaymentBoundary, lockDeliveryPrepaymentRead, lockDeliveryPrepaymentSources, readDeliveryPrepaymentBoundary, type DeliveryPrepaymentControl } from "./delivery-prepayment-boundary.repository"
+import { assertDeliveryPrepaymentBoundary, lockDeliveryPrepaymentRead, lockDeliveryPrepaymentSources, type DeliveryPrepaymentControl } from "./delivery-prepayment-boundary.repository"
 import { readProformaOrderSources } from "../../facturation/repository/proforma-source.repository"
 import { withDeliveryReadSnapshot } from "./delivery-read-snapshot.repository"
 import { remainingReservedQuantitySql } from "./delivery-quantity-projections.sql"
@@ -55,6 +55,8 @@ import {
   stockTargetKey,
 } from "../../stock/repository/stock.repository"
 import {
+  assertShipmentLots,
+  readShipmentPolicy,
   prepareLivraisonInTransaction,
   releaseLivraisonReservationsInTransaction,
 } from "./livraisons-shipment.repository"
@@ -321,7 +323,7 @@ function resolveDirectAllocationSource(
   inputArticleId: string
 ): number | null {
   const context = snapshot.rows[0]
-  if (!context) return null
+  if (!context?.line_commande_ligne_id) missingDeliverySource()
   const candidates = snapshot.rows.filter((row): row is DirectAllocationSourceRow & { candidate_id: string } => row.candidate_id !== null)
   const matching = candidates.filter(candidate =>
     context.line_commande_ligne_id !== null &&
@@ -474,6 +476,7 @@ async function insertLines(client: PoolClient, bonLivraisonId: string, lignes: I
 export async function repoCreateLivraison(input: CreateLivraisonBodyDTO, userId: number): Promise<{ id: string }> {
   const db = await pool.connect()
   return withRealtimeOutboxTransaction(db, async (db) => {
+    await assertDeliveryDraftSources(db, input)
     const numero = await generateBlCode(db)
     const statut: BonLivraisonStatut = "DRAFT"
 
@@ -665,6 +668,8 @@ export async function repoAddLivraisonLine(
       throw new HttpError(409, "LOCKED", "Add line is only allowed when statut=DRAFT")
     }
 
+    await assertDeliveryDraftSources(db, { client_id: current.client_id, lignes: [input] })
+
     const ordreRes = await db.query<{ next_ordre: number }>(
       `SELECT COALESCE(MAX(ordre), 0)::int + 1 AS next_ordre FROM bon_livraison_ligne WHERE bon_livraison_id = $1::uuid`,
       [bonLivraisonId]
@@ -762,6 +767,14 @@ export async function repoUpdateLivraisonLine(
     const current = currentRes.rows[0] ?? null
     if (!current) {
       return null
+    }
+
+    if (patch.commande_ligne_id !== undefined && String(patch.commande_ligne_id) !== current.commande_ligne_id) {
+      const allocated = await db.query("SELECT 1 FROM public.bon_livraison_ligne_allocations WHERE bon_livraison_ligne_id = $1::uuid LIMIT 1", [lineId])
+      if (allocated.rows.length) {
+        throw new HttpError(409, "DELIVERY_ALLOCATION_SOURCE_LOCKED", "Retirez les allocations de cette ligne avant de modifier sa provenance.")
+      }
+      await assertDeliveryDraftSources(db, { client_id: header.client_id, lignes: [patch] })
     }
 
     const fields: string[] = []
@@ -1123,8 +1136,13 @@ export async function repoCreateLivraisonLineAllocation(
     // *for this non-reserving validation* so the status guard does not make
     // the required LOT_RELEASE scope impossible to create. Preparation and
     // shipment use the persisted QUARANTAINE status and remain fail-closed.
+    const existing = await matchManualOrderReservation(db, {
+      source: commandeLigneAffaireAllocationId, batch: stockBatchId, article: input.article_id,
+      lot: input.lot_id ?? null, location: source.location_id, quantity: input.quantite,
+    })
+    const available = existing ? { ...state, qty_reserved: Math.max(0, state.qty_reserved - input.quantite) } : state
     assertStockConsumptionAllowed(
-      quarantinedQualityScopeAllocation ? { ...state, lot_status: "LIBERE" } : state,
+      quarantinedQualityScopeAllocation ? { ...available, lot_status: "LIBERE" } : available,
       { movement_type: "RESERVE", qty: input.quantite }
     )
 
@@ -2170,6 +2188,8 @@ export type PreparationCartItem = {
   tr_reference: string | null
   verified_qty: number
   verified_at: string | null
+  pick_id?: string
+  pick_size?: number
 }
 
 /** Distinguishes BLs created by the reservation-cart command from historical
@@ -2192,7 +2212,7 @@ function normalizeScope(value: string | null | undefined): "OLD" | "NEW" {
   return value === "OLD" ? "OLD" : "NEW"
 }
 
-function preparationPreviewHash(params: { shipping_version: number; allocations: unknown[]; prepayment?: DeliveryPrepaymentControl }): string {
+function preparationPreviewHash(params: { shipping_version: number; allocations: unknown[]; prepayment?: DeliveryPrepaymentControl; shipment?: string }): string {
   return crypto.createHash("sha256").update(JSON.stringify(params)).digest("hex")
 }
 
@@ -2221,6 +2241,17 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
     return `$${values.length}`
   }
   if (filters.commande_id) where.push(`a.commande_id = ${push(filters.commande_id)}::bigint`)
+  if (filters.manual_commande_ligne_id) {
+    // Match the untouched order holds that a manual line can reuse in full.
+    // The allocation and READY transaction check the lot and quantity again under lock.
+    where.push(`a.commande_ligne_id = ${push(filters.manual_commande_ligne_id)}::bigint
+      AND r.commande_ligne_id = a.commande_ligne_id
+      AND r.source_type = 'COMMANDE_LIGNE' AND r.bon_livraison_ligne_id IS NULL
+      AND r.qty_consumed = 0 AND r.qty_prepared = 0
+      AND r.stock_batch_id IS NOT NULL AND r.lot_id IS NOT NULL AND l.lot_status = 'LIBERE'
+      AND (r.affaire_id IS NULL OR r.affaire_id = a.livraison_affaire_id)
+      AND r.livraison_affaire_id = a.livraison_affaire_id`)
+  }
   if (filters.reservation_ids?.length) where.push(`r.id = ANY(${push(filters.reservation_ids)}::uuid[])`)
   if (filters.affaire_id) where.push(`r.livraison_affaire_id = ${push(filters.affaire_id)}::bigint`)
   if (filters.client_id) where.push(`cc.client_id::text = ${push(filters.client_id)}::text`)
@@ -2289,6 +2320,7 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
     requested_qty: number
     reserved_qty: number
     deliverable_qty: number
+    qty_consumed: number
     lot_id: string | null
     lot_code: string | null
     source_scope: string | null
@@ -2331,6 +2363,7 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
         a.qty_ordered::float8 AS requested_qty,
         (${remainingReservedQuantitySql})::float8 AS reserved_qty,
         (r.qty_reserved - r.qty_consumed - r.qty_prepared)::float8 AS deliverable_qty,
+        r.qty_consumed::float8 AS qty_consumed,
         r.lot_id::text AS lot_id,
         l.lot_code,
         COALESCE(r.source_scope, l.source_scope, 'NEW') AS source_scope,
@@ -2338,8 +2371,8 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
         COALESCE(m.code, m.code_magasin) AS magasin_code,
         e.id::bigint::int AS emplacement_id,
         e.code AS emplacement_code,
-        r.of_id::bigint::int AS of_id,
-        COALESCE(NULLIF(ofa.numero, ''), lot_trace.of_reference) AS of_numero,
+        COALESCE(produced.id,r.of_id)::bigint::int AS of_id,
+        COALESCE(produced.numero, NULLIF(ofa.numero, ''), lot_trace.of_reference) AS of_numero,
         COALESCE(lot_trace.mp_reference, NULLIF(l.mp_reference, '')) AS mp_reference,
         COALESCE(lot_trace.tr_reference, NULLIF(l.tr_reference, '')) AS tr_reference,
         v.created_at::text AS verified_at,
@@ -2359,13 +2392,21 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
       LEFT JOIN public.magasins m ON m.id = e.magasin_id
       LEFT JOIN public.ordres_fabrication ofa ON ofa.id = r.of_id
       LEFT JOIN LATERAL (
+        SELECT actual.id,actual.numero FROM (${executionSources}) shared
+        JOIN public.ordres_fabrication actual ON actual.id=shared.producer_id
+        JOIN public.of_output_lots output ON output.of_id=actual.id AND output.lot_id=r.lot_id
+        WHERE shared.source_id=r.of_id LIMIT 1
+      ) produced ON true
+      LEFT JOIN LATERAL (
         SELECT COALESCE(sum(greatest(
-          COALESCE(parent_of.quantite_lancee, 0)
-          - COALESCE(parent_of.quantite_bonne, 0)
-          - COALESCE(parent_of.quantite_rebut, 0),
+          COALESCE(covered.quantity-covered.received_quantity,
+            COALESCE(parent_of.quantite_lancee, 0)
+            - COALESCE(parent_of.quantite_bonne, 0)
+            - COALESCE(parent_of.quantite_rebut, 0)),
           0
         )), 0)::float8 AS remaining_production_qty
         FROM public.ordres_fabrication parent_of
+        LEFT JOIN (${executionSources}) covered ON covered.source_id=parent_of.id
         JOIN public.affaire child_affaire ON child_affaire.id = parent_of.affaire_id
         WHERE child_affaire.parent_affaire_id = parent_af.id
           AND parent_of.statut::text <> 'ANNULE'
@@ -2448,7 +2489,8 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
   return {
     items: rows.rows.map((row) => {
       const snapshot = isRecord(row.verification_snapshot) ? row.verification_snapshot : {}
-      const provenanceMatches = (snapshot.mp_reference ?? null) === (row.mp_reference ?? null)
+      const provenanceMatches = !snapshot.correction && isCurrentLotScan(snapshot, row.qty_consumed)
+        && (snapshot.mp_reference ?? null) === (row.mp_reference ?? null)
         && (snapshot.tr_reference ?? null) === (row.tr_reference ?? null)
         && snapshot.lot_code === row.lot_code
       const verifiedQty =
@@ -2504,6 +2546,8 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
         tr_reference: row.tr_reference,
         verified_qty: verifiedQty,
         verified_at: provenanceMatches ? row.verified_at : null,
+        ...(provenanceMatches && typeof snapshot.pick_id === "string" && Array.isArray(snapshot.pick_reservation_ids)
+          ? {pick_id: snapshot.pick_id, pick_size: snapshot.pick_reservation_ids.length} : {}),
       }
     }),
     total: Number(count.rows[0]?.total ?? 0),
@@ -2514,12 +2558,20 @@ export async function repoVerifyPreparationLot(
   body: VerifyPreparationLotBodyDTO,
   userId: number
 ): Promise<{ reservation_id: string; verified_qty: number; snapshot: Record<string, unknown> }> {
+  const selected = new Map<string, number>([[body.reservation_id, body.qty]])
+  for (const item of body.also_verify ?? []) {
+    if (selected.has(item.reservation_id)) throw new HttpError(400, "DUPLICATE_RESERVATION", "Réservation répétée.")
+    selected.set(item.reservation_id, item.qty)
+  }
   const db = await pool.connect()
   try {
     await db.query("BEGIN")
     const locked = await db.query<{
       reservation_id: string
       qty_available: number
+      qty_consumed: number
+      client_id: string
+      delivery_address_id: string | null
       lot_code: string | null
       lot_id: string | null
       of_numero: string | null
@@ -2532,16 +2584,28 @@ export async function repoVerifyPreparationLot(
         SELECT
           r.id::text AS reservation_id,
           (r.qty_reserved - r.qty_consumed - r.qty_prepared)::float8 AS qty_available,
+          r.qty_consumed::float8 AS qty_consumed,
+          cc.client_id::text AS client_id,
+          COALESCE(cc.destinataire_id,c.delivery_address_id)::text AS delivery_address_id,
           l.lot_code,
           l.id::text AS lot_id,
-          COALESCE(NULLIF(ofa.numero, ''), lot_trace.of_reference) AS of_numero,
+          COALESCE(produced.numero, NULLIF(ofa.numero, ''), lot_trace.of_reference) AS of_numero,
           COALESCE(lot_trace.mp_reference, NULLIF(l.mp_reference, '')) AS mp_reference,
           COALESCE(lot_trace.tr_reference, NULLIF(l.tr_reference, '')) AS tr_reference,
           r.article_id::text AS article_id,
           r.source_scope
         FROM public.stock_reservations r
         JOIN public.lots l ON l.id = r.lot_id
+        JOIN public.commande_ligne_affaire_allocation alloc ON alloc.id = r.commande_ligne_affaire_allocation_id
+        JOIN public.commande_client cc ON cc.id = alloc.commande_id
+        LEFT JOIN public.clients c ON c.client_id = cc.client_id
         LEFT JOIN public.ordres_fabrication ofa ON ofa.id = r.of_id
+      LEFT JOIN LATERAL (
+        SELECT actual.id,actual.numero FROM (${executionSources}) shared
+        JOIN public.ordres_fabrication actual ON actual.id=shared.producer_id
+        JOIN public.of_output_lots output ON output.of_id=actual.id AND output.lot_id=r.lot_id
+        WHERE shared.source_id=r.of_id LIMIT 1
+      ) produced ON true
         LEFT JOIN LATERAL (
           SELECT
             (
@@ -2578,53 +2642,69 @@ export async function repoVerifyPreparationLot(
               ) distinct_tr(reference_value)
             ) AS tr_reference
         ) lot_trace ON r.lot_id IS NOT NULL
-        WHERE r.id = $1::uuid AND r.status = 'ACTIVE'
+        WHERE r.id = ANY($1::uuid[]) AND r.status = 'ACTIVE'
+        ORDER BY r.id
         FOR UPDATE OF r, l
       `,
-      [body.reservation_id]
+      [[...selected.keys()].sort()]
     )
-    const reservation = locked.rows[0] ?? null
-    if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND", "Active reservation not found")
-    if (!reservation.lot_code || reservation.lot_code !== body.scanned_lot_code) {
-      throw new HttpError(409, "LOT_SCAN_MISMATCH", "The scanned lot does not match the reserved lot")
+    const main = locked.rows.find(row => row.reservation_id === body.reservation_id)
+    if (!main || locked.rows.length !== selected.size) {
+      throw new HttpError(404, "RESERVATION_NOT_FOUND", "Réservation active introuvable.")
     }
-    if (body.of_number !== undefined && body.of_number !== reservation.of_numero) {
-      throw new HttpError(409, "OF_SCAN_MISMATCH", "The scanned OF does not match the reserved lot")
-    }
-    // MP/TR are not client-authored traceability values.  A scan may confirm
-    // the authoritative lot metadata, but cannot overwrite it; the controlled
-    // correction endpoint is the only place where that source can change.
-    if (body.mp_reference !== undefined && body.mp_reference !== reservation.mp_reference) {
-      throw new HttpError(409, "MP_SCAN_MISMATCH", "The scanned MP reference does not match the reserved lot")
-    }
-    if (body.tr_reference !== undefined && body.tr_reference !== reservation.tr_reference) {
-      throw new HttpError(409, "TR_SCAN_MISMATCH", "The scanned TR reference does not match the reserved lot")
-    }
-    if (body.qty > Number(reservation.qty_available) + 1e-9) {
-      throw new HttpError(409, "RESERVED_QTY_EXCEEDED", "Verified quantity exceeds the active reservation")
-    }
-    const snapshot: Record<string, unknown> = {
-      reservation_id: reservation.reservation_id,
-      lot_id: reservation.lot_id,
-      lot_code: reservation.lot_code,
-      article_id: reservation.article_id,
-      of_number: reservation.of_numero,
-      mp_reference: reservation.mp_reference,
-      tr_reference: reservation.tr_reference,
-      source_scope: normalizeScope(reservation.source_scope),
-      verified_qty: body.qty,
-      verified_at: new Date().toISOString(),
-    }
-    await db.query(
-      `
-        INSERT INTO public.stock_reservation_verifications (
+    const pickId = crypto.randomUUID()
+    const verifiedAt = new Date().toISOString()
+    const reservationIds = [...selected.keys()].sort()
+    let receipt: Record<string, unknown> | null = null
+    for (const reservation of locked.rows) {
+      if (!reservation.lot_code || reservation.lot_code !== body.scanned_lot_code) {
+        throw new HttpError(409, "LOT_SCAN_MISMATCH", "Le code lu ne correspond pas au lot réservé.")
+      }
+      if (reservation.lot_id !== main.lot_id || reservation.article_id !== main.article_id ||
+          reservation.client_id !== main.client_id || reservation.delivery_address_id !== main.delivery_address_id) {
+        throw new HttpError(409, "LOT_SCAN_MISMATCH", "Seules les réservations du même lot pour la même destination peuvent être vérifiées ensemble.")
+      }
+      if (reservation === main && body.of_number !== undefined && body.of_number !== reservation.of_numero) {
+        throw new HttpError(409, "OF_SCAN_MISMATCH", "L’OF ne correspond pas au lot réservé.")
+      }
+      // Le code du lot ne peut jamais réécrire les références physiques de traçabilité.
+      if (body.mp_reference !== undefined && body.mp_reference !== reservation.mp_reference) {
+        throw new HttpError(409, "MP_SCAN_MISMATCH", "La référence matière ne correspond pas au lot réservé.")
+      }
+      if (body.tr_reference !== undefined && body.tr_reference !== reservation.tr_reference) {
+        throw new HttpError(409, "TR_SCAN_MISMATCH", "La référence de traitement ne correspond pas au lot réservé.")
+      }
+      const qty = selected.get(reservation.reservation_id)
+      if (!qty || qty > Number(reservation.qty_available) + 1e-9) {
+        throw new HttpError(409, "RESERVED_QTY_EXCEEDED", "La quantité dépasse la réservation disponible.")
+      }
+      const snapshot: Record<string, unknown> = {
+        reservation_id: reservation.reservation_id,
+        lot_id: reservation.lot_id,
+        lot_code: reservation.lot_code,
+        article_id: reservation.article_id,
+        of_number: reservation.of_numero,
+        mp_reference: reservation.mp_reference,
+        tr_reference: reservation.tr_reference,
+        source_scope: normalizeScope(reservation.source_scope),
+        verified_qty: qty,
+        qty_consumed_at_scan: Number(reservation.qty_consumed),
+        verified_at: verifiedAt,
+        verified_by: userId,
+        pick_id: pickId,
+        pick_reservation_ids: reservationIds,
+      }
+      await db.query(
+        `INSERT INTO public.stock_reservation_verifications (
           reservation_id, verified_qty, scanned_lot_code, snapshot, verified_by
-        ) VALUES ($1::uuid,$2,$3,$4::jsonb,$5)
-      `,
-      [body.reservation_id, body.qty, body.scanned_lot_code, JSON.stringify(snapshot), userId]
-    )
+        ) VALUES ($1::uuid,$2,$3,$4::jsonb,$5)`,
+        [reservation.reservation_id, qty, body.scanned_lot_code, JSON.stringify(snapshot), userId]
+      )
+      if (reservation === main) receipt = snapshot
+    }
+    if (!receipt) throw new Error("Missing lot verification")
     await db.query("COMMIT")
-    return { reservation_id: body.reservation_id, verified_qty: body.qty, snapshot }
+    return { reservation_id: main.reservation_id, verified_qty: body.qty, snapshot: receipt }
   } catch (err) {
     await db.query("ROLLBACK")
     throw err
@@ -3609,6 +3689,9 @@ export async function repoCorrectPreparationStock(params: {
 }
 
 type LockedReservationForDelivery = {
+  lot_code: string | null
+  verification_id: string | null
+  qty_consumed: number
   reservation_id: string
   qty_available: number
   commande_id: number
@@ -3631,6 +3714,7 @@ type LockedReservationForDelivery = {
   magasin_id: string | null
   emplacement_id: number | null
   verified_at: string | null
+  verified_by: number | null
   verification_snapshot: unknown | null
 }
 
@@ -3722,6 +3806,7 @@ export async function repoCreateLivraisonFromReservations(params: {
         SELECT
           r.id::text AS reservation_id,
           (r.qty_reserved - r.qty_consumed - r.qty_prepared)::float8 AS qty_available,
+          r.qty_consumed::float8 AS qty_consumed,
           a.commande_id::bigint::int AS commande_id,
           cc.client_id::text AS client_id,
           COALESCE(contract_call.contract_id,legacy_contract.contract_id)::text AS contract_id,
@@ -3742,6 +3827,9 @@ export async function repoCreateLivraisonFromReservations(params: {
           e.magasin_id::text AS magasin_id,
           e.id::bigint::int AS emplacement_id,
           v.created_at::text AS verified_at,
+          v.verified_by,
+          v.stable_id AS verification_id,
+          physical_lot.lot_code,
           v.snapshot AS verification_snapshot
         FROM public.stock_reservations r
         JOIN public.commande_ligne_affaire_allocation a ON a.id = r.commande_ligne_affaire_allocation_id
@@ -3751,14 +3839,15 @@ export async function repoCreateLivraisonFromReservations(params: {
         LEFT JOIN public.client_contract_calls contract_call ON contract_call.commande_id=cc.id
         LEFT JOIN public.client_contract_legacy_orders legacy_contract ON legacy_contract.commande_id=cc.id
         LEFT JOIN public.emplacements e ON e.location_id = r.location_id
+        JOIN public.lots physical_lot ON physical_lot.id = r.lot_id AND physical_lot.article_id = r.article_id
         LEFT JOIN LATERAL (
-          SELECT revision.created_at, revision.snapshot
+          SELECT revision.created_at, revision.snapshot, revision.verified_by, revision.stable_id
           FROM (
-            SELECT sv.created_at, sv.snapshot, sv.id::text AS stable_id
+            SELECT sv.created_at, sv.snapshot, sv.id::text AS stable_id, sv.verified_by
             FROM public.stock_reservation_verifications sv
             WHERE sv.reservation_id = r.id
             UNION ALL
-            SELECT sc.created_at, sc.new_snapshot AS snapshot, sc.id::text AS stable_id
+            SELECT sc.created_at, sc.new_snapshot AS snapshot, sc.id::text AS stable_id, sc.actor_user_id AS verified_by
             FROM public.stock_reservation_corrections sc
             WHERE sc.reservation_id = r.id
           ) revision
@@ -3769,7 +3858,7 @@ export async function repoCreateLivraisonFromReservations(params: {
           AND r.status = 'ACTIVE'
           AND r.qty_reserved > r.qty_consumed + r.qty_prepared
         ORDER BY r.id ASC
-        FOR UPDATE OF r, a
+        FOR UPDATE OF r, a, physical_lot
       `,
       [ids]
     )
@@ -3792,6 +3881,10 @@ export async function repoCreateLivraisonFromReservations(params: {
       if (row.delivery_address_id !== first.delivery_address_id) {
         throw new HttpError(409, "MIXED_DELIVERY_DESTINATION", "A delivery cart must target one delivery address")
       }
+    }
+    // A mixed cart has no valid common departure. Diagnose its destination
+    // before comparing each reservation with the set covered by its scan.
+    for (const row of locked.rows) {
       if (!row.lot_id || !row.stock_level_id || !row.stock_batch_id || !row.magasin_id || row.emplacement_id === null) {
         throw new HttpError(409, "RESERVATION_TRACEABILITY_INCOMPLETE", "Reservation cannot be prepared without lot, level, batch and location")
       }
@@ -3800,9 +3893,10 @@ export async function repoCreateLivraisonFromReservations(params: {
         throw new HttpError(409, "RESERVED_QTY_EXCEEDED", "Selected delivery quantity exceeds the active reservation")
       }
       const snapshot = isRecord(row.verification_snapshot) ? row.verification_snapshot : null
-      const verifiedQty = snapshot && typeof snapshot.verified_qty === "number" ? snapshot.verified_qty : 0
-      if (!row.verified_at || verifiedQty + 1e-9 < requested) {
-        throw new HttpError(409, "LOT_VERIFICATION_REQUIRED", "Each reserved lot must be verified before creating the BL")
+      const lot = locked.rows.filter(item => item.lot_id === row.lot_id)
+      if (!snapshot || snapshot.correction || !row.lot_code || snapshot.lot_code !== row.lot_code ||
+          !departureMatchesScan(row, lot, requested)) {
+        throw new HttpError(409, "LOT_VERIFICATION_REQUIRED", "Vérifiez à nouveau le lot et la quantité de ce départ avant de créer le bon de livraison.")
       }
     }
 
@@ -3902,7 +3996,7 @@ export async function repoCreateLivraisonFromReservations(params: {
         lineOrder += 1
       }
       const qty = Number(requestedById.get(row.reservation_id) ?? 0)
-      await db.query(
+      const allocation = await db.query<{ id: string }>(
         `
           INSERT INTO public.bon_livraison_ligne_allocations (
             bon_livraison_ligne_id, article_id, lot_id, quantite, unite,
@@ -3911,8 +4005,8 @@ export async function repoCreateLivraisonFromReservations(params: {
             verified_at, verified_by, verification_snapshot, created_by, updated_by
           ) VALUES (
             $1::uuid,$2::uuid,$3::uuid,$4,$5,$6::uuid,$7::uuid,$8::bigint,$9::uuid,
-            $10::uuid,$11::uuid,$12,$13::timestamptz,$14,$15::jsonb,$14,$14
-          )
+            $10::uuid,$11::uuid,$12,$13::timestamptz,$14,$15::jsonb,$16,$16
+          ) RETURNING id::text AS id
         `,
         [
           lineId,
@@ -3928,10 +4022,32 @@ export async function repoCreateLivraisonFromReservations(params: {
           row.stock_batch_id,
           row.allocation_id,
           row.verified_at,
-          userId,
+          row.verified_by,
           JSON.stringify(row.verification_snapshot ?? {}),
+          userId,
         ]
       )
+      const allocationId = allocation.rows[0]?.id
+      if (!allocationId || !row.verified_by) throw new Error("Missing verified allocation")
+      // Rattachement de la lecture au départ, avec le préparateur réel, même
+      // lorsque le BL est créé par un collègue. Un rejeu réutilise le reçu.
+      const proof = isRecord(row.verification_snapshot) ? row.verification_snapshot : {}
+      await insertEvent(db, {
+        bon_livraison_id: bonLivraisonId,
+        event_type: "PICK_CONFIRMED",
+        user_id: row.verified_by,
+        new_values: {
+          allocation_id: allocationId,
+          reservation_id: row.reservation_id,
+          lot_id: row.lot_id,
+          quantity: qty,
+          source: "RESERVATION_LOT",
+          input_method: proof.pick_id ? "SCANNER" : "MANUAL",
+          verification_id: row.verification_id,
+          verified_at: row.verified_at,
+          correlation_id: proof.pick_id ?? row.verification_id,
+        },
+      })
     }
 
     const previewInput = locked.rows.map((row) => ({
@@ -3987,10 +4103,11 @@ export async function repoCreateLivraisonFromReservations(params: {
 
 type LivraisonPreparationPreview = {
   can_ship: boolean
-  blockers: Array<{code:string;message:string;allocationId?:number}>
+  blockers: Array<{code:string;message:string;allocationId?:number;of_id?:number}>
   prepayment: DeliveryPrepaymentControl
   bon_livraison_id: string
   shipping_version: number
+  row_version: number
   preview_hash: string
   items: Array<{
     allocation_id: string
@@ -3999,80 +4116,53 @@ type LivraisonPreparationPreview = {
     lot_id: string
     lot_code: string
     verified_at: string | null
+    pick_confirmed_at: string | null
+    scan_required: boolean
+    can_confirm: boolean
     source_scope: "OLD" | "NEW"
   }>
 }
 
 export async function repoGetLivraisonPreparationPreview(bonLivraisonId: string, queryable: Queryable = pool): Promise<LivraisonPreparationPreview | null> {
   if (queryable === pool) return withDeliveryReadSnapshot(tx => repoGetLivraisonPreparationPreview(bonLivraisonId, tx))
-  const header = await queryable.query<{ id: string; shipping_version: number }>(
-    `SELECT id::text AS id, shipping_version FROM public.bon_livraison WHERE id = $1::uuid`,
-    [bonLivraisonId]
-  )
-  const current = header.rows[0] ?? null
-  if (!current) return null
-  const contract = await readDeliveryContractBoundary(queryable, bonLivraisonId)
-  const prepayment = await readDeliveryPrepaymentBoundary(queryable, bonLivraisonId)
-  const acknowledgementSources = await readDeliveryCustomerAcknowledgementSources(queryable, bonLivraisonId)
-  const blockers = [
-    ...(contract.blocker ? [contract.blocker] : []),
-    ...prepayment.blockers,
-    ...(hasMissingCustomerAcknowledgement(acknowledgementSources) ? [customerAcknowledgementBlocker] : []),
-  ]
-  const rows = await queryable.query<{
-    allocation_id: string
-    reservation_id: string | null
-    qty: number
-    lot_id: string | null
-    lot_code: string | null
-    stock_batch_id: string | null
-    verification_snapshot: unknown | null
-    verified_at: string | null
-    source_scope: string | null
-  }>(
-    `
-      SELECT
-        bla.id::text AS allocation_id,
-        bla.reservation_id::text AS reservation_id,
-        bla.quantite::float8 AS qty,
-        bla.lot_id::text AS lot_id,
-        l.lot_code,
-        bla.stock_batch_id::text AS stock_batch_id,
-        bla.verification_snapshot,
-        bla.verified_at::text AS verified_at,
-        COALESCE(r.source_scope, l.source_scope, 'NEW') AS source_scope
-      FROM public.bon_livraison_ligne_allocations bla
-      JOIN public.bon_livraison_ligne bll ON bll.id = bla.bon_livraison_ligne_id
-      LEFT JOIN public.stock_reservations r ON r.id = bla.reservation_id
-      LEFT JOIN public.lots l ON l.id = bla.lot_id
-      WHERE bll.bon_livraison_id = $1::uuid
-      ORDER BY bla.id ASC
-    `,
-    [bonLivraisonId]
-  )
-  const hashInput = rows.rows.map((row) => ({
+  const policy = await readShipmentPolicy(queryable, bonLivraisonId)
+  if (!policy) return null
+  const { snapshot, preview, qualityRelease } = policy
+  const shippingVersion = Number(snapshot.header.shipping_version)
+  const rows = [...snapshot.allocations].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  const hashInput = rows.map((row) => ({
     reservation_id: row.reservation_id,
-    qty: Number(row.qty),
+    qty: Number(row.quantite),
     lot_id: row.lot_id,
     stock_batch_id: row.stock_batch_id,
     verification: row.verification_snapshot,
   }))
-  const previewHash = preparationPreviewHash({ shipping_version: Number(current.shipping_version), allocations: hashInput, prepayment })
+  const canPrepare = snapshot.header.statut === "READY" && !snapshot.contract_boundary.blocker
+    && !preview.prepayment.blockers.length && (qualityRelease.state === "READY" || qualityRelease.state === "DEROGATED")
   return {
-    can_ship: blockers.length === 0 && rows.rows.length > 0,
-    blockers,
-    prepayment,
-    bon_livraison_id: current.id,
-    shipping_version: Number(current.shipping_version),
-    preview_hash: previewHash,
-    items: rows.rows.map((row) => ({
-      allocation_id: row.allocation_id,
+    can_ship: preview.can_ship,
+    blockers: preview.blockers.map(({ code, message, of_id }) => ({ code, message, ...(of_id ? {of_id} : {}) })),
+    prepayment: preview.prepayment,
+    bon_livraison_id: snapshot.header.id,
+    row_version: preview.row_version,
+    shipping_version: shippingVersion,
+    preview_hash: preparationPreviewHash({
+      shipping_version: shippingVersion, allocations: hashInput, prepayment: preview.prepayment,
+      shipment: preview.preview_hash,
+    }),
+    items: rows.map((row) => ({
+      allocation_id: row.id,
       reservation_id: row.reservation_id ?? "",
-      qty: Number(row.qty),
+      qty: Number(row.quantite),
       lot_id: row.lot_id ?? "",
       lot_code: row.lot_code ?? "",
       verified_at: row.verified_at,
-      source_scope: normalizeScope(row.source_scope),
+      pick_confirmed_at: row.pick_confirmed_at,
+      scan_required: !row.pick_confirmed,
+      can_confirm: canPrepare && !row.pick_confirmed && Boolean(row.verified_at)
+        && row.reservation_status === "ACTIVE" && !row.stock_movement_line_id
+        && !preview.blockers.some(blocker => blocker.allocation_id === row.id && blocker.code !== "PREPARATION_CONFIRMATION_REQUIRED"),
+      source_scope: normalizeScope(row.stock_scope),
     })),
   }
 }
@@ -4258,7 +4348,18 @@ export async function repoShipLivraison(params: {
       stock_batch_id: row.stock_batch_id,
       verification: row.verification_snapshot,
     }))
-    const actualPreviewHash = preparationPreviewHash({ shipping_version: Number(bl.shipping_version), allocations: previewAllocations, prepayment })
+    // The cart shares the same locked physical, quality and document decision as /shipment-preview.
+    const policy = await readShipmentPolicy(db, params.bon_livraison_id, true)
+    if (!policy || !policy.snapshot.header.reservation_cart || policy.snapshot.allocations.length !== allocationRows.rows.length) {
+      throw new HttpError(409, "PREPARATION_INVALID", "Les allocations du bon doivent toutes provenir de la préparation.")
+    }
+    if (!policy.preview.can_ship) {
+      throw new HttpError(409, "SHIPMENT_BLOCKED", "L’expédition est bloquée.", { blockers: policy.preview.blockers })
+    }
+    const actualPreviewHash = preparationPreviewHash({
+      shipping_version: Number(bl.shipping_version), allocations: previewAllocations, prepayment,
+      shipment: policy.preview.preview_hash,
+    })
     if (actualPreviewHash !== params.body.preview_hash) {
       throw new HttpError(409, "PREVIEW_STALE", "The delivery preparation changed since the preview")
     }
@@ -4294,6 +4395,8 @@ export async function repoShipLivraison(params: {
         throw new HttpError(409, "LOT_NOT_CONSUMABLE", "Only a released lot can be shipped")
       }
     }
+
+    await assertShipmentLots(db, policy)
 
     const issuedMovementIds: string[] = []
     const deliveredByOrderAllocation = new Map<number, number>()

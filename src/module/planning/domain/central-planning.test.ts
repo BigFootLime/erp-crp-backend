@@ -431,3 +431,80 @@ it("répartit deux échéances différentes si elles restent tenables et protèg
     dependencies:[edge],from,requested:[a,b].map(t=>({taskId:t.id,earliestStart:from}))};
   expect(schedule(input).forecasts.a.start).toBe(from);
 });
+
+describe("disponibilité des sous-ensembles", () => {
+  const mount = task("montage", {ofId: 2, priority: 3, resourceIds: ["machine:2"], eligibleResourceIds: ["machine:2"]})
+  const slot = {start: from, end: "2026-09-07T06:45:00.000Z"}
+  const component = task("pièce", {ofId: 1, forecast: slot})
+  const link = {predecessorId: component.id, successorId: mount.id, lagMinutes: 0,
+    componentSupply: true, releasedQuantity: 0, transferQuantity: null}
+  const input = {tasks:[mount, component], from, resources:[resource, {...resource,id:"machine:2"}],
+    dependencies:[link],limitToRequestedTasks:true,requested:[{taskId: mount.id, earliestStart:from}]}
+  it("ne traite jamais une projection seule comme une pièce engagée",()=>{
+    for(const manualPlacement of [true,false]){
+      const alone = schedule({...input,manualPlacement})
+      expect(alone.feasible).toBe(false)
+      expect(alone.conflicts[0].code).toBe("PREDECESSOR_UNAVAILABLE")
+      const together = schedule({...input,manualPlacement,requested:[...input.requested,{taskId:component.id,earliestStart:from}]})
+      expect(together.feasible).toBe(true)
+      expect(together.forecasts[component.id].end).toBe(together.forecasts[mount.id].start)
+    }
+  })
+  it("refuse de déplacer les composants après un montage déjà réservé hors sélection",()=>{
+    const result = schedule({...input,manualPlacement:true,tasks:[component,{...mount,commitment:"COMMITTED",committed:slot}],
+      requested:[{taskId:component.id,earliestStart:slot.end}]})
+    expect(result.feasible).toBe(false)
+    expect(result.conflicts.map(c=>c.code)).toContain("LOCKED_DEPENDENCY")
+  })
+})
+
+it("isole un montage historique hors de la sélection",()=>{
+  const fixed = {commitment:"COMMITTED" as const,committed:{start:from,end:"2026-09-07T06:45:00.000Z"}}
+  const result=schedule({tasks:[task("a",fixed),task("b",fixed),task("c")],resources:[resource],from,
+    dependencies:[{predecessorId:"a", successorId:"b",transferQuantity:null,releasedQuantity:0,lagMinutes:0,componentSupply:true}],
+    requested:[{taskId:"c",earliestStart:from}],limitToRequestedTasks:true})
+  expect(result.feasible).toBe(true)
+  expect(result.changes.map(c=>c.taskId)).toEqual(["c"])
+})
+
+describe("Série d’usinage sur deux OF", () => {
+  const phase = {
+    leader:"left",follower:"right",baseNumber:"OF1",additionalNumber:"OF2",
+    baseOfId:1,additionalOfId:2,baseQuantity:10,additionalQuantity:4,phase:20,groupId:"series",
+  };
+  const make = (left:boolean) => {
+    const quantity=left?10:4;
+    const id=left?phase.leader:phase.follower;
+    return task("op:"+id,{operationId:id,ofId:left?1:2,quantity,machiningSeries:phase,
+      estimate:estimateDuration({contextKey:id,routingSetupMinutes:10,routingUnitMinutes:2,
+        quantity,good:0,scrap:0,rework:0,observations:[]})});
+  };
+  const a=make(true),b=make(false);
+  const input={tasks:[a,b],resources:[resource],dependencies:[],from,
+    requested:[{taskId:b.id,earliestStart:from,autoAssign:true}]};
+  it("réserve une seule fois les 10 minutes de réglage et les 14 pièces",()=>{
+    const result=schedule(input);
+    expect(result.feasible).toBe(true);
+    expect(result.changes).toHaveLength(1);
+    expect(result.changes[0].taskId).toBe(a.id);
+    expect(result.forecasts[b.id]).toEqual(result.forecasts[a.id]);
+    expect(Date.parse(result.forecasts[b.id].end)-Date.parse(from)).toBe(38*60000);
+    expect(result.affected).toEqual([a.id,b.id]);
+    expect(a.quantity).toBe(10);
+  });
+  it("respecte la seconde disponibilité, les deux calendriers et les qualifications",()=>{
+    const later="2026-09-07T07:00:00.000Z";
+    const result=schedule({...input,tasks:[a,{...b,earliestStart:later}]});
+    expect(result.forecasts[a.id].start).toBe(later);
+    const singleQualified=schedule({...input,resources:[{...resource,qualifiedTaskIds:[a.id]}]});
+    expect(singleQualified.feasible).toBe(false);
+    expect(schedule({...input,tasks:[b]}).feasible).toBe(false);
+  });
+  it("refuse deux affectations incompatibles et ne fusionne aucune liaison simple",()=>{
+    const conflict=schedule({...input,requested:[a,b].map((t,index)=>({taskId:t.id,resourceIds:["machine:"+index],earliestStart:from}))});
+    expect(conflict.conflicts[0].code).toBe("MACHINING_SERIES_RESOURCE_CONFLICT");
+    const plain=schedule({...input,tasks:[a,b].map(t=>({...t,machiningSeries:undefined})),
+      requested:[a,b].map(t=>({taskId:t.id,autoAssign:true,earliestStart:from}))});
+    expect(plain.changes).toHaveLength(2);
+  });
+});

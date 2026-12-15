@@ -231,3 +231,24 @@ describe("Production consolidation conservation", () => {
       surplus: 0,
     }));
 });
+
+describe("Affectation des entrées consolidées", () => {
+  it("utilise les délais commerciaux des OF non planifiés puis déduit les entrées déjà réalisées", () => {
+    const plan = buildConsolidationPlan([[87,2,30],[89,4,23],[90,3,27],[91,1,16]].map(([of,qty,day]) => ({
+      ...source(of,qty), parent_of_id:null, root_of_id:of, date_fin_prevue:null,
+      delivery_due_date:"2027-04-"+day,
+    })),0)
+    const rows = plan.allocations.map(a => ({...a,id:String(a.source_of_id),received_quantity:0}))
+    const first = allocateReceivedQuantity(rows,4)
+    expect(first.allocations).toEqual([{allocation_id:"91",quantity:1},{allocation_id:"89",quantity:3}])
+    for(const row of rows) row.received_quantity=first.allocations.find(a=>a.allocation_id===row.id)?.quantity ?? 0
+    expect(allocateReceivedQuantity(rows,5)).toEqual({surplus:0,allocations:[
+      {allocation_id:"89",quantity:1},{allocation_id:"90",quantity:3},{allocation_id:"87",quantity:1},
+    ]})
+  })
+  it("traite les commandes datées d'abord et départage les égalités sur l'OF",()=>{
+    const r={quantity:1,received_quantity:0,due_date:"2027-04-02"}
+    expect(allocateReceivedQuantity([{...r,id:"a",source_of_id:3},{...r,id:"b",source_of_id:1,due_date:null},
+      {...r,id:"z",source_of_id:2}],1).allocations).toEqual([{allocation_id:"z",quantity:1}])
+  })
+})

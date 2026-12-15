@@ -135,6 +135,8 @@ type DeliverySourceRow = {
   source_id: string;
   source_line_id: string;
   delivery_number: string;
+  order_number: string | null;
+  customer_reference: string | null;
   delivery_status: "SHIPPED" | "DELIVERED";
   client_id: string;
   client_name: string;
@@ -244,6 +246,8 @@ const deliverySourceSelect = (ownInvoiceSql = "NULL") => `
     bl.id::text AS source_id,
     bll.id::text AS source_line_id,
     bl.numero AS delivery_number,
+    CASE WHEN cc.client_id = bl.client_id THEN cc.numero END AS order_number,
+    CASE WHEN cc.client_id = bl.client_id THEN NULLIF(btrim(cc.code_client), '') END AS customer_reference,
     bl.statut AS delivery_status,
     bl.client_id,
     c.company_name AS client_name,
@@ -302,6 +306,8 @@ const externalFulfilmentSourceSelect = (ownInvoiceSql = "NULL", lock = false) =>
     receipt_line.message_id::text AS source_id,
     concat(receipt_line.message_id::text, ':', receipt_line.line_no::text) AS source_line_id,
     receipt.seller_delivery_number AS delivery_number,
+    command.numero AS order_number,
+    NULLIF(btrim(command.code_client), '') AS customer_reference,
     'SHIPPED'::text AS delivery_status,
     command.client_id,
     customer.company_name AS client_name,
@@ -543,7 +549,8 @@ async function buildFacturePreview(
   queryer: DbQueryer,
   input: FacturePreviewBodyDTO,
   lock: boolean,
-  invoiceId?: number
+  invoiceId?: number,
+  withDeliveryReferences = true
 ): Promise<{ preview: FacturePreview; policy: BillingPolicyRow | null; sources: Array<{commande_id:string|null;affaire_id:string|null}> }> {
   const unsupported = input.sources.filter((source) => source.source_type === "MILESTONE");
   const depositSelections=input.sources.filter(source=>source.source_type==='DEPOSIT');
@@ -632,6 +639,13 @@ async function buildFacturePreview(
       source_type: row.source_type,
       source_id: row.source_id,
       source_line_id: row.source_line_id,
+      ...(withDeliveryReferences && row.delivery_number ? {
+        delivery_reference: {
+          delivery_number: row.delivery_number,
+          order_number: row.order_number ?? null,
+          customer_reference: row.customer_reference ?? null,
+        },
+      } : {}),
       designation: row.designation,
       code_piece: row.code_piece,
       quantity: selection.quantity,
@@ -1191,7 +1205,7 @@ async function lockFacture(
   return result.rows[0] ?? null;
 }
 
-async function savedPreviewInput(client: PoolClient, factureId: number): Promise<FacturePreviewBodyDTO> {
+async function savedPreviewInput(client: PoolClient, factureId: number): Promise<FacturePreviewBodyDTO & { withDeliveryReferences: boolean }> {
   const header = await client.query<{
     client_id: string;
     currency: string;
@@ -1225,9 +1239,11 @@ async function savedPreviewInput(client: PoolClient, factureId: number): Promise
     source_line_id: string;
     quantity: string;
     advance_amount_ex_tax:string;
+    has_delivery_reference: boolean;
   }>(
     `
-      SELECT source_type, source_id, source_line_id, quantity_selected::text AS quantity,amount_ex_tax::numeric(18,2)::text AS advance_amount_ex_tax
+      SELECT source_type, source_id, source_line_id, quantity_selected::text AS quantity,amount_ex_tax::numeric(18,2)::text AS advance_amount_ex_tax,
+             source_snapshot ? 'delivery_reference' AS has_delivery_reference
       FROM public.facture_source_allocations
       WHERE facture_id = $1
       ORDER BY facture_ligne_id, id
@@ -1246,6 +1262,9 @@ async function savedPreviewInput(client: PoolClient, factureId: number): Promise
   return {
     client_id: row.client_id,
     currency: row.currency,
+    // Older drafts must still validate against exactly the fields that were
+    // approved. Never retry a failed hash with the legacy representation.
+    withDeliveryReferences: sources.rows.some(source => source.has_delivery_reference === true),
     sources: sources.rows.map(source=>source.source_type==='DEPOSIT'?source:{source_type:source.source_type,source_id:source.source_id,source_line_id:source.source_line_id,quantity:source.quantity}),
     global_discount_percent: row.remise_globale,
     due_dates: dueDates.rows.map(due => ({due_date:due.due_date,label:due.label,...(due.amount_autofilled?{}:{amount:due.amount})})),
@@ -1542,8 +1561,8 @@ export async function repoIssueFacture(params: {
     if (facture.row_version !== params.input.expected_version) {
       throw new HttpError(409, "CONCURRENT_MODIFICATION", "La facture a changé.");
     }
-    const previewInput = await savedPreviewInput(client, params.factureId);
-    const { preview, policy } = await buildFacturePreview(client, previewInput, true, params.factureId);
+    const { withDeliveryReferences, ...previewInput } = await savedPreviewInput(client, params.factureId);
+    const { preview, policy } = await buildFacturePreview(client, previewInput, true, params.factureId, withDeliveryReferences);
     ensurePreviewUsable(preview, params.input.preview_hash);
     if (facture.preview_hash !== preview.preview_hash) {
       throw new HttpError(
@@ -1637,6 +1656,13 @@ export async function repoIssueFacture(params: {
     const issuedSettlementStatus = invoiceSettlementStatusFromBalance({totalCents:moneyToCents(preview.totals.total_incl_tax),
       settledCents:moneyToCents(preview.prepayments?.amount_paid ?? "0")});
     const issuedStatus = issuedSettlementStatus === "UNPAID" ? "ISSUED" : issuedSettlementStatus;
+    if (issuedSettlementStatus === "PAID") {
+      await client.query(
+        `UPDATE public.facture_echeance SET status='PAID'
+         WHERE facture_id=$1 AND amount_due=0 AND amount_allocated=0 AND status='OPEN'`,
+        [params.factureId],
+      );
+    }
     const updated = await client.query<{ row_version: number }>(
       `
         UPDATE public.facture

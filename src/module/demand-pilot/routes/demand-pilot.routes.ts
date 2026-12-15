@@ -18,6 +18,7 @@ router.post("/preview", upload.single("file"), controller.previewInternal);
 router.post("/imports", controller.importInternal);
 router.post("/manual", controller.manual);
 router.get("/:id", controller.get);
+router.get("/:id/firm-promises", controller.listFirmPromisesForDemand);
 router.post("/:id/bind-firm", controller.bindFirm);
 router.post("/:id/decision", controller.decide);
 router.post(

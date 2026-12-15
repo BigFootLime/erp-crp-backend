@@ -33,6 +33,7 @@ type SourceRow = {
   delivery_commande_id?: string | null
   delivery_affaire_id?: string | null
   line_commande_id?: string | null
+  line_commande_ligne_id?: string | null
   line_article_id?: string | null
   candidate_id?: string | null
   candidate_commande_id?: string | null
@@ -75,6 +76,8 @@ function allocationClient(
     const sql = String(rawSql)
     if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return { rows: [] }
     if (sql.includes("fn_lock_delivery_prepayment_read_1268")) return { rows: [] }
+    if (sql.includes("JOIN public.commande_ligne_affaire_allocation src ON src.id = r.commande_ligne_affaire_allocation_id")
+      && sql.includes("r.qty_prepared = 0")) return { rows: [] }
     if (sql.includes("candidate.id::text AS candidate_id")) {
       return { rows: snapshots[Math.min(snapshotRead++, snapshots.length - 1)] ?? [] }
     }
@@ -162,6 +165,16 @@ describe("DRAFT quarantine quality-scope allocation", () => {
     expect(financeLock).toBeGreaterThan(0)
     expect(sourceLock).toBeGreaterThan(financeLock)
     expect(deliveryLock).toBeGreaterThan(sourceLock)
+  })
+
+  it("demande de rattacher une ancienne ligne sans commande avant toute allocation", async () => {
+    const unbound = sourceRow({line_commande_id: null, line_commande_ligne_id: null, candidate_id: null})
+    const client = allocationClient("LIBERE", 10, [[unbound], [unbound]])
+    connect.mockResolvedValueOnce(client)
+    await expect(repoCreateLivraisonLineAllocation(ids.delivery, ids.line, input, 7)).rejects.toMatchObject({
+      code: "DELIVERY_PREPAYMENT_LINE_SOURCE_REQUIRED"
+    })
+    expect(client.query.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO public.bon_livraison_ligne_allocations"))).toBe(false)
   })
 
   it("keeps a legacy direct allocation unbound when there is no persisted source", async () => {

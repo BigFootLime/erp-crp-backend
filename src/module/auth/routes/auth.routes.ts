@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { getTabletRelease } from '../controllers/tablet-release.controller';
 import { activateAccount, login, forgotPassword, resetPassword, tabletPinLogin, tabletPinPair, tabletPinRevoke, tabletPinSet, tabletPinStatus, tabletPinAdminCreate, tabletPinAdminList, tabletPinAdminRename, tabletPinAdminRepair, tabletPinAdminRevoke } from '../controllers/auth.controller';
 import { tabletQrApprove, tabletQrStart, tabletQrStatus } from '../controllers/auth.controller';
 import {
@@ -69,6 +70,7 @@ router.get('/me/navigation-preferences', authenticateToken, getNavigationPrefere
 router.get('/me/tablet-pin',authenticateToken,tabletPinStatus);
 router.put('/me/tablet-pin',authenticateToken,tabletPinSet);
 router.delete('/me/tablet-pin',authenticateToken,tabletPinRevoke);
+router.get('/tablet-pin/release',authenticateToken,requireSuperadmin,getTabletRelease);
 router.get('/tablet-pin/devices',authenticateToken,requireSuperadmin,tabletPinAdminList);
 router.post('/tablet-pin/devices',authenticateToken,requireSuperadmin,tabletPinAdminCreate);
 router.post('/tablet-pin/devices/:deviceId/pairing',authenticateToken,requireSuperadmin,tabletPinAdminRepair);

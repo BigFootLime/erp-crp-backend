@@ -1,3 +1,4 @@
+import { assertSeriesEditable, linkSeriesOperations } from "./machining-series.repository";
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 
@@ -14,6 +15,7 @@ type Db = Pick<PoolClient, "query">;
 
 type GroupEvidence = MachiningGroupPair & {
   base_number: string;
+  base_quantity?: number;
   additional_number: string;
   additional_quantity: number;
   base_machining_started: boolean;
@@ -193,7 +195,13 @@ async function previewTx(tx: Db, pair: MachiningGroupPair) {
   if (!isDossierValidated(base, baseOperations) || !isDossierValidated(additional, additionalOperations))
     throw new HttpError(409, "MACHINING_GROUP_DOSSIER_NOT_VALIDATED", "Validez les dossiers des deux OF avant de regrouper leur usinage.");
   const result = evaluateMachiningGrouping(baseOperations, additionalOperations, base.dispatched, additional.dispatched, additional.execution);
+  if (pair.mode === "SERIES") {
+    if (!base.piece_version_id || base.piece_version_id !== additional.piece_version_id || base.dispatched || additional.dispatched || base.quantity <= 0)
+      throw new HttpError(409, "MACHINING_SERIES_INCOMPATIBLE", "Choisissez deux OF actifs de la même version technique avant tout départ en sous-traitance.");
+    await assertSeriesEditable(tx, result.operations);
+  }
   const evidence: GroupEvidence = {
+    ...(pair.mode === "SERIES" ? {mode: "SERIES" as const, base_quantity:base.quantity} : {}),
     base_of_id: base.id,
     additional_of_id: additional.id,
     base_number: base.numero,
@@ -253,7 +261,7 @@ export async function repoCreateMachiningGroup(input: CreateMachiningGroup, audi
     )).rows[0];
     if (prior) {
       if (prior.evidence.base_of_id !== input.base_of_id || prior.evidence.additional_of_id !== input.additional_of_id ||
-        prior.expected_version !== input.expected_version)
+        (prior.evidence.mode ?? "SIMPLE") !== (input.mode ?? "SIMPLE") || prior.expected_version !== input.expected_version)
         throw new HttpError(409, "IDEMPOTENCY_KEY_REUSED", "Cette clé correspond à un autre regroupement d’usinage.");
       return { group: present(prior) };
     }
@@ -278,6 +286,7 @@ export async function repoCreateMachiningGroup(input: CreateMachiningGroup, audi
         SELECT $1::uuid, of_id FROM unnest($2::bigint[]) AS members(of_id)`,
       [group.id, ids],
     );
+    if (evidence.mode === "SERIES") await linkSeriesOperations(tx, evidence.operations, true);
     await insertAuditLog(tx, audit, {
       action: "production.machining-group.link", entity_type: "production_machining_groups", entity_id: group.id, details: evidence,
     });
@@ -293,6 +302,11 @@ export async function repoUnlinkMachiningGroup(groupId: string, audit: AuditCont
     )).rows[0];
     if (!previous) throw new HttpError(404, "MACHINING_GROUP_NOT_FOUND", "Regroupement d’usinage introuvable.");
     if (previous.unlinked_at) return { group: present(previous) };
+    if (previous.evidence.mode === "SERIES") {
+      await lockOrders(tx, [previous.evidence.base_of_id,previous.evidence.additional_of_id]);
+      await assertSeriesEditable(tx, previous.evidence.operations);
+      await linkSeriesOperations(tx, previous.evidence.operations, false);
+    }
 
     const updated = (await tx.query<GroupRow>(
       `UPDATE public.production_machining_groups AS g SET unlinked_at = now(), unlinked_by = $2

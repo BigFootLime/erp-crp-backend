@@ -15,7 +15,7 @@ export const ASSEMBLY_PURCHASED_REQUIREMENTS_SQL = `SELECT line.id::text AS sour
          ON wanted.piece_id = line.parent_piece_technique_id
        JOIN public.articles article ON article.id = line.child_article_id
       WHERE line.parent_piece_technique_id = ANY($1::uuid[])
-        AND line.child_article_id IS NOT NULL
+        AND line.child_article_id IS NOT NULL AND line.child_piece_technique_id IS NULL
         AND ${applicableBomScopeSql('line', 'wanted.piece_id', 'wanted.version_id')}
       UNION ALL
      SELECT purchase.id::text AS source_line_id,

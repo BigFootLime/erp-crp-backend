@@ -47,8 +47,11 @@ function analyzeAssemblyComponents(coverage: AssemblyCoverage) {
   }
   const groups = new Map<number, { target: bigint; consumed: bigint; requirements: Requirement[] }>();
   for (const item of coverage.items) {
-    if (item.parentVersionId !== coverage.versionId || !item.unit) {
-      throw new HttpError(409, 'ASSEMBLY_COMPONENT_VERSION_CHANGED', 'La version ou l’unité des composants ne correspond pas au dossier validé.');
+    if (item.parentVersionId !== coverage.versionId) {
+      throw new HttpError(409, 'ASSEMBLY_COMPONENT_VERSION_CHANGED', 'La version des composants ne correspond pas au dossier validé.');
+    }
+    if (!item.unit && (item.lots.length || item.consumedQuantity > 0 || coverage.ready)) {
+      throw new HttpError(409, 'ASSEMBLY_COMPONENT_UNIT_REQUIRED', 'Vérifiez l’unité de stock de « ' + item.label + ' » et de ses lots avant la mise en montage.');
     }
     const perParent = scaled(item.quantityPerParent, 6);
     const target = parentCount(scaled(item.required, 3), perParent);

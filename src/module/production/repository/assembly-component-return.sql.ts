@@ -15,7 +15,7 @@ export const ASSEMBLY_RETURN_MOVEMENTS_SQL = `SELECT item."requirementId",item."
   item."stockMovementId",item.quantity::float8 AS quantity,
   reservation.lot_id::text AS "lotId",lot.lot_code AS "lotCode",article.designation AS label,
   reservation.row_version AS "reservationVersion",reservation.status AS "reservationStatus",
-  reservation.qty_consumed::float8 AS consumed,article.unite AS unit,
+  reservation.qty_consumed::float8 AS consumed,stock_unit.code AS unit,
   (reservation.status IN('ACTIVE','CONSUMED') AND(reservation.expires_at IS NULL OR reservation.expires_at>now())
     AND reservation.qty_consumed>=item.quantity AND lot.lot_status='LIBERE'
     AND batch.lot_id=reservation.lot_id AND batch.stock_level_id=level.id
@@ -24,7 +24,8 @@ export const ASSEMBLY_RETURN_MOVEMENTS_SQL = `SELECT item."requirementId",item."
     AND reservation.source_id=requirement.id::text AND requirement.status<>'CANCELLED'
     AND requirement.parent_piece_technique_version_id=of_order.piece_technique_version_id
     AND line.article_id=reservation.article_id AND line.lot_id=reservation.lot_id AND abs(line.qty)=item.quantity
-    AND line.unite=article.unite AND emplacement.location_id=reservation.location_id
+    AND line.unite=stock_unit.code AND (NULLIF(btrim(article.unite),'') IS NULL OR lower(btrim(article.unite))=lower(stock_unit.code))
+    AND level.id=reservation.stock_level_id AND emplacement.location_id=reservation.location_id
     AND movement.status::text='POSTED' AND movement.movement_type::text='OUT'
     AND movement.reason_code='PRELEVEMENT_COMPOSANT' AND movement.source_document_type='OF'
     AND movement.source_document_id=$1::text
@@ -56,6 +57,7 @@ export const ASSEMBLY_RETURN_MOVEMENTS_SQL = `SELECT item."requirementId",item."
   LEFT JOIN public.lots lot ON lot.id=reservation.lot_id
   LEFT JOIN public.stock_batches batch ON batch.id=reservation.stock_batch_id
   LEFT JOIN public.stock_levels level ON level.article_id=reservation.article_id AND level.location_id=reservation.location_id
+  LEFT JOIN public.units stock_unit ON stock_unit.id=level.unit_id
   LEFT JOIN public.emplacements emplacement ON emplacement.id=line.src_emplacement_id AND emplacement.magasin_id=line.src_magasin_id
   WHERE receipt.correlation_id=$2::uuid AND receipt.command_type='RESERVATION_CONSUME'
     AND receipt.resource_type='ordres_fabrication' AND receipt.resource_id=$1::text

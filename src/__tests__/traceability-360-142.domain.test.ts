@@ -172,6 +172,11 @@ describe("#142 modèle de traçabilité", () => {
 
   it("rejette un type ou une relation inconnue", () => {
     expect(isTraceabilityNodeType("facture_fantome")).toBe(false);
+    expect(isTraceabilityNodeType("facture")).toBe(true);
+    expect(authoritativeRoute({ type: "facture", id: "14" })).toBe("/factures/14");
+    expect(relationLabel("INVOICED_ON")).toBe("facturée sur");
+    expect(relationLabel("ASSIGNED_TO")).toBe("affectée à");
+    expect(relationLabel("ORDERED_FROM")).not.toMatch(/reçu/);
     expect(isTraceabilityRelationType("MAGIC")).toBe(false);
     expect(isTraceabilityNodeType(42)).toBe(false);
   });
@@ -283,10 +288,12 @@ describe("#142 RBAC — refus par défaut", () => {
     expect(nodeTypeIsVisible(atelier, "client")).toBe(false);
     expect(nodeTypeIsVisible(atelier, "fournisseur")).toBe(false);
     expect(nodeTypeIsVisible(atelier, "devis")).toBe(false);
+    expect(nodeTypeIsVisible(atelier, "facture")).toBe(false);
 
     const adv = capabilitiesForRole("ADV");
     expect(nodeTypeIsVisible(adv, "client")).toBe(true);
     expect(nodeTypeIsVisible(adv, "commande")).toBe(true);
+    expect(nodeTypeIsVisible(adv, "facture")).toBe(true);
 
     const achats = capabilitiesForRole("Responsable Achats");
     expect(nodeTypeIsVisible(achats, "fournisseur")).toBe(true);

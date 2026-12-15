@@ -1,3 +1,4 @@
+import {activeSeriesLinks} from "../../production/repository/machining-series.repository";
 import { attachCuttingSurplus, readCuttingSurplusProofs, summarizeCuttingSurplus, type CuttingSurplusIntent } from '../repository/cutting-surplus.repository';
 import { committedCapacityMinutes, operationCapacityMinutes } from '../domain/central-scheduler';
 import type { PoolClient } from "pg";
@@ -24,16 +25,23 @@ function commandResult(result:ScheduleResult):ScheduleResult {
   const affected=new Set(result.affected);
   return {...result,forecasts:Object.fromEntries(Object.entries(result.forecasts).filter(([id])=>affected.has(id)))};
 }
+function expandSelection(ids:Set<string>,pairs:Array<{leader:string;follower:string}>) {
+    for(const {leader,follower} of pairs) if(ids.has(leader)||ids.has(follower)){ids.add(leader);ids.add(follower)}
+    return ids
+}
+
 export async function unplanCentral(input: CentralUnplanInput, audit: AuditContext, key: string) {
   return command(audit,key,"unplan",input,async tx => {
     await tx.query("SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE");
     const settings=await readCentralSettings(tx);
     assertCentralActivation(settings.activation,"COMMIT");
     if(settings.revision!==input.revision) throw stale();
-    const snapshot=await readCentralSnapshot({from:input.from,to:input.to,limit:10000,includeTaskIds:input.tasks.map(t=>t.id)},tx);
-    const selected=input.tasks.map(request => {
-      const task=snapshot.tasks.find(t=>t.id===request.id);
-      if(!task || task.version!==request.expectedVersion) throw stale();
+    const requested=new Map(input.tasks.map(t=>[t.id,t.expectedVersion]));
+    const all=expandSelection(new Set(requested.keys()),await activeSeriesLinks(tx));
+    const snapshot=await readCentralSnapshot({from:input.from,to:input.to,limit:10000,includeTaskIds:[...all]},tx);
+    const selected=[...all].map(id => {
+      const task=snapshot.tasks.find(t=>t.id===id);
+      if(!task || (requested.has(id) && task.version!==requested.get(id))) throw stale();
       if(!task.committed || task.locked || task.commitment!=="COMMITTED" || task.actual)
         throw new HttpError(409,"PLANNING_UNPLAN_LOCKED","Une opération commencée, terminée ou verrouillée ne peut pas être retirée du planning.");
       if(task.source!=="OPERATION" && !task.id.startsWith("version-program:"))
@@ -42,16 +50,21 @@ export async function unplanCentral(input: CentralUnplanInput, audit: AuditConte
     });
     for(const task of selected) {
       if(task.source==="OPERATION") {
-        if(task.external){
+        if(task.external||task.machiningSeries){
           const frozen=await tx.query("SELECT cc.ar_sent_at FROM public.ordres_fabrication o LEFT JOIN public.commande_client cc ON cc.id=o.commande_id WHERE o.id=$1 FOR UPDATE OF o",[task.ofId]);
           if(frozen.rows[0]?.ar_sent_at&&!await isPendingRecoveryPlanningTx(tx,task.ofId))throw new HttpError(409,"PLANNING_LOCKED_AFTER_AR","Le dossier figé nécessite le parcours de révision de l'OF.");
         }
-        const events=await tx.query<{id:string;status:string}>("SELECT id::text,status::text FROM public.planning_events WHERE of_operation_id=$1::uuid AND archived_at IS NULL AND status<>'CANCELLED' FOR UPDATE",[task.operationId]);
-        if((!events.rows.length&&!task.external) || events.rows.some(event=>event.status!=="PLANNED"))
-          throw new HttpError(409,"PLANNING_UNPLAN_LOCKED","Un créneau commencé ou terminé ne peut pas être retiré.");
-        for(const event of events.rows) await repoArchivePlanningEvent({id:event.id,audit,tx});
+        if(!task.machiningSeries || task.operationId===task.machiningSeries.leader){
+          const events=await tx.query<{id:string;status:string}>("SELECT id::text,status::text FROM public.planning_events WHERE of_operation_id=$1::uuid AND archived_at IS NULL AND status<>'CANCELLED' FOR UPDATE",[task.operationId]);
+          if((!events.rows.length&&!task.external) || events.rows.some(event=>event.status!=="PLANNED"))
+            throw new HttpError(409,"PLANNING_UNPLAN_LOCKED","Un créneau commencé ou terminé ne peut pas être retiré.");
+          for(const event of events.rows) await repoArchivePlanningEvent({id:event.id,audit,tx});
+        }
       }
       await tx.query("UPDATE public.planning_tasks SET committed_start=NULL,committed_end=NULL,forecast_start=NULL,forecast_end=NULL,forecast_resource_ids=NULL,version=version+1,updated_at=clock_timestamp() WHERE id=$1",[task.id]);
+    }
+    for (const task of selected) if(task.machiningSeries) {
+      await syncPlanningCoordinates({tx,of_operation_id:task.operationId,of_id:task.ofId});
     }
     // Programming-only changes must advance the same revision as machine events.
     await tx.query("UPDATE public.planning_central_settings SET revision=revision+1,updated_at=clock_timestamp() WHERE singleton");
@@ -85,13 +98,19 @@ async function assertCuttingSurplusInput(input: SimulationInput, tx: PoolClient)
 
 async function simulationSnapshot(input:SimulationInput,tx:PoolClient) {
   const dependencies=await readCentralDependencies(tx);
+  const links=await activeSeriesLinks(tx);
+  const scope=links.flatMap(({leader,follower})=>[{
+    predecessorId:leader,successorId:follower,transferQuantity:null,releasedQuantity:0,lagMinutes:0
+  },{
+    predecessorId:follower,successorId:leader,transferQuantity:null,releasedQuantity:0,lagMinutes:0
+  }]);
   let included: Set<string>;
   try {
     const ids = input.changes.map(change => change.taskId);
-    included = dependencyClosure(dependencies,ids,input.limitToRequestedTasks && !input.manualPlacement ? 'upstream' : 'both');
+    included = dependencyClosure([...dependencies,...scope],ids,input.limitToRequestedTasks && !input.manualPlacement ? 'upstream' : 'both');
     if (input.limitToRequestedTasks && !input.manualPlacement) {
       // Preserve commitments on other resources that directly depend on a requested step.
-      const requested = new Set(ids);
+      const requested = expandSelection(new Set(ids),links);
       for (const edge of dependencies) if (requested.has(edge.predecessorId)) included.add(edge.successorId);
     }
   }
@@ -114,6 +133,7 @@ async function simulationSnapshot(input:SimulationInput,tx:PoolClient) {
     const explicitMoves=new Set(input.limitToRequestedTasks
       ? input.changes.filter(change=>change.rescheduleCommitted).map(change=>change.taskId)
       : []);
+    expandSelection(explicitMoves,links);
     // Keep all other commitments fixed, including dependent operations on another resource.
     for(const task of snapshot.tasks)if(task.committed&&!explicitMoves.has(task.id))task.locked=true;
   }
@@ -227,6 +247,8 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
     if(!result.feasible || centralCanonicalJson(result.changes)!==centralCanonicalJson(simulation.result.changes))throw stale();
     if (input.limitToRequestedTasks) {
       const requestedIds = new Set(input.changes.map(change => change.taskId));
+      for(const task of current?.tasks ?? []) if(requestedIds.has(task.id)&&task.machiningSeries)
+        requestedIds.add("op:"+task.machiningSeries.leader);
       if (result.changes.some(change => !requestedIds.has(change.taskId))) throw stale();
     }
     // Batch moves can exchange slots; exclusions are checked against the final transaction state.
@@ -234,7 +256,7 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
     const tasksById=new Map(current?.tasks.map(t=>[t.id,t]));
     const replanOfs = new Set(input.changes.flatMap(change => {
       const task = tasksById.get(change.taskId);
-      return change.rescheduleCommitted && task?.ofId && task.commitment === 'COMMITTED' && task.committed ? [task.ofId] : [];
+      return change.rescheduleCommitted && task?.ofId && task.commitment === 'COMMITTED' && task.committed ? task.machiningSeries ? [task.machiningSeries.baseOfId,task.machiningSeries.additionalOfId] : [task.ofId] : [];
     }));
     for(const change of result.changes) {
       const task=tasksById.get(change.taskId)!;
@@ -263,6 +285,22 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
         if(change.resourceIds.length!==1 || (!resource.machine_id && !resource.poste_id))
           throw new HttpError(422,"PLANNING_RESOURCE_INVALID","Ressource d'opération incompatible.");
         await assertResourceSchedulable(tx,resource);
+        const companion=task.machiningSeries ? tasksById.get("op:"+task.machiningSeries.follower) : undefined;
+        if(task.machiningSeries && (!resource.machine_id || task.operationId!==task.machiningSeries.leader ||
+          !companion || companion.locked || companion.machiningSeries?.groupId!==task.machiningSeries.groupId ||
+          companion.commitment!==task.commitment || !companion.eligibleResourceIds.includes(r))) throw stale();
+        if(companion) {
+          const both=await tx.query(`SELECT op.id FROM public.of_operations op WHERE op.id=ANY($1::uuid[])
+            AND (to_jsonb(op)->>'machining_series_leader_id')::uuid=$2::uuid ORDER BY op.id FOR UPDATE`,[[task.operationId,companion.operationId],task.operationId]);
+          if (both.rowCount!==2) throw stale();
+          await assertOperationResourceCompatible({tx,of_operation_id:companion.operationId,resource});
+          const frozen=await tx.query(`SELECT cc.ar_sent_at FROM public.ordres_fabrication o
+            LEFT JOIN public.commande_ligne l ON l.id=o.commande_ligne_id
+            LEFT JOIN public.commande_client cc ON cc.id=COALESCE(o.commande_id,l.commande_id)
+            WHERE o.id=$1 FOR UPDATE OF o`,[companion.ofId]);
+          if(frozen.rows[0]?.ar_sent_at&&!explicitReschedule&&!input.urgency&&!await isPendingRecoveryPlanningTx(tx,companion.ofId))
+            throw new HttpError(409,"PLANNING_LOCKED_AFTER_AR","La seconde commande de la série est déjà confirmée.");
+        }
         await assertOperationResourceCompatible({tx,of_operation_id:task.operationId,resource});
         const lock=await tx.query(`SELECT cc.ar_sent_at FROM public.ordres_fabrication o
           LEFT JOIN public.commande_ligne l ON l.id=o.commande_ligne_id
@@ -275,7 +313,8 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
           updated_by=$6,updated_at=clock_timestamp() WHERE id=$1`,[existing.rows[0].id,change.after.start,change.after.end,resource.machine_id,resource.poste_id,audit.user_id]);
         else await tx.query(`INSERT INTO public.planning_events(id,kind,status,priority,of_id,of_operation_id,title,start_ts,end_ts,machine_id,poste_id,created_by,updated_by)
           VALUES(gen_random_uuid(),'OF_OPERATION','PLANNED','NORMAL',$1,$2,$3,$4,$5,$6,$7,$8,$8)`,
-          [task.ofId,task.operationId,task.label,change.after.start,change.after.end,resource.machine_id,resource.poste_id,audit.user_id]);
+          [task.ofId,task.operationId,companion ? task.label+" · "+task.ofNumber+" + "+companion.ofNumber : task.label,change.after.start,change.after.end,resource.machine_id,resource.poste_id,audit.user_id]);
+        if(companion) await syncPlanningCoordinates({tx,of_operation_id:companion.operationId,of_id:companion.ofId});
         // Keep the OF workspace on the same canonical coordinates as legacy planning.
         // In particular, unplanning clears the assignment; applying again must restore it.
         await syncPlanningCoordinates({tx,of_operation_id:task.operationId,of_id:task.ofId});

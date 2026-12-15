@@ -47,7 +47,7 @@ function auditContext(req: Request) {
 
 export const listNotifications: RequestHandler = asyncHandler(async (req, res) => {
   const query = listNotificationsQuerySchema.parse(req.query);
-  const out = await svcListAppNotifications({ user_id: getUserId(req), query });
+  const out = await svcListAppNotifications({ user_id: getUserId(req), user_role: req.user?.role, query });
   res.json(out);
 });
 

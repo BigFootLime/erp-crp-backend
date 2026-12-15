@@ -79,7 +79,7 @@ export async function executeClientContractCommand(clientId:string,command:Clien
         const roots=await repo.lockContractArticles(tx,command.lines.map(line=>line.article_id));
         const articles=await repo.readContractArticleOptions(tx,clientId,"",roots);
         if(command.lines.some(line=>!articles.some(article=>article.article_id===line.article_id)))
-          throw new HttpError(409,"CLIENT_CONTRACT_ARTICLE_UNAVAILABLE","Choisissez les articles validés de ce client à leur indice applicable");
+          throw new HttpError(409,"CLIENT_CONTRACT_ARTICLE_UNAVAILABLE","Choisissez des articles vendus et validés pour ce client, avec un indice applicable. Vérifiez aussi l’unité de stock sur chaque fiche article.");
         if(new Set(articles.map(article=>article.root_article_id)).size!==command.lines.length)
           throw new HttpError(422,"CLIENT_CONTRACT_DUPLICATE_FAMILY","Deux lignes désignent la même famille d’article");
         if(command.action==='UPDATE') {

@@ -826,12 +826,27 @@ describe("#274 référentiel et indicateurs", () => {
 /* -------------------------------------------------------------------------- */
 
 describe('reprise après pause réelle',()=>{
+  it('refuse la reprise obsolète même après un redémarrage sans chaînage', async()=>{
+    const paused = { ...executionRow(), status: 'DONE', end_ts: '2026-09-08T09:00:00Z', of_id: 10, operation_id: OP_ID,
+      operator_user_id: 7, machine_id: MACHINE_ID, poste_id: null, activity_code: 'PRODUCTION', validated_at: null, submitted_at: null };
+    mocks.poolQuery.mockImplementation(() => ({rows:[paused]}));
+    mocks.clientQuery.mockImplementation((sql:string) => {
+      if(sql.includes('FROM public.production_pointages') && sql.includes('FOR UPDATE') && sql.includes('WHERE id =')) return {rows:[paused]};
+      if(sql.includes('SELECT event_type FROM public.production_pointage_events')) return {rows:[{event_type:'PAUSE'}]};
+      return {rows:[]};
+    });
+    const result = await request(app).post(`${BASE}/${POINTAGE_ID}/resume`).set('x-test-role',OPERATOR).set('x-test-user-id','7')
+      .set('Idempotency-Key',KEY).send({activity_code:'PRODUCTION'});
+    expect(result.status).toBe(409);
+    expect(result.body.code).toBe('PRODUCTION_EXECUTION_PAUSE_CHANGED');
+    expect(mocks.clientQuery.mock.calls.some(([sql])=>String(sql).includes('INSERT INTO public.production_pointages'))).toBe(false);
+  });
   it('reprend un segment arrêté par Pause sans compter la pause ni réécrire le segment passé',async()=>{
     const paused={...executionRow(),status:'DONE',end_ts:'2026-09-08T09:00:00Z',of_id:10,operation_id:OP_ID,operator_user_id:7,machine_id:MACHINE_ID,poste_id:null,activity_code:'PRODUCTION',validated_at:null,submitted_at:null};
     mocks.poolQuery.mockImplementation(()=>({rows:[paused]}));
     mocks.clientQuery.mockImplementation((sql:string)=>{
       if(sql.includes('FROM public.production_pointages')&&sql.includes('FOR UPDATE')&&sql.includes('WHERE id ='))return {rows:[paused]};
-      if(sql.includes('SELECT event_type FROM public.production_pointage_events'))return {rows:[{event_type:'PAUSE'}]};
+      if(sql.includes('successor.previous_segment_id') && sql.includes('later.start_ts >= p.end_ts'))return {rows:[{id:POINTAGE_ID}]};
       if(sql.includes('FROM public.machines WHERE id'))return {rows:[{status:'ACTIVE'}]};
       if(sql.includes('FROM public.production_activity_categories'))return {rows:[CATEGORY_ROW]};
       if(sql.includes('INSERT INTO public.production_pointages'))return {rows:[{id:POINTAGE_ID}]};

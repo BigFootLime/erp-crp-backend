@@ -41,7 +41,15 @@ export type EligibleDeliverySource = {
   global_discount_percent?: string;
 };
 
+export type InvoiceDeliveryReference = {
+  delivery_number: string;
+  order_number: string | null;
+  customer_reference: string | null;
+};
+
 export type FacturePreviewLine = {
+  /** Copied from the selected delivery line, never from a browser field. */
+  delivery_reference?: InvoiceDeliveryReference;
   source_type: "DELIVERY_LINE" | "EXTERNAL_FULFILMENT_RECEIPT_LINE" | "MILESTONE" | "DEPOSIT" | "ORDER_CHARGE";
   source_id: string;
   source_line_id: string;

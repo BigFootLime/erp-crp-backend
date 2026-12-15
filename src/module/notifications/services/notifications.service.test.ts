@@ -3,6 +3,7 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  impacts: vi.fn(),
   list: vi.fn(),
   resolveProfile: vi.fn(),
   getForUpdate: vi.fn(),
@@ -21,6 +22,8 @@ vi.mock("../repository/notifications.repository", () => ({
   repoEscalateNotification: mocks.escalate,
   withNotificationTransaction: vi.fn(async (fn: (tx: typeof mocks.tx) => Promise<unknown>) => fn(mocks.tx)),
 }));
+
+vi.mock("../../demand-pilot/repository/notification-impact.repository", () => ({ listDepositImpacts: mocks.impacts }));
 
 vi.mock("../../access-control/services/access-control.service", () => ({
   resolveAccessProfile: mocks.resolveProfile,
@@ -98,6 +101,32 @@ describe("SOL-25 notification work queue", () => {
       entity_type: "COMMANDE_CLIENT",
       entity_id: "42",
     });
+  });
+
+  it("only enriches personally addressed deposits for an authorized planning reader", async () => {
+    const deposit = { ...notification, kind: "commercial.client-demand.received", entity_type: "CLIENT_DEMAND_DEPOSIT" };
+    const list = (role: string) => {
+      mocks.list.mockResolvedValue({ items: [deposit], total: 1, unread_total: 1, muted_total: 0, expired_total: 0 });
+      return svcListAppNotifications({user_id: 9, user_role: role,
+        query: { unread_only: false, include_muted: false, include_expired: false, limit: 20 }});
+    };
+    expect((await list("Responsable Programmation")).items[0]?.planning_impact).toBeUndefined();
+    mocks.resolveProfile.mockResolvedValue({is_superadmin: false, modules: [
+      { module_key: "commandes-clients", allowed: false }, { module_key: "planning", allowed: true }
+    ]});
+    expect((await list("Client")).items[0]?.planning_impact).toBeUndefined();
+    expect(mocks.impacts).not.toHaveBeenCalled();
+    const impact = { advances: 1, change_count: 1, source_version: "P7", lines: [{advance_days:104,order_number:"C55"}] };
+    mocks.impacts.mockResolvedValue(new Map([[deposit.id, impact]]));
+    const result = await list("Responsable Programmation");
+    expect(mocks.impacts).toHaveBeenCalledWith(9,[deposit.id]);
+    expect(result.items[0]).toMatchObject({ planning_impact: impact, title:"Demande client avancée",
+      action_available:false,action_url:null, severity:"warning" });
+    mocks.resolveProfile.mockResolvedValue({ is_superadmin: false, modules: [
+      { module_key: "commandes-clients", allowed: true }, { module_key: "planning", allowed: true }
+    ]});
+    expect((await list("Responsable Programmation")).items[0]).toMatchObject({ action_url:"/commandes/42" });
+    expect(mocks.impacts).toHaveBeenCalledTimes(1);
   });
 
   it("fails closed for actions when the access profile cannot be resolved", async () => {

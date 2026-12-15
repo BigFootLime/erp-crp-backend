@@ -34,7 +34,7 @@ export async function returnAssemblyComponentTx(tx: PoolClient, input: {
     || (await tx.query(ASSEMBLY_RETURN_PROOF_SQL, [input.movementId, created.movement.id, input.ofId, input.reservationId, input.quantity])).rows.length !== 1) {
     throw new HttpError(409, 'ASSEMBLY_RETURN_TRACEABILITY_REQUIRED', 'Le retour ne possède pas sa preuve complète. Aucune correction n’est conservée.');
   }
-  await restoreMaterialReservationTx(tx, { reservationId: input.reservationId, quantity: input.quantity, reason: input.reason }, audit);
-  return { reservationId: input.reservationId, originalMovementId: input.movementId,
+  const restoredReservationId = await restoreMaterialReservationTx(tx, { reservationId: input.reservationId, quantity: input.quantity, reason: input.reason }, audit);
+  return { reservationId: input.reservationId, restoredReservationId, originalMovementId: input.movementId,
     stockMovementId: created.movement.id, quantity: input.quantity };
 }

@@ -1,3 +1,4 @@
+import { issuedComponents } from "./component-supply.sql";
 import { effectivePreparationVersionSql } from "./effective-preparation-version.sql";
 
 export const OF_COMPONENT_CONTEXT_SQL = `
@@ -19,34 +20,27 @@ export const OF_COMPONENT_REQUIREMENTS_SQL = `
     n.component_article_id::text AS "articleId",n.component_piece_technique_id::text AS "pieceId",
     n.parent_piece_technique_version_id::text AS "parentVersionId",
     COALESCE(original.source_of_id,n.consuming_of_id)::bigint::int AS "sourceOfId",
-    COALESCE(p.designation,a.designation,p.code_piece,a.code,n.structure_path) AS label,a.unite AS unit,
+    COALESCE(p.designation,a.designation,p.code_piece,a.code,n.structure_path) AS label,
+    COALESCE(NULLIF(btrim(a.unite),''),article_stock.unit) AS unit,
     child.id::bigint::int AS "childOfId",child.numero AS "childNumber",child.statut::text AS "childStatus",
     n.required_qty::float8 AS required,n.quantity_per_parent::text AS "quantityPerParent",
     COALESCE(consumed.quantity,0)::float8 AS "consumedQuantity",n.updated_at::text AS "updatedAt"
   FROM public.of_component_requirements n LEFT JOIN public.articles a ON a.id=n.component_article_id
   LEFT JOIN public.pieces_techniques p ON p.id=n.component_piece_technique_id
   LEFT JOIN public.ordres_fabrication child ON child.id=n.component_of_id
+  -- Some historical finished goods only carry a unit on their stock levels.
+  -- Never guess a unit from a price or convert mixed units during issue.
+  LEFT JOIN LATERAL (
+    SELECT min(u.code) AS unit FROM public.stock_levels s JOIN public.units u ON u.id=s.unit_id
+    WHERE s.article_id=n.component_article_id HAVING count(DISTINCT s.unit_id)=1
+  ) article_stock ON NULLIF(btrim(a.unite),'') IS NULL
   LEFT JOIN LATERAL (
     SELECT transfer.source_of_id FROM public.production_consolidation_component_transfers transfer
     JOIN public.production_consolidations grouped ON grouped.id=transfer.consolidation_id
     WHERE transfer.requirement_id=n.id AND grouped.state='ACTIVE' AND grouped.producer_of_id=n.consuming_of_id
   ) original ON true
   LEFT JOIN LATERAL (
-    SELECT sum(consumption.qty) AS quantity
-    FROM public.of_material_consumptions consumption
-    JOIN public.stock_reservations reservation ON reservation.id=consumption.reservation_id
-    JOIN public.stock_movements movement ON movement.id=consumption.stock_movement_id
-    JOIN public.stock_movement_lines line ON line.id=consumption.stock_movement_line_id
-      AND line.movement_id=movement.id AND line.article_id=reservation.article_id
-      AND line.lot_id IS NOT DISTINCT FROM reservation.lot_id AND abs(line.qty)=consumption.qty
-    WHERE reservation.of_component_requirement_id=n.id AND reservation.of_id=n.consuming_of_id
-      AND reservation.article_id=n.component_article_id AND consumption.of_id=n.consuming_of_id
-      AND movement.source_document_type='OF' AND movement.source_document_id=n.consuming_of_id::text
-      AND movement.reason_code='PRELEVEMENT_COMPOSANT' AND movement.status::text='POSTED'
-      AND movement.movement_type::text='OUT' AND consumption.status='POSTED'
-      AND consumption.compensates_id IS NULL AND consumption.compensated_by_id IS NULL
-      AND NOT EXISTS(SELECT 1 FROM public.stock_movements reversal
-        WHERE reversal.reversal_of_id=movement.id AND reversal.status::text='POSTED')
+    ${issuedComponents}
   ) consumed ON true
   WHERE n.consuming_of_id=$1 AND n.status<>'CANCELLED' ORDER BY n.structure_path,n.id
 `;
@@ -57,10 +51,14 @@ export const OF_COMPONENT_RESERVATIONS_SQL = `
     r.row_version AS "rowVersion",
     (l.lot_status='LIBERE' AND b.qty_total-b.qty_depreciated>=b.qty_reserved AND r.article_id=l.article_id
       AND r.article_id=n.component_article_id AND r.of_id=n.consuming_of_id
+      AND s.article_id=r.article_id AND s.location_id=r.location_id AND b.stock_level_id=s.id
+      AND (NULLIF(btrim(article.unite),'') IS NULL OR lower(btrim(article.unite))=lower(u.code))
       AND r.material_need_id IS NULL AND r.source_type='OF_COMPONENT' AND r.source_id=n.id::text) AS physical,
     r.updated_at::text AS "updatedAt"
   FROM public.stock_reservations r JOIN public.of_component_requirements n ON n.id=r.of_component_requirement_id
-  LEFT JOIN public.stock_batches b ON b.id=r.stock_batch_id LEFT JOIN public.lots l ON l.id=r.lot_id
+  LEFT JOIN public.stock_batches b ON b.id=r.stock_batch_id AND b.lot_id=r.lot_id LEFT JOIN public.lots l ON l.id=r.lot_id
+  LEFT JOIN public.stock_levels s ON s.id=r.stock_level_id LEFT JOIN public.units u ON u.id=s.unit_id
+  LEFT JOIN public.articles article ON article.id=r.article_id
   WHERE n.consuming_of_id=$1 AND n.status<>'CANCELLED' AND r.status='ACTIVE'
     AND(r.expires_at IS NULL OR r.expires_at>statement_timestamp()) ORDER BY r.lot_id,r.id
 `;
