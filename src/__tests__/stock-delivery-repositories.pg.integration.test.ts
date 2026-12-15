@@ -1817,6 +1817,28 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
     }
   });
 
+  it('R73-003 keeps the order reservation after cancelling a partial BL and requires a fresh lot scan',async()=>{
+    const db=harnessPool!; await seedRecovery(db);
+    const recovered=await recoverCurrent('cancel-partial-restore');
+    const reservation=recovered.reservation_ids[0];
+    const request={items:[{reservation_id:reservation,qty:1}]};
+    await scanDeparture(1,reservation);
+    const bl=await deliveryRepository.repoCreateLivraisonFromReservations({body:request,user_id:7,idempotency_key:'cancel-partial-create'});
+    await deliveryRepository.repoUpdateLivraisonStatus(bl.id,'CANCELLED',7,{commentaire:'Préparation partielle à reprendre'});
+    expect((await db.query('SELECT qty_reserved::float8 AS reserved,qty_prepared::float8 AS prepared,status FROM public.stock_reservations WHERE id=$1',[reservation])).rows).toEqual([{reserved:3,prepared:0,status:'ACTIVE'}]);
+    for (const table of ['stock_levels','stock_batches','commande_ligne_affaire_allocation']) {
+      expect((await db.query('SELECT qty_reserved::float8 AS reserved FROM public.'+table)).rows).toEqual([{reserved:3}]);
+    }
+    expect((await db.query('SELECT verified_at IS NOT NULL AS traced FROM public.bon_livraison_ligne_allocations WHERE reservation_id=$1',[reservation])).rows).toEqual([{traced:true}]);
+    await expect(deliveryRepository.repoCreateLivraisonFromReservations({body:request,user_id:7,idempotency_key:'cancel-partial-stale'}))
+      .rejects.toMatchObject({code:'LOT_VERIFICATION_REQUIRED'});
+    await scanDeparture(1,reservation);
+    const next=await deliveryRepository.repoCreateLivraisonFromReservations({body:request,user_id:7,idempotency_key:'cancel-partial-fresh'});
+    expect(next.id).not.toBe(bl.id);
+    await shipPartialFixture(db,next.id,'cancel-partial-shipment');
+    expect((await db.query('SELECT qty_total::float8 AS total,qty_reserved::float8 AS reserved FROM public.stock_batches')).rows).toEqual([{total:2,reserved:2}]);
+  });
+
   it('#OBS071 can cancel the unshipped remainder after an earlier partial shipment',async()=>{
     const db=harnessPool!;await seedRecovery(db);
     const recovered=await recoverCurrent('partial-cancel-recover');
@@ -1865,7 +1887,9 @@ describePg("stock/delivery repositories — isolated PostgreSQL invariants", () 
     expect((await db.query('SELECT qty_prepared::float8 AS prepared,status FROM public.stock_reservations WHERE id=$1',[reservation])).rows).toEqual([{prepared:2,status:'ACTIVE'}]);
     expect((await db.query('SELECT statut FROM public.bon_livraison WHERE id=$1',[delivery.id])).rows).toEqual([{statut:'READY'}]);
     await deliveryRepository.repoUpdateLivraisonStatus(delivery.id,'CANCELLED',7,{commentaire:'Nouvelle tentative après libération du verrou'});
-    expect((await db.query('SELECT qty_reserved::float8 AS reserved FROM public.stock_levels')).rows).toEqual([{reserved:0}]);
+    // Only 2 of the 3 pieces were prepared. Keep the order covered on retry.
+    expect((await db.query('SELECT qty_reserved::float8 AS reserved FROM public.stock_levels')).rows).toEqual([{reserved:3}]);
+    expect((await db.query('SELECT qty_prepared::float8 AS prepared,status FROM public.stock_reservations WHERE id=$1',[reservation])).rows).toEqual([{prepared:0,status:'ACTIVE'}]);
   });
   it('#OBS071 preserves a reservation shared by another historically prepared BL',async()=>{
     const db=harnessPool!;await seedRecovery(db);

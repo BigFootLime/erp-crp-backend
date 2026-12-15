@@ -1,6 +1,8 @@
 import request from "supertest";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { EventEmitter } from "events";
+import { canonicalJson } from "../shared/authoritative-documents/authoritative-document.service";
+import { supplierPoLineDetails } from "../module/commande-fournisseur/services/commande-fournisseur-official-pdf";
 
 const mocks = vi.hoisted(() => ({
   poolQuery: vi.fn(),
@@ -223,6 +225,39 @@ describe("/api/v1/commandes-fournisseurs — création", () => {
       .send({ fournisseur_id: UUID, code: "BCF-2026-9999", lignes: [] });
     expect(forbidden.status).toBe(400);
     expect(forbidden.body.error).toBe("VALIDATION_ERROR");
+  });
+
+  it("fige le contrôle à réception sans valeur et distingue les exigences facultatives", async () => {
+    const requirements = [
+      { type: "CONTROLE_RECEPTION", obligatoire: true },
+      { type: "LOT", obligatoire: false },
+      { type: "SPECIFICATION", valeur: "EN 10204 3.1", obligatoire: true },
+    ];
+    const line = {
+      position: 1, designation: "Contrôle 3D", quantity: "1", unit_price_ht: "120.00",
+      lead_days: null, stock_unit: null, conversion_factor: null, article_code: null, of_number: null,
+      quality_requirements: [...requirements, { type: "COULEE" }], expected_documents: [],
+    };
+    mocks.clientQuery.mockImplementation(async (sql: unknown) =>
+      String(sql).includes("AS quality_requirements") ? { rows: [line] } : dispatch(sql)
+    );
+    const res = await request(app)
+      .post("/api/v1/commandes-fournisseurs")
+      .send({
+        fournisseur_id: UUID,
+        lignes: [{
+          type: "LIBRE_CONTROLEE", designation: line.designation, quantite: 1,
+          prix_unitaire_ht: 120, exigences_qualite: line.quality_requirements,
+        }],
+      });
+
+    expect(res.status).toBe(201);
+    const snapshot = officialArchive.queue.mock.calls.at(-1)?.[1].sourceSnapshot;
+    expect(snapshot?.lines).toHaveLength(1);
+    const stored = JSON.parse(canonicalJson(snapshot));
+    expect(stored.lines[0].quality_requirements).toEqual([...requirements, { type: "COULEE", obligatoire: true }]);
+    expect(supplierPoLineDetails(stored.lines[0])).toContain("Contrôle à réception");
+    expect(supplierPoLineDetails(stored.lines[0])).toContain("EN 10204 3.1");
   });
 
   it("rejoue une création idempotente sans dupliquer (200 + idempotent_replay)", async () => {

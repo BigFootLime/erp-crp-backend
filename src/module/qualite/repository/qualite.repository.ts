@@ -2207,6 +2207,9 @@ export async function repoGetNonConformity(id: string): Promise<NonConformityDet
     severity: NonConformityDetail["severity"];
     status: NonConformityDetail["status"];
     detection_date: string;
+    qty: number | null;
+    unite: string | null;
+    reception_ligne_id: string | null;
     lot_id: string | null;
     lot_code: string | null;
     lot_status: string | null;
@@ -2267,6 +2270,7 @@ export async function repoGetNonConformity(id: string): Promise<NonConformityDet
         nc.severity::text AS severity,
         nc.status::text AS status,
         nc.detection_date::text AS detection_date,
+        nc.qty::float8 AS qty, nc.unite, nc.reception_ligne_id::text AS reception_ligne_id,
         nc.lot_id::text AS lot_id,
         lt.lot_code AS lot_code,
         lt.lot_status,
@@ -2386,7 +2390,10 @@ export async function repoGetNonConformity(id: string): Promise<NonConformityDet
   const documents = await selectDocuments(pool, "NON_CONFORMITY", id);
   const events = await selectEvents(pool, "NON_CONFORMITY", id);
   const dispositions = await selectNcDispositions(pool, id);
-  const receiptDispositionContext = await readReceiptDispositionContext(pool, id, r.lot_id);
+  const [receiptDispositionContext, receiptOrigin] = await Promise.all([
+    readReceiptDispositionContext(pool, id, r.lot_id),
+    readSubcontractReceiptOrigin(pool, id, r.reception_ligne_id, r.lot_id),
+  ]);
 
   const actions: QualityActionListItem[] = actionsRes.rows.map((a) => ({
     id: a.id,
@@ -2405,6 +2412,10 @@ export async function repoGetNonConformity(id: string): Promise<NonConformityDet
   }));
 
   return {
+    qty: r.qty,
+    unite: r.unite,
+    reception_ligne_id: r.reception_ligne_id,
+    subcontract_receipt_origin: receiptOrigin,
     receipt_disposition_context: receiptDispositionContext,
     id: r.id,
     reference: r.reference,
@@ -3618,4 +3629,4 @@ export async function repoPatchAction(params: { id: string; body: PatchActionBod
   return updated ? repoGetAction(id) : null;
 }
 import {recordPreStockReceiptDisposition} from "../../receptions/repository/receipt-disposition.repository";
-import {readReceiptDispositionContext} from "../../receptions/repository/receipt-disposition-context.repository";
+import { readReceiptDispositionContext, readSubcontractReceiptOrigin } from "../../receptions/repository/receipt-disposition-context.repository";

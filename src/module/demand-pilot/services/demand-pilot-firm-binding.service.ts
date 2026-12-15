@@ -33,7 +33,10 @@ async function candidates(tx: Pick<PoolClient, "query">, input: Scope, root?: st
     ) open
     WHERE d.id=$1::uuid AND d.client_id=$2 AND d.kind='FIRM'
       AND d.diff_type<>'REMOVED' AND d.status IN ('PENDING','REVIEW')
-      AND c.order_type<>'INTERNE' AND c.statut::text NOT IN ('ANNULE','ARCHIVE','ANNULEE','CANCELLED')
+      AND c.order_type<>'INTERNE'
+      AND coalesce((SELECT ch.nouveau_statut::text FROM public.commande_historique ch
+        WHERE ch.commande_id=c.id ORDER BY ch.date_action DESC,ch.id DESC LIMIT 1),'')
+        NOT IN ('ANNULE','ARCHIVE','ANNULEE','CANCELLED')
       AND ($3::uuid IS NULL OR r.id=$3::uuid)
       AND open.parts IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM public.demand_pilot_revisions newer WHERE newer.client_id=d.client_id
@@ -90,6 +93,20 @@ export async function bindFirmDemand(input: Scope & { promiseRootId: string; act
     const target = (await candidates(tx,input,input.promiseRootId))[0];
     if (!target) throw new HttpError(422,"DEMAND_PILOT_FIRM_BINDING_SCOPE",
       "La promesse est indisponible ou ne correspond plus à la demande en cours. Actualisez les choix.");
+    // A concurrent preparation may already have created a draft. Only its own
+    // order can subsequently be bound to the same customer schedule.
+    const conflict = await tx.query(
+      `SELECT 1 FROM public.demand_pilot_firm_drafts draft
+       JOIN public.demand_pilot_firm_draft_lines dl ON dl.draft_id=draft.id
+       JOIN public.demand_pilot_revisions revision ON revision.id=dl.revision_id
+       JOIN public.delivery_promise_roots target ON target.id=$6::uuid
+       WHERE draft.client_id=$1 AND draft.external_site=$2 AND draft.external_order_key=$3
+         AND revision.external_line_key=$4 AND revision.external_schedule_key=$5
+         AND draft.commande_id<>target.commande_id LIMIT 1`,
+      [...identity,input.promiseRootId],
+    );
+    if (conflict.rowCount) throw new HttpError(409, "DEMAND_EXISTING_ORDER_REVIEW",
+      "Cette échéance a déjà généré une commande. Vérifiez le dossier existant avant tout autre rattachement.");
     if (!inherited) {
       await tx.query(`INSERT INTO public.demand_pilot_firm_binding_scopes(client_id,external_site,external_order_key,
         external_line_key,external_schedule_key,promise_root_id,article_id,contract_id,contract_line_id,created_by_user_id)

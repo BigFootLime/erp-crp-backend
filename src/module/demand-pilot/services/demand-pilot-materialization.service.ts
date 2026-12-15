@@ -131,25 +131,29 @@ async function applyMonth(
       id: string;
       version: number;
       managed: boolean;
+      status: string;
       converted: string;
       delivery_due: string;
     }>(
-      `SELECT f.id::text,f.version,f.delivery_due::text,
+      `SELECT f.id::text,f.version,f.status,f.delivery_due::text,
   COALESCE(c.converted_quantity,0)::text AS converted, EXISTS(SELECT 1 FROM public.demand_pilot_forecast_bindings b WHERE b.forecast_id=f.id) AS managed
   FROM public.client_contract_forecasts f JOIN public.v_client_contract_forecast_coverage c ON c.forecast_id=f.id
   WHERE f.contract_id=$1 AND f.contract_line_id=$2 AND f.month=$3 FOR UPDATE OF f`,
       [params.contractId, params.contractLineId, date],
     )
   ).rows[0];
-  if (existing && !existing.managed)
+  // A cancelled, unconverted forecast keeps the unique monthly key. Reuse
+  // its version and event history, never its former quantity.
+  const converted = Number(existing?.converted ?? 0);
+  const inactive = existing?.status === "CANCELLED" && converted === 0;
+  if (existing && !existing.managed && !inactive)
     throw new HttpError(
       409,
       "DEMAND_PILOT_FORECAST_OWNERSHIP",
       "Une prévision hors pilote existe déjà pour cette ligne et ce mois.",
     );
-  if (!existing && !Number(aggregate.quantity))
+  if ((!existing || inactive) && !Number(aggregate.quantity))
     return { month: params.month, skipped: true };
-  const converted = Number(existing?.converted ?? 0);
   if (converted && aggregate.has_total && aggregate.has_remaining)
     throw new HttpError(
       409,

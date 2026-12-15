@@ -52,13 +52,10 @@ WITH deposits AS MATERIALIZED (
 ), impacts AS (
   SELECT d.*, CASE WHEN NOT d.removed THEN d.previous_date-d.need_date END AS advance_days,
     firm.order_number,firm.bound,firm.commitment_date,
-    firm.commitment_date-d.need_date AS commitment_advance_days,firm.work_orders
+    firm.commitment_date-d.need_date AS commitment_advance_days,firm.line_id
   FROM changed d
   LEFT JOIN LATERAL (
-    SELECT match.order_number,match.bound,match.commitment_date,
-      ARRAY(SELECT f.numero FROM public.ordres_fabrication f
-         WHERE f.commande_ligne_id=match.line_id AND f.statut::text NOT IN ('ANNULE','ANNULEE','CANCELLED')
-         ORDER BY f.numero LIMIT 40) AS work_orders
+    SELECT match.order_number,match.bound,match.commitment_date,match.line_id
     FROM (
       SELECT c.numero AS order_number,l.id AS line_id,b.promise_root_id IS NOT NULL AS bound,
         open.due_date AS commitment_date,count(*) OVER () AS matches
@@ -75,7 +72,9 @@ WITH deposits AS MATERIALIZED (
       WHERE d.kind='FIRM' AND NOT d.removed AND d.article_id IS NOT NULL
         AND l.article_id=d.article_id AND upper(trim(l.unite))=upper(trim(d.unit))
         AND c.client_id=d.client_id AND c.order_type<>'INTERNE'
-        AND c.statut::text NOT IN ('ANNULE','ARCHIVE','ANNULEE','CANCELLED')
+        AND coalesce((SELECT ch.nouveau_statut::text FROM public.commande_historique ch
+          WHERE ch.commande_id=c.id ORDER BY ch.date_action DESC,ch.id DESC LIMIT 1),'')
+          NOT IN ('ANNULE','ARCHIVE','ANNULEE','CANCELLED')
         AND (b.promise_root_id=r.id OR (b.promise_root_id IS NULL AND c.code_client=d.external_order_key))
         AND open.due_date IS NOT NULL
     ) match WHERE match.matches=1
@@ -94,9 +93,45 @@ SELECT n.id,n.source_version,n.site,n.import_id IS NOT NULL AS submitted,
     'previous_date',d.previous_date,'previous_quantity',d.previous_quantity,'previous_unit',d.previous_unit,
     'requested_date',d.need_date,'quantity',d.quantity,'unit',d.unit,'advance_days',d.advance_days,
     'commitment_date',d.commitment_date,'commitment_advance_days',d.commitment_advance_days,
-    'order_number',d.order_number,'bound',coalesce(d.bound,false),'work_orders',coalesce(d.work_orders,'{}')
+    'order_number',d.order_number,'bound',coalesce(d.bound,false),'work_orders',coalesce(orders.work_orders,'{}'),
+    'work_order_dates',coalesce(orders.dates,'[]'::jsonb)
    ) ORDER BY d.rn) FILTER (WHERE d.rn<=40),'[]'::jsonb) AS lines
 FROM deposits n LEFT JOIN ranked d ON d.id=n.id
+-- Resolve the schedules after ranking. Large deposits only load OF details
+-- for the lines returned to this recipient. An obsolete calculation is hidden.
+CROSS JOIN (
+  SELECT EXISTS (
+    SELECT 1 FROM public.planning_central_settings cs
+    JOIN public.planning_forecast_state fs ON fs.singleton AND fs.source_revision=cs.revision
+    WHERE cs.singleton AND fs.calculated_at IS NOT NULL AND fs.last_error IS NULL
+      AND NOT EXISTS (SELECT 1 FROM public.planning_recalculation_jobs WHERE processed_at IS NULL)
+  ) AS current_forecast
+) freshness
+LEFT JOIN LATERAL (
+  SELECT array_agg(found.numero ORDER BY found.numero) AS work_orders,
+    jsonb_agg(jsonb_build_object('id',found.id,'number',found.numero,
+      'planned_end',found.date_fin_prevue, 'planned_gap_days',found.date_fin_prevue-d.need_date,
+      'forecast_date',latest.forecast_date,'forecast_phase',latest.phase,
+      'forecast_gap_days',latest.forecast_date-d.need_date,'forecast_pending',NOT freshness.current_forecast,
+      'focus_date',coalesce(latest.anchor_date,found.date_lancement_prevue,found.date_fin_prevue,latest.forecast_date)
+    ) ORDER BY found.numero) AS dates
+  FROM (
+    SELECT f.id,f.numero,f.date_lancement_prevue::date,f.date_fin_prevue::date
+    FROM public.ordres_fabrication f
+    WHERE d.rn<=40 AND f.commande_ligne_id=d.line_id AND f.statut::text NOT IN ('ANNULE','ANNULEE','CANCELLED')
+    ORDER BY f.numero LIMIT 40
+  ) found
+  LEFT JOIN LATERAL (
+    SELECT op.phase,(t.forecast_end AT TIME ZONE 'Europe/Paris')::date AS forecast_date,
+      (coalesce(t.committed_start,t.forecast_start) AT TIME ZONE 'Europe/Paris')::date AS anchor_date
+    FROM public.of_operations op JOIN public.planning_tasks t ON t.operation_id=op.id
+    WHERE freshness.current_forecast AND op.of_id=found.id AND op.status::text NOT IN ('CANCELLED','DONE')
+      AND (op.revision_id IS NULL OR EXISTS(
+        SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE'))
+      AND t.forecast_end IS NOT NULL
+    ORDER BY op.phase DESC NULLS LAST,t.forecast_end DESC,op.id LIMIT 1
+  ) latest ON true
+) orders ON true
 GROUP BY n.id,n.source_version,n.site,n.import_id
   `, [userId, ids]);
   return new Map<string, DemandPlanningImpact>(result.rows.map(({id,...impact}) => [id,impact]));

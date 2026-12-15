@@ -4397,7 +4397,7 @@ export async function repoStopOfOperationTimeLog(params: {
     );
     const openId = open.rows[0]?.id ?? null;
     if (!openId) {
-      throw new HttpError(409, "OF_NO_OPEN_TIME_LOG", "No running time log for this operation");
+      throw new HttpError(409, "OF_NO_OPEN_TIME_LOG", "Aucun pointage en cours pour cette opération.");
     }
 
     type StoppedRow = { id: string; duration_minutes: number | null };

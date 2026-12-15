@@ -217,17 +217,17 @@ describe.skipIf(!enabled)(
         manufactured.release();
       }
       await pool.query(
-        `INSERT INTO public.commande_client(numero,client_id,code_client,order_type,date_commande,date_livraison_prevue,total_ht,total_ttc,created_by,updated_by)
-         VALUES($1,$2::text,$3::text,'FERME',CURRENT_DATE,$4::date,0,0,$5,$5)`,
-        [`VISION-FIXTURE-${unique}`, clientId, clientId, needDate, actorId],
+        `INSERT INTO public.commande_client(numero,client_id,code_client,order_type,date_commande,total_ht,total_ttc)
+         VALUES($1,$2::text,$3::text,'FERME',CURRENT_DATE,0,0)`,
+        [`VISION-FIXTURE-${unique}`, clientId, clientId],
       );
       const command = await pool.query<{ id: number }>(
         "SELECT id FROM public.commande_client WHERE numero=$1",
         [`VISION-FIXTURE-${unique}`],
       );
       await pool.query(
-        `INSERT INTO public.commande_ligne(commande_id,ordre,designation,code_piece,quantite,unite,delai_client,prix_unitaire_ht,remise_ligne,taux_tva,total_ht,total_ttc,article_id,sale_price_decision,reconciliation_status,reconciliation_sources,reconciliation_decisions)
-         VALUES($1,1,$2,$2,$3,'PCE',$4::date,0,0,20,0,0,$5,'KEEP','RESOLVED','{}'::jsonb,'{}'::jsonb)`,
+        `INSERT INTO public.commande_ligne(commande_id,designation,code_piece,quantite,unite,delai_client,prix_unitaire_ht,remise_ligne,taux_tva,article_id,sale_price_decision,reconciliation_status,reconciliation_sources,reconciliation_decisions)
+         VALUES($1,$2,$2,$3,'PCE',$4::date,0,0,20,$5,'KEEP','RESOLVED','{}'::jsonb,'{}'::jsonb)`,
         [command.rows[0].id, visionReference, quantity, needDate, articleId],
       );
       await pool.query(
@@ -434,12 +434,12 @@ describe.skipIf(!enabled)(
           .day;
       const added = await pool.query(
         `INSERT INTO public.commande_ligne
-        (commande_id,ordre,designation,code_piece,quantite,unite,delai_client,prix_unitaire_ht,remise_ligne,taux_tva,
-          total_ht,total_ttc,article_id,sale_price_decision,reconciliation_status,reconciliation_sources,reconciliation_decisions)
-        SELECT l.commande_id,2,l.designation,l.code_piece,l.quantite,l.unite,$2::date,l.prix_unitaire_ht,l.remise_ligne,l.taux_tva,
-          l.total_ht,l.total_ttc,l.article_id,l.sale_price_decision,l.reconciliation_status,l.reconciliation_sources,l.reconciliation_decisions
+        (commande_id,designation,code_piece,quantite,unite,delai_client,prix_unitaire_ht,remise_ligne,taux_tva,
+          article_id,sale_price_decision,reconciliation_status,reconciliation_sources,reconciliation_decisions)
+        SELECT l.commande_id,l.designation,l.code_piece,l.quantite,l.unite,$2::date,l.prix_unitaire_ht,l.remise_ligne,l.taux_tva,
+          l.article_id,l.sale_price_decision,l.reconciliation_status,l.reconciliation_sources,l.reconciliation_decisions
         FROM public.commande_ligne l JOIN public.commande_client c ON c.id=l.commande_id
-        WHERE c.numero=$1 AND l.ordre=1 RETURNING id::text,delai_client::text`,
+        WHERE c.numero=$1 ORDER BY l.id LIMIT 1 RETURNING id::text,delai_client::text`,
         [`VISION-FIXTURE-${unique}`, requested],
       );
       expect(added.rows[0].delai_client).toBe(requested);

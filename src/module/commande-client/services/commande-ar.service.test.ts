@@ -157,6 +157,9 @@ describe("new AR customer notes and immutable archived snapshots", () => {
     expect(input.official_source_snapshot.lines.map((line: { delai_client: string | null }) => line.delai_client)).toEqual(["2026-03-29", "2026-11-01", null]);
     const bytes = await input.pdf_factory({ reference: "AR-00000042-v2", version_number: 2 });
     const text = drawnPages(bytes).join("\n");
+    expect(text).not.toContain("AR_PRET");
+    expect(text).toContain("AR prêt");
+    expect(input.official_source_snapshot).toMatchObject({status: "AR_PRET", status_label: "AR prêt"});
     expect(text).toContain("Note publique.");
     expect(text).toContain("Exigences client");
     expect(text).toContain("Certificat matière obligatoire.");
@@ -179,12 +182,13 @@ describe("new AR customer notes and immutable archived snapshots", () => {
       exactPdfSha256: null, exactPdfSizeBytes: null, pdfSha256: null, pdfSizeBytes: null,
       gedDocumentId: null, gedVersionId: null, archivedAt: null,
       sourceSnapshot: { type: "CUSTOMER_ORDER_ACKNOWLEDGEMENT", acknowledgement_number: "AR-00000042-v1",
-        order_number: "CLIENT-42", issuer: ISSUER, date_commande: "2026-10-09",
+        order_number: "CLIENT-42", issuer: ISSUER, status: "AR_PRET", date_commande: "2026-10-09",
         lines: [{ designation: "Pièce archive historique", code_piece: "RF-OLD", quantite: "2", unite: "pce", prix_unitaire_ht: "40", taux_tva: "20", total_ttc: "96" }],
         total_ht: "80", total_ttc: "96", public_comment: raw },
     };
     const bytes = await renderCommandeArOfficialPdf({ archive });
     const text = drawnPages(bytes).join("\n");
+    expect(text).toContain("AR_PRET");
     expect(text).toContain("[Commande operations]");
     expect(text).toContain("Priorite: CRITIQUE");
     expect(archive.sourceSnapshot.public_comment).toBe(raw);

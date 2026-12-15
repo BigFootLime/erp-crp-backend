@@ -572,7 +572,7 @@ export async function repoPieceTechniquesSummary(
   };
 }
 
-export async function repoGetPieceTechnique(id: string, includes: Set<string>): Promise<PieceTechnique | null> {
+export async function repoGetPieceTechnique(id: string, includes: Set<string>, includeWorkshopLinks = false): Promise<PieceTechnique | null> {
   const coreSql = `
     SELECT
       p.id::text AS id,
@@ -627,12 +627,14 @@ export async function repoGetPieceTechnique(id: string, includes: Set<string>): 
   if (includes.has("achats")) out.achats = await repoListAchats(id);
   if (includes.has("history")) out.history = await repoListHistory(id);
   if (includes.has("documents")) out.documents = (await repoListPieceTechniqueDocuments(id)) ?? [];
-  if (includes.has("affaires")) out.affaires = (await repoListPieceTechniqueAffaires(id)) ?? [];
+  if (includes.has("affaires")) out.affaires = (await repoListPieceTechniqueAffaires(id, includeWorkshopLinks)) ?? [];
 
   return out;
 }
 
 type PieceTechniqueAffaireLinkRow = {
+  via_of: boolean;
+  of_numbers: string[];
   affaire_id: string;
   piece_technique_id: string;
   role: string;
@@ -656,13 +658,15 @@ function mapAffaireLinkRow(r: PieceTechniqueAffaireLinkRow): PieceTechniqueAffai
     role: r.role,
     created_at: r.created_at,
     created_by: r.created_by,
+    via_of: r.via_of,
+    of_numbers: r.of_numbers,
     affaire_reference: r.affaire_reference,
     affaire_client_id: r.affaire_client_id ?? "",
     affaire_statut: r.affaire_statut,
   };
 }
 
-export async function repoListPieceTechniqueAffaires(pieceTechniqueId: string): Promise<PieceTechniqueAffaireLink[] | null> {
+export async function repoListPieceTechniqueAffaires(pieceTechniqueId: string, includeWorkshopLinks = false): Promise<PieceTechniqueAffaireLink[] | null> {
   const exists = await db.query<{ ok: number }>(
     "SELECT 1::int AS ok FROM pieces_techniques WHERE id = $1::uuid AND deleted_at IS NULL",
     [pieceTechniqueId]
@@ -671,21 +675,33 @@ export async function repoListPieceTechniqueAffaires(pieceTechniqueId: string): 
 
   const res = await db.query<PieceTechniqueAffaireLinkRow>(
     `
+      WITH direct_links AS (
+        SELECT affaire_id, role, created_at, created_by
+        FROM affaire_pieces_techniques
+        WHERE piece_technique_id = $1::uuid
+      ), work_orders AS (
+        SELECT affaire_id, min(created_at) AS linked_at, array_agg(numero::text ORDER BY numero, id) AS of_numbers
+        FROM ordres_fabrication
+        WHERE $2::boolean AND piece_technique_id = $1::uuid AND affaire_id IS NOT NULL
+        GROUP BY affaire_id
+      )
       SELECT
-        apt.affaire_id::text AS affaire_id,
-        apt.piece_technique_id::text AS piece_technique_id,
-        apt.role,
-        apt.created_at::text AS created_at,
+        a.id::text AS affaire_id,
+        $1::uuid::text AS piece_technique_id,
+        COALESCE(apt.role::text, 'LINKED') AS role,
+        apt.affaire_id IS NULL AS via_of,
+        COALESCE(wo.of_numbers, ARRAY[]::text[]) AS of_numbers,
+        COALESCE(apt.created_at, wo.linked_at)::text AS created_at,
         apt.created_by,
         a.reference AS affaire_reference,
         a.client_id AS affaire_client_id,
         a.statut AS affaire_statut
-      FROM affaire_pieces_techniques apt
-      JOIN affaire a ON a.id = apt.affaire_id
-      WHERE apt.piece_technique_id = $1::uuid
-      ORDER BY (apt.role = 'MAIN') DESC, apt.created_at DESC
+      FROM direct_links apt
+      FULL JOIN work_orders wo ON wo.affaire_id = apt.affaire_id
+      JOIN affaire a ON a.id = COALESCE(apt.affaire_id, wo.affaire_id)
+      ORDER BY (COALESCE(apt.role::text, 'LINKED') = 'MAIN') DESC, COALESCE(apt.created_at, wo.linked_at) DESC, a.id
     `,
-    [pieceTechniqueId]
+    [pieceTechniqueId, includeWorkshopLinks]
   );
 
   return res.rows.map(mapAffaireLinkRow);

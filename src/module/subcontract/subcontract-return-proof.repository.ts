@@ -27,6 +27,7 @@ type ReturnSourceRow = {
   issueId: string;
   issueSequence?: number;
   issueQuantity?: number;
+  transferred: number;
   ofId: number;
   operationId: string;
   quantity: number;
@@ -42,6 +43,8 @@ export async function readSubcontractReturnSources(tx: Queryable, lineId: string
   const { rows } = await tx.query<ReturnSourceRow>(
     "SELECT b.id::text AS \"originId\", issue.id::text AS \"issueId\",op.of_id::int AS \"ofId\", " +
     "op.id::text AS \"operationId\",b.quantity::float8,issue.unit,lot.lot_code AS \"lotCode\"," +
+    "COALESCE((SELECT sum(t.released_quantity) FROM public.production_transfer_batches t " +
+    "WHERE t.subcontract_origin_id=b.id),0)::float8 AS transferred, " +
     "issue.qty::float8 AS \"issueQuantity\", (SELECT count(*)::int FROM public.subcontract_work_package_ledger prior " +
     "WHERE prior.package_id=issue.package_id AND prior.event_type='ISSUE' " +
     "AND (prior.created_at,prior.id)<=(issue.created_at,issue.id)) AS \"issueSequence\", " +

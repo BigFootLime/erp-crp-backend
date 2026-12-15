@@ -93,6 +93,10 @@ export type PreparationOrder = {
     inherited_stock_review?: StockReview;
   };
   technical_snapshot?: {
+    documents?: TechnicalSources["documents"];
+    achats?: TechnicalSources["purchases"];
+    operations?: TechnicalSources["operations"];
+    nomenclature?: TechnicalSources["components"];
     preparation_evidence?: TechnicalSources;
     preparation_decisions?: PreparationDecisions;
   };
@@ -163,6 +167,30 @@ type TechnicalSources = {
   missing_documents: number;
   programming_task_valid: boolean;
 };
+/** Early OF snapshots nested only purchases under preparation_evidence. Do not
+ * fill the other collections from today's PT or infer a new quality release.
+ * An explicitly empty frozen collection takes precedence over the root copy. */
+function frozenPreparationCollections(
+  evidence: TechnicalSources,
+  snapshot: PreparationOrder["technical_snapshot"],
+): TechnicalSources {
+  function collection<T extends object>(saved?: T[], legacy?: T[]): T[] {
+    const rows = Array.isArray(saved) ? saved : Array.isArray(legacy) ? legacy : [];
+    return rows.filter(row => row !== null && typeof row === "object" && !Array.isArray(row));
+  }
+  return {
+    ...evidence,
+    version: evidence.version ?? null,
+    gamme: evidence.gamme ?? null,
+    quality_plan: evidence.quality_plan ?? null,
+    documents: collection(evidence.documents, snapshot?.documents),
+    purchases: collection(evidence.purchases, snapshot?.achats),
+    operations: collection(evidence.operations, snapshot?.operations),
+    components: collection(evidence.components, snapshot?.nomenclature),
+    characteristics: collection(evidence.characteristics),
+  };
+}
+
 export type StockCandidate = {
   lot_id: string;
   lot_code: string;
@@ -366,19 +394,21 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     common_of_id:member.common_of_id, common_number:member.common_number,
   } : frozenSources?.symmetric_finishing;
   const rulesVersion = preparationRulesVersion(of);
-  const sources = frozenSources && !frozenSources.quality_plan
+  const evidence = frozenSources && !frozenSources.quality_plan
     ? {...frozenSources, ...(of.technical_preparation?.execution_quality ?? {
         quality_plan: rows[0].sources.quality_plan,
         characteristics: rows[0].sources.characteristics,
       })}
     : frozenSources ?? projectSupplierManufacturingPreparation(rows[0].sources);
-  const {symmetric_finishing: _frozenFinishing, ...sharedSources} = sources;
+  const {symmetric_finishing: _frozenFinishing, ...sharedSources} = evidence;
   const sharedHash = sourceHash({
     rules: rulesVersion,
     sources: sharedSources,
     // Programme completion does not invalidate a quantity-specific inspection PDF.
     decisions: frozenDecisions,
   });
+  // Keep the historical signature input unchanged. The normalized shape is for reading only.
+  const sources = frozenSources ? frozenPreparationCollections(evidence, of.technical_snapshot) : evidence;
   const candidates = await loadStockCandidates(tx, of);
   const stockHashForQuantity = (quantity: number) => sourceHash({
     version: of.version_id,
@@ -456,7 +486,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     manufacturing_plan_count: sources.documents.filter((d) =>
       ["PLAN_FABRICATION", "MANUFACTURING_DRAWING"].includes(d.role),
     ).length,
-    required_documents_missing: Number(sources.missing_documents),
+    required_documents_missing: Number(sources.missing_documents ?? Number.NaN),
     routing_count:
       sources.gamme && ["BROUILLON", "EN_VALIDATION", "APPLICABLE"].includes(sources.gamme.statut) && sources.gamme.is_current
         ? sources.operations.length

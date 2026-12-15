@@ -143,7 +143,10 @@ export function mergeMetrologySpecifications(existing: unknown, incoming: unknow
  * dès qu'une fiche instrument existe, elle interdit seulement un profil différent. */
 export function executionProfileMatchesEquipment(
   instrumentProfileCode: string | null,
-  executionProfileCode: string | null
+  executionProfileCode: string | null,
+  hasExecutionSheet = false
 ): boolean {
+  // Les anciens clients peuvent ouvrir une exécution sans envoyer de fiche.
+  if (hasExecutionSheet && !executionProfileCode) return !instrumentProfileCode;
   return !instrumentProfileCode || !executionProfileCode || instrumentProfileCode === executionProfileCode;
 }

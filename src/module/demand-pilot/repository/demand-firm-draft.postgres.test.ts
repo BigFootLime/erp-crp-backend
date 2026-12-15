@@ -1,3 +1,4 @@
+import { getDemand, listDemand } from "./demand-pilot.repository";
 import { createPilotFixtureArticle } from "../../../__tests__/fixtures/demand-pilot.fixture";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -104,5 +105,81 @@ describe.skipIf(!isolated)("Firm draft against loopback PostgreSQL", () => {
       [created.commande_id],
     );
     expect(count.rows[0].count).toBe(2);
+  });
+
+  it("prevents a second order for bound schedules, including inherited revisions and mixed selections", async () => {
+    const site = code + "-BOUND";
+    const order = "EXT-" + randomUUID().slice(0, 8);
+    await pool.query(
+      `WITH c AS (
+          INSERT INTO public.commande_client(numero,client_id) VALUES($1,$2) RETURNING id
+        ), l AS (
+          INSERT INTO public.commande_ligne(commande_id,article_id,quantite)
+          SELECT id,$3,7 FROM c RETURNING id,commande_id
+        ), f AS (
+          INSERT INTO public.affaire(commande_id,nom)
+          SELECT id,'Livraison fixture AR' FROM c RETURNING id,commande_id
+        ), a AS (
+          INSERT INTO public.commande_ligne_affaire_allocation(commande_id,commande_ligne_id,livraison_affaire_id,qty_ordered,qty_remaining)
+          SELECT l.commande_id,l.id,f.id,7,7 FROM l JOIN f USING(commande_id) RETURNING *
+        ), d AS (
+          INSERT INTO public.documents_clients(document_name) VALUES('AR fixture') RETURNING id
+        ), ar AS (
+          INSERT INTO public.commande_ar_log(commande_id,document_id,status,sent_at,ar_series_number,version_number,ar_reference)
+          SELECT c.id,d.id,'SENT',now(),c.id,1,$1 FROM c,d RETURNING id,commande_id
+        ), r AS (
+          INSERT INTO public.delivery_promise_roots(allocation_id,commande_id,line_id,affaire_id,ar_id,initial_quantity,initial_due_date,initial_snapshot)
+          SELECT a.id,a.commande_id,a.commande_ligne_id,a.livraison_affaire_id,ar.id,7,'2030-05-17','{}'
+          FROM a JOIN ar USING(commande_id) RETURNING id
+        ), p AS (
+          INSERT INTO public.delivery_promise_parts(root_id,quantity,due_date)
+          SELECT id,7,'2030-05-17' FROM r
+        ), b AS (
+          INSERT INTO public.demand_pilot_firm_binding_scopes(client_id,external_site,external_order_key,external_line_key,external_schedule_key,promise_root_id,article_id,created_by_user_id)
+          SELECT $2,$4,$1,'10','SCH',id,$3,$5 FROM r
+        ) SELECT id FROM r`,
+      [order, client, article, site, actor],
+    );
+    const revise = async (version: number) => {
+      const imported = await importDemand({
+        clientId: client,
+        rows: ["10", "20"].map((line) => ({
+          ...source(line, site, order),
+          source_version: "W" + version,
+          source_as_of: "2027-01-0" + version + "T09:00:00Z",
+          need_date: "2027-02-0" + version,
+        })),
+        completeSnapshot: false,
+        actor: { userId: actor },
+        idempotencyKey: randomUUID(),
+      });
+      const rows = await pool.query<{ id: string }>(
+        "SELECT id::text FROM public.demand_pilot_revisions WHERE import_id=$1::uuid ORDER BY external_line_key",
+        [imported.import_id],
+      );
+      expect(rows.rows).toHaveLength(2);
+      return rows.rows.map((r) => r.id);
+    };
+    const prepare = (ids: string[]) => prepareFirmDraft({
+      client_id: client, revision_ids: ids, lines: ids.map((revision_id) => ({
+        revision_id, designation: "Échéance liée", prix_unitaire_ht: 12.5, taux_tva: 20, remise_ligne: 0,
+      })),
+    }, actor, randomUUID());
+    const initial = await revise(1);
+    const bound = { code: "DEMAND_FIRM_ALREADY_BOUND", status: 409 };
+    await expect(prepare([initial[0]])).rejects.toMatchObject(bound);
+    const newer = await revise(2);
+    const detail = await getDemand(client, newer[0]);
+    expect(detail.firm_bound).toBe(true);
+    const inbox = await listDemand({ clientId: client, kind: "FIRM", page: 1, pageSize: 200 });
+    expect(inbox.data.find((item) => item.id === newer[0])?.firm_bound).toBe(true);
+    expect(inbox.data.find((item) => item.id === newer[1])?.firm_bound).toBe(false);
+    await expect(prepare(newer)).rejects.toMatchObject(bound);
+    await expect(prepare([newer[0]])).rejects.toMatchObject(bound);
+    const count = await pool.query(
+      "SELECT count(*)::int AS n FROM public.demand_pilot_firm_drafts WHERE client_id=$1 AND external_site=$2",
+      [client, site],
+    );
+    expect(count.rows[0].n).toBe(0);
   });
 });

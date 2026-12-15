@@ -339,6 +339,7 @@ export type LivraisonPreparationTask = {
   lot_code: string | null
   lot_status: string | null
   stock_trace_code: string | null
+  source_scope: "OLD" | "NEW" | null
   magasin_code: string | null
   emplacement_code: string | null
   quantity: number

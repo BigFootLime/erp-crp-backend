@@ -1,3 +1,5 @@
+import { lockDemandSite } from "../repository/demand-ingest.repository";
+import { firmScheduleBound } from "../repository/firm-binding-scope";
 import { forecastForFirmDraft } from "../repository/demand-forecast-conversion";
 import { createHash } from "node:crypto";
 import pool from "../../../config/database";
@@ -43,10 +45,21 @@ export async function prepareFirmDraft(
       "SELECT pg_advisory_xact_lock(hashtext('demand-firm-draft'),hashtext($1))",
       [`${input.client_id}:${ids.join(",")}`],
     );
+    // Same lock order as binding and imports. Read the immutable site before locking rows.
+    const sites = (await tx.query<{ external_site: string }>(
+      "SELECT DISTINCT external_site FROM public.demand_pilot_revisions WHERE id=ANY($1::uuid[]) AND client_id=$2",
+      [ids, input.client_id],
+    )).rows;
+    if (sites.length > 1)
+      throw new HttpError(422, "DEMAND_FIRM_DRAFT_SCOPE", "Les révisions doivent partager le client, le site et la commande externe.");
+    if (!sites.length)
+      throw new HttpError(404, "DEMAND_PILOT_NOT_FOUND", "Une révision sélectionnée est introuvable.");
+    await lockDemandSite(tx, input.client_id, sites[0].external_site);
     const revisions = (
       await tx.query<any>(
         `SELECT r.id::text,r.client_id,r.external_site,r.external_order_key,r.kind,r.status,r.diff_type,r.quantity::float8,r.quantity_basis,r.unit,r.need_date::text,r.article_id::text,r.article_code,r.contract_id::text,r.contract_line_id::text,r.revision_no,
     article.piece_technique_id::text AS piece_technique_id,contract_line.configured_piece_technique_version_id::text AS piece_technique_version_id,
+    ${firmScheduleBound} AS firm_bound,
     EXISTS(SELECT 1 FROM public.demand_pilot_firm_draft_lines dl WHERE dl.revision_id=r.id) AS drafted,
     EXISTS(SELECT 1 FROM public.demand_pilot_firm_bindings b JOIN public.delivery_promise_parts p ON p.root_id=b.promise_root_id JOIN public.delivery_promise_shipments s ON s.part_id=p.id WHERE b.revision_id=r.id) AS shipped
     FROM public.demand_pilot_revisions r
@@ -75,6 +88,13 @@ export async function prepareFirmDraft(
         "Les révisions doivent partager le client, le site et la commande externe.",
       );
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[JSON.stringify(["firm-draft",input.client_id,revisions[0].external_site,revisions[0].external_order_key])]);
+    if (revisions.some((row) => row.firm_bound)) {
+      throw new HttpError(
+        409,
+        "DEMAND_FIRM_ALREADY_BOUND",
+        "Une échéance est déjà rattachée à une commande. Rouvrez la commande existante pour traiter sa révision.",
+      );
+    }
     const existingDraft = (
       await tx.query<any>(
         "SELECT commande_id::text FROM public.demand_pilot_firm_drafts WHERE client_id=$1 AND external_site=$2 AND external_order_key=$3",

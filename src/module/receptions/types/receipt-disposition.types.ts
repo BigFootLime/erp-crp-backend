@@ -5,3 +5,17 @@ export type ReceiptDispositionContext = {
   remainingQty: number;
   reconciliationRequired: boolean;
 };
+
+export type SubcontractReceiptOrigin = {
+  receiptLineId: string;
+  lineNumber: number;
+  receiptNumber: string;
+  originId: string;
+  issueId: string;
+  issueLotCode: string;
+  returnLotCode: string;
+  originQty: number;
+  isolatedQty: number;
+  unit: string;
+  issueSequence: number;
+};

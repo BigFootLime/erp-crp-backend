@@ -104,6 +104,19 @@ describe("profils MD15 de métrologie", () => {
     expect(parse({ ...historique, DATEDERN: "2026-02-31" }).success).toBe(false);
   });
 
+  it("accepte les trois champs communs sans attribuer un profil à un instrument non profilé", () => {
+    const body = {
+      operation_type: "VERIFICATION",
+      plan_version_id: "22222222-2222-4222-8222-222222222222",
+      environnement: { fiche_metrologie: { version: 1, profile_code: null, visa: "FX", etat_mecanique: "Bon état", entretien: "Test" } },
+    };
+    const parsed = createExecutionSchema.safeParse({ params: { id: "11111111-1111-4111-8111-111111111111" }, body });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.body.environnement.fiche_metrologie).toMatchObject(body.environnement.fiche_metrologie);
+    expect(executionProfileMatchesEquipment("PC", null, true)).toBe(false);
+    expect(executionProfileMatchesEquipment(null, null, true)).toBe(true);
+  });
+
   it("enregistre le visa MD15 comme contexte d'exécution sans verdict", () => {
     const parsed = createExecutionSchema.safeParse({
       params: { id: "11111111-1111-4111-8111-111111111111" },

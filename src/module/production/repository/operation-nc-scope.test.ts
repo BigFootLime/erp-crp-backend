@@ -23,6 +23,18 @@ describe("Non-conformité sur un retour trié", () => {
     }
     expect(allowedAfterSorting(["n1"], [scope], [], edges).size).toBe(0);
   });
+  it("admet les bonnes pièces libérées sur un autre retour du même dossier, même si ce retour-ci est intégralement isolé", () => {
+    const segregated = { ...scope, other_origin_ids: ["lot-avant", "lot-apres"] };
+    const previous = { ...batch, subcontract_origin_id: "lot-avant", effective: 4 };
+    const next = { ...batch, subcontract_origin_id: "lot-apres", effective: 4 };
+    for (const transfers of [[previous], [next], [previous, next]]) {
+      expect([...allowedAfterSorting(["n1"], [segregated], transfers, edges)]).toEqual(["machining","control","packing"]);
+    }
+    for (const delta of [{effective:0},{operation_id:"autre"},{subcontract_origin_id:"non-lie"}]) {
+      expect(allowedAfterSorting(["n1"], [segregated], [{...next,...delta}], edges).size).toBe(0);
+    }
+    expect(allowedAfterSorting(["n1","autre-nc"], [segregated], [next], edges).size).toBe(0);
+  });
   it("conserve l'intersection des phases atteintes quand deux écarts coexistent", () => {
     const second = {nc_id:"n2",operation_id:"machining",origin_id:"o2"};
     const transfer = {operation_id:"machining",successor_operation_id:"control",subcontract_origin_id:"o2",effective:1};

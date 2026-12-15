@@ -20,6 +20,7 @@ import { withUploadTransaction } from "../../../shared/uploads/upload-transactio
 import {prepareContractCall,recordContractCall,assertContractCallMutable,assertNoContractCall,ContractCallReplay} from './commande-contract-call.repository';
 import { queueCreationPdfArchive } from "../../../shared/authoritative-documents/authoritative-document.service";
 import { buildInternalCreationSnapshot } from "../../../shared/authoritative-documents/internal-creation-snapshot";
+import { money, rate } from "../../../shared/pdf/format-fr";
 import { buildStockArticleCreationSnapshotInput } from "../../../shared/authoritative-documents/stock-article-creation-snapshot";
 import { buildTechnicalPieceCreationSnapshotInput } from "../../../shared/authoritative-documents/technical-piece-creation-snapshot";
 import { authoritativePdfFilename } from "../../../shared/authoritative-documents/authoritative-document.filename";
@@ -50,6 +51,7 @@ import type {
 import {
   COMMANDE_CHECKPOINT_STATUSES,
   COMMANDE_WORKFLOW_CHECKPOINTS,
+  COMMANDE_WORKFLOW_STATUS_LABELS,
   COMMANDE_WORKFLOW_STATUS_ORDER,
   canCommandeWorkflowTransition,
   getCommandeWorkflowAction,
@@ -2468,9 +2470,11 @@ type CommandeCreationPdfHeader = {
   billing_country: string | null;
   date_commande: string | null;
   order_type: string;
-  total_ht: number;
-  total_ttc: number;
-  remise_globale: number;
+  fulfilment_mode: string | null;
+  currency: string;
+  total_ht: string;
+  total_ttc: string;
+  remise_globale: string;
   commentaire: string | null;
   updated_at: string;
 };
@@ -2497,9 +2501,11 @@ async function queueCommandeCreationPdf(
              af.country AS billing_country,
              cc.date_commande::text AS date_commande,
              cc.order_type,
-             cc.total_ht::float8 AS total_ht,
-             cc.total_ttc::float8 AS total_ttc,
-             cc.remise_globale::float8 AS remise_globale,
+             cc.fulfilment_mode,
+             cc.currency,
+             cc.total_ht::text AS total_ht,
+             cc.total_ttc::text AS total_ttc,
+             cc.remise_globale::text AS remise_globale,
              cc.commentaire,
              to_char(cc.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at
       FROM public.commande_client cc
@@ -2520,13 +2526,13 @@ async function queueCommandeCreationPdf(
               designation, code_piece,
               quantite::float8 AS quantite, unite, delai_client::text AS delai_client, delai_interne::text AS delai_interne,
               prix_unitaire_ht::float8 AS prix_unitaire_ht, remise_ligne::float8 AS remise_ligne,
-              taux_tva::float8 AS taux_tva, total_ht::float8 AS total_ht, total_ttc::float8 AS total_ttc
+              taux_tva::float8 AS taux_tva, total_ht::text AS total_ht, total_ttc::float8 AS total_ttc
        FROM public.commande_ligne cl WHERE cl.commande_id = $1::bigint ORDER BY cl.id ASC`,
       [header.id]
     ),
     tx.query<Record<string, unknown>>(
       `SELECT id::text AS id, libelle, date_echeance::text AS date_echeance,
-              pourcentage::float8 AS pourcentage, montant::float8 AS montant
+              pourcentage::text AS pourcentage, montant::text AS montant
        FROM public.commande_echeance WHERE commande_id = $1::bigint ORDER BY date_echeance ASC NULLS LAST, id ASC`,
       [header.id]
     ),
@@ -2543,19 +2549,23 @@ async function queueCommandeCreationPdf(
   ]);
 
   const toText = (value: unknown): string | null => value === null || value === undefined ? null : String(value);
+  const amount = (value: unknown) => value == null ? null : money(String(value), header.currency);
   const internal = header.order_type === "INTERNE";
+  const initialStatus = header.fulfilment_mode === "SUPPLIER_DROPSHIP"
+    ? "ATTENTE_FOURNISSEUR" : internal ? "ATTENTE_OF" : "ATTENTE_STOCK";
+  const types = new Map([["INTERNE", "Interne"], ["FERME", "Ferme"], ["CADRE", "Cadre"]]);
   const snapshot = buildInternalCreationSnapshot({
     entityLabel: internal ? "Commande interne — instantané de création" : "Commande client — instantané de création",
     reference: header.numero,
     summary: [
-      { label: "Commande", value: header.numero }, { label: "Statut initial", value: header.order_type === "INTERNE" ? "ATTENTE_OF" : "ATTENTE_STOCK" },
-      { label: "Type", value: header.order_type }, { label: "Date", value: header.date_commande },
+      { label: "Commande", value: header.numero }, { label: "Statut initial", value: COMMANDE_WORKFLOW_STATUS_LABELS[initialStatus] },
+      { label: "Type", value: types.get(header.order_type) ?? header.order_type }, { label: "Date", value: header.date_commande },
       ...(internal ? [{ label: "Destination", value: "Stock de produits finis NEW-PF" }] : [
         { label: "Client", value: header.client_name ?? header.client_id },
         { label: "Référence de commande client", value: header.customer_reference },
-        { label: "Total HT", value: header.total_ht },
-        { label: "Total TTC", value: header.total_ttc },
-        { label: "Remise globale", value: header.remise_globale },
+        { label: "Total HT", value: amount(header.total_ht) },
+        { label: "Total TTC", value: amount(header.total_ttc) },
+        { label: "Remise globale", value: rate(toText(header.remise_globale)) },
       ]),
     ],
     sections: [
@@ -2580,13 +2590,19 @@ async function queueCommandeCreationPdf(
             position: toText(line.ordre),
             designation: [line.code_piece, line.designation].filter(Boolean).join(" · "),
             quantity: [line.quantite, line.unite].filter(value => value != null).join(" "),
-            ...(internal ? { date: toText(line.delai_interne ?? line.delai_client) } : { total: toText(line.total_ht) }),
+            ...(internal ? { date: toText(line.delai_interne ?? line.delai_client) } : { total: amount(line.total_ht) }),
           })),
         },
       },
       ...(internal ? [] : [{
         title: "Échéances",
-        table: { columns: [{ key: "label", label: "Libellé" }, { key: "date", label: "Date" }, { key: "percent", label: "%" }, { key: "amount", label: "Montant" }], rows: dueDatesRes.rows.map((item) => ({ label: toText(item.libelle), date: toText(item.date_echeance), percent: toText(item.pourcentage), amount: toText(item.montant) })) },
+        table: {
+          columns: [{ key: "label", label: "Libellé" }, { key: "date", label: "Date" }, { key: "percent", label: "Taux" }, { key: "amount", label: "Montant" }],
+          rows: dueDatesRes.rows.map(item => ({
+            label: toText(item.libelle), date: toText(item.date_echeance),
+            percent: rate(toText(item.pourcentage)), amount: amount(item.montant),
+          })),
+        },
       }]),
       {
         title: "Documents joints",

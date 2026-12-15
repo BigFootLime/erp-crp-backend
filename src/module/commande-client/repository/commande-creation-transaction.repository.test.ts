@@ -236,6 +236,10 @@ describe("commande creation mechanical seam proof", () => {
     // The internal stock milestone extends the projection of known statuses.
     expect(statementTexts(facade)).toEqual(statementTexts(
       base.replace("'PRET_LIVRAISON','LIVRE'", "'PRET_LIVRAISON','MIS_EN_STOCK','LIVRE'")
+        // The creation receipt now imports the canonical PDF formatters and workflow labels.
+        .replace('import { buildInternalCreationSnapshot } from "../../../shared/authoritative-documents/internal-creation-snapshot";',
+          '$&\nimport { money, rate } from "../../../shared/pdf/format-fr";')
+        .replace("  COMMANDE_WORKFLOW_STATUS_ORDER,", "  COMMANDE_WORKFLOW_STATUS_LABELS,\n$&")
         // Allow only the intentional launch guards and the new component
         // reservation contract. Keep the rest of each writer under comparison.
         .replace('    if (orderType !== "INTERNE" && principalAffaireId === null) {',

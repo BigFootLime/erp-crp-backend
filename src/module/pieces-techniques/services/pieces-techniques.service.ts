@@ -99,7 +99,7 @@ export const listPieceTechniquesSVC = (filters: ListPiecesTechniquesQueryDTO) =>
 export const pieceTechniquesSummarySVC = (filters: ListPiecesTechniquesQueryDTO) =>
   repoPieceTechniquesSummary(filters);
 
-export const getPieceTechniqueSVC = (id: string, includes: Set<string>) => repoGetPieceTechnique(id, includes);
+export const getPieceTechniqueSVC = (id: string, includes: Set<string>, includeWorkshopLinks = false) => repoGetPieceTechnique(id, includes, includeWorkshopLinks);
 
 export const getPieceTechniqueFabricationTreeSVC = (id: string,versionId?:string) => repoGetFabricationTree(id,50,versionId??null);
 
@@ -232,8 +232,8 @@ export async function downloadPieceTechniqueDocumentSVC(pieceTechniqueId: string
   return repoGetPieceTechniqueDocumentForDownload(pieceTechniqueId, docId, audit);
 }
 
-export async function listPieceTechniqueAffairesSVC(pieceTechniqueId: string) {
-  return repoListPieceTechniqueAffaires(pieceTechniqueId);
+export async function listPieceTechniqueAffairesSVC(pieceTechniqueId: string, includeWorkshopLinks = false) {
+  return repoListPieceTechniqueAffaires(pieceTechniqueId, includeWorkshopLinks);
 }
 
 export async function linkPieceTechniqueAffaireSVC(
