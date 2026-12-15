@@ -110,6 +110,7 @@ export async function repoReusePreparationStock(
         await assertOperationalLotQualityEligibility({
           client: tx,
           lotId: lot.lot_id,
+          stockBatchId: lot.stock_batch_id,
           qty: input.quantity,
           purpose: "RESERVE",
         });

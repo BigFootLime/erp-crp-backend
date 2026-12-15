@@ -6,6 +6,7 @@ import { HttpError } from "../../../utils/httpError";
 import { assertOperationalLotQualityEligibility, recordDirectLotQualityConsumption } from "../../qualite/repository/quality-operational-gate.repository";
 import { assertPieceReceiptMovement } from "../../receptions/repository/receipt-processing-guard";
 import { customerReturnOwnsMovement, requireReturnDisposition, returnCompensationBlocker } from "./customer-return-guard";
+import { assertCustomerReturnTransfer } from "./customer-return-transfer";
 import { recordMaterialConsumptionOnPost } from "../../traceability/services/material-consumption.automation";
 import { assertStockEntrySource } from "../domain/manual-entry-policy";
 import { calculateStockAvailability, evaluateNegativeStockOverride, type NegativeStockOverride, type StockLotQualityStatus } from "../domain/stock-availability";
@@ -1294,6 +1295,7 @@ export async function repoCreateMovement(
 
 export async function assertDirectOutMovementQualityEligibility(params: {
   client: Pick<PoolClient, "query">;
+  stockBatchId?: string | null;
   lines: Array<Pick<CreateMovementLineDTO, "lot_id" | "qty" | "unite">>;
 }): Promise<Array<Awaited<ReturnType<typeof assertOperationalLotQualityEligibility>>>> {
   const quantitiesByLot = new Map<string, { qty: number; unit: string | null }>();
@@ -1319,6 +1321,7 @@ export async function assertDirectOutMovementQualityEligibility(params: {
     decisions.push(await assertOperationalLotQualityEligibility({
       client: params.client,
       lotId,
+      stockBatchId: params.stockBatchId,
       qty: input.qty,
       unit: input.unit,
       purpose: "RESERVE",
@@ -1468,7 +1471,7 @@ export async function repoPostMovement(
       if(matching.lot_id)reservedQualityDecision=await assertOperationalLotQualityEligibility({client,lotId:matching.lot_id,qty:0,unit:line.unite,purpose:'RESERVE'});
     }
     const directOutQualityDecisions = m.movement_type === "OUT"&&!reservedConsumption
-      ? await assertDirectOutMovementQualityEligibility({ client, lines: draftLines.rows })
+      ? await assertDirectOutMovementQualityEligibility({ client, lines: draftLines.rows, stockBatchId: m.stock_batch_id })
       : [];
 
     if (m.movement_type === "TRANSFER") {
@@ -1493,6 +1496,11 @@ export async function repoPostMovement(
       const unitId = await resolveUnitIdForArticle(client, m.article_id, first.unite ?? null);
       const srcMap = await getEmplacementMapping(client, first.src_magasin_id, first.src_emplacement_id, "src");
       const dstMap = await getEmplacementMapping(client, first.dst_magasin_id, first.dst_emplacement_id, "dst");
+      const uniformLotId = assertSameLotIfSet(movementLines);
+      await assertCustomerReturnTransfer(client, {
+        lotId: uniformLotId, unit: first.unite ?? null, qty: totalQty,
+        source: srcMap.location_type, destination: dstMap.location_type,
+      });
 
       const srcStockLevelId = await ensureStockLevel(client, {
         article_id: m.article_id,
@@ -1509,7 +1517,6 @@ export async function repoPostMovement(
         actor_user_id: audit.user_id,
       });
 
-      const uniformLotId = assertSameLotIfSet(movementLines);
       const srcBatchId = uniformLotId ? await ensureStockBatchId(client, { stock_level_id: srcStockLevelId, lot_id: uniformLotId }) : null;
       const dstBatchId = uniformLotId ? await ensureStockBatchId(client, { stock_level_id: dstStockLevelId, lot_id: uniformLotId }) : null;
 

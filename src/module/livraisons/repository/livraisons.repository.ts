@@ -2923,6 +2923,7 @@ async function reallocateCorrectedBatchReservations(params: {
         await assertOperationalLotQualityEligibility({
           client: params.db,
           lotId: candidate.lot_id,
+            stockBatchId: candidate.stock_batch_id,
           qty,
           purpose: "RESERVE",
         })

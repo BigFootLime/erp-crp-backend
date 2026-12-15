@@ -281,7 +281,17 @@ describe("commande creation mechanical seam proof", () => {
         .replace(/ON CONFLICT \(of_component_requirement_id, stock_batch_id\)\s+WHERE status = 'ACTIVE' AND of_component_requirement_id IS NOT NULL AND stock_batch_id IS NOT NULL\s+DO UPDATE SET updated_at = now\(\), updated_by = EXCLUDED.updated_by/,"ON CONFLICT DO NOTHING")
         .replace("if (reservationId) componentReservationIds.push(reservationId);","if (!reservationId) throw new HttpError(409, 'ASSEMBLY_COMPONENT_STOCK_CHANGED', 'Ce composant a déjà été réservé. Relancez l’analyse des besoins.');\n      componentReservationIds.push(reservationId);")
     );
-    const actualStatements = statementTexts(facade);
+    // The two NEW reservations must validate the chosen physical batch. Remove
+    // just those reviewed additions before comparing the prior facade byte for byte.
+    const normalizeReturnPosition = (source: string, owner: "candidate" | "allocation", indent: number) => {
+      const prefix = " ".repeat(indent);
+      const lot = prefix + "lotId: " + owner + ".lot_id,\n";
+      const added = lot + prefix + "stockBatchId: " + owner + ".stock_batch_id,\n";
+      expect(source.split(added)).toHaveLength(2);
+      return source.replace(added, lot);
+    };
+    const physicalComponents = normalizeReturnPosition(facade, "candidate", 10);
+    const actualStatements = statementTexts(normalizeReturnPosition(physicalComponents, "allocation", 8));
     const reviewed: Array<[string,string|null,string]> = [
       ["import { deliveryStrategy, describeDelivery, planDeliveryGroups } from \"../domain/commande-delivery-groups\";", null, "965356a94abc45a091af57768de4aaa2d9e962074215ed76d15a2e363b15c9b8"],
       ["async function listCommandeToAffaireMappings", "eee7ff1632d32bcd9370ca0576774300958279c4c68ced20fc07c32efff89acd", "21fdce06fdd1edd687fbf836649f8081f692283b6e708bf0d7f183367147fc98"],
