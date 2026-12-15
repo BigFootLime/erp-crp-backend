@@ -900,6 +900,7 @@ const historicalPfImportSchema = z.object({
     family_code: z.string().trim().min(1).max(40).optional(),
     designation: z.string().trim().min(1).max(400).optional(),
     quantity: z.union([z.number(), z.string()]).transform(Number).pipe(z.number().positive()),
+    historical_reference_type: z.literal("AFFAIRE").optional(),
     of_affaire_refs: z.array(z.string().trim().min(1).max(120)).max(4).optional().default([]),
     mp_lot_refs: z.array(z.string().trim().min(1).max(120)).max(4).optional().default([]),
     traitement_lot_refs: z.array(z.string().trim().min(1).max(120)).max(4).optional().default([]),

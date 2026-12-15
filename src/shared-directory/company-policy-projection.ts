@@ -75,6 +75,20 @@ export async function synchronizeCompanyPolicy(
       new Set(policy.modules).size !== policy.modules.length
     )
       throw unavailable();
+    // Directory validation above is mandatory on every request. An unchanged
+    // projection needs neither a writer lock nor an outbox transaction.
+    const current = await db.query<{ matched: boolean }>(
+      `SELECT true AS matched FROM public.cerp_company_policy_projections p
+       JOIN public.users u ON u.directory_profile_id=p.profile_id
+       WHERE u.id=$1 AND u.status='Active' AND p.profile_id=$2::uuid
+         AND p.company_id=$3::uuid AND p.environment=$4 AND p.target_site=$5
+         AND p.company_version=$6 AND p.membership_version=$7
+         AND p.instance_version=$8 AND p.policy_hash=$9`,
+      [params.userId, policy.profile_id, policy.company_id, policy.environment,
+        policy.target_site, policy.company_version, policy.membership_version,
+        policy.instance_version, policy.policy_hash],
+    );
+    if (current.rows.length === 1 && current.rows[0].matched === true) return;
     await withRealtimeOutboxTransaction(await db.connect(), async (tx) => {
       await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
         `company-policy:${policy.profile_id}:${policy.company_id}:${policy.environment}:${policy.target_site}`,

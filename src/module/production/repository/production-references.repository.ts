@@ -96,12 +96,14 @@ type SavedLabelPlan = {
 };
 
 export type ReceiptStockReference = {
+  stock_date?: string;
   receipt_labels?: SavedLabelPlan;
   quality_status?: string | null;
   printable?: boolean;
   lot_id: string;
   lot_code: string;
   client_code: string | null;
+  article_code?: string;
   article_reference: string | null;
   piece_indice: string | null;
   article_designation: string;
@@ -114,7 +116,7 @@ export async function repoGetReceiptStockReference(params: { ofId: number; movem
   // Prove the production boundary before reading Stock: a caller cannot obtain
   // a general lot projection by supplying an unrelated movement identifier.
   const receipt = await pool.query<{
-    lot_id: string; lot_code: string; treatment_code?: string | null;
+    stock_date?: string; lot_id: string; lot_code: string; treatment_code?: string | null;
     unit: string | null; label_batches: unknown;
     printable: boolean; quantity: number;
     frozen_reference?: string | null; frozen_index?: string | null;
@@ -124,7 +126,7 @@ export async function repoGetReceiptStockReference(params: { ofId: number; movem
             COALESCE(NULLIF(trim(frozen.plan_reference), ''), item.code) AS frozen_reference,
             frozen.indice AS frozen_index
        FROM (
-     SELECT receipt.lot_id::text AS lot_id, lot.lot_code,
+     SELECT receipt.lot_id::text AS lot_id, lot.lot_code, to_char(movement.posted_at AT TIME ZONE 'Europe/Paris','DD/MM/YYYY') AS stock_date,
             (SELECT parent.lot_code FROM public.stock_lot_genealogy_edges edge
               JOIN public.lots parent ON parent.id=edge.parent_lot_id
               JOIN public.reception_fournisseur_lignes line ON line.lot_id=parent.id
@@ -152,7 +154,7 @@ export async function repoGetReceiptStockReference(params: { ofId: number; movem
      UNION ALL
      -- An isolated treatment return is not an OF receipt. Its own posted
      -- movement must match this OF, the original dispatch and the isolated lot.
-     SELECT lot.id::text, lot.lot_code, treatment.lot_code,
+     SELECT lot.id::text, lot.lot_code, to_char(m.posted_at AT TIME ZONE 'Europe/Paris','DD/MM/YYYY'), treatment.lot_code,
             'QUARANTAINE'::text, fabrication.numero::text, q.details#>'{quarantineLabels,batches}',
             ml.unite, ml.qty::float8,
             (lot.lot_status='QUARANTAINE' AND ml.qty>0
@@ -228,7 +230,9 @@ export async function repoGetReceiptStockReference(params: { ofId: number; movem
     ...(linked.quality_status !== undefined ? { quality_status: linked.quality_status, printable: linked.printable === true } : {}),
     lot_id: linked.lot_id,
     lot_code: linked.lot_code,
+    ...(linked.stock_date && {stock_date:linked.stock_date}),
     client_code: row.client_code,
+    ...(row.article_code && {article_code:row.article_code}),
     article_reference: linked.frozen_reference === undefined ? row.article_reference : linked.frozen_reference,
     piece_indice: linked.frozen_index === undefined ? row.piece_indice : linked.frozen_index,
     article_designation: row.article_designation,

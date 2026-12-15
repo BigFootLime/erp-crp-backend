@@ -42,8 +42,14 @@ export async function readHistoricalPackagingProposal(articleId: string, quantit
 /** Only an immutable successful opening command can attest the original
  * bag contents. Never derive them from today's balance or current PT. */
 export async function readHistoricalPackagingTx(tx: Db, lotId: string) {
-  const { rows } = await tx.query<{ proof: unknown }>(`
-    SELECT c.result_payload->'finished_packaging' AS proof
+  const { rows } = await tx.query<{ proof: unknown; historicalLot?: string; affair?: string; stockDate?: string; mpReference?:string; trReference?:string; clientNumber?:string }>(`
+    SELECT c.result_payload->'finished_packaging' AS proof,
+      c.request_payload#>>'{historical_import,historical_lot_reference}' AS "historicalLot",
+      c.request_payload#>>'{historical_import,client_number}' AS "clientNumber",
+      (SELECT string_agg(ref,' · ' ORDER BY i) FROM jsonb_array_elements_text(c.request_payload#>'{historical_import,of_affaire_refs}') WITH ORDINALITY AS refs(ref,i)) AS affair,
+      (SELECT string_agg(ref,', ' ORDER BY i) FROM jsonb_array_elements_text(c.request_payload#>'{historical_import,mp_lot_refs}') WITH ORDINALITY AS refs(ref,i)) AS "mpReference",
+      (SELECT string_agg(ref,', ' ORDER BY i) FROM jsonb_array_elements_text(c.request_payload#>'{historical_import,traitement_lot_refs}') WITH ORDINALITY AS refs(ref,i)) AS "trReference",
+      to_char(m.posted_at AT TIME ZONE 'Europe/Paris','DD/MM/YYYY') AS "stockDate"
     FROM public.stock_movement_lines ml
     JOIN public.lots l ON l.id=ml.lot_id AND l.article_id=ml.article_id
     JOIN public.stock_movements m ON m.id=ml.movement_id AND m.article_id=ml.article_id AND m.qty=ml.qty
@@ -63,5 +69,7 @@ export async function readHistoricalPackagingTx(tx: Db, lotId: string) {
   const parsed = historicalFinishedPackagingSchema.safeParse(rows[0].proof);
   if (rows.length !== 1 || !parsed.success) throw new HttpError(409, "PF_BAG_EVIDENCE_INVALID",
     "Les sachets de la reprise historique ne peuvent pas être identifiés de façon fiable.");
-  return parsed.data;
+  const {historicalLot, affair, stockDate, mpReference, trReference, clientNumber} = rows[0];
+  return { ...parsed.data, ...(stockDate && {stockDate}), ...(historicalLot && {historicalLot}),
+    ...(affair && {affair}), ...(mpReference && {mpReference}), ...(trReference && {trReference}), ...(clientNumber && {clientNumber}) };
 }
