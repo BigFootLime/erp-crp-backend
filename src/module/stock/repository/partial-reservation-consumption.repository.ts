@@ -56,7 +56,7 @@ async function consumeReservationTx(tx: PoolClient, input: ReservedInput, audit:
     const discardAllowance=input.barDiscardAllowance??0;
     if(!Number.isFinite(discardAllowance)||extra>discardAllowance+extraCut+1e-9||input.kind==='CONSOMMABLE'||input.kind==='COMPONENT')
       throw new HttpError(409,'MATERIAL_DEBIT_RESERVATION_EXCEEDED','Le prélèvement dépasse la réservation.');
-    if(row.lot_id)await assertOperationalLotQualityEligibility({client:tx,lotId:row.lot_id,qty:extra,unit:row.unit,purpose:'RESERVE'});
+    if(row.lot_id)await assertOperationalLotQualityEligibility({client:tx,lotId:row.lot_id,stockBatchId:row.stock_batch_id,qty:extra,unit:row.unit,purpose:'RESERVE'});
     assertStockConsumptionAllowed(state,{movement_type:'RESERVE',qty:extra});
     await tx.query('UPDATE public.stock_levels SET qty_reserved=qty_reserved+$2,updated_at=now(),updated_by=$3 WHERE id=$1::uuid',[row.stock_level_id,extra,audit.user_id]);
     if(row.stock_batch_id)await tx.query('UPDATE public.stock_batches SET qty_reserved=qty_reserved+$2 WHERE id=$1::uuid',[row.stock_batch_id,extra]);

@@ -325,6 +325,7 @@ export async function repoCreateStockReservation(
       qualityDecision = await assertOperationalLotQualityEligibility({
         client,
         lotId: body.lot_id,
+        stockBatchId,
         qty: body.qty,
         purpose: "RESERVE",
       });
