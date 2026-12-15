@@ -116,6 +116,7 @@ export const startExecutionSchema = z.object({
   body: z.object({
     of_id: z.coerce.number().int().positive(),
     operation_id: uuid.nullable().optional(),
+    machining_group_id: uuid.optional(),
     machine_id: uuid.nullable().optional(),
     poste_id: uuid.nullable().optional(),
     activity_code: activityCode,
@@ -237,10 +238,19 @@ export type DeclareQuantityBodyDTO = z.infer<typeof declareQuantitySchema>["body
  * si l'état a bougé entre les deux, la confirmation est refusée plutôt que
  * d'appliquer un effet calculé sur des données périmées.
  */
+const seriesSplit = z.object({
+  group_id: uuid,
+  additional_qty_good_total: goodQuantityTotal,
+  additional_qty_scrap: goodQuantityTotal.optional().default(0),
+  additional_scrap_reason_code: z.string().trim().min(1).max(64).nullable().optional(),
+}).strict().optional();
+
+
 export const finishOperationPreviewSchema = z.object({
   body: quantityCommand.extend({
     of_id: z.coerce.number().int().positive(),
     operation_id: uuid,
+    series: seriesSplit,
     stop_active_segment: z.boolean().optional().default(true),
     complete_operation: z.boolean().optional().default(false),
   }),
@@ -251,6 +261,7 @@ export const finishOperationSchema = z.object({
   body: quantityCommand.extend({
     of_id: z.coerce.number().int().positive(),
     operation_id: uuid,
+    series: seriesSplit,
     stop_active_segment: z.boolean().optional().default(true),
     complete_operation: z.boolean().optional().default(false),
     // Empreinte de l'aperçu affiché à l'opérateur : garantit qu'il confirme

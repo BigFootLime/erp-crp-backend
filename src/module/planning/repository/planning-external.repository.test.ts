@@ -1,8 +1,8 @@
 import {describe,it,expect,vi} from 'vitest';
 import type {CentralTask,Resource} from '../types/planning-central.types';
 import type {ExternalServicePreparation,SubcontractFlow} from '../../subcontract/subcontract-flow.types';
-const mocks=vi.hoisted(()=>({flows:vi.fn(),transfers:vi.fn(),preparations:vi.fn(),progress:vi.fn(),orders:vi.fn(),availability:vi.fn()}));
-vi.mock('./planning-supplier-material.repository',()=>({readSupplierMaterialOrdersTx:mocks.orders}));
+const mocks=vi.hoisted(()=>({flows:vi.fn(),transfers:vi.fn(),preparations:vi.fn(),progress:vi.fn(),orders:vi.fn(),ack:vi.fn().mockResolvedValue([]),availability:vi.fn()}));
+vi.mock('./planning-supplier-material.repository',()=>({readSupplierMaterialOrdersTx:mocks.orders,readAcknowledgedServicesTx:mocks.ack}));
 vi.mock('../../subcontract/subcontract-supplier-availability.repository',()=>({readSupplierSubcontractAvailabilityTx:mocks.availability}));
 vi.mock('../../subcontract/subcontract-flow.repository',()=>({subcontractFlowInstalled:async()=>true,readSubcontractFlows:mocks.flows,readExternalTransfers:mocks.transfers}));
 vi.mock('../../subcontract/subcontract-planning-preparation.repository',()=>({readExternalPreparationsTx:mocks.preparations}));
@@ -10,6 +10,22 @@ vi.mock('../../commande-fournisseur/repository/subcontract-purchase.repository',
 import {hydrateExternalPlanning} from './planning-external.repository';
 
 describe('traitement après rebuts #1836',()=>{
+  it('respecte l’AR avant le dossier et sans calendrier, sans libérer de pièce ni simuler un départ',async()=>{
+    const task={id:'op:service',operationId:'service',view:'external',quantity:5,committed:{start:'2027-01-11T08:00:00Z',end:'2027-01-18T08:00:00Z'},commitment:'COMMITTED',version:'1',blockers:[]} as unknown as CentralTask;
+    const saved={id:'prep',purchaseId:'purchase',operationId:'service',quantity:5,supplierId:'supplier',supplierName:'Fournisseur',orderLineIds:['line'],due:'2027-01-18',leadDays:4,version:'1'} as ExternalServicePreparation;
+    mocks.orders.mockResolvedValue([]);mocks.availability.mockResolvedValue({returns:[],transfers:[]});
+    mocks.flows.mockResolvedValue([]);mocks.transfers.mockResolvedValue([]);
+    mocks.preparations.mockResolvedValue(new Map([['service',{preparations:[saved],issues:[]}]]));
+    mocks.progress.mockResolvedValue([{status:'DONE',good:5,processed:5,direct:true}]);
+    mocks.ack.mockResolvedValueOnce([{operationId:'service',orderId:'bc',orderCode:'BCF-1',orderLineId:'line',supplierId:'supplier',
+      supplierName:'Fournisseur',planned:5,sentAt:'2026-12-14T11:00:00Z',promisedDate:'2027-01-21',leadDays:4}]);
+    const tx={query:vi.fn(async()=>({rows:[{supplier_id:'supplier',name:'Fournisseur',closed_dates:[],working_days:[]}]}))};
+    await hydrateExternalPlanning(tx as never,[task],[] as Resource[],[],'2026-12-14T00:00:00Z','2027-02-01T00:00:00Z');
+    expect(task).toMatchObject({good:0,released:0,external:{packages:[],fullReadyAt:'2027-01-21T23:00:00.000Z',firstBatchReadyAt:null}});
+    expect(task.actual).toBeUndefined();
+    expect(task.procurementWarnings?.join(' ')).toContain('créneau confirmé');
+  });
+
  it('rend la population réellement retournée disponible sans réécrire la prévision d’achat initiale',async()=>{
   const returned='2026-11-18T10:00:00.000Z';
   const task={id:'op:service',operationId:'service',view:'external',quantity:50,committed:null,commitment:'DONE',version:'1',blockers:[]} as unknown as CentralTask;

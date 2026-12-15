@@ -214,6 +214,7 @@ describe("commande AR generation authorization", () => {
     const tx = {
       query: vi.fn()
         .mockResolvedValueOnce({ rows: [accessRow(7)] })
+        .mockResolvedValueOnce({ rows: [] }) // aucune limite de bruts pour cette commande
         .mockResolvedValueOnce({ rows: [{ has_of: false, complete: true }] }),
     };
     await expect(repoAuthorizeCommandeArGeneration({
@@ -241,6 +242,7 @@ describe("commande AR generation authorization", () => {
       .mockResolvedValueOnce({rows:[{
         ...accessRow(7),raw_statut:"EN_PRODUCTION",checkpoint_status:"done",ar_sent_at:"2026-08-04",
       }]})
+      .mockResolvedValueOnce({rows:[]}) // aucun OF à vérifier
       .mockResolvedValueOnce({rows:[{has_of:false,complete:true}]})};
     await expect(repoAuthorizeCommandeArGeneration({
       tx:tx as never,commande_id:123,user_id:7,user_role:"Employee",stage:"generate",

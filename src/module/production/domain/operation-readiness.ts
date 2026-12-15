@@ -5,6 +5,7 @@ export type OperationBlocker = {code: string; message: string; action: string; t
 export type OperationReadinessFacts = {
   id: string; label: string; phase: number; status: string; targetQuantity: number; processedQuantity: number;
   componentCeiling?: number;
+  componentIssue?: {issued:number; remaining:number; error:string|null};
   dossierComplete: boolean; executionStatus: string; planned: boolean; machineBlocked: boolean;
   planningConfirmationRequired?: boolean;
   conversionBlocked?: boolean;
@@ -12,7 +13,7 @@ export type OperationReadinessFacts = {
   preparationMissing: boolean; programRequired: boolean; programReady: boolean; qualityBlocked: boolean;
    componentsMissing: boolean; inspectionMissing?: boolean; wholeOfMaterialBlockers?: string[];
   permitCoveredBlanks?: boolean;
-  materials: Array<{label: string; availableBlanks: number; allowPartial: boolean; shortfallAccepted?: boolean; blockers: string[]}>;
+  materials: Array<{label: string; availableBlanks: number; quantityUnit?: "PENDING" | "PIECES"; allowPartial: boolean; shortfallAccepted?: boolean; blockers: string[]}>;
   predecessors: Array<{id: string; label: string; done: boolean; good: number; accountedForByScrap?: boolean; transferred: number; partial: boolean; minimum: number; requireTransfer?: "conversion" | boolean}>;
 };
 
@@ -46,6 +47,14 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
   if (f.programRequired && !f.programReady) block("PROGRAM_REQUIRED", "Le programme requis n’est pas encore disponible.", "Terminer et référencer le programme", "programmation");
   if (f.qualityBlocked) block("QUALITY_BLOCKED", "Un contrôle applicable ou une non-conformité bloque cette opération.", "Consulter le contrôle et sa décision", "qualite");
   if (f.componentsMissing) block("COMPONENTS_MISSING", "Les composants de cet assemblage ne sont pas tous réservés et libérés par la qualité.", "Vérifier la couverture et la qualité des composants", "matiere");
+  if (f.componentIssue && !f.componentsMissing && f.status!=='DONE') {
+    const {issued,remaining:toIssue,error}=f.componentIssue;
+    if (error || (toIssue>0 && issued<=f.processedQuantity))
+      block("ASSEMBLY_WITHDRAWAL_REQUIRED", error ?? "Sortez les composants du prochain ensemble avant de poursuivre le montage.", "Sortir les composants", "matiere");
+    else if (toIssue>0) warnings.push({code:"ASSEMBLY_PARTIAL_ISSUE",
+      message:issued+" sur "+f.targetQuantity+" ensembles en montage. Sortez les composants restants avant de terminer la phase.",
+      action:"Consulter les composants",target:"matiere"});
+  }
   if (f.conversionBlocked) block("PHYSICAL_CONVERSION_PREDECESSOR_REQUIRED", "Cette conversion doit suivre une seule phase physique.", "Vérifier l’ordre des opérations et les dépendances", "operations");
   if (f.symmetricSplit && (!f.symmetricSplit.routeMatches || f.symmetricSplit.waiting)) {
     ceiling = 0;
@@ -59,7 +68,13 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
   for (const m of f.materials) {
     ceiling = Math.min(ceiling, Math.max(0, Math.floor(m.availableBlanks)));
     for (const reason of m.blockers) block("MATERIAL_BLOCKED", `${m.label} : ${reason}`, "Vérifier les lots réservés", "matiere");
-    if (!f.permitCoveredBlanks && !m.allowPartial && !m.shortfallAccepted && m.availableBlanks < f.targetQuantity) block("FULL_MATERIAL_REQUIRED", `${m.label} : ${m.availableBlanks} brut${m.availableBlanks === 1 ? '' : 's'} utilisable${m.availableBlanks === 1 ? '' : 's'} sur ${f.targetQuantity} requis pour cette phase.`, "Couvrir le manque matière", "matiere");
+    if (!f.permitCoveredBlanks && !m.allowPartial && !m.shortfallAccepted && m.availableBlanks < f.targetQuantity) {
+      const unit = m.quantityUnit === "PIECES" ? "pièce" : "brut";
+      const message = m.quantityUnit === "PENDING"
+        ? m.label + " · Confirmez la règle de débit pour connaître le nombre de bruts utilisables."
+        : m.label + " · " + m.availableBlanks + " sur " + f.targetQuantity + " " + unit + (f.targetQuantity === 1 ? " nécessaire." : "s nécessaires.");
+      block("FULL_MATERIAL_REQUIRED", message, "Couvrir le manque matière", "matiere");
+    }
   }
   for (const p of f.predecessors) {
     // An explicit released transfer is required for an unfinished predecessor.

@@ -837,6 +837,7 @@ describe("/api/v1/stock", () => {
       .set("Idempotency-Key", "test-material-article-001")
       .send({
         designation: "Alu plat",
+        traceability: {certificate_reference:"MAT-164",heat_number:"C-164"},
         article_category: "matiere",
         article_categories: ["matiere_premiere"],
         family_code: "PLAT",

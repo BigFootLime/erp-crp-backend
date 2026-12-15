@@ -1,3 +1,4 @@
+import { returnedLotForMachiningTx } from "./subcontract-machining-lot.repository";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../utils/httpError";
 import { SUBCONTRACT_ISSUE_SCOPE } from "./subcontract-issue-scope";
@@ -44,7 +45,7 @@ async function getMachiningProofRoute(tx: Db, ofId: number, operationId: string)
   }
   const routeKnown = byId.get(operationId)?.kind === "SOUS_TRAITANCE"
     && [...seen].every(id => Boolean(byId.get(id)?.kind?.trim()));
-  return { planned, paper, routeKnown };
+  return { planned, paper, routeKnown, byId };
 }
 
 export async function getPaperSubcontractAttestationOptions(tx: Db, operationId: string) {
@@ -81,7 +82,7 @@ export async function bindSubcontractIssueAutocontrol(
   },
   actor: QualityActor,
 ) {
-  const { planned, paper, routeKnown } = await getMachiningProofRoute(tx, input.ofId, input.operationId);
+  const { planned, paper, routeKnown, byId } = await getMachiningProofRoute(tx, input.ofId, input.operationId);
   const attestations = input.paperAttestations ?? [];
   const proofHash = hashPaperSubcontractAttestations(attestations);
   if (!paper.length && proofHash) {
@@ -119,8 +120,10 @@ export async function bindSubcontractIssueAutocontrol(
     : matching.length === 1 ? matching[0] : undefined;
   if (!originLotId) throw new HttpError(409, "SUBCONTRACT_AUTOCONTROL_LOT_UNVERIFIED",
     "L’origine de ce lot doit être reliée sans ambiguïté à l’OF avant le départ.");
+  const machiningPredecessors = planned.map(op => op.id);
+  const checkedReturnLot = await returnedLotForMachiningTx(tx, { ...input, originLotId }, byId, machiningPredecessors);
   await recordSubcontractIssueAutocontrol(tx, {
-    ...input, originLotId, unambiguousOfOrigin: lots.length === 1, machiningPredecessors: planned.map(op => op.id),
+    ...input, originLotId, checkedReturnLot, unambiguousOfOrigin: lots.length === 1 && !checkedReturnLot, machiningPredecessors,
   }, actor);
   return proofHash ? confirmPaperSubcontractIssue(tx, {
     ...input, actorId: actor.user_id, originLotId, proofHash, required: paper.map(op => op.id), attestations,

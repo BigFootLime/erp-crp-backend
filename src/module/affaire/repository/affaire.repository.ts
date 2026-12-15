@@ -1,3 +1,6 @@
+import { affairInvoiceShares } from "./affair-invoice-shares.sql";
+import { deliveryProgressJoin } from "./affair-delivery-progress.sql";
+
 import type { PoolClient } from "pg";
 
 import pool from "../../../config/database";
@@ -36,6 +39,8 @@ import type {
   CommandeHeaderLite,
   DevisHeaderLite,
 } from "../types/affaire.types";
+
+const unbilledDelivery = "COALESCE(bl.has_unbilled, FALSE) AND NOT COALESCE(fac.legacy_unallocated, FALSE)";
 
 function toInt(value: unknown, label = "id"): number {
   if (typeof value === "number" && Number.isInteger(value)) return value;
@@ -212,6 +217,14 @@ function buildCommandCenterWhere(filters: ListAffairesCommandCenterQueryDTO): Co
       OR COALESCE(cc.numero,'') ILIKE ${p}
       OR EXISTS (SELECT 1 FROM bon_livraison blq WHERE blq.affaire_id = a.id AND blq.numero ILIKE ${p})
       OR EXISTS (SELECT 1 FROM facture fq WHERE fq.affaire_id = a.id AND fq.numero ILIKE ${p})
+      OR EXISTS (
+        SELECT 1 FROM public.bon_livraison delivery
+        JOIN public.bon_livraison_ligne dl ON dl.bon_livraison_id=delivery.id
+        JOIN public.facture_source_allocations src ON src.source_type='DELIVERY_LINE'
+          AND src.source_line_id=dl.id::text AND src.source_id=delivery.id::text AND src.allocation_status='CONSUMED'
+        JOIN public.facture fq ON fq.id=src.facture_id AND fq.client_id=delivery.client_id
+        WHERE delivery.affaire_id=a.id AND delivery.client_id=a.client_id AND fq.numero ILIKE ${p}
+      )
       OR EXISTS (SELECT 1 FROM ordres_fabrication ofq WHERE ofq.affaire_id = a.id AND ofq.numero ILIKE ${p})
     )`);
   }
@@ -246,7 +259,7 @@ function buildCommandCenterWhere(filters: ListAffairesCommandCenterQueryDTO): Co
       where.push(`COALESCE(bl.bl_count, 0) > 0 AND COALESCE(bl.delivered_count, 0) = COALESCE(bl.bl_count, 0)`);
       break;
     case "to_invoice":
-      where.push(`COALESCE(bl.delivered_count, 0) > 0 AND COALESCE(fac.facture_count, 0) = 0`);
+      where.push(`${unbilledDelivery}`);
       break;
     case "blocked":
       where.push(`wf.current_status = 'blocked' OR a.statut = 'SUSPENDUE'`);
@@ -255,7 +268,7 @@ function buildCommandCenterWhere(filters: ListAffairesCommandCenterQueryDTO): Co
       where.push(`(
         (wf.due_at IS NOT NULL AND wf.due_at < now() AND wf.current_status NOT IN ('done','skipped'))
         OR (prod.planned_end_at IS NOT NULL AND prod.planned_end_at < CURRENT_DATE AND COALESCE(prod.done_count, 0) < COALESCE(prod.of_count, 0))
-        OR (bl.planned_at IS NOT NULL AND bl.planned_at < CURRENT_DATE AND COALESCE(bl.delivered_count, 0) < COALESCE(bl.bl_count, 0))
+        OR COALESCE(bl.is_late,FALSE)
       )`);
       break;
     default:
@@ -294,6 +307,7 @@ type CommandCenterRow = {
   blocked_reason: string | null;
   due_at: string | null;
   of_count: number;
+  of_cancelled_count: number;
   of_done_count: number;
   of_running_count: number;
   of_blocked_count: number;
@@ -305,6 +319,11 @@ type CommandCenterRow = {
   bl_ready_count: number;
   bl_last_numero: string | null;
   bl_planned_at: string | null;
+  bl_late: boolean;
+  unbilled_delivery: boolean;
+  facture_paid_count: number;
+  facture_credit_count: number;
+  facture_credit_ttc: number;
   bl_delivered_at: string | null;
   bl_tracking_number: string | null;
   bl_last_update_at: string | null;
@@ -321,7 +340,7 @@ type CommandCenterRow = {
 };
 
 function deriveProductionStatus(row: CommandCenterRow): string {
-  if (row.of_count <= 0) return "NOT_REQUIRED";
+  if (row.of_count <= 0) return row.of_cancelled_count > 0 ? "CANCELLED" : "NOT_REQUIRED";
   if (row.of_blocked_count > 0) return "BLOCKED";
   if (row.of_done_count >= row.of_count) return "DONE";
   if (row.of_running_count > 0) return "RUNNING";
@@ -337,7 +356,7 @@ function deriveLivraisonStatus(row: CommandCenterRow): string {
 }
 
 function deriveFacturationStatus(row: CommandCenterRow): string {
-  if (row.facture_count <= 0) return "TO_INVOICE";
+  if (row.unbilled_delivery || row.facture_count <= 0) return "TO_INVOICE";
   if (row.facture_remaining_ttc <= 0) return "PAID";
   if (row.facture_paid_ttc > 0) return "PARTIAL_PAID";
   return "ISSUED";
@@ -354,19 +373,33 @@ function deriveProductionUiStatus(row: CommandCenterRow): AffaireCommandCenterIt
 function deriveLivraisonUiStatus(row: CommandCenterRow): AffaireCommandCenterItem["status"]["livraison"] {
   if (row.bl_count <= 0) return row.of_count > 0 && row.of_done_count >= row.of_count ? "ready" : "none";
   if (row.bl_delivered_count >= row.bl_count) return "delivered";
+  if (row.bl_shipped_count >= row.bl_count) return "shipped";
   if (row.bl_delivered_count > 0 || row.bl_shipped_count > 0) return "partial";
   if (row.bl_ready_count > 0) return "ready";
   return "none";
 }
 
 function deriveFacturationUiStatus(row: CommandCenterRow): AffaireCommandCenterItem["status"]["facturation"] {
-  if (row.facture_count <= 0) return row.bl_delivered_count > 0 ? "to_invoice" : "none";
+  if (row.unbilled_delivery) return "to_invoice";
+  if (row.facture_count <= 0) return "none";
   if (row.facture_remaining_ttc <= 0) return "paid";
   if (row.facture_paid_ttc > 0) return "partial";
-  return "to_invoice";
+  return "issued";
+}
+
+function cancellationAction(row: CommandCenterRow): string | null {
+  if (row.statut === "ANNULEE") return "Affaire annulée";
+  if (row.statut === "CLOTUREE") return "Affaire clôturée";
+  if (row.commande?.statut !== "ANNULE") return null;
+  if (row.of_count > row.of_done_count) return "Commande annulée · vérifier les OF encore ouverts";
+  if (row.facture_remaining_ttc > 0 || row.bl_delivered_count < row.bl_count)
+    return "Commande annulée · vérifier les livraisons et le solde de l’affaire";
+  return "Commande annulée · vérifier l’affaire avant archivage";
 }
 
 function deriveLegacyNextAction(row: CommandCenterRow) {
+  const review = cancellationAction(row);
+  if (review) return review;
   if (row.current_status === "blocked" || row.statut === "SUSPENDUE") {
     return row.blocked_reason ? `Lever le blocage: ${row.blocked_reason}` : "Lever le blocage";
   }
@@ -382,13 +415,15 @@ function deriveLegacyNextAction(row: CommandCenterRow) {
   if (row.bl_delivered_count < row.bl_count) {
     return { key: "ship_or_confirm_delivery", label: "Expédier ou confirmer la réception", role: "logistique" };
   }
-  if (row.facture_count === 0 || row.facture_remaining_ttc > 0) {
-    return { key: "invoice_or_follow_payment", label: "Facturer ou suivre le règlement", role: "comptabilite" };
+  if (row.unbilled_delivery || row.facture_count === 0 || row.facture_remaining_ttc > 0) {
+    return { key: "invoice_or_follow_payment", label: row.unbilled_delivery || !row.facture_count ? "Facturer la livraison" : "Suivre le règlement", role: "comptabilite" };
   }
   return { key: "close_affaire", label: "Clôturer le dossier", role: "direction" };
 }
 
 function deriveNextAction(row: CommandCenterRow): string {
+  const review = cancellationAction(row);
+  if (review) return review;
   if (row.current_status === "blocked" || row.statut === "SUSPENDUE") {
     return row.blocked_reason ? `Lever le blocage: ${row.blocked_reason}` : "Lever le blocage";
   }
@@ -404,8 +439,8 @@ function deriveNextAction(row: CommandCenterRow): string {
   if (row.bl_delivered_count < row.bl_count) {
     return "Expedier ou confirmer la reception";
   }
-  if (row.facture_count === 0 || row.facture_remaining_ttc > 0) {
-    return "Facturer ou suivre le reglement";
+  if (row.unbilled_delivery || row.facture_count === 0 || row.facture_remaining_ttc > 0) {
+    return row.unbilled_delivery || !row.facture_count ? "Facturer la livraison" : "Suivre le règlement";
   }
   return "Cloturer le dossier";
 }
@@ -417,10 +452,10 @@ function deriveRiskFlags(row: CommandCenterRow): string[] {
   if (row.of_planned_end_at && Date.parse(row.of_planned_end_at) < Date.now() && row.of_done_count < row.of_count) {
     flags.push("production_late");
   }
-  if (row.bl_planned_at && Date.parse(row.bl_planned_at) < Date.now() && row.bl_delivered_count < row.bl_count) {
+  if (row.bl_late) {
     flags.push("delivery_late");
   }
-  if (row.facture_count === 0 && row.bl_delivered_count > 0) flags.push("invoice_missing");
+  if (row.unbilled_delivery) flags.push("invoice_missing");
   return Array.from(new Set(flags));
 }
 
@@ -429,7 +464,7 @@ function mapCommandCenterRow(row: CommandCenterRow): AffaireCommandCenterItem {
   const livraisonStatus = deriveLivraisonStatus(row);
   const completionRate = row.of_count > 0 ? Math.round((row.of_done_count / row.of_count) * 100) : 0;
   const partialDeliveryCount = row.bl_delivered_count > 0 && row.bl_delivered_count < row.bl_count ? 1 : 0;
-  const paidInvoiceCount = row.facture_count > 0 && row.facture_remaining_ttc <= 0 ? row.facture_count : 0;
+  const paidInvoiceCount = Number(row.facture_paid_count ?? 0);
   const unpaidInvoiceCount = row.facture_count > paidInvoiceCount ? row.facture_count - paidInvoiceCount : 0;
 
   return {
@@ -449,6 +484,7 @@ function mapCommandCenterRow(row: CommandCenterRow): AffaireCommandCenterItem {
       : { id: null, numero: null, statut: null, workflow_status: null, total_ht: null, date_commande: null },
     production: {
       of_count: Number(row.of_count),
+      cancelled_count: Number(row.of_cancelled_count ?? 0),
       open_count: Math.max(0, Number(row.of_count) - Number(row.of_done_count)),
       blocked_count: Number(row.of_blocked_count),
       completed_count: Number(row.of_done_count),
@@ -467,7 +503,8 @@ function mapCommandCenterRow(row: CommandCenterRow): AffaireCommandCenterItem {
       facture_count: Number(row.facture_count),
       paid_count: paidInvoiceCount,
       unpaid_count: unpaidInvoiceCount,
-      avoir_count: 0,
+      avoir_count: Number(row.facture_credit_count ?? 0),
+      credited_amount: Number(row.facture_credit_ttc ?? 0),
       total_ht: Number(row.facture_total_ht),
       total_ttc: Number(row.facture_total_ttc),
       paid_amount: Number(row.facture_paid_ttc),
@@ -507,6 +544,7 @@ export async function repoListAffaires(filters: ListAffairesQueryDTO) {
     ? `CASE WHEN c.client_id IS NULL THEN NULL ELSE jsonb_build_object(
         'client_id', c.client_id,
         'company_name', c.company_name,
+        'client_code', c.client_code,
         'email', c.email,
         'phone', c.phone,
         'delivery_address_id', c.delivery_address_id::text,
@@ -588,6 +626,7 @@ function commandCenterFromSql(whereSql: string, orderBy: string, orderDir: strin
       CASE WHEN c.client_id IS NULL THEN NULL ELSE jsonb_build_object(
         'client_id', c.client_id,
         'company_name', c.company_name,
+        'client_code', c.client_code,
         'email', c.email,
         'phone', c.phone,
         'delivery_address_id', c.delivery_address_id::text,
@@ -608,6 +647,7 @@ function commandCenterFromSql(whereSql: string, orderBy: string, orderDir: strin
       wf.blocked_reason,
       wf.due_at::text AS due_at,
       COALESCE(prod.of_count, 0)::int AS of_count,
+      COALESCE(prod.cancelled_count, 0)::int AS of_cancelled_count,
       COALESCE(prod.done_count, 0)::int AS of_done_count,
       COALESCE(prod.running_count, 0)::int AS of_running_count,
       COALESCE(prod.blocked_count, 0)::int AS of_blocked_count,
@@ -619,6 +659,11 @@ function commandCenterFromSql(whereSql: string, orderBy: string, orderDir: strin
       COALESCE(bl.ready_count, 0)::int AS bl_ready_count,
       bl.last_numero AS bl_last_numero,
       bl.planned_at::text AS bl_planned_at,
+      COALESCE(bl.is_late,FALSE) AS bl_late,
+      (${unbilledDelivery}) AS unbilled_delivery,
+      fac.paid_count AS facture_paid_count,
+      fac.credit_count AS facture_credit_count,
+      fac.credit_ttc AS facture_credit_ttc,
       bl.delivered_at::text AS bl_delivered_at,
       bl.tracking_number AS bl_tracking_number,
       bl.last_update_at::text AS bl_last_update_at,
@@ -634,7 +679,7 @@ function commandCenterFromSql(whereSql: string, orderBy: string, orderDir: strin
       jsonb_build_array(
         jsonb_build_object('section','affaire','source_table','affaire','source_id',a.id::text,'source_ref',a.reference,'status',a.statut,'updated_at',a.updated_at::text,'evidence_count',1),
         jsonb_build_object('section','commande','source_table','commande_client','source_id',cc.id::text,'source_ref',cc.numero,'status',cmd_status.nouveau_statut,'updated_at',cc.updated_at::text,'evidence_count',CASE WHEN cc.id IS NULL THEN 0 ELSE 1 END),
-        jsonb_build_object('section','production','source_table','ordres_fabrication','source_id',NULL,'source_ref',NULL,'status',prod.rollup_status,'updated_at',prod.last_update_at::text,'evidence_count',COALESCE(prod.of_count,0)),
+        jsonb_build_object('section','production','source_table','ordres_fabrication','source_id',NULL,'source_ref',NULL,'status',prod.rollup_status,'updated_at',prod.last_update_at::text,'evidence_count',COALESCE(prod.of_count,0)+COALESCE(prod.cancelled_count,0)),
         jsonb_build_object('section','livraison','source_table','bon_livraison','source_id',NULL,'source_ref',bl.last_numero,'status',bl.rollup_status,'updated_at',bl.last_update_at::text,'evidence_count',COALESCE(bl.bl_count,0)),
         jsonb_build_object('section','facturation','source_table','facture','source_id',NULL,'source_ref',fac.last_numero,'status',fac.rollup_status,'updated_at',fac.last_update_at::text,'evidence_count',COALESCE(fac.facture_count,0)),
         jsonb_build_object('section','audit','source_table','erp_audit_logs','source_id',NULL,'source_ref',NULL,'status',NULL,'updated_at',audit.last_audit_at::text,'evidence_count',COALESCE(audit.audit_count,0))
@@ -665,7 +710,8 @@ function commandCenterFromSql(whereSql: string, orderBy: string, orderDir: strin
     ) wf ON TRUE
     LEFT JOIN LATERAL (
       SELECT
-        COUNT(*)::int AS of_count,
+        COUNT(*) FILTER (WHERE o.statut <> 'ANNULE')::int AS of_count,
+        COUNT(*) FILTER (WHERE o.statut = 'ANNULE')::int AS cancelled_count,
         COUNT(*) FILTER (WHERE o.statut IN ('TERMINE','CLOTURE'))::int AS done_count,
         COUNT(*) FILTER (WHERE o.statut = 'EN_COURS')::int AS running_count,
         COUNT(*) FILTER (WHERE o.statut = 'EN_PAUSE')::int AS blocked_count,
@@ -673,8 +719,9 @@ function commandCenterFromSql(whereSql: string, orderBy: string, orderDir: strin
         MAX(o.updated_at) AS last_update_at,
         CASE
           WHEN COUNT(*) = 0 THEN 'NOT_REQUIRED'
+          WHEN COUNT(*) FILTER (WHERE o.statut <> 'ANNULE') = 0 THEN 'CANCELLED'
           WHEN COUNT(*) FILTER (WHERE o.statut = 'EN_PAUSE') > 0 THEN 'BLOCKED'
-          WHEN COUNT(*) FILTER (WHERE o.statut IN ('TERMINE','CLOTURE')) = COUNT(*) THEN 'DONE'
+          WHEN COUNT(*) FILTER (WHERE o.statut NOT IN ('TERMINE','CLOTURE','ANNULE')) = 0 THEN 'DONE'
           WHEN COUNT(*) FILTER (WHERE o.statut = 'EN_COURS') > 0 THEN 'RUNNING'
           ELSE 'PLANNED'
         END AS rollup_status
@@ -688,8 +735,10 @@ function commandCenterFromSql(whereSql: string, orderBy: string, orderDir: strin
         COUNT(*) FILTER (WHERE bl.statut = 'SHIPPED')::int AS shipped_count,
         COUNT(*) FILTER (WHERE bl.statut = 'READY')::int AS ready_count,
         (array_agg(bl.numero ORDER BY bl.updated_at DESC, bl.numero DESC))[1] AS last_numero,
-        MIN(COALESCE(bl.date_expedition, bl.date_livraison)) FILTER (WHERE bl.statut NOT IN ('DELIVERED','CANCELLED')) AS planned_at,
-        MAX(bl.date_livraison) AS delivered_at,
+        MIN(progress.due) FILTER (WHERE bl.statut NOT IN ('SHIPPED','DELIVERED')) AS planned_at,
+        BOOL_OR(progress.is_late) AS is_late,
+        BOOL_OR(progress.has_unbilled) AS has_unbilled,
+        MAX(COALESCE(bl.date_livraison,bl.date_expedition)) FILTER (WHERE bl.statut IN ('SHIPPED','DELIVERED')) AS delivered_at,
         (array_agg(bl.tracking_number ORDER BY bl.updated_at DESC) FILTER (WHERE bl.tracking_number IS NOT NULL))[1] AS tracking_number,
         MAX(bl.updated_at) AS last_update_at,
         CASE
@@ -700,36 +749,46 @@ function commandCenterFromSql(whereSql: string, orderBy: string, orderDir: strin
           ELSE 'DRAFT'
         END AS rollup_status
       FROM bon_livraison bl
-      WHERE bl.affaire_id = a.id
+      ${deliveryProgressJoin}
+      WHERE bl.affaire_id = a.id AND bl.statut <> 'CANCELLED'
     ) bl ON TRUE
     LEFT JOIN LATERAL (
       SELECT
         COUNT(*)::int AS facture_count,
-        COALESCE(SUM(f.total_ht), 0)::float8 AS total_ht,
-        COALESCE(SUM(f.total_ttc), 0)::float8 AS total_ttc,
-        COALESCE(SUM(pay.total_paye_ttc), 0)::float8 AS paid_ttc,
-        COALESCE(SUM(GREATEST(0, f.total_ttc::float8 - pay.total_paye_ttc - av.total_avoirs_ttc)), 0)::float8 AS remaining_ttc,
+        COUNT(*) FILTER (WHERE f.remaining_ttc=0)::int AS paid_count,
+        COALESCE(SUM(f.credit_count),0)::int AS credit_count,
+        COALESCE(SUM(f.credit_ttc),0)::float8 AS credit_ttc,
+        COALESCE(SUM(f.total_ht - applied_here.ht), 0)::float8 AS total_ht,
+        COALESCE(SUM(f.total_ttc - applied_here.ttc), 0)::float8 AS total_ttc,
+        COALESCE(SUM(f.paid_ttc - applied_here.ttc), 0)::float8 AS paid_ttc,
+        COALESCE(SUM(f.remaining_ttc), 0)::float8 AS remaining_ttc,
         (array_agg(f.numero ORDER BY f.updated_at DESC, f.id DESC))[1] AS last_numero,
         MAX(f.updated_at) AS last_update_at,
+        BOOL_OR(f.legacy_unallocated) AS legacy_unallocated,
         CASE
           WHEN COUNT(*) = 0 THEN 'TO_INVOICE'
-          WHEN COALESCE(SUM(GREATEST(0, f.total_ttc::float8 - pay.total_paye_ttc - av.total_avoirs_ttc)), 0) <= 0 THEN 'PAID'
-          WHEN COALESCE(SUM(pay.total_paye_ttc), 0) > 0 THEN 'PARTIAL_PAID'
+          WHEN COALESCE(SUM(f.remaining_ttc),0) <= 0 THEN 'PAID'
+          WHEN COALESCE(SUM(f.paid_ttc),0) > 0 THEN 'PARTIAL_PAID'
           ELSE 'ISSUED'
         END AS rollup_status
-      FROM facture f
+      FROM (${affairInvoiceShares("a.id")}) f
+      -- Keep the original receipt on the deposit invoice. Deduct its applied
+      -- share only when both documents are in the same affair rollup.
       LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(p.montant), 0)::float8 AS total_paye_ttc
-        FROM paiement p
-        WHERE p.facture_id = f.id
-      ) pay ON TRUE
-      LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(av.total_ttc), 0)::float8 AS total_avoirs_ttc
-        FROM avoir av
-        WHERE av.facture_id = f.id
-          AND COALESCE(av.statut, '') <> 'brouillon'
-      ) av ON TRUE
-      WHERE f.affaire_id = a.id
+        SELECT COALESCE(SUM(pp.amount_ex_tax),0) AS ht, COALESCE(SUM(pp.amount_ttc),0) AS ttc
+        FROM public.proforma_final_prepayments pp
+        JOIN public.facture_source_allocations final ON final.id=pp.final_source_allocation_id
+        JOIN public.facture_source_allocations deposit ON deposit.id=pp.deposit_source_id
+        JOIN public.facture advance_invoice ON advance_invoice.id=deposit.facture_id
+        JOIN public.proforma_receipt_assignments evidence ON evidence.id=pp.receipt_assignment_id
+        JOIN public.paiement_allocations allocation ON allocation.id=evidence.payment_allocation_id
+        JOIN public.paiement payment ON payment.id=allocation.paiement_id
+        WHERE final.facture_id=f.id AND advance_invoice.affaire_id=a.id AND advance_invoice.client_id=a.client_id
+          AND advance_invoice.document_status='ISSUED' AND deposit.allocation_status='CONSUMED'
+          AND final.allocation_status='CONSUMED' AND payment.reversal_of_id IS NULL
+          AND payment.status IN ('UNALLOCATED','PARTIALLY_ALLOCATED','ALLOCATED')
+          AND payment.workflow_status IN ('RECORDED','ALLOCATED')
+      ) applied_here ON TRUE
     ) fac ON TRUE
     LEFT JOIN LATERAL (
       SELECT COUNT(*)::int AS audit_count, MAX(eal.created_at) AS last_audit_at
@@ -791,6 +850,7 @@ export async function repoGetAffaire(id: number, includeValue: string) {
     ? `CASE WHEN c.client_id IS NULL THEN NULL ELSE jsonb_build_object(
         'client_id', c.client_id,
         'company_name', c.company_name,
+        'client_code', c.client_code,
         'email', c.email,
         'phone', c.phone,
         'delivery_address_id', c.delivery_address_id::text,
@@ -1022,6 +1082,9 @@ export async function repoGetAffaireOperations(id: number): Promise<AffaireOpera
     date_emission: string;
     date_echeance: string | null;
     total_ttc: number;
+    shared_invoice: boolean;
+    invoice_total_ttc: number;
+    credit_ttc: number;
     paid_ttc: number;
     remaining_ttc: number;
     updated_at: string;
@@ -1034,22 +1097,13 @@ export async function repoGetAffaireOperations(id: number): Promise<AffaireOpera
       f.date_emission::text AS date_emission,
       f.date_echeance::text AS date_echeance,
       f.total_ttc::float8 AS total_ttc,
-      pay.total_paye_ttc AS paid_ttc,
-      GREATEST(0, f.total_ttc::float8 - pay.total_paye_ttc - av.total_avoirs_ttc) AS remaining_ttc,
+      f.shared_invoice,
+      f.invoice_total_ttc::float8 AS invoice_total_ttc,
+      f.credit_ttc::float8 AS credit_ttc,
+      f.paid_ttc::float8 AS paid_ttc,
+      f.remaining_ttc::float8 AS remaining_ttc,
       f.updated_at::text AS updated_at
-    FROM facture f
-    LEFT JOIN LATERAL (
-      SELECT COALESCE(SUM(p.montant), 0)::float8 AS total_paye_ttc
-      FROM paiement p
-      WHERE p.facture_id = f.id
-    ) pay ON TRUE
-    LEFT JOIN LATERAL (
-      SELECT COALESCE(SUM(a.total_ttc), 0)::float8 AS total_avoirs_ttc
-      FROM avoir a
-      WHERE a.facture_id = f.id
-        AND COALESCE(a.statut, '') <> 'brouillon'
-    ) av ON TRUE
-    WHERE f.affaire_id = $1
+    FROM (${affairInvoiceShares("$1::bigint")}) f
     ORDER BY f.updated_at DESC, f.id DESC
     `,
     [id]

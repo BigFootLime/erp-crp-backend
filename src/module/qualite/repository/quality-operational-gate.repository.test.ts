@@ -13,6 +13,7 @@ function queryClient(input: {
   status?: "LIBERE" | "EN_ATTENTE" | "QUARANTAINE" | "BLOQUE";
   released?: number;
   historicalMaterial?: boolean;
+  historicalComponent?: boolean;
   historicalOpening?: { physical: number; reserved: number };
   withoutControl?: boolean;
   consumed?: number;
@@ -27,7 +28,7 @@ function queryClient(input: {
 }) {
   const query = vi.fn(async (sql: string) => {
     if (sql.includes('FROM public.reception_stock_portions') || sql.includes('FROM public.stock_lot_genealogy_edges edge')) return { rows: [] };
-    if (sql.includes("FROM public.lots")) return { rows: [{ lot_code: "LOT-616", lot_status: input.status ?? "LIBERE", article_unit: input.articleUnit ?? "PCS", expiry_at: input.expiryAt ?? null, historical_material: input.historicalMaterial ?? false }] };
+    if (sql.includes("FROM public.lots")) return { rows: [{ lot_code: "LOT-616", lot_status: input.status ?? "LIBERE", article_unit: input.articleUnit ?? "PCS", expiry_at: input.expiryAt ?? null, historical_material: input.historicalMaterial ?? false, historical_component: input.historicalComponent ?? false }] };
     if (sql.includes("FROM public.quality_control qc")) {
       return {
         rows: input.withoutControl ? [] : [{ id: "00000000-0000-4000-8000-000000000001", qty_released: String(input.released ?? 10), qty_held: "0", qty_consumed: String(input.consumed ?? 0), unite: input.controlUnit ?? "PCS", pending: input.pending ?? false,trigger_type:input.receiptLineId?"RECEPTION":"RECHECK",reception_ligne_id:input.receiptLineId??null }],
@@ -56,6 +57,19 @@ describe("operational Quality 360 gate", () => {
     const preview = await readOperationalLotQualityEligibility({ client: client as never, lotId: LOT_ID, qty: 1, purpose: "RESERVE" });
     expect(preview.available).toBe(0);
   });
+  it("vérifie la réservation du composant historique sans créer de nouvelle libération",async()=>{
+    const options={historicalComponent:true,withoutControl:true,committed:8,historicalOpening:{physical:10,reserved:8}};
+    const check = {client:queryClient(options) as never, lotId: LOT_ID, purpose:"RESERVE" as const,qty:0};
+    const decision=await assertOperationalLotQualityEligibility(check);
+    expect(decision.evidence.historical_opening_movement_id).toBe(LOT_ID);
+    for(const override of [{historicalComponent:false},{openNc:1},{historicalOpening:undefined},
+      {historicalOpening:{physical:7,reserved:8}},{withoutControl:false,released:0}]){
+      await expect(assertOperationalLotQualityEligibility({...check,client:queryClient({...options,...override}) as never}))
+        .rejects.toMatchObject({code:"QUALITY_NOT_ELIGIBLE"});
+    }
+    await expect(assertOperationalLotQualityEligibility({...check,qty:1})).rejects.toMatchObject({code:"QUALITY_NOT_ELIGIBLE"});
+  });
+
   it("uses the posted OLD opening and the current physical balance without double-counting prior consumption", async () => {
     const client = queryClient({
       historicalMaterial: true,

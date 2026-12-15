@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {defaultProcurementDay,materialForecastStart,provisionalServiceQuantity} from './procurement-forecast';
+import {provisionalMaterialAvailability,defaultProcurementDay,materialForecastStart,provisionalServiceQuantity} from './procurement-forecast';
 import {schedule} from './central-scheduler';
 import {estimateDuration} from './central-estimation';
 import type {CentralTask,Resource} from '../types/planning-central.types';
@@ -36,4 +36,23 @@ describe('prévisions approvisionnement #1836',()=>{
   expect(result.forecasts.pack.start).toBe(result.forecasts.treatment.end);
   expect(result.conflicts.every(c=>c.blocking===false)).toBe(true);
  });
+});
+
+describe("délais réels des besoins de matière", () => {
+  const now = "2026-12-14T11:00:00Z";
+  const request = {now, plannedDay:null, missing:124, catalogueDays:3, orders:[{anchor:now,days:6,remaining:124}]};
+  it("prend le délai du bon avant celui du catalogue et le délai générique", () => {
+    const result = provisionalMaterialAvailability(request);
+    expect(result.date).toBe("2026-12-19T23:00:00.000Z");
+    expect(result.reason).toContain("6 jours");
+    expect(provisionalMaterialAvailability({...request, orders:[]}).date).toBe("2026-12-16T23:00:00.000Z");
+    expect(provisionalMaterialAvailability({...request, orders:[],catalogueDays:null}).reason).toContain("7 jours par défaut");
+  });
+  it("respecte la date manuelle, le minimum physique et les allocations partielles", () => {
+    expect(provisionalMaterialAvailability({...request, plannedDay:"2026-12-24"}).date).toBe("2026-12-23T23:00:00.000Z");
+    expect(provisionalMaterialAvailability({...request, plannedDay:"2026-12-14"}).date).toBe("2026-12-15T11:00:00.000Z");
+    expect(provisionalMaterialAvailability({...request, missing:125,catalogueDays:null}).date).toBe("2026-12-20T23:00:00.000Z");
+    expect(provisionalMaterialAvailability({...request, orders:[...request.orders,
+      {anchor:now,days:30,remaining:0}]}).date).toBe("2026-12-19T23:00:00.000Z");
+  });
 });

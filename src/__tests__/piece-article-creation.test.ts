@@ -6,11 +6,11 @@ vi.mock("../config/database", () => ({ default: { query: mocks.query } }))
 vi.mock("../module/stock/repository/article-piece-link.repository", () => ({ repoGetPieceArticlePrincipal: mocks.principal }))
 vi.mock("../module/stock/services/stock.service", () => ({ createStockArticleSVC: mocks.create }))
 
-import { createOrLinkArticleFabrique } from "../module/pieces-techniques/controllers/piece-article.controller"
+import { createOrLinkArticleFabrique, getPieceArticlePrincipal } from "../module/pieces-techniques/controllers/piece-article.controller"
 import { HttpError } from "../utils/httpError"
 
 const pieceId = "11111111-1111-4111-8111-111111111111"
-const article = { id: "22222222-2222-4222-8222-222222222222", code: "001-PLAN-A-P1" }
+const article = { id: "22222222-2222-4222-8222-222222222222", code: "ART-FAB-001-PLAN-NA" }
 
 async function createFromPiece(body: Record<string, unknown> = { family_code: "FAB-GEN" }) {
   const req = { params: { id: pieceId }, body, user: { id: 42 }, headers: {}, originalUrl: `/pieces-techniques/${pieceId}/create-or-link-article-fabrique` } as unknown as Request
@@ -27,6 +27,37 @@ describe("Manufactured article creation from a customer technical piece", () => 
     mocks.query.mockResolvedValue({ rowCount: 1, rows: [{ code_piece: "001-PLAN-A", designation: "Test piece", client_id: "001" }] })
     mocks.principal.mockResolvedValue(null)
     mocks.create.mockResolvedValue(article)
+  })
+
+  it.each([
+    [1, "ART-FAB-001-PLAN-NA"],
+    [2, "ART-FAB-001-PLAN-NA-V2"],
+  ])("previews the canonical code without a write for version %s", async (version, preview) => {
+    mocks.query.mockResolvedValueOnce({ rowCount: 1, rows: [{}] }).mockResolvedValueOnce({
+      rowCount: 1, rows: [{ piece_exists: true, client_code: "001", plan_reference: "PLAN", indice: "NA", version_interne: version }],
+    })
+    const json = vi.fn(), next = vi.fn()
+    await getPieceArticlePrincipal({ params: { id: pieceId } } as unknown as Request, { json } as unknown as Response, next)
+    expect(next).not.toHaveBeenCalled()
+    expect(json).toHaveBeenCalledWith({ article: null, code_preview: preview })
+    expect(mocks.create).not.toHaveBeenCalled()
+    expect(mocks.query.mock.calls.every(([sql]) => /^\s*SELECT/i.test(sql))).toBe(true)
+  })
+
+  it("keeps a linked code even when a more recent technical version exists", async () => {
+    mocks.principal.mockResolvedValue(article)
+    const json = vi.fn(), next = vi.fn()
+    await getPieceArticlePrincipal({ params: { id: pieceId } } as unknown as Request, { json } as unknown as Response, next)
+    expect(next).not.toHaveBeenCalled()
+    expect(json).toHaveBeenCalledWith({ article })
+    expect(mocks.query).toHaveBeenCalledTimes(1)
+  })
+
+  it("rejects manual article codes before loading a piece", async () => {
+    const { next } = await createFromPiece({ family_code: "FAB-GEN", code: "MANUEL" })
+    expect(next).toHaveBeenCalled()
+    expect(mocks.query).not.toHaveBeenCalled()
+    expect(mocks.create).not.toHaveBeenCalled()
   })
 
   it("lets the transactional stock service inherit the customer from the locked piece", async () => {

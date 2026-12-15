@@ -1,3 +1,4 @@
+import { invoiceBalanceJoins } from "./invoice-balance-read.sql";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import type { DbQueryer } from "./workflow.repository.shared";
@@ -16,7 +17,7 @@ type SavedFactureWorkflow = {
   total_tax: string;
   total_incl_tax: string;
   lines: Array<{ id: string; designation: string; code_piece: string | null; quantity: string; unit: string | null; total_ex_tax: string }>;
-  due_dates: Array<{ due_date: string; label: string; amount: string }>;
+  due_dates: Array<{ due_date: string; label: string; amount: string; remaining_amount: string | null }>;
 };
 
 /** Read the saved document in one snapshot, without re-consuming its BL sources. */
@@ -36,12 +37,22 @@ export async function repoGetFactureWorkflow(factureId: number, queryer: DbQuery
            ), '[]'::jsonb) AS lines,
            COALESCE((
              SELECT jsonb_agg(jsonb_build_object(
-               'due_date', e.due_date::text, 'label', e.label, 'amount', e.amount_due::text
+               'due_date', e.due_date::text, 'label', e.label, 'amount', e.amount_due::text,
+               'remaining_amount', CASE
+                 WHEN e.status='CANCELLED' THEN NULL
+                 WHEN f.document_status<>'ISSUED' THEN NULL
+                 WHEN f.total_ttc<=pay.total_paye_ttc+av.total_avoirs_ttc OR e.amount_due=0 THEN '0.00'
+                 WHEN NOT EXISTS (SELECT 1 FROM public.facture_echeance other
+                    WHERE other.facture_id=e.facture_id AND other.id<>e.id AND other.status<>'CANCELLED')
+                 THEN LEAST(e.amount_due,GREATEST(0, f.total_ttc-pay.total_paye_ttc-av.total_avoirs_ttc))::numeric(18,2)::text
+                 ELSE NULL
+               END
              ) ORDER BY e.due_date, e.id)
              FROM public.facture_echeance e WHERE e.facture_id = f.id
            ), '[]'::jsonb) AS due_dates
     FROM public.facture f
     LEFT JOIN public.clients c ON c.client_id = f.client_id
+    ${invoiceBalanceJoins}
     WHERE f.id = $1
   `, [factureId]);
   const document = result.rows[0];

@@ -177,7 +177,7 @@ export type StationDossierParamsDTO = z.infer<typeof stationDossierParamsSchema>
 
 export const stationScanSchema = z.object({
   /**
-   * Contenu du code scanné. Accepte un numéro d'OF, un code opération
+   * Contenu du code scanné. Accepte une étiquette industrielle d’OF, un numéro d'OF, un code opération
    * `OF-2026-0007/30`, ou une URL CERP. Le serveur résout, le client ne devine
    * jamais.
    */

@@ -1,3 +1,7 @@
+import { assertNewOrderClientTx } from "./order-client-eligibility.repository";
+import { syncOrderWorkshopPriorityTx } from "../../production/domain/order-workshop-priority";
+import { internalCommandeComment } from "../domain/commande-public-comment";
+import { syncCommandeAmounts } from "./commande-amounts.repository";
 import fs from "node:fs/promises";
 import crypto from "node:crypto";
 import path from "node:path";
@@ -1260,7 +1264,7 @@ function normalizedCommandeStatusSql(rawExpr: string): string {
       WHEN ${rawExpr} IN (
         'BROUILLON','EN_ANALYSE','ATTENTE_TECHNIQUE','ATTENTE_FOURNISSEUR','ATTENTE_STOCK','ATTENTE_OF','ATTENTE_PLANNING','PLANNING_VALIDE',
         'AR_PRET','AR_ENVOYE','EN_PRODUCTION','PRODUCTION_TERMINEE','CONTROLE_QUALITE',
-        'PRET_LIVRAISON','LIVRE','FACTURE','ARCHIVE','BLOQUE','ANNULE'
+        'PRET_LIVRAISON','MIS_EN_STOCK','LIVRE','FACTURE','ARCHIVE','BLOQUE','ANNULE'
       ) THEN ${rawExpr}
       WHEN ${rawExpr} = 'ENREGISTREE' THEN 'EN_ANALYSE'
       WHEN ${rawExpr} = 'PLANIFIEE' THEN 'PLANNING_VALIDE'
@@ -1283,6 +1287,7 @@ const {
   advanceInternalOrderWorkflowAfterGeneration,
   repairLegacyNoOperationPlanningBypass,
   advanceCustomerOrderWorkflowAfterLaunch,
+  advanceUrgentStockOrder,
   prepareStockOnlyCustomerOrderCheckpoints,
   isSupplierDropship,
   assertCommercialOnlyDropship,
@@ -1301,6 +1306,7 @@ const {
 });
 
 export {
+  advanceUrgentStockOrder,
   repoEnsureCommandeWorkflowStatus,
   repoApplyCommandeWorkflowMilestone,
   repoRetireCommandeTechnicalReview,
@@ -1742,9 +1748,11 @@ async function insertCommandeLignes(
   lignes: CreateCommandeInput["lignes"],
   options: InsertCommandeLignesOptions
 ) {
-  if (!lignes.length) return;
-
-  for (const [lineIndex, l] of lignes.entries()) {
+  for (const [lineIndex, sourceLine] of lignes.entries()) {
+    // An internal work request must neither set a catalogue price nor record a sale.
+    const l = options.skip_sale_price_reference
+      ? { ...sourceLine, prix_unitaire_ht: 0, remise_ligne: 0, taux_tva: 0, reference_price_quote_line_id: null }
+      : sourceLine;
     const requestedLineId = l.id ?? null;
     if (requestedLineId !== null && !options.existing_line_ids?.has(requestedLineId)) {
       throw new HttpError(
@@ -2046,6 +2054,7 @@ async function insertCommandeLignes(
       );
     }
   }
+  await syncCommandeAmounts(client, commandeId);
 }
 
 async function prepareCommandeLineSync(
@@ -2448,6 +2457,8 @@ type CommandeCreationPdfHeader = {
   numero: string;
   client_id: string | null;
   client_name: string | null;
+  client_code: string | null;
+  customer_reference: string | null;
   billing_address_id: string | null;
   billing_address_name: string | null;
   billing_street: string | null;
@@ -2475,6 +2486,8 @@ async function queueCommandeCreationPdf(
              cc.numero,
              cc.client_id,
              c.company_name AS client_name,
+             c.client_code,
+             cc.code_client AS customer_reference,
              cc.adresse_facturation_id::text AS billing_address_id,
              af.name AS billing_address_name,
              af.street AS billing_street,
@@ -2505,7 +2518,7 @@ async function queueCommandeCreationPdf(
       `SELECT cl.id::text AS id,
               (ROW_NUMBER() OVER (ORDER BY cl.id ASC))::int AS ordre,
               designation, code_piece,
-              quantite::float8 AS quantite, unite, delai_client::text AS delai_client,
+              quantite::float8 AS quantite, unite, delai_client::text AS delai_client, delai_interne::text AS delai_interne,
               prix_unitaire_ht::float8 AS prix_unitaire_ht, remise_ligne::float8 AS remise_ligne,
               taux_tva::float8 AS taux_tva, total_ht::float8 AS total_ht, total_ttc::float8 AS total_ttc
        FROM public.commande_ligne cl WHERE cl.commande_id = $1::bigint ORDER BY cl.id ASC`,
@@ -2530,38 +2543,56 @@ async function queueCommandeCreationPdf(
   ]);
 
   const toText = (value: unknown): string | null => value === null || value === undefined ? null : String(value);
+  const internal = header.order_type === "INTERNE";
   const snapshot = buildInternalCreationSnapshot({
-    entityLabel: "Commande client — instantané de création",
+    entityLabel: internal ? "Commande interne — instantané de création" : "Commande client — instantané de création",
     reference: header.numero,
     summary: [
       { label: "Commande", value: header.numero }, { label: "Statut initial", value: header.order_type === "INTERNE" ? "ATTENTE_OF" : "ATTENTE_STOCK" },
       { label: "Type", value: header.order_type }, { label: "Date", value: header.date_commande },
-      { label: "Client", value: header.client_name ?? header.client_id }, { label: "Total HT", value: header.total_ht },
-      { label: "Total TTC", value: header.total_ttc }, { label: "Remise globale", value: header.remise_globale },
+      ...(internal ? [{ label: "Destination", value: "Stock de produits finis NEW-PF" }] : [
+        { label: "Client", value: header.client_name ?? header.client_id },
+        { label: "Référence de commande client", value: header.customer_reference },
+        { label: "Total HT", value: header.total_ht },
+        { label: "Total TTC", value: header.total_ttc },
+        { label: "Remise globale", value: header.remise_globale },
+      ]),
     ],
     sections: [
-      {
+      ...(internal ? [] : [{
         title: "Client et adresse de facturation",
         rows: [
-          { label: "Référence client", value: header.client_id }, { label: "Nom", value: header.client_name },
-          { label: "Référence adresse", value: header.billing_address_id },
+          { label: "Code client", value: header.client_code ?? header.client_id }, { label: "Nom", value: header.client_name },
+          { label: "Adresse de facturation", value: header.billing_address_name },
           { label: "Adresse", value: [header.billing_house_number, header.billing_street].filter(Boolean).join(" ") || null },
           { label: "Ville", value: [header.billing_postal_code, header.billing_city, header.billing_country].filter(Boolean).join(" ") || null },
         ],
-      },
+      }]),
       {
         title: "Lignes de commande",
-        table: { columns: [{ key: "position", label: "Pos." }, { key: "designation", label: "Désignation" }, { key: "quantity", label: "Qté" }, { key: "total", label: "Total HT" }], rows: linesRes.rows.map((line) => ({ position: toText(line.ordre), designation: toText(line.designation), quantity: toText(line.quantite), total: toText(line.total_ht) })) },
+        table: {
+          columns: [
+            { key: "position", label: "Pos." }, { key: "designation", label: "Désignation" },
+            { key: "quantity", label: "Qté" },
+            internal ? { key: "date", label: "Date souhaitée" } : { key: "total", label: "Total HT" },
+          ],
+          rows: linesRes.rows.map(line => ({
+            position: toText(line.ordre),
+            designation: [line.code_piece, line.designation].filter(Boolean).join(" · "),
+            quantity: [line.quantite, line.unite].filter(value => value != null).join(" "),
+            ...(internal ? { date: toText(line.delai_interne ?? line.delai_client) } : { total: toText(line.total_ht) }),
+          })),
+        },
       },
-      {
+      ...(internal ? [] : [{
         title: "Échéances",
         table: { columns: [{ key: "label", label: "Libellé" }, { key: "date", label: "Date" }, { key: "percent", label: "%" }, { key: "amount", label: "Montant" }], rows: dueDatesRes.rows.map((item) => ({ label: toText(item.libelle), date: toText(item.date_echeance), percent: toText(item.pourcentage), amount: toText(item.montant) })) },
-      },
+      }]),
       {
         title: "Documents joints",
         table: { columns: [{ key: "name", label: "Nom" }, { key: "type", label: "Type" }], rows: documentsRes.rows.map((item) => ({ name: toText(item.document_name), type: toText(item.document_type ?? item.type) })) },
       },
-      { title: "Commentaire", notes: header.commentaire },
+      { title: "Commentaire", notes: internalCommandeComment(header.commentaire) },
     ],
   });
 
@@ -2600,6 +2631,7 @@ export async function repoUpdateCommande(
     }
 
     const existingRes = await client.query<{
+      commentaire: string | null;
       delivery_prepayment_requirement: "NOT_REQUIRED" | "PROFORMA" | null;
       numero: string;
       client_id: string | null;
@@ -2628,7 +2660,8 @@ export async function repoUpdateCommande(
         dest_stock_emplacement_id::text AS dest_stock_emplacement_id,
         ar_sent_at::text AS ar_sent_at,
         creation_flow_version,
-        delivery_prepayment_requirement
+        delivery_prepayment_requirement,
+        commentaire
       FROM commande_client
       WHERE id = $1::bigint
       FOR UPDATE
@@ -2657,6 +2690,18 @@ export async function repoUpdateCommande(
     }
 
     const existingOrderType = coerceOrderType(existing.order_type);
+    if (existingOrderType === "INTERNE") {
+      // Read after obtaining the header lock. A subsequent hold must not
+      // reopen the commercial editor on an already posted order.
+      const completed = await client.query(
+        `SELECT 1 FROM public.commande_historique
+          WHERE commande_id = $1 AND nouveau_statut IN ('MIS_EN_STOCK', 'ARCHIVE') LIMIT 1`,
+        [id]
+      );
+      if (completed.rows.length) {
+        throw new HttpError(409, "INTERNAL_ORDER_STOCKED", "Cette commande interne est mise en stock ou archivée. Elle n’est plus modifiable.");
+      }
+    }
     const existingFlowVersion = existing.creation_flow_version === 2 ? 2 : 1;
     if (input.creation_flow_version !== undefined && input.creation_flow_version !== existingFlowVersion) {
       throw new HttpError(
@@ -2683,7 +2728,8 @@ export async function repoUpdateCommande(
     }
 
     const clientIdForUpdate = hasOwn(input as object, "client_id") ? (input.client_id ?? null) : existing.client_id;
-    const devisIdForUpdate = hasOwn(input as object, "devis_id") ? (input.devis_id ?? null) : toNullableInt(existing.devis_id, "devis_id");
+    if (clientIdForUpdate !== existing.client_id) await assertNewOrderClientTx(client, clientIdForUpdate);
+      const devisIdForUpdate = hasOwn(input as object, "devis_id") ? (input.devis_id ?? null) : toNullableInt(existing.devis_id, "devis_id");
     const adresseFacturationForUpdate = hasOwn(input as object, "adresse_facturation_id")
       ? (input.adresse_facturation_id ?? null)
       : existing.adresse_facturation_id;
@@ -2763,9 +2809,9 @@ export async function repoUpdateCommande(
       input.biller_id ?? null,
       input.compte_vente_id ?? null,
       input.commentaire ?? null,
-      input.remise_globale ?? 0,
-      input.total_ht ?? 0,
-      input.total_ttc ?? 0,
+      orderType === "INTERNE" ? 0 : input.remise_globale ?? 0,
+      0, // recalculated on persisted lines in this transaction
+      0,
       devisIdForUpdate,
       input.source_devis_version_id ?? devisIdForUpdate,
       input.delivery_prepayment_requirement ?? null,
@@ -2789,7 +2835,15 @@ export async function repoUpdateCommande(
       save_intent: input.save_intent ?? "VALIDATE",
       fulfilment_mode: input.fulfilment_mode,
       existing_line_ids: existingLineIds,
+      skip_sale_price_reference: orderType === "INTERNE",
     });
+    if (existing.commentaire?.includes("[Commande operations]") || input.commentaire?.includes("[Commande operations]")) {
+      const changes = await syncOrderWorkshopPriorityTx(client, toInt(id, "commande_id"), actorUserId);
+      if (changes.length) await insertCommandeEvent(client, {
+        commande_id: toInt(id, "commande_id"), event_type: "WORKSHOP_PRIORITY_INHERITED",
+        user_id: actorUserId, new_values: { changes, planning_unchanged: true },
+      });
+    }
     await insertCommandeEcheances(client, id, input.echeances ?? []);
     await insertCommandeDocuments(client, id, documents, movedDocuments);
     await transitionLinkedDevisArticlesToValide(client, toInt(id, "commande_id"), devisIdForUpdate);
@@ -3324,6 +3378,11 @@ export async function repoGenerateAffairesFromOrderTx(
     const existingLivraisons = existingMappings.filter((r) => r.role === "LIVRAISON" && !r.is_principal);
     let principalAffaireId = existingMappings.find((r) => r.is_principal)?.affaire_id ?? null;
 
+    // A replay of a launched order, including a split into an additional
+    // delivery affair, creates no new stock commitment or manufacturing order.
+    if (!existingLivraisons.length || recoveredInvalidPlanningState) {
+      await assertNewOrderClientTx(client, clientId);
+    }
     if (orderType !== "INTERNE" && principalAffaireId === null) {
       principalAffaireId = await createAffaire(client, {
         commande_id: commandeId,
@@ -4808,12 +4867,10 @@ export async function persistAndReserveAssemblyComponents(
            commande_ligne_id, status, lot_id, stock_batch_id, stock_level_id,
            source_scope, reason, of_id, of_component_requirement_id, created_by, updated_by
          ) VALUES (
-           $1::uuid,$2::uuid,$3,'OF_COMPONENT',$4,$5::bigint,'ACTIVE',$6::uuid,$7::uuid,$8::uuid,
+           $1::uuid,$2::uuid,$3,'OF_COMPONENT',$4::uuid::text,$5::bigint,'ACTIVE',$6::uuid,$7::uuid,$8::uuid,
            $9,$10,$11::bigint,$4::uuid,$12,$12
          )
-         ON CONFLICT (of_component_requirement_id, stock_batch_id)
-           WHERE status = 'ACTIVE' AND of_component_requirement_id IS NOT NULL AND stock_batch_id IS NOT NULL
-         DO UPDATE SET updated_at = now(), updated_by = EXCLUDED.updated_by
+         ON CONFLICT DO NOTHING
          RETURNING id::text AS id`,
         [
           component.article_id,
@@ -4831,7 +4888,8 @@ export async function persistAndReserveAssemblyComponents(
         ]
       );
       const reservationId = reservation.rows[0]?.id;
-      if (reservationId) componentReservationIds.push(reservationId);
+      if (!reservationId) throw new HttpError(409, 'ASSEMBLY_COMPONENT_STOCK_CHANGED', 'Ce composant a déjà été réservé. Relancez l’analyse des besoins.');
+      componentReservationIds.push(reservationId);
       remaining = Number((remaining - quantity).toFixed(6));
     }
     if (remaining > 1e-9) {
@@ -4954,6 +5012,7 @@ export async function createInternalContractDraft(
     actor_user_id: params.user_id,
     creation_flow_version: 2,
     save_intent: "DRAFT",
+    skip_sale_price_reference: true,
   });
   await repoEnsureCommandeWorkflowCheckpoints(db, commandeId, "ATTENTE_OF");
   await insertCommandeEvent(db, {
@@ -5613,6 +5672,7 @@ export async function applyNativeRemainderTx(db: PoolClient, input: { commande_i
     `SELECT client_id,devis_id::text AS devis_id,numero,creation_flow_version FROM public.commande_client WHERE id=$1::bigint FOR UPDATE`, [commandeId]
   )).rows[0]!;
   const refs = await selectCommandeLineRefs(db, commandeId);
+  await assertNewOrderClientTx(db, header.client_id);
   const refByLine = new Map(refs.map((ref) => [ref.commande_ligne_id, ref] as const));
   const stockLines = plan.lines.filter((line) => line.old_qty + line.new_qty > 1e-9);
   const productionLines = plan.lines.filter((line) => line.production_qty > 1e-9);
@@ -5760,6 +5820,7 @@ export async function repoGenerateAffairesFromCommande(id: string, body: Generat
       };
     }
 
+    await assertNewOrderClientTx(client,commande.client_id);
     const plan = await computeCommandeAllocationPlan(client, commandeId);
     const requiresConfirmation = plan.lines.some((l) => l.qty_from_stock > 0 && l.qty_to_produce > 0);
     const lines = plan.lines;
@@ -5872,6 +5933,7 @@ export async function repoConfirmGenerateAffaires(id: string, body: ConfirmGener
     let livraisonAffaireId: number | null =
       existingMappings.find((m) => m.role === "LIVRAISON")?.affaire_id ?? null;
 
+    await assertNewOrderClientTx(client,commande.client_id);
     if (!livraisonAffaireId) {
       livraisonAffaireId = await createAffaire(client, {
         commande_id: commandeId,
@@ -5987,6 +6049,7 @@ export async function repoDuplicateCommande(id: string) {
       return null;
     }
 
+    await assertNewOrderClientTx(client,original.client_id);
     const duplicateLines = await readCommandeDuplicateLinesTx(client, originalCommandeId);
 
     const seq = await client.query<{ id: string }>(
@@ -6054,9 +6117,9 @@ export async function repoDuplicateCommande(id: string) {
         original.biller_id,
         original.compte_vente_id,
         original.commentaire,
-        original.remise_globale,
-        original.total_ht,
-        original.total_ttc,
+        original.order_type === "INTERNE" ? 0 : original.remise_globale,
+        0,
+        0,
       ]
     );
 
@@ -6084,6 +6147,7 @@ export async function repoDuplicateCommande(id: string) {
         actor_user_id: null,
         creation_flow_version: 1,
         save_intent: "VALIDATE",
+        skip_sale_price_reference: original.order_type === "INTERNE",
       });
     }
 

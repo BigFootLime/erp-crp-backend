@@ -384,6 +384,23 @@ function generatedOperation(route: GeneratedRouteContract): OpenApiOperation {
       oneOf: [{ required: ["article"], not: { required: ["finish"] } }, { required: ["finish"], not: { required: ["article"] } }],
     } } } };
   }
+  if (key === "get /auth/tablet-pin/release") return {
+    ...operation,
+    description: "Guide Tablettes, superadministrateur de l’environnement. Lit la version et le lien du manifeste Android public, sans session externe ni corps de requête.",
+    responses: {
+      "200": { description: "Lien de la version publiée contrôlé.", content: { "application/json": {
+        schema: { type: "object", required: ["version", "url"], additionalProperties: false,
+          properties: { version: {type: "string", example: "2.1.2"}, url: {type: "string", format: "uri"} } },
+      } } },
+      "401": { $ref: "#/components/responses/Unauthenticated" },
+      "403": { $ref: "#/components/responses/Forbidden" },
+      "503": { description: "Manifeste absent, inaccessible ou incohérent.", content: { "application/json": {
+        schema: { type: "object", required: ["code", "message"], properties: {
+          code: { type: "string", enum: ["TABLET_RELEASE_UNAVAILABLE"] }, message: {type: "string"},
+        } },
+      } } },
+    },
+  }
   if (route.path.startsWith("/auth/tablet-pin/qr/")) return tabletQrOperation(route.path, operation);
   if (route.path.startsWith("/stock/matiere-nuances")) return nuanceLibraryOperation(key, materialReferentialOperation(key, operation));
   if (route.path.startsWith("/stock/matiere-etats") || route.path.startsWith("/stock/matiere-sous-etats") || route.path === "/stock/matiere-referential-capabilities") return materialReferentialOperation(key, operation);

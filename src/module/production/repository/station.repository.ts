@@ -1,4 +1,6 @@
 import { WORKSHOP_INSTRUCTION_JOINS } from "./workshop-instructions.sql";
+import { planningOwner } from "./machining-series.sql";
+import { resumablePauseSql } from "./execution-pause.sql";
 import { INDEPENDENT_OF_SQL } from "./independent-of.sql";
 import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 // Repository du poste opérateur tablette (#159).
@@ -1191,7 +1193,7 @@ export async function repoWorklist(params: {
         LEFT JOIN LATERAL (
           SELECT slot.machine_id
             FROM public.planning_events slot
-           WHERE NOT $5::boolean AND slot.of_operation_id=op.id AND slot.archived_at IS NULL
+           WHERE NOT $5::boolean AND slot.of_operation_id=${planningOwner("op")} AND slot.archived_at IS NULL
              AND slot.status <> 'CANCELLED' AND slot.end_ts > slot.start_ts
              AND slot.machine_id IS NOT NULL AND (NOT $4::boolean OR slot.machine_id=$1::uuid)
            ORDER BY slot.start_ts, slot.machine_id
@@ -1232,7 +1234,7 @@ export async function repoWorklist(params: {
              ))
              AND EXISTS (
                SELECT 1 FROM public.planning_events slot
-                WHERE slot.of_operation_id=op.id AND slot.archived_at IS NULL
+                WHERE slot.of_operation_id=${planningOwner("op")} AND slot.archived_at IS NULL
                   AND slot.status<>'CANCELLED' AND slot.end_ts>slot.start_ts
                   AND (slot.machine_id IS NOT NULL OR slot.poste_id IS NOT NULL)
              )
@@ -1450,6 +1452,7 @@ export async function repoDossier(params: {
              o.affaire_id, o.commande_id, o.client_id, o.parent_of_id, o.root_of_id,
              o.structure_path, o.quantity_per_parent, o.quantity_cumulative, o.notes,
              op.id AS operation_id, op.phase, op.designation AS operation_designation,
+             to_jsonb(op)->>'machining_series_leader_id' AS series_owner,
              op.status::text AS operation_status, op.temps_total_planned, op.temps_total_real,
              op.machine_id, op.poste_id, op.notes AS operation_notes,
              op.source_piece_operation_id, op.tp, op.tf_unit, op.qte, op.coef,
@@ -1655,6 +1658,15 @@ export async function repoDossier(params: {
          ORDER BY p.start_ts DESC
          LIMIT 1
       ) AS active_execution,
+      (
+        SELECT jsonb_build_object(
+          'id', p.id, 'activity_code', p.activity_code, 'end_ts', p.end_ts,
+          'operator_user_id', p.operator_user_id, 'machine_id', p.machine_id
+        ) FROM public.production_pointages p
+        WHERE p.operation_id=b.operation_id AND p.of_id=b.of_id AND p.operator_user_id=$3
+          AND ${resumablePauseSql}
+        ORDER BY p.end_ts DESC, p.id LIMIT 1
+      ) AS paused_execution,
 
       -- Cumul des déclarations sur l'opération.
       (

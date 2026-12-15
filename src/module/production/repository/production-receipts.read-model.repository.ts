@@ -1,4 +1,6 @@
 import { packagingForOfSql, readPackagingPolicy } from "./receipt-packaging.repository"
+import { componentCoverage, componentSourceIds } from "./component-supply.sql";
+import {assemblySnapshotSql, readAssemblyOutputBlock} from "./assembly-output.repository"
 import { internalReceiptLocation, receiptPieceIdentitySql } from "./internal-receipt-location";
 import { resolveReceiptArticle } from "./production-receipt-unit.repository";
 import pool from "../../../config/database";
@@ -31,6 +33,7 @@ export type OfReceiptContext = {
   unite: string | null;
   received_qty_ok: number;
   qty_ok_receivable: number;
+  assembly_issue_blocker?: string;
   default_location_id: string | null;
   delivery_affairs: OfDeliveryAffair[];
   finished_goods_location_id: string | null;
@@ -104,6 +107,7 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
     order_type: string | null;
     client_code: string | null;
     own_product: boolean | null;
+    has_assembly: boolean;
   };
 
   const ofRes = await pool.query<OfRow>(
@@ -124,6 +128,7 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
         o.commande_id::bigint::int AS commande_id,
         o.commande_ligne_id::bigint::int AS commande_ligne_id,
         commande.order_type::text AS order_type,
+        ${assemblySnapshotSql("o")} AS has_assembly,
         ${receiptPieceIdentitySql}
       FROM public.ordres_fabrication o
       JOIN public.pieces_techniques pt ON pt.id = o.piece_technique_id
@@ -193,7 +198,8 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
   const receivedQty = outputLotsRes.rows.reduce((acc, r) => acc + (Number.isFinite(r.qty_ok) ? r.qty_ok : 0), 0);
   const member = await readSymmetricOfMemberTx(pool, params.of_id);
   const splitCeiling = member ? (member.member_role === "COMMON" ? 0 : member.released_quantity ?? 0) : Infinity;
-  const qtyOkReceivable = Math.max(0, Math.min(Number(ofRow.quantite_bonne), splitCeiling) - receivedQty);
+  const assemblyIssue=ofRow.has_assembly ? await readAssemblyOutputBlock(pool,params.of_id,Number(ofRow.quantite_bonne)) : null;
+  const qtyOkReceivable = assemblyIssue ? 0 : Math.max(0, Math.min(Number(ofRow.quantite_bonne), splitCeiling) - receivedQty);
 
   const defaultSetting = await pool.query<{ value_text: string | null }>(
     `SELECT value_text FROM public.erp_settings WHERE key = 'stock.default_receipt_location' LIMIT 1`
@@ -283,6 +289,7 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
     unite: article.unite,
     received_qty_ok: receivedQty,
     qty_ok_receivable: qtyOkReceivable,
+    ...(assemblyIssue ? {assembly_issue_blocker:assemblyIssue} : {}),
     default_location_id: defaultLocationId,
     packaging_policy: readPackagingPolicy(ofRow.packaging_policy),
     delivery_affairs: await readOfDeliveryAffairs(pool, ofId),
@@ -446,19 +453,14 @@ export async function repoGetOfTraceability(params: { of_id: number }): Promise<
 }
 
 export async function readReceiptAssemblyTargets(tx: Pick<import("pg").PoolClient,"query">, ofId: number) {
-  // Match reserveProducedComponentForParentOf: only active, unexpired holds cover this requirement.
+  // Use the same evidence for the proposed destination and the actual hold.
   return (await tx.query<OfReceiptContext["assembly_targets"][number]>(`
     SELECT parent.id::int AS of_id, parent.numero AS number, parent.date_fin_prevue::text AS due_date,
       sum(greatest(0, requirement.required_qty - COALESCE(coverage.reserved, 0)))::float8 AS remaining_quantity
     FROM public.of_component_requirements requirement
     JOIN public.ordres_fabrication parent ON parent.id = requirement.consuming_of_id
-    LEFT JOIN LATERAL (
-      SELECT sum(r.qty_reserved) AS reserved
-      FROM public.stock_reservations r
-      WHERE r.of_component_requirement_id = requirement.id AND r.status = 'ACTIVE'
-        AND (r.expires_at IS NULL OR r.expires_at > statement_timestamp())
-    ) coverage ON true
-    WHERE requirement.component_of_id = $1 AND requirement.status IN ('OPEN', 'COVERED')
+    LEFT JOIN LATERAL (${componentCoverage}) coverage ON true
+    WHERE requirement.component_of_id IN (${componentSourceIds}) AND requirement.status IN ('OPEN', 'COVERED')
     GROUP BY parent.id, parent.numero, parent.date_fin_prevue
     ORDER BY min(requirement.created_at), parent.id`, [ofId])).rows;
 }

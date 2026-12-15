@@ -1,3 +1,6 @@
+import { guardIndividualPlanning } from "../../production/repository/machining-series.repository"
+import { executionSources, orderExecutionIds } from "../../commande-client/repository/commande-client-execution.sql";
+import { planningOwner } from "../../production/repository/machining-series.sql";
 import { resolvePlanningClientColor } from "../domain/planning-client-color";
 import fs from "node:fs/promises";
 import crypto from "node:crypto";
@@ -23,7 +26,7 @@ import { HttpError } from "../../../utils/httpError";
 import { PLANNED_OPERATION_DURATION_MINUTES_SQL } from "../../production/domain/planned-operation-duration";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import type { CreateAuditLogBodyDTO } from "../../audit-logs/validators/audit-logs.validators";
-import { repoApplyCommandeWorkflowMilestone } from "../../commande-client/repository/commande-client.repository";
+import { advanceUrgentStockOrder, repoApplyCommandeWorkflowMilestone } from "../../commande-client/repository/commande-client.repository";
 import { canActOnCommandeWorkflowCheckpoint } from "../../commande-client/domain/commande-client-rbac";
 import { assertOrderManufacturingPlanned, assertOrderBlankPromise } from "../../commande-client/repository/commande-ar-readiness.repository";
 import type { AppNotification } from "../../notifications/types/notifications.types";
@@ -745,13 +748,13 @@ export async function assertCommandePlanningResourcesCompatible(params: {
   }>(
     `
       SELECT
-        e.of_operation_id::text AS of_operation_id,
+        op.id::text AS of_operation_id,
         e.machine_id::text AS machine_id,
         e.poste_id::text AS poste_id
       FROM public.planning_events e
-      JOIN public.of_operations op ON op.id = e.of_operation_id
-      JOIN public.ordres_fabrication o ON o.id = COALESCE(e.of_id, op.of_id)
-      WHERE o.commande_id = $1::bigint
+      JOIN public.of_operations op ON ${planningOwner("op")} = e.of_operation_id
+      JOIN public.ordres_fabrication o ON o.id = op.of_id
+      WHERE o.id IN (${orderExecutionIds})
         AND e.archived_at IS NULL
         AND e.status <> 'CANCELLED'::planning_event_status
       ORDER BY e.start_ts ASC, e.id ASC
@@ -781,7 +784,7 @@ export async function syncPlanningCoordinates(params: {
             (ARRAY_AGG(e.machine_id ORDER BY e.updated_at DESC, e.id DESC))[1] AS machine_id,
             (ARRAY_AGG(e.poste_id ORDER BY e.updated_at DESC, e.id DESC))[1] AS poste_id
           FROM public.planning_events e
-          WHERE e.of_operation_id = $1::uuid
+          WHERE e.of_operation_id = (SELECT ${planningOwner("op")} FROM public.of_operations op WHERE op.id=$1::uuid)
             AND e.archived_at IS NULL
             AND e.status <> 'CANCELLED'::planning_event_status
         )
@@ -820,7 +823,8 @@ export async function syncPlanningCoordinates(params: {
           LEFT JOIN public.of_operations op ON op.id = e.of_operation_id
           WHERE e.archived_at IS NULL
             AND e.status <> 'CANCELLED'::planning_event_status
-            AND COALESCE(e.of_id, op.of_id) = $1::bigint
+            AND (COALESCE(e.of_id, op.of_id) = $1::bigint OR e.of_operation_id IN (
+              SELECT ${planningOwner("op2")} FROM public.of_operations op2 WHERE op2.of_id=$1::bigint))
         )
         UPDATE public.ordres_fabrication o
         SET date_lancement_prevue = schedule.start_date,
@@ -896,7 +900,7 @@ async function syncLinkedOfOperationFromPlanning(params: {
         COALESCE(BOOL_OR(e.status = 'PLANNED'::planning_event_status), FALSE) AS has_planned
       FROM public.of_operations op
       LEFT JOIN public.planning_events e
-        ON e.of_operation_id = op.id
+        ON e.of_operation_id = ${planningOwner("op")}
        AND e.archived_at IS NULL
        AND e.status <> 'CANCELLED'::planning_event_status
       WHERE op.id = $1::uuid
@@ -986,7 +990,7 @@ async function maybePromoteOfAndCommandeAfterPlanning(params: {
             AND pe.status <> 'CANCELLED'::planning_event_status
             AND (
               pe.of_id = o.id
-              OR pe.of_operation_id IN (SELECT op2.id FROM public.of_operations op2 WHERE op2.of_id = o.id)
+              OR pe.of_operation_id IN (SELECT ${planningOwner("op2")} FROM public.of_operations op2 WHERE op2.of_id = o.id)
             )
         ) AS active_events
       FROM public.ordres_fabrication o
@@ -1089,6 +1093,7 @@ async function maybePromoteOfAndCommandeAfterPlanning(params: {
 }
 
 export async function repoAssertPlanningCheckpointAccess(params: {
+  allowStockReplay?: boolean;
   tx: DbQueryer;
   commande_id: number;
   user_id: number;
@@ -1103,12 +1108,13 @@ export async function repoAssertPlanningCheckpointAccess(params: {
   );
   if (!commande.rows[0]) throw new HttpError(404, "COMMANDE_NOT_FOUND", "Commande introuvable.");
   const checkpoint = await params.tx.query<{
-    status: string;
+    status: string; stock_only: boolean;
     responsible_role: string;
     assigned_user_id: number | null;
   }>(
     `
-      SELECT status, responsible_role, assigned_user_id::int AS assigned_user_id
+      SELECT status, responsible_role, assigned_user_id::int AS assigned_user_id,
+        metadata @> '{"stock_only_flow":true}'::jsonb AS stock_only
       FROM public.commande_client_workflow_checkpoint
       WHERE commande_id = $1::bigint AND checkpoint_code = 'planning_validation'
       FOR UPDATE
@@ -1125,7 +1131,7 @@ export async function repoAssertPlanningCheckpointAccess(params: {
   })) {
     throw new HttpError(403, "WORKFLOW_CHECKPOINT_FORBIDDEN", "Le planning est attribué à un autre rôle ou utilisateur.");
   }
-  if (row.status !== "active" && row.status !== "done") {
+  if (row.status !== "active" && row.status !== "done" && !(row.status === "skipped" && row.stock_only && params.allowStockReplay)) {
     throw new HttpError(409, "CHECKPOINT_NOT_ACTIVE", "Le checkpoint planning n'est pas actif.");
   }
 }
@@ -1186,18 +1192,32 @@ export async function repoValidatePlanningForAr(params: {
         throw new HttpError(409, "PLANNING_NOT_COMMITTABLE", "La validation du planning n’est pas disponible.");
       }
       const selected = [...new Set(params.body.of_ids)];
-      const orders = (await client.query<{ id: string; numero: string; commande_id: string | null }>(`
-        SELECT o.id::text,o.numero,COALESCE(o.commande_id,l.commande_id)::text AS commande_id
+      // Resolve the actual schedule once. A producer may carry several orders;
+      // a selected source must never create a second set of operations.
+      const orders = (await client.query<{
+        id: string; numero: string; commande_id: string | null; source_orders: string[];
+      }>(`
+        WITH sources AS (${executionSources})
+        SELECT COALESCE(executing.id,o.id)::text AS id,COALESCE(executing.numero,o.numero) AS numero,
+          COALESCE(o.commande_id,l.commande_id)::text AS commande_id,
+          ARRAY(SELECT DISTINCT src.order_id::text FROM sources src
+            WHERE src.producer_id=o.id AND src.order_id IS NOT NULL) AS source_orders
         FROM public.ordres_fabrication o LEFT JOIN public.commande_ligne l ON l.id=o.commande_ligne_id
+        LEFT JOIN sources own ON own.source_id=o.id
+        LEFT JOIN public.ordres_fabrication executing ON executing.id=own.producer_id
         WHERE o.id=ANY($1::bigint[]) ORDER BY o.id`, [selected])).rows;
       if (selected.length !== orders.length) throw new HttpError(404, "PLANNING_OF_NOT_FOUND", "Un OF sélectionné est introuvable.");
-      requestedOrders = [...new Set(orders.flatMap(row => row.commande_id ? [toInt(row.commande_id, "commande_client.id")] : []))].sort((a,b) => a-b);
+      requestedOrders = [...new Set(orders.flatMap(row => [
+        ...(row.commande_id ? [toInt(row.commande_id, "commande_client.id")] : []),
+        ...(row.source_orders ?? []).map(orderId => toInt(orderId, "commande_client.id")),
+      ]))].sort((a,b) => a-b);
       for (const commande_id of requestedOrders) {
-        await repoAssertPlanningCheckpointAccess({ tx: client, commande_id, user_id: params.audit.user_id, user_role: params.audit.role });
+        await repoAssertPlanningCheckpointAccess({ tx: client, commande_id, allowStockReplay: true, user_id: params.audit.user_id, user_role: params.audit.role });
       }
-      const schedules = await readScheduleConfirmationStates(client, selected);
+      const executions = [...new Map(orders.map(row=>[row.id,row])).values()];
+      const schedules = await readScheduleConfirmationStates(client, executions.map(row=>Number(row.id)));
       let reconfirmed = false;
-      for (const row of orders) {
+      for (const row of executions) {
         const of_id = toInt(row.id, "ordres_fabrication.id");
         const schedule = schedules.get(of_id);
         const decision = await confirmOfScheduleTx(client, of_id, params.audit.user_id);
@@ -1249,6 +1269,7 @@ export async function repoValidatePlanningForAr(params: {
     }
 
     type CandidateRow = {
+      stock_only_ready: boolean;
       commande_id: string;
       numero: string;
       client_id: string | null;
@@ -1263,7 +1284,12 @@ export async function repoValidatePlanningForAr(params: {
           FROM public.planning_events e
           LEFT JOIN public.of_operations op ON op.id=e.of_operation_id
           JOIN public.ordres_fabrication o ON o.id=COALESCE(e.of_id,op.of_id)
-          WHERE ${where.join(" AND ")}`;
+          WHERE ${where.join(" AND ")}
+          ${requestedOrders?.length && !params.body.event_ids?.length && !params.body.from && !params.body.to
+            ? `UNION SELECT DISTINCT allocation.commande_id FROM public.commande_ligne_affaire_allocation allocation
+                JOIN public.delivery_urgency_requests req ON req.beneficiary_allocation_id=allocation.id
+                WHERE allocation.commande_id=ANY(${push(requestedOrders)}::bigint[])
+                  AND req.status='WITHDRAWN' AND req.restitution_id IS NULL` : ""}`;
     const candidatesRes = await client.query<CandidateRow>(
       `
         WITH candidate_ids AS (
@@ -1275,7 +1301,12 @@ export async function repoValidatePlanningForAr(params: {
           cc.client_id::text AS client_id,
           cc.planning_validated_at::text AS planning_validated_at,
           cc.ar_sent_at::text AS ar_sent_at
-          ,cc.order_type
+          ,cc.order_type,
+          EXISTS(SELECT 1 FROM public.commande_client_workflow_checkpoint cp
+            WHERE cp.commande_id=cc.id AND cp.checkpoint_code='planning_validation' AND cp.status='skipped'
+              AND cp.metadata @> '{"stock_only_flow":true}'::jsonb
+              AND (SELECT h.nouveau_statut FROM public.commande_historique h WHERE h.commande_id=cc.id
+                   ORDER BY h.date_action DESC,h.id DESC LIMIT 1)='AR_PRET') AS stock_only_ready
         FROM public.commande_client cc
         JOIN candidate_ids ci ON ci.commande_id = cc.id
         ORDER BY cc.numero ASC, cc.id ASC
@@ -1335,6 +1366,11 @@ export async function repoValidatePlanningForAr(params: {
         continue;
       }
 
+      if (row.stock_only_ready) {
+        skipped.push({ commande_id: commandeId, numero: row.numero, reason: "ALREADY_READY",
+          message: "Commande couverte par le stock. L’accusé de réception reste à envoyer." });
+        continue;
+      }
       if (row.planning_validated_at) {
         skipped.push({
           commande_id: commandeId,
@@ -1372,10 +1408,20 @@ export async function repoValidatePlanningForAr(params: {
         if (!params.body.of_ids) {
           const prepared = (await client.query<{id: string}>(`
             SELECT o.id::text FROM public.ordres_fabrication o LEFT JOIN public.commande_ligne l ON l.id=o.commande_ligne_id
-            WHERE (o.commande_id=$1 OR l.commande_id=$1) AND o.statut='BROUILLON'
+            WHERE o.id IN (${orderExecutionIds}) AND o.statut='BROUILLON'
               AND EXISTS(SELECT 1 FROM public.of_dossier_validations v WHERE v.of_id=o.id AND v.invalidated_at IS NULL)
             ORDER BY o.id`, [commandeId])).rows;
           for (const of of prepared) await confirmOfScheduleTx(client, Number(of.id), params.audit.user_id);
+        }
+        // A withdrawal may have cancelled the only OF before this confirmation.
+        // Never validate the cancelled OF or stamp a fictional planning date.
+        if (!internalOrder && (params.body.commande_ids?.length ||
+              confirmed.some(of => of.kind === "BLOCKED" && of.reason === "OF_INACTIVE")) &&
+            await advanceUrgentStockOrder(client, commandeId, params.audit.user_id)) {
+          await client.query("RELEASE SAVEPOINT planning_validate_commande");
+          validated.push({ commande_id: commandeId, numero: row.numero, client_id: row.client_id,
+            ar_required: true, planning_validated_at: null, workflow_status: "AR_PRET" });
+          continue;
         }
         await assertOrderManufacturingPlanned(client, commandeId);
         if (!internalOrder) {
@@ -1424,6 +1470,7 @@ export async function repoValidatePlanningForAr(params: {
         commande_id: commandeId,
         numero: row.numero,
         client_id: row.client_id,
+        ar_required: !internalOrder && !!row.client_id,
         planning_validated_at: milestone.rows[0]?.planning_validated_at ?? row.planning_validated_at ?? null,
         workflow_status: "PLANNING_VALIDE",
       });
@@ -1461,7 +1508,7 @@ export async function repoValidatePlanningForAr(params: {
         deduplicationKey: `planning-validation:${realtimeAudit.id}:commande:${item.commande_id}`,
       });
     }
-    const commandeIds = validated.map((item) => item.commande_id);
+    const commandeIds = validated.filter(item=>item.ar_required).map((item) => item.commande_id);
     return {
       ...(params.body.of_ids ? { of_results: confirmed } : {}),
       validated_commandes: validated,
@@ -1947,6 +1994,7 @@ export async function repoCreatePlanningEvent(params: {
     const eventId = await withRealtimeOutboxTransaction(client, async () => {
       const b = params.body;
 
+    await guardIndividualPlanning(client,b.of_operation_id)
     const op = b.of_operation_id ? await selectOfOperationDefaults(client, b.of_operation_id) : null;
     if (b.of_operation_id && !op) {
       throw new HttpError(404, "OF_OPERATION_NOT_FOUND", "OF operation not found");
@@ -2199,6 +2247,7 @@ export async function repoPatchPlanningEvent(params: {
 
     const p = params.patch;
 
+    await guardIndividualPlanning(client,before.of_operation_id,p.of_operation_id)
     const op = p.of_operation_id ? await selectOfOperationDefaults(client, p.of_operation_id) : null;
     if (p.of_operation_id && !op) {
       throw new HttpError(404, "OF_OPERATION_NOT_FOUND", "OF operation not found");
@@ -2471,6 +2520,7 @@ export async function repoArchivePlanningEvent(params: { id: string; audit: Audi
     if (before.archived_at) {
       return false;
     }
+    if(!params.tx) await guardIndividualPlanning(client,before.of_operation_id)
     if (before.of_operation_id) {
       await ensurePlanningOperationTransitionAllowed({
         tx: client,
@@ -2607,6 +2657,7 @@ export async function repoRestorePlanningEvent(params: {
       return false;
     }
 
+    await guardIndividualPlanning(client,before.of_operation_id)
     if (before.of_operation_id) {
       await ensurePlanningOperationTransitionAllowed({
         tx: client,

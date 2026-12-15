@@ -52,7 +52,7 @@ describe('coverage transaction ownership and shared allocation', () => {
     expect(mocks.query.mock.calls.some(call => /^(BEGIN|COMMIT|ROLLBACK)/.test(call[0]))).toBe(false);
     expect(snapshot.allAllocations.map(row => row.quantity)).toEqual(['10', '2']);
     expect(snapshot.allDemands.map(row => row.id)).toEqual(['a', 'b']);
-    expect(mocks.stock).toHaveBeenCalledWith(supplied, ['article-a']);
+    expect(mocks.stock).toHaveBeenCalledWith(supplied, ['article-a'], { contractId: 'contract-a', demands: [demand('a', 'contract-a'), demand('b', 'contract-b')] });
     expect(mocks.production.mock.calls[0][0]).toBe(supplied);
     expect(snapshot.report.sources.map(row => row.id)).toEqual(['stock-a']);
   });

@@ -23,7 +23,7 @@ vi.mock("./stock-movement-core.repository", () => ({
 }));
 
 import { beginStockCommand, completeStockCommand, insertAuditLog } from "./stock-movement-core.repository";
-import { repoCloseInventorySession, repoStartInventorySession } from "./stock-inventory-sessions.repository";
+import { repoCloseInventorySession, repoStartInventorySession, repoUpsertInventoryLine } from "./stock-inventory-sessions.repository";
 
 describe("stock inventory session owner", () => {
   beforeEach(() => {
@@ -46,6 +46,20 @@ describe("stock inventory session owner", () => {
       .mockResolvedValueOnce({ rows: [] });
     return { session, lines: [], adjustment_movement_ids: [] };
   }
+
+  it("locks the session and reads the immutable snapshot using SELECT only",async()=>{
+    mocks.query.mockResolvedValueOnce({rows:[]})
+      .mockResolvedValueOnce({rows:[{status:"OPEN",row_version:3,requires_second_count:true}]})
+      .mockResolvedValueOnce({rows:[]})
+      .mockResolvedValueOnce({rows:[]})
+    await expect(repoUpsertInventoryLine("session",{
+      article_id:"article",magasin_id:"depot",emplacement_id:1,lot_id:"lot",counted_qty:6,
+      expected_session_version:3,count_round:1
+    } as never,{} as never,"idem")).rejects.toMatchObject({code:"INVENTORY_SCOPE_MISMATCH"})
+    expect(mocks.query.mock.calls[1][0]).toMatch(/stock_inventory_sessions[\s\S]+FOR UPDATE/)
+    expect(mocks.query.mock.calls[2][0]).toContain("stock_inventory_snapshot_lines")
+    expect(mocks.query.mock.calls[2][0]).not.toMatch(/FOR (SHARE|UPDATE)/)
+  })
 
   it("starts a snapshot and records its audit and command receipt before committing", async () => {
     const id = "00000000-0000-0000-0000-000000000002";

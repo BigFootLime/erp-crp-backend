@@ -1,3 +1,4 @@
+import type { InvoiceDeliveryReference } from "../types/workflow.types";
 import {
   CONTENT_WIDTH,
   renderCerpDocument,
@@ -44,6 +45,7 @@ export type FinanceTaxLine = {
 export type FinanceDocumentLine = {
   designation: string;
   codePiece: string | null;
+  deliveryReference?: InvoiceDeliveryReference | null;
   quantity: string;
   unit: string | null;
   unitPriceExTax: string;
@@ -358,9 +360,17 @@ function documentLines(input: FinanceDocumentInput): CerpLineRow[] {
         : null,
     ].filter(Boolean);
 
+    const source = line.deliveryReference;
+    const references = source ? [
+      clean(source.delivery_number),
+      clean(source.order_number),
+      clean(source.customer_reference) ? `Votre réf. ${source.customer_reference}` : null,
+    ].filter(Boolean) : [];
+    const meta = [details.join(" · "), references.join(" · ")].filter(Boolean).join("\n");
+
     return {
       metaColumn: "designation",
-      meta: details.length ? details.join(" · ") : null,
+      meta: meta || null,
       cells: {
         designation: line.designation,
         quantite: clean(line.quantity) ? quantity(line.quantity) : "—",

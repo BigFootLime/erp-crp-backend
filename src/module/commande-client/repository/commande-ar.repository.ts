@@ -1,3 +1,4 @@
+import { computeLineTotals } from "../../../shared/commercial-totals";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -100,6 +101,7 @@ type CommandeArHeader = {
   updated_at: string;
   commentaire: string | null;
   total_ht: number;
+  remise_globale?: number;
   total_ttc: number;
   arc_edi: boolean;
   client_id: string | null;
@@ -127,6 +129,7 @@ type CommandeArLine = {
   quantite: number;
   unite: string | null;
   prix_unitaire_ht: number;
+  remise_ligne?: number;
   taux_tva: number | null;
   total_ttc: number;
   delai_client: string | null;
@@ -398,6 +401,7 @@ export async function repoLoadCommandeArGenerationData(tx: DbQueryer, commandeId
         cc.updated_at::text AS updated_at,
         cc.commentaire,
         cc.total_ht::float8 AS total_ht,
+        cc.remise_globale::float8 AS remise_globale,
         cc.total_ttc::float8 AS total_ttc,
         cc.arc_edi,
         cc.client_id,
@@ -443,6 +447,7 @@ export async function repoLoadCommandeArGenerationData(tx: DbQueryer, commandeId
     quantite: number;
     unite: string | null;
     prix_unitaire_ht: number;
+    remise_ligne?: number;
     taux_tva: number | null;
     total_ttc: number;
     delai_client: string | null;
@@ -457,6 +462,7 @@ export async function repoLoadCommandeArGenerationData(tx: DbQueryer, commandeId
         cl.quantite::float8 AS quantite,
         cl.unite,
         cl.prix_unitaire_ht::float8 AS prix_unitaire_ht,
+        cl.remise_ligne::float8 AS remise_ligne,
         cl.taux_tva::float8 AS taux_tva,
         cl.total_ttc::float8 AS total_ttc
         ,cl.delai_client::text AS delai_client
@@ -514,8 +520,11 @@ export async function repoLoadCommandeArGenerationData(tx: DbQueryer, commandeId
       quantite: Number(row.quantite),
       unite: row.unite,
       prix_unitaire_ht: Number(row.prix_unitaire_ht),
+      remise_ligne: Number(row.remise_ligne ?? 0),
       taux_tva: row.taux_tva === null ? null : Number(row.taux_tva),
-      total_ttc: Number(row.total_ttc),
+      // Legacy ordinary columns could keep the default zero even on a
+      // priced row. Recover the amount for a new AR, never edit an archive.
+      total_ttc: Number(row.total_ttc) || computeLineTotals(row).total_ttc,
       delai_client: row.delai_client,
       delai_interne: row.delai_interne,
       ...(row.promise_schedule?.length?{promise_schedule:row.promise_schedule}:{}),

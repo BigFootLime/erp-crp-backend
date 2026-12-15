@@ -74,6 +74,7 @@ export type AffaireCommandCenterItem = {
   };
   production: {
     of_count: number;
+    cancelled_count?: number;
     open_count: number;
     blocked_count: number;
     completed_count: number;
@@ -95,6 +96,7 @@ export type AffaireCommandCenterItem = {
     avoir_count: number;
     total_ht: number;
     total_ttc: number;
+    credited_amount?: number;
     paid_amount: number;
     open_amount: number;
   };
@@ -108,8 +110,8 @@ export type AffaireCommandCenterItem = {
   };
   status: {
     production: "none" | "waiting" | "in_progress" | "blocked" | "completed";
-    livraison: "none" | "ready" | "partial" | "delivered";
-    facturation: "none" | "to_invoice" | "partial" | "paid";
+    livraison: "none" | "ready" | "partial" | "shipped" | "delivered";
+    facturation: "none" | "to_invoice" | "issued" | "partial" | "paid";
   };
   next_action: string;
   risk_flags: string[];
@@ -179,6 +181,9 @@ export type AffaireOperationsDetail = {
     date_emission: string;
     date_echeance: string | null;
     total_ttc: number;
+    shared_invoice?: boolean;
+    invoice_total_ttc?: number;
+    credit_ttc?: number;
     paid_ttc: number;
     remaining_ttc: number;
     updated_at: string;

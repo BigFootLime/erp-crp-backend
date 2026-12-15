@@ -458,6 +458,29 @@ describe("bon de livraison PDF — rendu reel", () => {
     }
   }, 60_000)
 
+  it.each([1, 2, 3, 5, 10, 15])("le cadre signé reste lié aux pièces pour %i lignes et plusieurs lots", async (count) => {
+    const p = preview()
+    const bytes = await svcRenderPackBonLivraisonPdf({
+      preview: {
+        ...p,
+        lignes: Array.from({ length: count }, (_, index) => ({
+          ...p.lignes[0]!,
+          ordre: index + 1,
+          designation: `Composant repère ${index + 10}`,
+          code_piece: "ART-FAB-002-REFERENCE-LONGUE-012-NA",
+          allocations: ["LOT-2026-0010", "LOT-2026-0011"].map(lot_code => ({ ...p.lignes[0]!.allocations[0]!, lot_code })),
+        })),
+      },
+      version: 1,
+    })
+    const pages = drawnPages(bytes)
+    const signed = pages.at(-1)!
+    expect(signed).toContain("Signature")
+    expect(signed).toMatch(/Composant repère|TOTAL LIVRÉ/i)
+    expect(pages.join(" ")).toContain("LOT-2026-0011")
+    expect(pages.filter(page => page.includes("RÉCEPTION"))).toHaveLength(1)
+  }, 60_000)
+
   it("répète l'identité légale et les mentions sur chaque page", async () => {
     // Une page detachee doit rester rattachable a son emetteur et rester opposable : la
     // mention obligatoire figure donc sur toutes les pages, pas seulement la derniere.

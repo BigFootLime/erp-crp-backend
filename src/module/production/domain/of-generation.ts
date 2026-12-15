@@ -1,3 +1,4 @@
+import { generatedPrioritySql } from "./order-workshop-priority";
 import { pieceOperationSource, operationPackagingSql } from "../../gammes/repository/workshop-settings.sql";
 import {createPreparationDraftTree} from './preparation-generation';
 import { assignGeneratedWorkstationDefaults } from '../repository/workstation-defaults.repository';
@@ -341,11 +342,10 @@ export async function copyPieceOperationsToOf(tx: Queryable, params: {
         COALESCE(pto.coef, 1)::numeric(10,3) AS coef,
         ROUND(COALESCE(pto.tf_unit,0) * COALESCE(pto.qte,1) * COALESCE(pto.coef,1), 4)::numeric(12,4)
           AS temps_fabrication_planned,
-        ROUND(
-          COALESCE(pto.tp,0)
-          + ROUND(COALESCE(pto.tf_unit,0) * COALESCE(pto.qte,1) * COALESCE(pto.coef,1), 4),
-          3
-        )::numeric(12,3) AS temps_total_planned,
+        -- Preserve the routing precision. The 4-decimal display subtotal
+        -- above must not become the input of the scheduling calculation.
+        (COALESCE(pto.tp,0) + COALESCE(pto.tf_unit,0) * COALESCE(pto.qte,1)
+          * COALESCE(pto.coef,1))::numeric(16,6) AS temps_total_planned,
         'TODO'::of_operation_status AS status,
         COALESCE(NULLIF(btrim(pto.consignes),''), pto.designation_2) AS notes,
         pto.id AS source_piece_operation_id,
@@ -823,12 +823,12 @@ export async function createIncompleteDraftOrdreFabrication(tx: Queryable, param
        client_id, piece_technique_id, parent_of_id, root_of_id,
        generation_batch_id, generation_level, structure_path,
        quantity_per_parent, quantity_cumulative, quantite_lancee,
-       statut, priority, notes, technical_readiness, technical_preparation,
+       statut, priority, priority_origin, notes, technical_readiness, technical_preparation,
        created_by, updated_by
      ) VALUES (
        $1,$2,$3::bigint,$4::bigint,$5::bigint,$6::uuid,$7,$8::uuid,
        NULL,$1,$9::uuid,0,$10,1,1,$11,
-       'BROUILLON'::of_status,'NORMAL'::of_priority,$12,'INCOMPLETE',$13::jsonb,$14,$14
+       'BROUILLON'::of_status,${generatedPrioritySql("$4")},'ORDER',$12,'INCOMPLETE',$13::jsonb,$14,$14
      )`,
     [
       ofId,
@@ -1192,6 +1192,7 @@ export async function createRecursiveOrdresFabrication(tx: Queryable, params: {
           quantite_lancee,
           statut,
           priority,
+          priority_origin,
           notes,
           created_by,
           updated_by
@@ -1201,7 +1202,7 @@ export async function createRecursiveOrdresFabrication(tx: Queryable, params: {
           CASE WHEN $23::boolean THEN 'INCOMPLETE' ELSE 'VALIDATED' END,
           CASE WHEN $23::boolean THEN jsonb_build_object('selected_version_id',$24::text) ELSE '{}'::jsonb END,
           $12::bigint,$13::bigint,$14::uuid,$15,$16::uuid,$17,$18,$19,
-          $20,'BROUILLON'::of_status,'NORMAL'::of_priority,$21,$22,$22
+          $20,'BROUILLON'::of_status,${generatedPrioritySql("$4")},'ORDER',$21,$22,$22
         )
         `,
         [

@@ -190,7 +190,7 @@ export function buildTechnicalSheet(source: unknown) {
           })),
         },
       },
-      {
+      ...(documents.length ? [{
         title: "Documents GED liés à cette version",
         table: {
           columns: [
@@ -207,7 +207,7 @@ export function buildTechnicalSheet(source: unknown) {
             sha: d.sha256,
           })),
         },
-      },
+      }] : []),
     ],
   });
 }

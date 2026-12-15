@@ -16,6 +16,7 @@ export type MaterialPurchaseNeedInput = Omit<MaterialDraftLine, "supplierId" | "
   ofId: number;
   section?: string;
   sourceBarLengthMm?: number | null;
+  catalogueVersion?: string | null;
   usablePerBar?: number | null;
   ofQuantityAtSelection?: number;
   technicalVersion?: string | null;
@@ -210,8 +211,25 @@ export function materialNeedToOrderLine(
     delay: offer?.delay ?? (sameSupplier ? need.delay : null),
     supplierReference: offer ? offer.supplierReference || null : (sameSupplier ? need.supplierReference : null),
     catalogueId: !offer && sameSupplier ? need.catalogueId : null,
+    applyCataloguePricing: !offer && sameSupplier && !!need.applyCataloguePricing,
     allocations: assigned > 0 ? [{ needId: need.needId, sourceRef: need.sourceRef, ofId: need.ofId, assigned }] : [],
   };
+}
+
+// An open need can outlive the offer reviewed on the OF. Never mix a new price
+// with an old lead time or reference. A different supplier or an RFQ has its own terms.
+async function assertConfirmedOfferCurrent(tx: PoolClient, need: MaterialPurchaseNeedInput, line: MaterialDraftLine) {
+  if (!line.catalogueId || !need.catalogueVersion || (need.selectionSource !== "MATERIAL_CONFIRMATION" && need.selectionSource !== "PLANNING")) return;
+  const offer = await tx.query(
+    `SELECT id FROM public.fournisseur_catalogue
+      WHERE id = $1::uuid AND fournisseur_id = $2::uuid AND article_id = $3::uuid
+        AND updated_at = $4::timestamptz AND actif AND (valid_from IS NULL OR valid_from <= CURRENT_DATE)
+        AND (valid_to IS NULL OR valid_to >= CURRENT_DATE)
+      FOR SHARE`,
+    [line.catalogueId, line.supplierId, line.articleId, need.catalogueVersion],
+  );
+  if (!offer.rows.length) throw new HttpError(409, "MATERIAL_OFFER_CHANGED",
+    "La condition fournisseur a changé ou a expiré. Actualisez le besoin matière de l’OF avant de commander.");
 }
 
 async function priceDirectCutPlanLineTx(
@@ -263,6 +281,7 @@ export async function orderMaterialPurchaseNeeds(ids: string[], supplierId: stri
     for (const need of needs) {
       const snapshot = { ...need.snapshot, needId: need.effectiveNeedId };
       const line = materialNeedToOrderLine(snapshot, supplierId);
+      await assertConfirmedOfferCurrent(tx, snapshot, line);
       lines.push(await priceDirectCutPlanLineTx(tx, snapshot, line));
     }
     if (new Set(lines.map(line => line.currency)).size > 1) {

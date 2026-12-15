@@ -16,6 +16,8 @@ import type { BonLivraisonHeader, BonLivraisonLigne, BonLivraisonLigneAllocation
 export type BonLivraisonDocumentInput = {
   /** Server-side archive replay only. */
   legacyAppearance?: boolean
+  /** Reproduce the original page breaks only for frozen editions v1 and v2. */
+  legacyReceiptPlacement?: boolean
   header: BonLivraisonHeader
   lignes: Array<Pick<BonLivraisonLigne, "ordre" | "designation" | "code_piece" | "quantite" | "unite" | "delai_client"> & {
     allocations: Array<Pick<BonLivraisonLigneAllocation, "lot_code">>
@@ -178,6 +180,8 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
       ].filter((cell) => cell.value)
       if (rattachement.length) ctx.legalStrip(rattachement)
 
+      const keepReceipt = !input.legacyReceiptPlacement
+      const signatureSpace = (ctx.moduleTint ? 8 : 14) + 26 + 3 * 22
       ctx.section("Pièces livrées", { cohesion: 104 })
       ctx.linesTable({
         columns: [
@@ -190,6 +194,7 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
         ],
         rows,
         emptyLabel: "Aucune ligne sur ce bon de livraison.",
+        keepAfterLastRow: keepReceipt && !clean(bl.commentaire_client) ? signatureSpace : 0,
       })
 
       // Le commentaire destine au client etait saisi mais jamais imprime : sur un document
@@ -200,7 +205,24 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
       }
 
       // Le cadre de reception est la raison d'etre du document : il doit rester entier.
-      ctx.signatureBox("Réception", ["Nom et qualité", "Date", "Signature"])
+      if (keepReceipt && ctx.contentBottom - ctx.y < signatureSpace) {
+        // A long note or a tall final row may use the remaining space. Repeat
+        // the physical quantities per unit on the page that will be signed.
+        const totals = new Map<string, number>()
+        for (const line of input.lignes) {
+          const unit = clean(line.unite)?.toUpperCase() ?? "—"
+          totals.set(unit, (totals.get(unit) ?? 0) + Number(line.quantite ?? 0))
+        }
+        const number = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 6 })
+        const quantities = Array.from(totals, ([unit, qty]) => number.format(qty) + " " + unit).join(" · ")
+        ctx.newPage()
+        ctx.legalStrip([
+          { label: "Destinataire", value: clientName },
+          { label: "Bon de livraison", value: bl.numero },
+          { label: "Total livré", value: quantities || "—" },
+        ])
+      }
+      ctx.signatureBox("Réception", ["Nom et qualité", "Date", "Signature"], { fit: keepReceipt })
     }
   )
 }

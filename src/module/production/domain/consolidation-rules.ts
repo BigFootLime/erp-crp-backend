@@ -23,6 +23,7 @@ export type ConsolidationSource = {
   updated_at: string;
   planning_wait_started_at: string | null;
   date_fin_prevue: string | null;
+  delivery_due_date?: string | null;
   parent_of_id: number | null;
   root_of_id: number | null;
   technical_snapshot: unknown;
@@ -186,7 +187,7 @@ export function buildConsolidationPlan(
       numero: s.numero,
       quantity: sourceCommercialQuantity(s),
       launched_quantity: s.quantite_lancee,
-      due_date: s.date_fin_prevue,
+      due_date: s.delivery_due_date ?? s.date_fin_prevue,
       parent_of_id: s.parent_of_id,
       root_of_id: s.root_of_id,
     })),
@@ -198,6 +199,7 @@ export function allocateReceivedQuantity(
     id: string;
     quantity: number;
     received_quantity: number;
+    source_of_id?: number;
     due_date: string | null;
   }[],
   received: number,
@@ -207,7 +209,7 @@ export function allocateReceivedQuantity(
   for (const a of [...allocations].sort(
     (a, b) =>
       (a.due_date ?? "9999").localeCompare(b.due_date ?? "9999") ||
-      a.id.localeCompare(b.id),
+      (a.source_of_id ?? 0) - (b.source_of_id ?? 0) || a.id.localeCompare(b.id),
   )) {
     const qty = Math.min(
       remaining,

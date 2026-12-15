@@ -16,6 +16,8 @@
 
 import pool from "../../../config/database";
 
+import type { DocumentParents } from "../services/traceability-source-access";
+import type { TraceabilityNodeDTO } from "./traceability-hydrate.repository";
 import type { NeighborEdge } from "../domain/traceability-graph";
 import {
   TRACEABILITY_NODE_TYPES,
@@ -142,6 +144,9 @@ function bigints(ids: string[]): string[] {
 /* -------------------------------------------------------------------------- */
 
 export type NeighborContext = {
+  includeInvoices?: boolean;
+  documentParents?: DocumentParents;
+  documents?: Map<string, TraceabilityNodeDTO>;
   /**
    * Direction qui porte les arêtes LATÉRALES (preuves attachées : contrôles,
    * NC, dérogations, documents). Elles ne sont émises qu'une fois pour ne pas
@@ -602,6 +607,7 @@ const expandOf: Expander = async (rawIds, direction, ctx) => {
   if (direction === "upstream") {
     out.push(
       ...(await consumptionEdges(ids, "byOf", asOf)),
+      ...(await plannedSupplyEdges(ids, direction, ctx)),
       // OF parent : arborescence récursive (#170).
       ...(await edgesFrom(
         {
@@ -865,7 +871,7 @@ const expandOfOperation: Expander = async (rawIds, direction, ctx) => {
       ...(await edgesFrom(
         {
           direction: "downstream",
-          relation: "EXECUTED_ON",
+          relation: "ASSIGNED_TO",
           fromType: "of_operation",
           toType: "machine",
           proof: "proven",
@@ -883,7 +889,7 @@ const expandOfOperation: Expander = async (rawIds, direction, ctx) => {
       ...(await edgesFrom(
         {
           direction: "downstream",
-          relation: "EXECUTED_ON",
+          relation: "ASSIGNED_TO",
           fromType: "of_operation",
           toType: "poste",
           proof: "proven",
@@ -1246,7 +1252,7 @@ const expandReceptionLigne: Expander = async (rawIds, direction, ctx) => {
       ...(await edgesFrom(
         {
           direction: "upstream",
-          relation: "ORDERED_FROM",
+          relation: "RECEIVED_IN",
           fromType: "commande_fournisseur",
           toType: "reception_ligne",
           proof: "proven",
@@ -1357,7 +1363,7 @@ const expandReceptionFournisseur: Expander = async (rawIds, direction) => {
       ...(await edgesFrom(
         {
           direction: "upstream",
-          relation: "ORDERED_FROM",
+          relation: "SUPPLIER_RECEIPT",
           fromType: "fournisseur",
           toType: "reception_fournisseur",
           proof: "proven",
@@ -1437,32 +1443,62 @@ const expandReceptionInspection: Expander = async (rawIds, direction) => {
   );
 };
 
-const expandCommandeFournisseur: Expander = async (rawIds, direction) => {
+// A supplier order proves an allocation of expected material, never physical
+// receipt or consumption. OF_MATERIAL allocations are already in stock units.
+async function plannedSupplyEdges(ids: string[], direction: "upstream" | "downstream", ctx: NeighborContext) {
+  return edgesFrom(
+    {
+      direction, relation: "PLANNED_SUPPLY", fromType: "commande_fournisseur", toType: "of",
+      proof: "proven", source: "commande_fournisseur_ligne_besoin.besoin_of_id",
+    },
+    `SELECT cf.id::text AS from_id, need.besoin_of_id::text AS to_id,
+            need.quantite_couverte::float8 AS qty, COALESCE(line.unite_stock, line.unite) AS unit,
+            need.created_at AS effective_at, need.id::text AS evidence_ref,
+            cf.statut AS historical_status
+       FROM public.commande_fournisseur_ligne_besoin need
+       JOIN public.commande_fournisseur_ligne line ON line.id = need.ligne_id
+       JOIN public.commande_fournisseur cf ON cf.id = line.commande_id
+      WHERE need.besoin_type = 'OF_MATERIAL' AND NOT need.annule AND need.besoin_of_id IS NOT NULL
+        AND cf.statut <> 'ANNULEE' AND line.statut_ligne <> 'ANNULEE'
+        AND ${direction === "upstream" ? "need.besoin_of_id = ANY($1::bigint[])" : "line.commande_id = ANY($1::uuid[])"}
+        AND ($2::timestamptz IS NULL OR need.created_at <= $2)
+      ORDER BY need.created_at DESC, need.id
+      LIMIT ${CAP}`,
+    [ids, ctx.asOf]
+  );
+}
+
+async function supplierOrderEdges(ids: string[], direction: "upstream" | "downstream", ctx: NeighborContext) {
+  const rows = await safeQuery(
+    `SELECT cf.fournisseur_id::text AS from_id, cf.id::text AS to_id, cf.created_at,
+            CASE WHEN $2::timestamptz IS NULL OR cf.date_envoi <= $2 THEN cf.date_envoi END AS sent_at,
+            CASE WHEN $2::timestamptz IS NULL OR cf.date_accuse <= $2 THEN cf.date_accuse END AS acknowledged_at,
+            cf.id::text AS evidence_ref, cf.statut AS historical_status
+       FROM public.commande_fournisseur cf
+      WHERE ${direction === "upstream" ? "cf.id" : "cf.fournisseur_id"} = ANY($1::uuid[])
+        AND ($2::timestamptz IS NULL OR cf.created_at <= $2)
+      ORDER BY cf.created_at DESC, cf.id
+      LIMIT ${CAP}`,
+    [ids, ctx.asOf]
+  );
+  return rows.flatMap(row => {
+    const evidence = row.acknowledged_at ? "date_accuse" : row.sent_at ? "date_envoi" : "fournisseur_id";
+    const edge = toEdge({
+      direction, fromType: "fournisseur", toType: "commande_fournisseur", proof: "proven",
+      relation: row.acknowledged_at ? "ORDER_ACKNOWLEDGED" : row.sent_at ? "ORDER_SENT" : "ORDERED_FROM",
+      source: `commande_fournisseur.${evidence}`,
+    }, { ...row, effective_at: row.acknowledged_at ?? row.sent_at ?? row.created_at });
+    return edge ? [edge] : [];
+  });
+}
+
+const expandCommandeFournisseur: Expander = async (rawIds, direction, ctx) => {
   const ids = uuids(rawIds);
   if (!ids.length) return [];
 
-  if (direction === "upstream") {
-    return edgesFrom(
-      {
-        direction: "upstream",
-        relation: "ORDERED_FROM",
-        fromType: "fournisseur",
-        toType: "commande_fournisseur",
-        proof: "proven",
-        source: "commande_fournisseur.fournisseur_id",
-      },
-      `SELECT cf.fournisseur_id::text AS from_id, cf.id::text AS to_id,
-              cf.total_ht::float8 AS qty, cf.devise AS unit,
-              cf.created_at AS effective_at, cf.id::text AS evidence_ref,
-              cf.statut AS historical_status
-         FROM public.commande_fournisseur cf
-        WHERE cf.id = ANY($1::uuid[])
-        LIMIT ${CAP}`,
-      [ids]
-    );
-  }
+  if (direction === "upstream") return supplierOrderEdges(ids, direction, ctx);
 
-  return edgesFrom(
+  const receipts = await edgesFrom(
     {
       direction: "downstream",
       relation: "RECEIVED_IN",
@@ -1481,30 +1517,13 @@ const expandCommandeFournisseur: Expander = async (rawIds, direction) => {
       LIMIT ${CAP}`,
     [ids]
   );
+  return [...receipts, ...await plannedSupplyEdges(ids, direction, ctx)];
 };
 
-const expandFournisseur: Expander = async (rawIds, direction) => {
+const expandFournisseur: Expander = async (rawIds, direction, ctx) => {
   const ids = uuids(rawIds);
   if (!ids.length || direction !== "downstream") return [];
-  return edgesFrom(
-    {
-      direction: "downstream",
-      relation: "ORDERED_FROM",
-      fromType: "fournisseur",
-      toType: "commande_fournisseur",
-      proof: "proven",
-      source: "commande_fournisseur.fournisseur_id",
-    },
-    `SELECT cf.fournisseur_id::text AS from_id, cf.id::text AS to_id,
-            cf.total_ht::float8 AS qty, cf.devise AS unit,
-            cf.created_at AS effective_at, cf.id::text AS evidence_ref,
-            cf.statut AS historical_status
-       FROM public.commande_fournisseur cf
-      WHERE cf.fournisseur_id = ANY($1::uuid[])
-      ORDER BY cf.created_at DESC
-      LIMIT ${CAP}`,
-    [ids]
-  );
+  return supplierOrderEdges(ids, direction, ctx);
 };
 
 /* ------------------------- QUALITÉ / MÉTROLOGIE ---------------------------- */
@@ -1831,7 +1850,38 @@ const expandReleaseDecision: Expander = async (rawIds, direction) => {
 
 /* ------------------------------ LIVRAISON ---------------------------------- */
 
-const expandBonLivraisonLigne: Expander = async (rawIds, direction) => {
+// Follow consumed allocations at line level. The order or the first BL of
+// an invoice cannot stand in for all its source lines on a grouped invoice.
+async function invoiceEdges(ids: string[], direction: "upstream" | "downstream", ctx: NeighborContext) {
+  if (!ids.length || !ctx.includeInvoices) return [];
+  return edgesFrom(
+    {
+      direction, relation: "INVOICED_ON", fromType: "bon_livraison_ligne", toType: "facture",
+      proof: "proven", source: "facture_source_allocations.source_line_id",
+    },
+    `SELECT line.id::text AS from_id, f.id::text AS to_id,
+            a.quantity_consumed::float8 AS qty, line.unite AS unit,
+            a.consumed_at AS effective_at, a.id::text AS evidence_ref, f.document_status AS historical_status
+       FROM public.facture_source_allocations a
+       JOIN public.facture f ON f.id = a.facture_id
+       JOIN public.bon_livraison_ligne line ON line.id = CASE
+         WHEN a.source_line_id ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' THEN a.source_line_id::uuid END
+       JOIN public.bon_livraison bl ON bl.id = line.bon_livraison_id AND bl.id::text = a.source_id
+            AND bl.client_id = f.client_id
+      WHERE a.source_type = 'DELIVERY_LINE' AND a.allocation_status = 'CONSUMED'
+        AND a.quantity_consumed > 0 AND f.document_status = 'ISSUED' AND f.legal_number IS NOT NULL
+        AND ${direction === "upstream" ? "a.facture_id = ANY($1::bigint[])" : "a.source_line_id = ANY($1::text[])"}
+        AND ($2::timestamptz IS NULL OR a.consumed_at <= $2)
+      ORDER BY a.facture_id, a.facture_ligne_id, a.id
+      LIMIT ${CAP}`,
+    [ids, ctx.asOf]
+  );
+}
+
+const expandFacture: Expander = async (rawIds, direction, ctx) =>
+  direction === "upstream" ? invoiceEdges(bigints(rawIds), direction, ctx) : [];
+
+const expandBonLivraisonLigne: Expander = async (rawIds, direction, ctx) => {
   const ids = uuids(rawIds);
   if (!ids.length) return [];
 
@@ -1856,7 +1906,7 @@ const expandBonLivraisonLigne: Expander = async (rawIds, direction) => {
     );
   }
 
-  return edgesFrom(
+  const delivery = await edgesFrom(
     {
       direction: "downstream",
       relation: "DELIVERY_LINE_OF",
@@ -1874,6 +1924,7 @@ const expandBonLivraisonLigne: Expander = async (rawIds, direction) => {
       LIMIT ${CAP}`,
     [ids]
   );
+  return [...delivery, ...await invoiceEdges(ids, direction, ctx)];
 };
 
 const expandBonLivraison: Expander = async (rawIds, direction, ctx) => {
@@ -2155,7 +2206,7 @@ const expandCommande: Expander = async (rawIds, direction) => {
         source: "commande_client.client_id",
       },
       `SELECT cc.client_id::text AS from_id, cc.id::text AS to_id,
-              cc.total_ht::float8 AS qty, NULL::text AS unit,
+              NULL::float8 AS qty, NULL::text AS unit,
               cc.date_commande::text AS effective_at, cc.id::text AS evidence_ref,
               cc.order_type AS historical_status
          FROM public.commande_client cc
@@ -2300,8 +2351,86 @@ const expandPieceVersion: Expander = async (rawIds, direction) => {
 };
 
 /* -------------------------------------------------------------------------- */
-/* Table historique `traceability_links`                                      */
+/* Documents applicables et liens historiques                                 */
 /* -------------------------------------------------------------------------- */
+
+/** Applicable versions only. Resolve the parent and document together so
+ * stale links, drafts, quarantined files and cross-module documents stay hidden.
+ * A plan can be reused by several revisions of the same technical part. */
+async function documentEdges(
+  refs: TraceabilityNodeRef[], ctx: NeighborContext,
+): Promise<NeighborEdge[]> {
+  const { documentParents: parents, documents } = ctx;
+  if (!parents?.size || !documents) return [];
+  const anchors = refs.flatMap(ref => Array.from(parents, ([key, type]) =>
+    ref.type === type ? { key, id: ref.id } : null).filter(x => x !== null));
+  const direct = uuids(refs.filter(ref => ref.type === "document" && !documents.has(ref.id)).map(ref => ref.id));
+  if (!anchors.length && !direct.length) return [];
+
+  const rows = await safeQuery(
+    `WITH linked AS (
+       SELECT l.*, scope.kind,
+              CASE WHEN l.entity_id ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' THEN l.entity_id::uuid END AS parent_uuid
+         FROM public.ged_document_links l
+         JOIN unnest($1::text[], $2::text[]) AS scope(key, kind) ON scope.key = upper(l.entity_type)
+        WHERE (upper(l.entity_type), l.entity_id) IN (SELECT * FROM unnest($3::text[], $4::text[]))
+           OR l.document_id = ANY($5::uuid[])
+     )
+     SELECT l.kind, l.entity_id AS from_id, d.id::text AS to_id, d.code, c.label, l.link_role,
+            v.id::text AS evidence_ref, v.version_number, v.status AS historical_status,
+            GREATEST(l.created_at, v.created_at, v.published_at) AS effective_at
+       FROM linked l
+       JOIN public.ged_documents d ON d.id = l.document_id AND d.archived_at IS NULL
+       JOIN public.ged_document_classes c ON c.class_key = d.class_key
+       JOIN public.ged_document_versions v ON v.document_id = d.id AND v.id = d.current_version_id AND v.status = 'APPLICABLE'
+       LEFT JOIN public.ged_upload_sessions upload ON upload.id = v.upload_session_id
+       LEFT JOIN public.piece_technique_versions rev ON l.kind = 'piece_version' AND rev.id = l.parent_uuid
+      WHERE ((upload.scan_status = 'clean' AND upload.quarantine_status = 'released')
+             OR (v.upload_session_id IS NULL AND d.class_key IN ('CERP_AUTHORITATIVE_PDF', 'CERP_SYSTEM_SNAPSHOT')))
+        AND ($6::timestamptz IS NULL OR GREATEST(l.created_at, v.created_at, v.published_at) <= $6)
+        AND CASE l.kind
+          WHEN 'of' THEN EXISTS (SELECT 1 FROM public.ordres_fabrication o
+            WHERE o.id = CASE WHEN l.entity_id ~ '^[1-9][0-9]{0,17}$' THEN l.entity_id::bigint END)
+          WHEN 'commande_fournisseur' THEN EXISTS (SELECT 1 FROM public.commande_fournisseur cf WHERE cf.id = l.parent_uuid)
+          WHEN 'piece_version' THEN rev.id IS NOT NULL AND EXISTS (SELECT 1 FROM public.pieces_techniques p WHERE p.id = rev.piece_technique_id)
+          WHEN 'piece_technique' THEN EXISTS (SELECT 1 FROM public.pieces_techniques p WHERE p.id = l.parent_uuid)
+          ELSE false END
+        AND NOT EXISTS (
+          SELECT 1 FROM public.ged_document_links other
+           WHERE other.document_id = d.id AND other.id <> l.id AND NOT (
+             l.kind = 'piece_version' AND other.entity_type = 'PIECE_TECHNIQUE_VERSION' AND EXISTS (
+               SELECT 1 FROM public.piece_technique_versions sibling
+                WHERE sibling.piece_technique_id = rev.piece_technique_id AND sibling.id::text = other.entity_id
+             )
+           )
+        )
+      ORDER BY l.entity_type, l.entity_id, l.created_at DESC, l.id
+      LIMIT ${CAP}`,
+    [[...parents.keys()], [...parents.values()], anchors.map(x => x.key), anchors.map(x => x.id), direct, ctx.asOf]
+  );
+  const out: NeighborEdge[] = [];
+  for (const row of rows) {
+    const id = str(row.to_id);
+    const code = str(row.code);
+    if (!id || !code) continue;
+    const edge = toEdge({
+      direction: direct.includes(id) ? "upstream" : "lateral",
+      relation: "DOCUMENTED_BY", fromType: row.kind as TraceabilityNodeType, toType: "document",
+      proof: "proven", source: "ged_document_links.document_id",
+    }, row);
+    if (!edge) continue;
+    // Do not put titles supplied by users, filenames, download links, blobs,
+    // paths or storage keys in the graph or its export.
+    documents.set(id, {
+      node_id: `document:${id}`, type: "document", type_label: "Document", family: "preuve",
+      id, code, label: `${str(row.label) ?? "Document"} · v${row.version_number}`,
+      status: edge.historical_status, date: edge.effective_at, qty: null, unit: null,
+      route: `/ged?recherche=${encodeURIComponent(code)}`, masked: false, meta: { link_role: str(row.link_role) },
+    });
+    out.push(edge);
+  }
+  return out;
+}
 
 /**
  * `public.traceability_links` (patch 20260228) n'a JAMAIS eu d'écrivain
@@ -2344,6 +2473,9 @@ async function legacyLinkEdges(
     const toType = str(row.to_type) as TraceabilityNodeType | null;
     if (!fromId || !toId || !fromType || !toType) continue;
     if (!NODE_TYPE_SET.has(fromType) || !NODE_TYPE_SET.has(toType)) continue;
+    // Unscoped legacy links cannot substitute for an issued invoice allocation
+    // or an authorised, applicable GED version.
+    if ([fromType, toType].some(type => type === "document" || type === "facture")) continue;
     out.push({
       direction,
       relation: "LEGACY_LINK",
@@ -2386,6 +2518,7 @@ const EXPANDERS: Partial<Record<TraceabilityNodeType, Expander>> = {
   non_conformity: expandNonConformity,
   derogation: expandDerogation,
   release_decision: expandReleaseDecision,
+  facture: expandFacture,
   bon_livraison: expandBonLivraison,
   bon_livraison_ligne: expandBonLivraisonLigne,
   affaire: expandAffaire,
@@ -2419,6 +2552,7 @@ export async function repoFetchNeighborsBatched(
     if (!expander) continue;
     jobs.push(expander(ids, direction, ctx));
   }
+  if (direction === ctx.lateralOn) jobs.push(documentEdges(refs, ctx));
   jobs.push(legacyLinkEdges(refs, direction));
 
   const results = await Promise.all(jobs);

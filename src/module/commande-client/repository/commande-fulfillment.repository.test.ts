@@ -8,6 +8,7 @@ import {
   assertCommandeProductionCompleted,
   assertCommandeProductionStarted,
   assertCommandeQualityReleased,
+  readFinalShipmentBlockers,
   syncCommandeAfterInvoiceIssue,
   syncCommandeAfterShipment,
   syncCommandesAfterShipment,
@@ -323,5 +324,36 @@ describe("commande fulfillment invariants", () => {
     expect(tx.query.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO commande_historique"))).toBe(false);
     expect(tx.query.mock.calls.some(([sql]) => String(sql).includes("commande_client_event_log"))).toBe(false);
     expect(tx.query.mock.calls.some(([sql]) => String(sql).includes("UPDATE public.commande_client_workflow_checkpoint"))).toBe(false);
+  });
+});
+
+describe("départ du solde sous réserve de clôture", () => {
+  const deliveryId = "df3c13a2-0735-4e16-bc5a-d41c7b7f1449";
+  it.each([
+    { full: false, urgent: false, blocked: false },
+    { full: true, urgent: false, blocked: true },
+    { full: true, urgent: true, blocked: false },
+  ])("solde $full et transfert urgent $urgent", async ({ full, urgent, blocked }) => {
+    const tx = queryable(async (sql, values) => {
+      if (sql.includes("SELECT DISTINCT COALESCE(order_line.")) return { rows: [{ commande_id: 55 }] };
+      if (sql.includes("SELECT nouveau_statut")) return { rows: [{ nouveau_statut: "EN_PRODUCTION" }] };
+      if (sql.includes("WITH stock_shipped_by_line AS")) {
+        expect(sql).toContain("delivery.id=$3::uuid AND delivery.statut='READY'");
+        expect(values?.[2]).toBe(deliveryId);
+        return { rows: [{ ...completeState, fully_shipped: full }] };
+      }
+      if (sql.includes("delivery_urgency_transfers")) {
+        expect(sql).toContain("request.status = 'WITHDRAWN'");
+        expect(sql).toContain("bl.id=$2::uuid AND bl.statut='READY'");
+        return { rows: urgent ? [{}] : [] };
+      }
+      if (sql.includes("FROM public.ordres_fabrication")) {
+        expect(sql).toContain("producer_of_id");
+        return { rows: [{ id: 83, numero: "OF-058" }] };
+      }
+      throw new Error("Écriture ou contrôle inattendu dans un aperçu");
+    });
+    const result = await readFinalShipmentBlockers(tx, deliveryId);
+    expect(result).toEqual(blocked ? [expect.objectContaining({ code: "PRODUCTION_NOT_COMPLETE", of_id: 83 })] : []);
   });
 });

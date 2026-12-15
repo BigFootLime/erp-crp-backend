@@ -18,6 +18,14 @@ type RootOfRow = {
   affaire_id: string | null;
   client_id: string | null;
   client_name: string | null;
+  client_code: string | null;
+  piece_code: string | null;
+  designation: string | null;
+  indice: string | null;
+  plan_reference: string | null;
+  version_interne: string | null;
+  commande_numero: string | null;
+  affaire_reference: string | null;
   quantite_lancee: number;
   statut: string;
   priority: string;
@@ -49,7 +57,10 @@ export async function queueRootOfCreationPdf(
              o.commande_id::text AS commande_id,
              o.affaire_id::text AS affaire_id,
              o.client_id::text AS client_id,
-             c.company_name AS client_name,
+             c.company_name AS client_name, c.client_code,
+             pt.code_piece AS piece_code, pt.designation,
+             v.indice, v.plan_reference, v.version_interne::text,
+             cc.numero AS commande_numero, a.reference AS affaire_reference,
              o.quantite_lancee::float8 AS quantite_lancee,
              o.statut::text AS statut,
              o.priority::text AS priority,
@@ -58,6 +69,10 @@ export async function queueRootOfCreationPdf(
              to_char(o.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at
         FROM public.ordres_fabrication o
         LEFT JOIN public.clients c ON c.client_id = o.client_id
+        LEFT JOIN public.pieces_techniques pt ON pt.id = o.piece_technique_id
+        LEFT JOIN public.piece_technique_versions v ON v.id = o.piece_technique_version_id AND v.piece_technique_id = pt.id
+        LEFT JOIN public.commande_client cc ON cc.id = o.commande_id
+        LEFT JOIN public.affaire a ON a.id = o.affaire_id
        WHERE o.id = $1::bigint
          AND o.parent_of_id IS NULL
          AND (o.root_of_id IS NULL OR o.root_of_id = o.id)
@@ -94,12 +109,16 @@ export async function queueRootOfCreationPdf(
       summary: [
         { label: "OF", value: root.numero }, { label: "Statut initial", value: root.statut },
         { label: "Priorité", value: root.priority }, { label: "Quantité lancée", value: root.quantite_lancee },
-        { label: "Commande", value: root.commande_id }, { label: "Affaire", value: root.affaire_id },
-        { label: "Client", value: root.client_name ?? root.client_id }, { label: "Version pièce", value: root.piece_technique_version_id },
+        { label: "Commande", value: root.commande_numero }, { label: "Affaire", value: root.affaire_reference },
+        { label: "Client", value: [root.client_code, root.client_name].filter(Boolean).join(" · ") },
+        { label: "Pièce", value: root.piece_code },
       ],
       sections: [
         { title: "Pièce technique", rows: [
-          { label: "Référence", value: root.piece_technique_id }, { label: "Version", value: root.piece_technique_version_id },
+          { label: "Désignation", value: root.designation },
+          { label: "Référence du plan", value: root.plan_reference },
+          { label: "Indice", value: root.indice },
+          { label: "Version interne", value: root.version_interne ?? (root.statut === "BROUILLON" ? "À figer en préparation" : null) },
         ] },
         { title: "Planification", rows: [
           { label: "Début prévu", value: root.date_lancement_prevue }, { label: "Fin prévue", value: root.date_fin_prevue },

@@ -29,6 +29,30 @@ const ids = {
 };
 
 describe("routeReceiptLaneDistributionTx", () => {
+  it.each(["CRP", "CLI-002"])("retains internal stock in its assigned NEW-PF location %s", async code => {
+    vi.mocked(getActiveStockLaneDestinationsTx).mockResolvedValue([{
+      lane: "FREE", magasin_id: ids.destinationMagasin, emplacement_id: 12, location_id: ids.destinationLocation,
+      magasin_code: "PF", emplacement_code: "LIBRE", valid: true,
+    }]);
+    const tx = { query: vi.fn().mockResolvedValue({ rows: [{
+      magasin_id: ids.destinationMagasin, emplacement_id: 10, magasin_code: "NEW-PF",
+      emplacement_code: code, unit: "u", is_storage: true, source_lane: null,
+    }] }) };
+    const request = {
+      order_type: "INTERNE", internal_order_purpose: "STANDARD", receipt_id: ids.receipt, article_id: ids.article,
+      lot_id: ids.lot, stock_level_id: ids.sourceLevel, stock_batch_id: ids.sourceBatch, location_id: ids.sourceLocation,
+      distribution: { received_quantity: "3", physical_routing_applied: false,
+        destinations: [{ lane: "FREE" as const, quantity: "3", reservations: [] }] },
+    };
+    const audit = { user_id: 7, ip: null, user_agent: null, device_type: null, os: null, browser: null, path: null, page_key: null, client_session_id: null };
+    const result = await routeReceiptLaneDistributionTx(tx as never, request, audit);
+    expect(result.destinations[0]).toMatchObject({ location_id: ids.sourceLocation, location_label: "NEW-PF / " + code,
+      stock_level_id: ids.sourceLevel, stock_batch_id: ids.sourceBatch, movement_id: null });
+    expect(movement.create).not.toHaveBeenCalled();
+    tx.query.mockResolvedValue({ rows: [{ magasin_code: "NEW-PF", is_storage: true, source_lane: "DELIVERY" }] });
+    await expect(routeReceiptLaneDistributionTx(tx as never, request, audit)).rejects.toMatchObject({ status: 409 });
+  });
+
   it("passes the caller-owned transaction to both core movement operations", async () => {
     vi.mocked(getActiveStockLaneDestinationsTx).mockResolvedValue([
       {

@@ -111,8 +111,9 @@ export type PlanningValidationCommande = {
   commande_id: number;
   numero: string;
   client_id: string | null;
+  ar_required: boolean;
   planning_validated_at: string | null;
-  workflow_status: "PLANNING_VALIDE";
+  workflow_status: "PLANNING_VALIDE" | "AR_PRET";
 };
 
 export type PlanningValidationSkippedCommande = {

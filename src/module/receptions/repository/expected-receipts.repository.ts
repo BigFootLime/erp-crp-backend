@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { offStockServiceEligibilitySql, receiptArticleContextSql } from './receipt-article-context';
+import { offStockServiceEligibilitySql, receiptArticleContextSql, receiptRequiredCertificateSql } from './receipt-article-context';
 import { subcontractDispatchRequiredSql, subcontractReturnOrderLineSql, supplierSubcontractOrderLineSql } from './treatment-receipt-access';
 import pool from '../../../config/database';
 import { coverageFingerprint,quantity } from '../../production/domain/of-material';
@@ -63,10 +63,7 @@ export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,fil
       SELECT e->>'valeur' FROM jsonb_array_elements(COALESCE(l.exigences_qualite,'[]'::jsonb)) e
       WHERE e->>'type'='SPECIFICATION' AND nullif(e->>'valeur','') IS NOT NULL
     ) END AS "treatmentInstructions",
-    CASE
-      WHEN a.article_category='matiere' THEN 'CERTIFICAT_MATIERE'
-      WHEN EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=a.id) THEN 'CERTIFICAT_TRAITEMENT'
-      ELSE NULL END AS "requiredCertificate",
+    ${receiptRequiredCertificateSql} AS "requiredCertificate",
     CASE WHEN custody.issued IS NULL THEN NULL ELSE GREATEST(0,custody.issued-GREATEST(COALESCE(custody.returned,0),COALESCE(r.received,0)))::float8 END AS "treatmentCustody",
     COALESCE(a.lot_tracking,false) AS "lotTracking",COALESCE(l.date_promesse,c.date_promesse,l.date_besoin,c.date_besoin)::text AS due,
     COALESCE(l.magasin_id,c.magasin_livraison_id)::text AS "destinationId",l.prix_unitaire_ht::float8 AS price,c.devise AS currency,

@@ -30,6 +30,7 @@ const factureRepository = readFileSync(
   resolve(repoRoot, "src/module/facturation/repository/factures.repository.ts"),
   "utf8"
 );
+const balanceRead = readFileSync(resolve(repoRoot, "src/module/facturation/repository/invoice-balance-read.sql.ts"), "utf8");
 const original227Patch = readFileSync(
   resolve(repoRoot, "db/patches/20260725_facturation_payments_227.sql"),
   "utf8"
@@ -207,7 +208,8 @@ describe("#469 settlement-state guards", () => {
   });
 
   it("uses the same net-payment predicate in migration, verification and reads", () => {
-    for (const source of [patch, supportScripts[0], supportScripts[1], repository, factureRepository]) {
+    expect(factureRepository).toContain("${invoiceBalanceJoins}");
+    for (const source of [patch, supportScripts[0], supportScripts[1], repository, balanceRead]) {
       expect(source).toContain("status NOT IN ('REJECTED','REVERSED')");
       expect(source).toContain("workflow_status <> 'REVERSED'");
       expect(source).toContain("reversal_of_id IS NULL");

@@ -85,3 +85,10 @@ describe('launch proposal preparation with shared draft intentions', () => {
     expect(() => prepareContractReplenishmentWithIntents({ ...input, intents: [{ ...intent('received'), received_quantity: '1' }] })).toThrow('des pièces reçues');
   });
 });
+
+it('requires reconciliation before turning a disputed active reservation into production', () => {
+  const input = snapshot([demand('oct', '8')]);
+  input.report.issues.push({ code: 'FIRM_RESERVATION_REVIEW_REQUIRED', message: 'Réservation à vérifier' });
+  expect(() => prepareContractReplenishmentWithIntents({ ...input, intents: [] }))
+    .toThrow('Réservation à vérifier');
+});

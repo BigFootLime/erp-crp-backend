@@ -16,6 +16,7 @@
     "PRODUCTION_TERMINEE",
     "CONTROLE_QUALITE",
     "PRET_LIVRAISON",
+    "MIS_EN_STOCK",
     "LIVRE",
     "FACTURE",
     "ARCHIVE",
@@ -37,6 +38,7 @@
     "PRODUCTION_TERMINEE": "Production terminée",
     "CONTROLE_QUALITE": "Contrôle qualité",
     "PRET_LIVRAISON": "Prêt livraison",
+    "MIS_EN_STOCK": "Mis en stock",
     "LIVRE": "Livré",
     "FACTURE": "Facturé",
     "ARCHIVE": "Archivé",
@@ -58,6 +60,7 @@
     "PRODUCTION_TERMINEE": 10,
     "CONTROLE_QUALITE": 11,
     "PRET_LIVRAISON": 12,
+    "MIS_EN_STOCK": 14,
     "LIVRE": 13,
     "FACTURE": 14,
     "ARCHIVE": 15,
@@ -112,6 +115,7 @@
     "PRET_LIVRAISON": [
       "LIVRE"
     ],
+    "MIS_EN_STOCK": [],
     "LIVRE": [
       "FACTURE"
     ],
@@ -324,6 +328,26 @@
       "cause": "internal_production_launch"
     },
     {
+      "from": "PRODUCTION_TERMINEE",
+      "to": "MIS_EN_STOCK",
+      "cause": "internal_stock_receipt"
+    },
+    {
+      "from": "CONTROLE_QUALITE",
+      "to": "MIS_EN_STOCK",
+      "cause": "internal_stock_receipt"
+    },
+    {
+      "from": "PRET_LIVRAISON",
+      "to": "MIS_EN_STOCK",
+      "cause": "internal_stock_receipt"
+    },
+    {
+      "from": "MIS_EN_STOCK",
+      "to": "ARCHIVE",
+      "cause": "internal_archive"
+    },
+    {
       "from": "LIVRE",
       "to": "ARCHIVE",
       "cause": "internal_archive"
@@ -411,6 +435,7 @@
         "PRODUCTION_TERMINEE",
         "CONTROLE_QUALITE",
         "PRET_LIVRAISON",
+        "MIS_EN_STOCK",
         "LIVRE",
         "FACTURE",
         "ARCHIVE"

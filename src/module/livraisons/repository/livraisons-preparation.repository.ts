@@ -1,3 +1,4 @@
+import { readFinalShipmentBlockers } from "../../commande-client/repository/commande-fulfillment.repository"
 import { stockLotTraceReferenceValuesSql } from "../../../shared/provenance/stock-lot-trace.sql";
 import crypto from "node:crypto"
 import type { PoolClient } from "pg"
@@ -245,7 +246,10 @@ export async function repoGetLivraisonPreparation(
   const contractBoundary = await readDeliveryContractBoundary(queryable, bonLivraisonId)
   const prepayment = await readDeliveryPrepaymentBoundary(queryable, bonLivraisonId)
   const blocked = Boolean(contractBoundary.blocker || prepayment.blockers.length)
-  const state = (hasBlockedTask || blocked) && header.statut === "READY" ? "BLOCKED" : derivedState
+  // Picking is still allowed until complete. Only the final departure needs the OF closed.
+  const shipmentBlockers = !blocked && header.statut === "READY" && confirmed > 0 && confirmed === tasks.length
+    ? await readFinalShipmentBlockers(queryable, bonLivraisonId) : []
+  const state = (hasBlockedTask || blocked || shipmentBlockers.length) && header.statut === "READY" ? "BLOCKED" : derivedState
   if (blocked) for (const task of tasks) task.can_confirm = false
 
   return {
@@ -254,9 +258,9 @@ export async function repoGetLivraisonPreparation(
     status: header.statut,
     row_version: header.row_version,
     state,
-    can_ship: !blocked && header.statut === "READY" && tasks.length > 0 && confirmed === tasks.length,
+    can_ship: !blocked && !shipmentBlockers.length && header.statut === "READY" && tasks.length > 0 && confirmed === tasks.length,
     prepayment,
-    blockers: [...(contractBoundary.blocker ? [contractBoundary.blocker] : []), ...prepayment.blockers],
+    blockers: [...(contractBoundary.blocker ? [contractBoundary.blocker] : []), ...prepayment.blockers, ...shipmentBlockers],
     progress: {
       total: tasks.length,
       confirmed,
@@ -372,6 +376,9 @@ async function mutatePreparation(args: {
     if (args.mode === "CONFIRM") await assertDeliveryPrepaymentBoundary(tx, args.bonLivraisonId)
 
     const allocationResult = await tx.query<{
+      reservation_cart: boolean
+      verified_at: string | null
+      verified_by: number | null
       lot_code: string | null
       stock_trace_code: string | null
       qr_payload: string | null
@@ -394,7 +401,9 @@ async function mutatePreparation(args: {
           allocation.stock_level_id::text AS stock_level_id,
           reservation.status AS reservation_status,
           allocation.stock_movement_line_id::text AS stock_movement_line_id,
-          latest_event.event_type AS latest_event_type
+          latest_event.event_type AS latest_event_type,
+          allocation.verified_at::text, allocation.verified_by,
+          EXISTS (SELECT 1 FROM public.bon_livraison_prepare_receipts receipt WHERE receipt.bon_livraison_id = line.bon_livraison_id) AS reservation_cart
         FROM public.bon_livraison_ligne_allocations allocation
         JOIN public.bon_livraison_ligne line ON line.id = allocation.bon_livraison_ligne_id
         LEFT JOIN public.lots lot ON lot.id = allocation.lot_id
@@ -416,7 +425,8 @@ async function mutatePreparation(args: {
     )
     const allocation = allocationResult.rows[0] ?? null
     if (!allocation) throw new HttpError(404, "ALLOCATION_NOT_FOUND", "Allocation de livraison introuvable.")
-    const alreadyConfirmed = allocation.latest_event_type === "PICK_CONFIRMED"
+    const alreadyConfirmed = allocation.latest_event_type === "PICK_CONFIRMED" ||
+      (allocation.reservation_cart && !allocation.latest_event_type && Boolean(allocation.verified_at && allocation.verified_by))
     if ((args.mode === "CONFIRM" && alreadyConfirmed) || (args.mode === "RESET" && !alreadyConfirmed)) return
 
     if (args.mode === "CONFIRM") {
@@ -430,6 +440,9 @@ async function mutatePreparation(args: {
         throw new HttpError(409, "PICK_BLOCKED", "La source de stock n’est pas complète, réservée et libérée.")
       }
       const body = args.body as ConfirmLivraisonPreparationBodyDTO
+      if (allocation.reservation_cart && body.input_method !== "SCANNER") {
+        throw new HttpError(409, "LOT_VERIFICATION_REQUIRED", "Relisez le code du lot pour confirmer à nouveau ce prélèvement.")
+      }
       if (
         body.input_method === "SCANNER" &&
         !matchesLivraisonPickScanCode(body.scan_code ?? "", allocation)

@@ -351,7 +351,9 @@ export function createCommandeDetailReadRepository(deps: {
               `
               SELECT
                 client_id,
+                client_code,
                 company_name,
+                status, blocked, archived_at IS NOT NULL AS archived,
                 email,
                 phone,
                 delivery_address_id::text AS delivery_address_id,

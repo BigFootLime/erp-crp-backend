@@ -1,3 +1,4 @@
+import { invoiceBalanceJoins } from "./invoice-balance-read.sql";
 import type { PoolClient } from "pg";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
@@ -80,12 +81,6 @@ function factureProjectedStatusSql(alias = "f") {
   END`;
 }
 
-function netPaymentSql(alias: string): string {
-  return `${alias}.status NOT IN ('REJECTED','REVERSED')
-    AND ${alias}.workflow_status <> 'REVERSED'
-    AND ${alias}.reversal_of_id IS NULL`;
-}
-
 type ListWhere = { whereSql: string; values: unknown[] };
 export function buildListWhere(filters: ListFacturesQueryDTO, includeClientInSearch: boolean): ListWhere {
   const where: string[] = [];
@@ -125,6 +120,13 @@ export function buildListWhere(filters: ListFacturesQueryDTO, includeClientInSea
           AND delivery.commande_id = ${p}::bigint
       )
     )`);
+  }
+
+  if (filters.purpose) {
+    where.push("f.document_status = 'ISSUED'");
+    if (filters.purpose === "PAYMENT") {
+      where.push("f.settlement_status IN ('UNPAID', 'PARTIALLY_PAID')");
+    }
   }
 
   if (filters.statut && filters.statut.trim().length > 0) {
@@ -210,49 +212,14 @@ export async function repoListFactures(filters: ListFacturesQueryDTO): Promise<P
       f.document_status,
       f.settlement_status,
       ${clientSelectSql},
-      pay.total_paye_ttc,
-      av.total_avoirs_ttc,
-      GREATEST(0, f.total_ttc::float8 - pay.total_paye_ttc - av.total_avoirs_ttc) AS reste_a_payer_ttc
+      pay.total_paye_ttc::float8 AS total_paye_ttc,
+      pay.total_acomptes_ttc::float8 AS total_acomptes_ttc,
+      pay.total_rembourse_ttc::float8 AS total_rembourse_ttc,
+      av.total_avoirs_ttc::float8 AS total_avoirs_ttc,
+      GREATEST(0, f.total_ttc - pay.total_paye_ttc - av.total_avoirs_ttc)::float8 AS reste_a_payer_ttc
     FROM facture f
     ${joinClientSql}
-    LEFT JOIN LATERAL (
-      SELECT (
-        COALESCE((
-          SELECT SUM(pa.amount_ttc)
-          FROM paiement_allocations pa
-          JOIN paiement allocated_payment ON allocated_payment.id = pa.paiement_id
-          WHERE pa.facture_id = f.id
-            AND ${netPaymentSql("allocated_payment")}
-        ), 0)
-        + COALESCE((
-          SELECT SUM(p.montant)
-          FROM paiement p
-          WHERE p.facture_id = f.id
-            AND ${netPaymentSql("p")}
-            AND NOT EXISTS (
-              SELECT 1 FROM paiement_allocations pa WHERE pa.paiement_id = p.id
-            )
-        ), 0)
-      )::float8 AS total_paye_ttc
-    ) pay ON TRUE
-    LEFT JOIN LATERAL (
-      SELECT (
-        COALESCE((
-          SELECT SUM(asa.amount_ttc)
-          FROM avoir_source_allocations asa
-          WHERE asa.facture_id = f.id AND asa.allocation_status = 'CONSUMED'
-        ), 0)
-        + COALESCE((
-          SELECT SUM(a.total_ttc)
-          FROM avoir a
-          WHERE a.facture_id = f.id
-            AND a.statut IN ('ISSUED','emis','emise','envoyee')
-            AND NOT EXISTS (
-              SELECT 1 FROM avoir_source_allocations asa WHERE asa.avoir_id = a.id
-            )
-        ), 0)
-      )::float8 AS total_avoirs_ttc
-    ) av ON TRUE
+    ${invoiceBalanceJoins}
     ${whereSql}
     ORDER BY ${orderBy} ${orderDir}
     LIMIT $${values.length + 1}
@@ -324,49 +291,14 @@ export async function repoGetFacture(id: number, includeValue: string): Promise<
       f.created_at::text AS created_at,
       f.updated_at::text AS updated_at,
       ${clientSelectSql},
-      pay.total_paye_ttc,
-      av.total_avoirs_ttc,
-      GREATEST(0, f.total_ttc::float8 - pay.total_paye_ttc - av.total_avoirs_ttc) AS reste_a_payer_ttc
+      pay.total_paye_ttc::float8 AS total_paye_ttc,
+      pay.total_acomptes_ttc::float8 AS total_acomptes_ttc,
+      pay.total_rembourse_ttc::float8 AS total_rembourse_ttc,
+      av.total_avoirs_ttc::float8 AS total_avoirs_ttc,
+      GREATEST(0, f.total_ttc - pay.total_paye_ttc - av.total_avoirs_ttc)::float8 AS reste_a_payer_ttc
     FROM facture f
     ${joinClientSql}
-    LEFT JOIN LATERAL (
-      SELECT (
-        COALESCE((
-          SELECT SUM(pa.amount_ttc)
-          FROM paiement_allocations pa
-          JOIN paiement allocated_payment ON allocated_payment.id = pa.paiement_id
-          WHERE pa.facture_id = f.id
-            AND ${netPaymentSql("allocated_payment")}
-        ), 0)
-        + COALESCE((
-          SELECT SUM(p.montant)
-          FROM paiement p
-          WHERE p.facture_id = f.id
-            AND ${netPaymentSql("p")}
-            AND NOT EXISTS (
-              SELECT 1 FROM paiement_allocations pa WHERE pa.paiement_id = p.id
-            )
-        ), 0)
-      )::float8 AS total_paye_ttc
-    ) pay ON TRUE
-    LEFT JOIN LATERAL (
-      SELECT (
-        COALESCE((
-          SELECT SUM(asa.amount_ttc)
-          FROM avoir_source_allocations asa
-          WHERE asa.facture_id = f.id AND asa.allocation_status = 'CONSUMED'
-        ), 0)
-        + COALESCE((
-          SELECT SUM(a.total_ttc)
-          FROM avoir a
-          WHERE a.facture_id = f.id
-            AND a.statut IN ('ISSUED','emis','emise','envoyee')
-            AND NOT EXISTS (
-              SELECT 1 FROM avoir_source_allocations asa WHERE asa.avoir_id = a.id
-            )
-        ), 0)
-      )::float8 AS total_avoirs_ttc
-    ) av ON TRUE
+    ${invoiceBalanceJoins}
     WHERE f.id = $1
   `;
 
@@ -409,12 +341,32 @@ export async function repoGetFacture(id: number, includeValue: string): Promise<
             remise_ligne::float8 AS remise_ligne,
             taux_tva::float8 AS taux_tva,
             total_ht::float8 AS total_ht,
-            total_ttc::float8 AS total_ttc
-          FROM facture_ligne
+            total_ttc::float8 AS total_ttc,
+            COALESCE((
+              SELECT jsonb_agg(jsonb_build_object(
+                'delivery_id', bl.id,
+                'delivery_number', COALESCE(src.source_snapshot #>> '{delivery_reference,delivery_number}', bl.numero),
+                'order_id', cc.id,
+                'order_number', COALESCE(src.source_snapshot #>> '{delivery_reference,order_number}', cc.numero),
+                'customer_reference', CASE WHEN src.source_snapshot ? 'delivery_reference'
+                  THEN src.source_snapshot #>> '{delivery_reference,customer_reference}'
+                  ELSE NULLIF(btrim(cc.code_client), '') END
+              ) ORDER BY bl.numero, src.id)
+              FROM public.facture_source_allocations src
+              JOIN public.bon_livraison_ligne bll ON bll.id = CASE
+                WHEN src.source_line_id ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' THEN src.source_line_id::uuid END
+              JOIN public.bon_livraison bl ON bl.id = bll.bon_livraison_id
+                AND bl.id::text = src.source_id AND bl.client_id = $2
+              LEFT JOIN public.commande_ligne cl ON cl.id = bll.commande_ligne_id
+              LEFT JOIN public.commande_client cc ON cc.id = COALESCE(cl.commande_id, bl.commande_id) AND cc.client_id = bl.client_id
+              WHERE src.facture_id = line.facture_id AND src.facture_ligne_id = line.id
+                AND src.source_type = 'DELIVERY_LINE' AND src.allocation_status IN ('DRAFT', 'CONSUMED')
+            ), '[]'::jsonb) AS delivery_sources
+          FROM facture_ligne line
           WHERE facture_id = $1
           ORDER BY ordre ASC, id ASC
           `,
-          [id]
+          [id, facture.client_id]
         )
       ).rows.map((l) => ({
         ...l,
@@ -466,33 +418,33 @@ export async function repoGetFacture(id: number, includeValue: string): Promise<
           Omit<Paiement, "id" | "facture_id"> & { id: string; facture_id: string }
         >(
           `
+          WITH imputation AS (
+            SELECT pa.paiement_id, SUM(pa.amount_ttc) AS amount_ttc
+            FROM paiement_allocations pa
+            WHERE pa.facture_id = $1
+            GROUP BY pa.paiement_id
+            UNION ALL
+            SELECT legacy.id, legacy.montant
+            FROM paiement legacy
+            WHERE legacy.facture_id = $1
+              AND NOT EXISTS (
+                SELECT 1 FROM paiement_allocations pa WHERE pa.paiement_id = legacy.id
+              )
+          )
           SELECT
-            id::text AS id,
-            CASE
-              WHEN EXISTS (
-                SELECT 1
-                FROM paiement_allocations target
-                WHERE target.paiement_id = paiement.id
-                  AND target.facture_id = $1
-              ) THEN $1::text
-              ELSE facture_id::text
-            END AS facture_id,
-            client_id,
-            date_paiement::text AS date_paiement,
-            montant::float8 AS montant,
-            mode,
-            reference,
-            commentaire,
-            created_at::text AS created_at,
-            updated_at::text AS updated_at
-          FROM paiement
-          WHERE facture_id = $1
-             OR EXISTS (
-               SELECT 1
-               FROM paiement_allocations pa
-               WHERE pa.paiement_id = paiement.id AND pa.facture_id = $1
-             )
-          ORDER BY date_paiement DESC, id DESC
+            p.id::text AS id,
+            $1::bigint::text AS facture_id,
+            p.client_id,
+            p.date_paiement::text AS date_paiement,
+            i.amount_ttc::float8 AS montant,
+            p.mode,
+            p.reference,
+            p.commentaire,
+            p.created_at::text AS created_at,
+            p.updated_at::text AS updated_at
+          FROM imputation i
+          JOIN paiement p ON p.id = i.paiement_id
+          ORDER BY p.date_paiement DESC, p.id DESC
           `,
           [id]
         )

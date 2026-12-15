@@ -303,6 +303,19 @@ const BRANCHES: SearchBranch[] = [
        LIMIT 25`,
   },
   {
+    type: "facture",
+    sql: (m) => `
+      SELECT 'facture' AS type, f.id::text AS id, f.legal_number AS code,
+             ('Facture ' || f.legal_number) AS label, f.document_status AS status,
+             f.date_emission::text AS date, NULL::text AS context,
+             CASE WHEN ${m("f.legal_number")} = $2 THEN 0 ELSE 1 END AS rank
+        FROM public.facture f
+       WHERE f.document_status = 'ISSUED' AND f.legal_number IS NOT NULL
+         AND ${m("f.legal_number")} LIKE $1
+       ORDER BY rank, f.date_emission DESC, f.id DESC
+       LIMIT 25`,
+  },
+  {
     type: "devis",
     sql: (m) => `
       SELECT 'devis' AS type, d.id::text AS id, d.numero AS code,
@@ -319,6 +332,7 @@ const BRANCHES: SearchBranch[] = [
 ];
 
 export type SearchParams = {
+  includeInvoices?: boolean;
   term: string;
   caps: TraceabilityCapabilitySet;
   types: ReadonlySet<TraceabilityNodeType> | null;
@@ -342,6 +356,7 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
 
   const branches = BRANCHES.filter((b) => {
     if (!nodeTypeIsVisible(params.caps, b.type)) return false;
+    if (b.type === "facture" && !params.includeInvoices) return false;
     if (params.types && !params.types.has(b.type)) return false;
     return true;
   });

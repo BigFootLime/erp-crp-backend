@@ -18,8 +18,8 @@ export async function treatmentBags(tx: Db, ofId: number, operationId: string) {
   if (!operation || (await readSubcontractSuccessors(tx, operationId)).length) return undefined
   return {
     ofId, packaging_policy:readPackagingPolicy(operation.policy),
-    delivery_affairs:(await readOfDeliveryAffairs(tx,ofId)).map(({affaire_id,reference,quantity,delivered_quantity,remaining_quantity})=>
-      ({affaire_id,reference,quantity,delivered_quantity,remaining_quantity})),
+    delivery_affairs:(await readOfDeliveryAffairs(tx,ofId)).map(({affaire_id,reference,quantity,delivered_quantity,remaining_quantity,quantity_to_allocate})=>
+      ({affaire_id,reference,quantity,delivered_quantity,remaining_quantity:quantity_to_allocate ?? remaining_quantity})),
     assembly_targets:(await readReceiptAssemblyTargets(tx,ofId)).map(({remaining_quantity})=>({remaining_quantity})),
   }
 }

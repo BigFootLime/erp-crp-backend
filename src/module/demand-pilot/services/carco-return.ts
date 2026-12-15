@@ -1,3 +1,4 @@
+import { demandImportCompositeKey } from "../../demand-import/demand-import.adapter";
 import { industrialTx } from "../../planning/services/industrial-runs.service";
 import { HttpError } from "../../../utils/httpError";
 import { getCarco } from "./carco-review.service";
@@ -20,21 +21,38 @@ export async function exportCarco(
       "CARCO_STALE",
       "Exportez le dernier relevé du site.",
     );
-  const decisions = await industrialTx(async (tx) => (
-    await tx.query<{
-      external_order_key: string;
-      external_line_key: string;
-      external_schedule_key: string;
-      status: string;
-    }>(
-      `SELECT revision.external_order_key,revision.external_line_key,revision.external_schedule_key,revision.status
-         FROM public.demand_pilot_revisions revision
-         JOIN public.demand_pilot_imports batch ON batch.id=revision.import_id
-        WHERE batch.carco_review_id=$1::uuid AND revision.client_id=$2 AND revision.external_site=$3
-        ORDER BY revision.revision_no`,
-      [id, scope.clientId, scope.site],
-    )
-  ).rows);
+  // A new deposit with unchanged business data has no new revision. Restrict
+  // recovery to schedules actually submitted in this review, and to decisions
+  // on or before its import epoch for the same client and external site.
+  const schedules = review.lines.flatMap(({ candidate }) => {
+    const {external_site, external_order_key, external_line_key, external_schedule_key} = candidate;
+    if (external_site !== scope.site || !external_order_key || !external_line_key || !external_schedule_key) return [];
+    return [{
+      identity: demandImportCompositeKey({external_site,external_order_key,external_line_key,external_schedule_key}),
+      order_key: external_order_key, line_key: external_line_key, schedule_key: external_schedule_key,
+    }];
+  });
+  const decisions = await industrialTx(async tx => (await tx.query<{
+    external_order_key: string; external_line_key: string;
+    external_schedule_key: string; status: string;
+  }>(`
+    SELECT revision.external_order_key,revision.external_line_key,revision.external_schedule_key,revision.status
+    FROM public.carco_reviews review
+    JOIN public.carco_submitted_lines submitted ON submitted.review_id=review.id
+    JOIN jsonb_to_recordset($4::jsonb) AS wanted(identity text,order_key text,line_key text,schedule_key text)
+      ON wanted.identity=submitted.schedule_identity
+    JOIN LATERAL (
+      SELECT d.external_order_key,d.external_line_key,d.external_schedule_key,d.status
+      FROM public.demand_pilot_revisions d
+      WHERE d.client_id=review.client_id AND d.external_site=review.external_site
+        AND d.external_order_key=wanted.order_key AND d.external_line_key=wanted.line_key
+        AND d.external_schedule_key=wanted.schedule_key AND d.source_as_of<=review.source_as_of
+      ORDER BY d.revision_no DESC LIMIT 1
+    ) revision ON true
+    WHERE review.id=$1::uuid AND review.client_id=$2 AND review.external_site=$3
+    AND EXISTS (SELECT 1 FROM public.demand_pilot_imports b WHERE b.carco_review_id=review.id
+      AND b.client_id=review.client_id AND b.external_site=review.external_site)
+  `, [id,scope.clientId,scope.site,JSON.stringify(schedules)])).rows);
   const decisionByLine = new Map(decisions.map((row) => [
     JSON.stringify([row.external_order_key, row.external_line_key, row.external_schedule_key]), row.status,
   ]));

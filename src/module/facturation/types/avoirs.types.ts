@@ -12,6 +12,7 @@ export type AvoirHeader = {
   facture_id: number | null;
   date_emission: string;
   statut: string;
+  workflow?: { row_version: number; preview_hash: string } | null;
   motif: string | null;
   total_ht: number;
   total_ttc: number;

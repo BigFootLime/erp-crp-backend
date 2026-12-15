@@ -18,6 +18,7 @@ type CommandeArFingerprintSource = {
     date_commande: unknown;
     commentaire: unknown;
     total_ht: unknown;
+    remise_globale?: unknown;
     total_ttc: unknown;
     client_company_name: unknown;
     client_email: unknown;
@@ -42,6 +43,7 @@ type CommandeArFingerprintSource = {
     unite: unknown;
     prix_unitaire_ht: unknown;
     taux_tva: unknown;
+    remise_ligne?: unknown;
     total_ttc: unknown;
     promise_schedule?: {quantity:string;due_date:string}[];
     delai_client?: unknown;
@@ -80,6 +82,7 @@ function normalizedLine(source: Record<string, unknown>): Record<string, unknown
     prix_unitaire_ht: source.prix_unitaire_ht,
     taux_tva: source.taux_tva,
     total_ttc: source.total_ttc,
+    ...(Number(source.remise_ligne) > 0 ? { remise_ligne: Number(source.remise_ligne) } : {}),
     ...(Array.isArray(source.promise_schedule)&&source.promise_schedule.length?{promise_schedule:source.promise_schedule}:{}),
     delai_client: source.delai_client ?? null,
     delai_interne: source.delai_interne ?? null,
@@ -104,6 +107,7 @@ export function buildCommandeArContentSnapshot(data: CommandeArFingerprintSource
       date_commande: data.header.date_commande,
       commentaire: data.header.commentaire,
       total_ht: data.header.total_ht,
+      ...(Number(data.header.remise_globale) > 0 ? { remise_globale: Number(data.header.remise_globale) } : {}),
       total_ttc: data.header.total_ttc,
       client_company_name: data.header.client_company_name,
       client_email: data.header.client_email,
@@ -151,6 +155,7 @@ export function normalizeCommandeArContentSnapshot(value: unknown) {
       date_commande: header.date_commande,
       commentaire: header.commentaire,
       total_ht: header.total_ht,
+      ...(Number(header.remise_globale) > 0 ? { remise_globale: Number(header.remise_globale) } : {}),
       total_ttc: header.total_ttc,
       client_company_name: header.client_company_name,
       client_email: header.client_email,

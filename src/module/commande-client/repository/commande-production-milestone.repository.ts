@@ -1,3 +1,4 @@
+import { orderExecutionIds, executionSources } from "./commande-client-execution.sql";
 import type { PoolClient } from "pg";
 import { repoApplyCommandeWorkflowMilestone, repoEnsureCommandeWorkflowCheckpoints } from "./commande-client.repository";
 import { reconcileCommandeQualityMilestoneInTransaction } from "./commande-quality-milestone.repository";
@@ -10,7 +11,9 @@ export async function reconcileCommandeForOf(client: Db, ofId: number, actorUser
     `SELECT DISTINCT link.id FROM public.ordres_fabrication o
      LEFT JOIN public.commande_ligne l ON l.id = o.commande_ligne_id
      CROSS JOIN LATERAL (VALUES (o.commande_id), (l.commande_id)) link(id)
-     WHERE o.id = $1 AND link.id IS NOT NULL ORDER BY link.id`, [ofId],
+     WHERE o.id = $1 AND link.id IS NOT NULL
+     UNION SELECT source.order_id AS id FROM (${executionSources}) source
+       WHERE source.producer_id=$1 AND source.order_id IS NOT NULL ORDER BY id`, [ofId],
   );
   await reconcileCommandeProductionMilestonesInTransaction({
     client, actorUserId, orderIds: linked.rows.map(row => Number(row.id)),
@@ -32,7 +35,8 @@ export async function reconcileCommandeProductionMilestonesInTransaction(params:
        ORDER BY date_action DESC, id DESC LIMIT 1`, [orderId],
     );
     const current = normalizeCommandeWorkflowStatus(history.rows[0]?.nouveau_statut);
-    if (current === "PRODUCTION_TERMINEE" || current === "CONTROLE_QUALITE") {
+    if (current === "PRODUCTION_TERMINEE" || current === "CONTROLE_QUALITE" ||
+        (current === "PRET_LIVRAISON" && header.rows[0]?.order_type === "INTERNE")) {
       await reconcileCommandeQualityMilestoneInTransaction(client, orderId, actorUserId);
       continue;
     }
@@ -41,8 +45,7 @@ export async function reconcileCommandeProductionMilestonesInTransaction(params:
 
     const ofs = await client.query<{ statut: string }>(
       `SELECT o.statut::text AS statut FROM public.ordres_fabrication o
-       LEFT JOIN public.commande_ligne l ON l.id = o.commande_ligne_id
-       WHERE (o.commande_id = $1 OR l.commande_id = $1) AND o.statut::text <> 'ANNULE'`, [orderId],
+       WHERE o.id IN (${orderExecutionIds})`, [orderId],
     );
     if (!ofs.rows.length) continue;
     const started = ofs.rows.every(({ statut }) => ["EN_COURS", "EN_PAUSE", "TERMINE", "CLOTURE"].includes(statut));

@@ -1,3 +1,4 @@
+import { physicalKits, assertAssemblyFinish, assemblyOutputBlock } from "../module/production/domain/assembly-output"
 import { describe, expect, it } from 'vitest';
 import { getAssemblyComponentBalance, planAssemblyComponentConsumption, type AssemblyCoverage } from '../module/production/domain/assembly-component-consumption';
 
@@ -14,6 +15,27 @@ function coverage(items = [requirement(10, 100, '2.000000')], quantity = 100): A
   return { ofId: 10, quantity, versionId: version, ready: true, definitionMissing: false, coveredByOfId: null, items };
 }
 describe('physical assemblies and component quantities', () => {
+  it('does not turn a held component into a second assembly',()=>{
+    const s = coverage([requirement(10,2,'2',1)],2)
+    const kits = physicalKits(s)
+    expect(kits).toEqual({issued:1,remaining:1,error:null})
+    const op={assemblyOperation:true,targetQuantity:2,processedQuantity:0,assemblyIssued:1}
+    expect(()=>assertAssemblyFinish(op,1)).toThrowError(expect.objectContaining({code:"ASSEMBLY_FINISH_INCOMPLETE"}))
+    expect(()=>assertAssemblyFinish(op,2)).toThrow()
+    expect(assemblyOutputBlock(kits,[{good:2,processed:2}],2)).toMatch(/kits/)
+    expect(assemblyOutputBlock(kits,[{good:2,processed:2}],1)).toMatch(/kits/)
+    expect(assemblyOutputBlock(kits,[{good:1,processed:1}],1)).toBeNull()
+    expect(assemblyOutputBlock(kits,[{good:0,processed:1}],1)).toMatch(/kits/)
+    expect(()=>assertAssemblyFinish({...op,assemblyIssued:2},1)).toThrow()
+    expect(()=>assertAssemblyFinish({...op,assemblyIssued:2},2)).not.toThrow()
+  })
+  it('counts exact balanced source kits after consolidation, refuses inconsistent components',()=>{
+    expect(physicalKits(coverage([requirement(10,1,'2',1),requirement(11,3,'2',2)],4)).issued).toBe(3)
+    const bad=physicalKits(coverage([requirement(10,2,'2',1),requirement(10,2,'1',0)],2))
+    expect(bad.issued).toBe(0)
+    expect(bad.error).toBeTruthy()
+    expect(assemblyOutputBlock(bad,[],1)).toBeTruthy()
+  })
   it('retains a complete intake balance with no remaining issue and rejects a further explicit withdrawal', () => {
     const state = coverage([requirement(10, 100, '2', 100)]);
     expect(getAssemblyComponentBalance(state)).toEqual({ quantity: 100, alreadyInAssembly: 100, remaining: 0,
@@ -65,3 +87,13 @@ describe('physical assemblies and component quantities', () => {
     expect(() => planAssemblyComponentConsumption({ ...coverage(), coveredByOfId: 99 }, 1)).toThrowError(expect.objectContaining({ code: 'ASSEMBLY_PRODUCER_REQUIRED' }));
   });
 });
+
+it("signale une unité de stock absente avant toute sortie et préserve le besoin en attente d’achat",()=>{
+  const state=coverage()
+  state.items[0].unit=null
+  expect(()=>planAssemblyComponentConsumption(state)).toThrowError(expect.objectContaining({code:"ASSEMBLY_COMPONENT_UNIT_REQUIRED"}))
+  state.ready=false
+  state.items[0].lots=[]
+  expect(getAssemblyComponentBalance(state).remaining).toBe(100)
+  expect(()=>planAssemblyComponentConsumption(state)).toThrowError(expect.objectContaining({code:"ASSEMBLY_COMPONENTS_NOT_READY"}))
+})

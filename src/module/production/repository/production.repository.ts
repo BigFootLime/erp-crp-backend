@@ -1,3 +1,4 @@
+import { individualOperationConflict } from "./machining-series.repository"
 import { WORKSHOP_INSTRUCTION_JOINS } from "./workshop-instructions.sql";
 import type { CutPlan } from '../domain/of-cut-plan';
 import { OF_FLOW_JOINS, ofReceiptStateSql } from "./of-flow.sql";
@@ -3636,7 +3637,7 @@ export async function repoCreateOrdreFabricationTx(
         root_piece_technique_id:params.body.piece_technique_id,root_pinned_version_id:params.body.piece_technique_version_id,
         qty_to_produce:params.body.quantite_lancee,user_id:params.audit.user_id,
       });
-      await client.query(`UPDATE public.ordres_fabrication SET priority=$2::of_priority,date_lancement_prevue=$3::date,date_fin_prevue=$4::date,
+      await client.query(`UPDATE public.ordres_fabrication SET priority=$2::of_priority,priority_origin='MANUAL',date_lancement_prevue=$3::date,date_fin_prevue=$4::date,
         notes=CASE WHEN id=$5::bigint THEN COALESCE($6,notes) ELSE notes END WHERE id=ANY($1::bigint[])`,
         [generated.ofs.map(o=>o.id),params.body.priority,params.body.date_lancement_prevue??null,params.body.date_fin_prevue??null,generated.root_of_id,params.body.notes??null]);
       await insertAuditLog(client,params.audit,{action:'production.of.create',entity_type:'ordres_fabrication',entity_id:String(generated.root_of_id),details:{preparation_required:true,child_of_ids:generated.ofs.map(o=>o.id)}});
@@ -3690,6 +3691,7 @@ export async function repoCreateOrdreFabricationTx(
           quantite_lancee,
           statut,
           priority,
+          priority_origin,
           date_lancement_prevue,
           date_fin_prevue,
           notes,
@@ -3716,6 +3718,7 @@ export async function repoCreateOrdreFabricationTx(
           $10,
           $11::of_status,
           $12::of_priority,
+          'MANUAL',
           $13::date,
           $14::date,
           $15,
@@ -3896,6 +3899,8 @@ export async function repoUpdateOrdreFabrication(params: {
          WHERE o.of_id=$1::bigint AND p.status IN ('OPEN','SENT') FOR KEY SHARE`, [params.id]
       );
       if (subcontractOpen.rows[0]) throw new HttpError(409, "OF_SUBCONTRACT_PACKAGE_OPEN", "Clôture OF refusée : un dossier de sous-traitance reste ouvert.", { package_id: subcontractOpen.rows[0].id });
+      const { assertTreatmentClosureTx } = await import("./production-loss.repository");
+      await assertTreatmentClosureTx(client,params.id,params.audit.user_id);
       const receiptStateRes = await client.query<{
         received_qty_ok: number;
         invalid_receipt_count: number;
@@ -4013,7 +4018,7 @@ export async function repoUpdateOrdreFabrication(params: {
     if (p.quantite_bonne !== undefined) sets.push(`quantite_bonne = ${push(p.quantite_bonne)}`);
     if (p.quantite_rebut !== undefined) sets.push(`quantite_rebut = ${push(p.quantite_rebut)}`);
     if (p.statut !== undefined) sets.push(`statut = ${push(p.statut)}::of_status`);
-    if (p.priority !== undefined) sets.push(`priority = ${push(p.priority)}::of_priority`);
+    if (p.priority !== undefined) sets.push(`priority = ${push(p.priority)}::of_priority, priority_origin = 'MANUAL'`);
     if (p.date_lancement_prevue !== undefined) sets.push(`date_lancement_prevue = ${push(p.date_lancement_prevue)}::date`);
     if (p.date_fin_prevue !== undefined) sets.push(`date_fin_prevue = ${push(p.date_fin_prevue)}::date`);
     if (p.date_lancement_reelle !== undefined) sets.push(`date_lancement_reelle = ${push(p.date_lancement_reelle)}::date`);
@@ -4217,9 +4222,10 @@ export async function repoStartOfOperationTimeLog(params: {
       );
     }
 
-    const op = await client.query<{ id: string; machine_id: string | null; status: string }>(
+    const op = await client.query<{ id: string; machine_id: string | null; status: string; series_owner:string|null }>(
       `
         SELECT id::text AS id, machine_id::text AS machine_id, status::text AS status
+          ,to_jsonb(of_operations)->>'machining_series_leader_id' AS series_owner
         FROM of_operations
         WHERE of_id = $1::bigint AND id = $2::uuid
         FOR UPDATE
@@ -4230,6 +4236,7 @@ export async function repoStartOfOperationTimeLog(params: {
     if (!existing) {
       return false;
     }
+    if (existing.series_owner) individualOperationConflict()
     if (existing.status === "DONE") {
       throw new HttpError(
         409,
@@ -4337,8 +4344,18 @@ export async function repoStartOfOperationTimeLog(params: {
     if (!updated) return null;
     return selectOfOperation(pool, { of_id: params.of_id, op_id: params.op_id, user_id: params.audit.user_id });
   } catch (err) {
+    // The trigger also inserts a production pointage. An exclusion
+    // constraint can reject that overlap before the unique index fires.
+    const overlap = (err as { code?: string } | null)?.code === "23P01" ? pgConstraint(err) : null;
+    if (overlap === "production_pointages_operator_no_overlap" ||
+        overlap === "production_pointages_machine_operator_no_overlap" ||
+        overlap === "production_pointages_machine_no_overlap") {
+      const subject = overlap === "production_pointages_machine_no_overlap" ? "sur cette machine" : "pour cet opérateur";
+      throw new HttpError(409, "OF_TIME_LOG_ALREADY_RUNNING",
+        `Un pointage existe déjà ${subject} sur cette période. Vérifiez le pointage en cours avant de redémarrer.`);
+    }
     if (isPgUniqueViolation(err)) {
-      throw new HttpError(409, "OF_TIME_LOG_ALREADY_RUNNING", "A time log is already running for this operation");
+      throw new HttpError(409, "OF_TIME_LOG_ALREADY_RUNNING", "Un pointage est déjà en cours pour cette opération.");
     }
     throw err;
   }
@@ -4772,14 +4789,19 @@ export async function repoValidateOfTechnicalPreparation(params: {
       preparedGammeId = (await publishPreparationDefinitionTx(
         tx, row.piece_technique_id, evaluation.of.version_id, params.audit, evaluation.gamme_id,
       )).gammeId;
-      evaluation = preparationEvidence = await assertOfPreparationReady(tx, params.id);
+      evaluation = preparationEvidence = await assertOfPreparationReady(tx, params.id, evaluation);
       await freezeInheritedPreparation(tx, evaluation, params.audit.user_id);
       await tx.query(`INSERT INTO public.piece_version_preparation(piece_technique_version_id,decisions,approved_source_hash,approved_at,approved_by,updated_by)
         VALUES($1::uuid,$2::jsonb,$3,now(),$4,$4) ON CONFLICT(piece_technique_version_id) DO UPDATE
         SET approved_source_hash=excluded.approved_source_hash,approved_at=now(),approved_by=excluded.approved_by`,
         [evaluation.of.version_id,JSON.stringify(evaluation.decisions),evaluation.source_hash,params.audit.user_id]);
       await tx.query(`UPDATE public.ordres_fabrication SET preparation_rules_version=$2,
-        technical_preparation=technical_preparation||jsonb_build_object('self_inspection_sheet_id',$3::text,'prepared_source_hash',$4::text) WHERE id=$1`,[params.id,evaluation.rules_version,evaluation.sheet?.id,evaluation.source_hash]);
+        technical_preparation=COALESCE(technical_preparation,'{}'::jsonb)||jsonb_build_object(
+          'self_inspection_sheet_id',$3::text,'prepared_source_hash',$4::text,'self_inspection_publication',$5::jsonb)
+        WHERE id=$1`, [
+          params.id, evaluation.rules_version, evaluation.sheet?.id, evaluation.source_hash,
+          JSON.stringify(evaluation.inspection_publication ?? null),
+        ]);
     }
     if (!preparationEvidence) {
       const missing = missingTechnicalPreparationSections(row.technical_preparation);

@@ -700,7 +700,13 @@ export function parseDemandImportFile(
     );
   let rows = sheet.rows;
   let rowNumbers: number[] | undefined;
-  const shared = carco && sheet.name.trim() === "Demandes";
+  // A CSV export of Demandes loses its worksheet name. Keep the opt-in
+  // semantics, including the protection against cancellations by omission.
+  const csv = input.source === "VISION_SYSTEMS" && /\.csv$/i.test(input.file.originalname);
+  const sharedCsv = csv && (sheet.headers.includes("TRANSMETTRE") ||
+    (sheet.headers.includes("STOCK_CLIENT") && CLAYENS_SHARED_WORKBOOK_HEADERS
+      .filter(header => header !== "TRANSMETTRE").every(header => sheet.headers.includes(header))));
+  const shared = (carco && sheet.name.trim() === "Demandes") || sharedCsv;
   if (shared) {
     if (sheet.headers.includes("STOCK_CLIENT") &&
         (sheet.headers.length !== CLAYENS_SHARED_WORKBOOK_HEADERS.length ||
@@ -714,7 +720,7 @@ export function parseDemandImportFile(
     if (!required.every((name) => sheet.headers.includes(name)))
       throw new HttpError(422, "DEMAND_WORKBOOK_HEADERS", "Les colonnes d’identification, de besoin et de quantité de la feuille Demandes sont requises.");
   }
-  const selectedRowsOnly = carco && sheet.headers.includes("TRANSMETTRE");
+  const selectedRowsOnly = (carco || sharedCsv) && sheet.headers.includes("TRANSMETTRE");
   if (selectedRowsOnly) {
     const selected = rows.flatMap((row, index) =>
       String(row.TRANSMETTRE ?? "").trim().toUpperCase() === "OUI"
@@ -736,8 +742,8 @@ export function parseDemandImportFile(
   if (input.source !== "VISION_SYSTEMS") return result;
   if (carco) {
     result.workbook_selection = { sheet_name: sheet.name, excluded_sheets: parsed.sheets.filter(other => other !== sheet).map(other => other.name) };
-    if (selectedRowsOnly) result.selected_rows_only = true;
   }
+  if (selectedRowsOnly) result.selected_rows_only = true;
   if (shared) return { ...result, format: "SHARED_WORKBOOK" };
   const arHeaders = ["LIEU_EXP_FO", "QTE_CDE", "QTE_SOLDE", "DATE_DEMANDEE", "DATE_CONF", "DATE_BESOIN"];
   return arHeaders.every((header) => sheet.headers.includes(header))

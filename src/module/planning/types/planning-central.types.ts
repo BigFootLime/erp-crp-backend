@@ -23,6 +23,7 @@ export type Resource = {
 export type Dependency = {
   predecessorId: string; successorId: string; transferQuantity: number | null;
   routeSequence?: boolean;
+  componentSupply?: boolean;
   /** Already released for this successor, not merely reported good. */
   releasedQuantity: number; lagMinutes: number;
 };
@@ -39,13 +40,20 @@ export type SupplierMaterialOrder = {
   returned: number; released: number; lastReturnAt: string | null;
 };
 
+export type SeriesPhase = {
+  groupId:string; leader:string; follower:string; baseOfId:number; additionalOfId:number;
+  baseNumber:string; additionalNumber:string; baseQuantity:number; additionalQuantity:number; phase:number;
+}
+
 export type CentralTask = {
+  machiningSeries?: SeriesPhase;
   requiresPlanningConfirmation?: boolean;
   resourceIssues?: Array<{code:string;message:string;actionPath:string}>;
   progressPercent?: number;
   external?: { packages: import('../../subcontract/subcontract-flow.types').SubcontractFlow[];
     preparations?: import('../../subcontract/subcontract-flow.types').ExternalServicePreparation[];
     supplierMaterialOrders?: SupplierMaterialOrder[];
+    acknowledgedServices?: SupplierMaterialOrder[];
     preparationIssues?: string[];
     fullReadyAt:string|null; firstBatchReadyAt:string|null; issues:string[];plannedReturnAt?:string;forecastLeadDays?:number };
   procurementWarnings?:string[];

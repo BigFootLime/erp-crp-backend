@@ -49,6 +49,7 @@ export const TRACEABILITY_NODE_TYPES = [
   "metrology_certificate",
   // Commerce et livraison
   "devis",
+  "facture",
   "commande",
   "commande_ligne",
   "affaire",
@@ -115,6 +116,7 @@ export const NODE_TYPE_LABELS: Readonly<Record<TraceabilityNodeType, string>> = 
   metrology_equipment: "Instrument de mesure",
   metrology_certificate: "Certificat métrologique",
   devis: "Devis",
+  facture: "Facture",
   commande: "Commande client",
   commande_ligne: "Ligne de commande client",
   affaire: "Affaire",
@@ -172,6 +174,7 @@ export const NODE_TYPE_FAMILY: Readonly<Record<TraceabilityNodeType, Traceabilit
   metrology_equipment: "qualite",
   metrology_certificate: "qualite",
   devis: "commerce",
+  facture: "commerce",
   commande: "commerce",
   commande_ligne: "commerce",
   affaire: "commerce",
@@ -189,6 +192,11 @@ export const NODE_TYPE_FAMILY: Readonly<Record<TraceabilityNodeType, Traceabilit
 
 export const TRACEABILITY_RELATION_TYPES = [
   "ORDERED_FROM",
+  "ORDER_SENT",
+  "ORDER_ACKNOWLEDGED",
+  "ASSIGNED_TO",
+  "PLANNED_SUPPLY",
+  "SUPPLIER_RECEIPT",
   "RECEIVED_IN",
   "RECEPTION_LINE_OF",
   "CREATED_LOT",
@@ -216,6 +224,7 @@ export const TRACEABILITY_RELATION_TYPES = [
   "RESERVED_FOR",
   "ALLOCATED_TO",
   "DELIVERY_LINE_OF",
+  "INVOICED_ON",
   "DELIVERED_IN",
   "DELIVERED_TO",
   "PROVEN_BY",
@@ -249,7 +258,12 @@ export function isTraceabilityRelationType(value: unknown): value is Traceabilit
 export const RELATION_LABELS: Readonly<
   Record<TraceabilityRelationType, { label: string; inverse: string }>
 > = {
-  ORDERED_FROM: { label: "a reçu la commande", inverse: "commandé auprès de" },
+  ORDERED_FROM: { label: "fournisseur indiqué pour", inverse: "fournisseur prévu" },
+  ORDER_SENT: { label: "destinataire de la commande envoyée", inverse: "commandé auprès de" },
+  ORDER_ACKNOWLEDGED: { label: "a accusé réception de", inverse: "accusé de réception de" },
+  ASSIGNED_TO: { label: "affectée à", inverse: "affectation prévue pour" },
+  PLANNED_SUPPLY: { label: "approvisionnement prévu pour", inverse: "matière prévue sur" },
+  SUPPLIER_RECEIPT: { label: "fournisseur de la réception", inverse: "réception du fournisseur" },
   RECEIVED_IN: { label: "réceptionné par", inverse: "reçu dans" },
   RECEPTION_LINE_OF: { label: "contient la ligne", inverse: "ligne de réception de" },
   CREATED_LOT: { label: "a créé le lot", inverse: "issu de" },
@@ -276,7 +290,8 @@ export const RELATION_LABELS: Readonly<
   MOVEMENT_LINE_OF: { label: "comporte la ligne", inverse: "ligne du mouvement" },
   RESERVED_FOR: { label: "réservé pour", inverse: "a réservé" },
   ALLOCATED_TO: { label: "alloué à", inverse: "a reçu l'allocation" },
-  DELIVERY_LINE_OF: { label: "comporte la ligne", inverse: "ligne du bon de livraison" },
+  DELIVERY_LINE_OF: { label: "ligne du bon de livraison", inverse: "comporte la ligne" },
+  INVOICED_ON: { label: "facturée sur", inverse: "facture la ligne du BL" },
   DELIVERED_IN: { label: "livré dans", inverse: "a livré" },
   DELIVERED_TO: { label: "livré au client", inverse: "a reçu la livraison" },
   PROVEN_BY: { label: "prouvé par", inverse: "preuve de" },
@@ -403,6 +418,7 @@ const UUID_KEYED: ReadonlySet<TraceabilityNodeType> = new Set<TraceabilityNodeTy
 const BIGINT_KEYED: ReadonlySet<TraceabilityNodeType> = new Set<TraceabilityNodeType>([
   "of",
   "devis",
+  "facture",
   "commande",
   "commande_ligne",
   "affaire",
@@ -452,6 +468,8 @@ export function authoritativeRoute(ref: TraceabilityNodeRef): string | null {
       return `/qualite/derogations/${id}`;
     case "metrology_equipment":
       return `/metrologie/equipements/${id}`;
+    case "facture":
+      return `/factures/${id}`;
     case "devis":
       return `/devis/${id}`;
     case "commande":

@@ -17,7 +17,7 @@ import {
   parseDemandImport,
   parseDemandImportFile,
 } from "../../demand-import/demand-import.adapter";
-import { bindFirmDemand } from "../services/demand-pilot-firm-binding.service";
+import { bindFirmDemand, listFirmPromises } from "../services/demand-pilot-firm-binding.service";
 import { z } from "zod";
 
 const user = (req: Parameters<RequestHandler>[0]) => {
@@ -247,6 +247,14 @@ export const decide: RequestHandler = async (req, res, next) => {
     next(e);
   }
 };
+export const listFirmPromisesForDemand: RequestHandler = async (req,res,next) => {
+  try {
+    user(req);
+    const revisionId = z.string().uuid().parse(req.params.id);
+    const clientId = z.string().trim().min(1).max(120).parse(req.query.client_id);
+    res.json(await listFirmPromises({ revisionId,clientId }));
+  } catch (error) { next(error); }
+};
 export const bindFirm: RequestHandler = async (req, res, next) => {
   try {
     const clientId = String(req.query.client_id ?? "").trim();
@@ -264,7 +272,7 @@ export const bindFirm: RequestHandler = async (req, res, next) => {
       .status(201)
       .json({
         data: await bindFirmDemand({
-          revisionId: String(req.params.id),
+          revisionId: z.string().uuid().parse(req.params.id),
           clientId,
           promiseRootId: body.promise_root_id,
           actorId: user(req),

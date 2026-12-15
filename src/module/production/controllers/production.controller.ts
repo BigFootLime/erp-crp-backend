@@ -543,7 +543,7 @@ export const getOfReceiptContext = asyncHandler(async (req, res) => {
   res.json({
     ...out,
     permissions: {
-      can_receive: true,
+      can_receive: !out.assembly_issue_blocker,
       can_release: canDecideQuality,
       can_inspect_at_receipt: true,
       allowed_quality_statuses: canDecideQuality ? ["LIBERE", "QUARANTAINE", "BLOQUE"] : ["QUARANTAINE"],

@@ -73,6 +73,7 @@ type AvoirSourceRow = {
   tax_rate_percent: string;
   original_snapshot:Record<string,unknown>|null;
   line_order:number;
+  delivery_numbers: string[];
   original_net:string;
   original_tax:string;
   original_gross:string;
@@ -147,6 +148,17 @@ async function loadAvoirSources(
         COALESCE(f.legal_entity_code, '') AS legal_entity_code,
         f.immutable_snapshot AS original_snapshot,
         fl.ordre AS line_order,
+        ARRAY(
+          SELECT DISTINCT COALESCE(src.source_snapshot #>> '{delivery_reference,delivery_number}', bl.numero)
+          FROM public.facture_source_allocations src
+          JOIN public.bon_livraison_ligne bll ON bll.id = CASE
+            WHEN src.source_line_id ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' THEN src.source_line_id::uuid END
+          JOIN public.bon_livraison bl ON bl.id = bll.bon_livraison_id
+            AND bl.id::text = src.source_id AND bl.client_id = f.client_id
+          WHERE src.facture_id = f.id AND src.facture_ligne_id = fl.id
+            AND src.source_type = 'DELIVERY_LINE' AND src.allocation_status = 'CONSUMED'
+          ORDER BY 1
+        ) AS delivery_numbers,
         f.total_ht::numeric(18,2)::text AS document_net,
         COALESCE(f.total_tax,f.total_ttc-f.total_ht)::numeric(18,2)::text AS document_tax,
         f.total_ttc::numeric(18,2)::text AS document_gross,
@@ -338,6 +350,9 @@ export async function repoListAvoirEligibleLines(factureId: number): Promise<{
   currency: string;
   lines: Array<{
     facture_line_id: number;
+    line_order: number;
+    unit_price_ex_tax: string;
+    delivery_numbers: string[];
     designation: string;
     code_piece: string | null;
     unit: string | null;
@@ -373,6 +388,9 @@ export async function repoListAvoirEligibleLines(factureId: number): Promise<{
       const amountRemaining = moneyToCents(row.original_net)-moneyToCents(row.credited_net);
       return {
         facture_line_id: Number.parseInt(row.facture_line_id, 10),
+        line_order: row.line_order,
+        unit_price_ex_tax: row.unit_price_ex_tax,
+        delivery_numbers: row.delivery_numbers,
         designation: row.designation,
         code_piece: row.code_piece,
         unit: row.unit,

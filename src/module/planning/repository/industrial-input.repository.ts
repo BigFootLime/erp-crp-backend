@@ -32,7 +32,10 @@ const tooLarge = () =>
     "INDUSTRIAL_SCOPE_TOO_LARGE",
     "Le périmètre dépasse les limites du pilote. Aucun plan partiel n’a été produit.",
   );
-const catalogSql = `SELECT a.id::text,COALESCE(a.root_article_id,a.id)::text AS root,a.code,upper(btrim(a.unite)) AS unit,
+const catalogSql = `SELECT a.id::text,COALESCE(a.root_article_id,a.id)::text AS root,a.code,
+ -- Imported finished products may predate the master unit. Only resolve
+ -- when all of the article's stock levels agree. No guessed conversion.
+ COALESCE(NULLIF(upper(btrim(a.unite)),''),sl.unique_stock_unit) AS unit,
  COALESCE(r.family,a.family_code,a.article_type) AS family, CASE WHEN a.piece_technique_id IS NOT NULL THEN 'MAKE'
  WHEN a.article_category='traitement' THEN 'SUBCONTRACT' ELSE 'BUY' END AS kind,
  a.piece_technique_id::text AS piece,v.id::text AS version,r.lead_days AS "leadDays",COALESCE(r.lot_size,sl.lot)::text AS lot,
@@ -42,8 +45,10 @@ const catalogSql = `SELECT a.id::text,COALESCE(a.root_article_id,a.id)::text AS 
       THEN NULL ELSE COALESCE(r.yield_percent,100)::text END AS "yieldPercent",
  COALESCE(sl.minimum,0)::text AS "minStock",GREATEST(COALESCE(sl.minimum,0),COALESCE(sl.target,0))::text AS "targetStock"
  FROM public.articles a LEFT JOIN public.industrial_article_rules r ON r.article_id=a.id
- LEFT JOIN LATERAL(SELECT sum(s.safety_stock_qty) AS minimum,sum(s.target_stock_qty) AS target,max(s.order_lot_size) AS lot
- FROM public.stock_levels s WHERE s.article_id=a.id) sl ON true
+ LEFT JOIN LATERAL(SELECT sum(s.safety_stock_qty) AS minimum,sum(s.target_stock_qty) AS target,max(s.order_lot_size) AS lot,
+  CASE WHEN count(DISTINCT s.unit_id)=1 AND count(*)=count(s.unit_id)
+    THEN NULLIF(max(upper(btrim(u.code))),'') END AS unique_stock_unit
+ FROM public.stock_levels s LEFT JOIN public.units u ON u.id=s.unit_id WHERE s.article_id=a.id) sl ON true
  LEFT JOIN LATERAL(SELECT id FROM public.piece_technique_versions v WHERE v.piece_technique_id=a.piece_technique_id
  AND v.statut='APPLICABLE' AND(v.date_application IS NULL OR v.date_application<=CURRENT_DATE)
  ORDER BY v.date_application DESC NULLS LAST,v.version_interne DESC,v.created_at DESC,v.id LIMIT 1)v ON true

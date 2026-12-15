@@ -21,9 +21,21 @@ describe("confirmOfScheduleTx", () => {
     readOfDossierTx.mockResolvedValue({ status: "COMPLETE", operations: [operation, { phase: 20, status: "DONE", planned: false }] });
 
     await expect(confirmOfScheduleTx(tx, 42, 5)).resolves.toEqual({ kind: "CONFIRMED" });
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query.mock.calls[1][0]).toContain("of_component_requirements");
+    expect(query.mock.calls[2][0]).toMatch(/SET statut='PLANIFIE',updated_at=clock_timestamp\(\),updated_by=/);
+    expect(query.mock.calls[2][1]).toEqual([42, 5]);
+  });
+
+  it("refuse un montage avant son composant même si chaque créneau existe", async () => {
+    const {tx,query} = transaction("BROUILLON");
+    readOfDossierTx.mockResolvedValue({status:"COMPLETE",operations:[operation]});
+    query.mockResolvedValueOnce({rows:[{phase:10, supplier:41}]});
+    await expect(confirmOfScheduleTx(tx,42,5)).resolves.toEqual({
+      kind:"BLOCKED", reason:"OPERATIONS_NOT_FULLY_PLANNED", missingPhases:[10],
+    });
     expect(query).toHaveBeenCalledTimes(2);
-    expect(query.mock.calls[1][0]).toMatch(/SET statut='PLANIFIE',updated_at=clock_timestamp\(\),updated_by=/);
-    expect(query.mock.calls[1][1]).toEqual([42, 5]);
+    expect(query.mock.calls[1][0]).toContain("child.available_at>assembly.start_at");
   });
 
   it("reports the exact unfinished unplaced phase without changing the OF", async () => {
@@ -41,7 +53,8 @@ describe("confirmOfScheduleTx", () => {
     for (const status of ["PLANIFIE", "EN_COURS"]) {
       const { tx, query } = transaction(status);
       await expect(confirmOfScheduleTx(tx, 42, 5)).resolves.toEqual({ kind: "ALREADY_CONFIRMED" });
-      expect(query).toHaveBeenCalledTimes(1);
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(query.mock.calls[1][0]).toContain("of_component_requirements");
     }
   });
 

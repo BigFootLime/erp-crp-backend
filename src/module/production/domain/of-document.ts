@@ -552,7 +552,9 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
       tempsUnitaireLabel: workshop
         ? `${formatWorkshopDuration(operation.tempsUnitaire)} / pièce`
         : formatDuration(operation.tempsUnitaire),
-      preparationLabel: formatDuration(operation.preparation),
+      preparationLabel: templateVersion === OF_WORKSHOP_TEMPLATE_VERSION
+        ? formatWorkshopDuration(operation.preparation)
+        : formatDuration(operation.preparation),
       fabricationLabel: formatDuration(fabrication),
       finalLabel: formatDuration(final),
       visa: {
@@ -698,7 +700,9 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
       preparationH,
       fabricationH,
       finalH,
-      preparationLabel: formatDuration(preparationH),
+      preparationLabel: templateVersion === OF_WORKSHOP_TEMPLATE_VERSION
+        ? formatWorkshopDuration(preparationH)
+        : formatDuration(preparationH),
       fabricationLabel: formatDuration(fabricationH),
       finalLabel: formatDuration(finalH),
     },

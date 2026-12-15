@@ -2,11 +2,11 @@ import type { Request, RequestHandler } from "express";
 import { HttpError } from "../../../utils/httpError";
 import type { FinanceActorContext } from "../repository/workflow.repository.shared";
 import { createCreationSnapshotHandlers } from "../../../shared/authoritative-documents/creation-snapshot-http";
-import { deliveryPrepaymentTermsBodySchema, proformaAllocationParamsSchema, proformaCreateBodySchema,
+import { deliveryPrepaymentTermsBodySchema, proformaAllocationParamsSchema, proformaSourceQuerySchema, proformaCreateBodySchema,
   proformaDraftBodySchema, proformaIdParamsSchema, proformaIssueBodySchema, proformaListQuerySchema,
   proformaRefreshBodySchema, proformaCancelBodySchema, proformaReceiptAssignmentBodySchema,
   proformaReceiptReleaseBodySchema, proformaReceiptReleaseParamsSchema } from "../validators/proforma.validators";
-import { svcCreateProforma, svcDecideDeliveryPrepaymentTerms, svcGetProforma, svcIssueProforma,
+import { svcSuggestProformaSources, svcListProformaReceipts, svcCreateProforma, svcDecideDeliveryPrepaymentTerms, svcGetProforma, svcIssueProforma,
   svcListProformas, svcPreviewExistingProforma, svcPreviewProforma,
   svcPreviewProformaChanges, svcRefreshProforma, svcCancelProforma, svcAssignProformaReceipts, svcReleaseProformaReceipt } from "../services/proforma.service";
 
@@ -53,4 +53,11 @@ export const proformaDocumentHandlers = createCreationSnapshotHandlers({
   parseEntityId: req => proformaIdParamsSchema.parse({ id: req.params.id }).id,
   canReadEntity: async id => { await svcGetProforma(id); return true; },
   baseUrl: id => `/api/v1/proformas/${encodeURIComponent(id)}/documents`,
+});
+
+export const suggestProformaSources = handle(async (req,res) => {
+  res.json(await svcSuggestProformaSources(proformaSourceQuerySchema.parse(req.query)));
+});
+export const listProformaReceipts = handle(async (req,res) => {
+  res.json(await svcListProformaReceipts(proformaIdParamsSchema.parse(req.params).id));
 });

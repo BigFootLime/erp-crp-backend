@@ -36,6 +36,12 @@ vi.mock("pg", () => {
   return { Pool: vi.fn(() => pool), __emitter__: emitter };
 });
 
+// Parent permissions are distinct from the SQL statements that return document metadata.
+vi.mock("../module/access-control/services/access-control.service", async importOriginal => ({
+  ...await importOriginal<typeof import("../module/access-control/services/access-control.service")>(),
+  resolveAccessProfile: async () => ({is_superadmin:false, modules:[]}),
+}));
+
 vi.mock("../utils/checkNetworkDrive", () => ({
   checkNetworkDrive: vi.fn(() => Promise.resolve()),
 }));
@@ -80,6 +86,7 @@ function assertNoPathLeak(payload: unknown) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.poolQuery.mockReset();
   mocks.poolConnect.mockResolvedValue({ query: mocks.clientQuery, release: mocks.clientRelease });
   delete process.env.CERP_GED_VAULT_ROOT;
   process.env.CERP_GED_REQUIRE_SENTINEL = "false";

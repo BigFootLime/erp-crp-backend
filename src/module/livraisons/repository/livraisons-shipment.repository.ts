@@ -1,3 +1,4 @@
+import { matchManualOrderReservation } from "./manual-order-reservation.repository"
 import crypto from "node:crypto"
 import type { PoolClient } from "pg"
 
@@ -8,7 +9,7 @@ import { enqueueEntityChanged } from "../../../shared/realtime/realtime-outbox.s
 import { HttpError } from "../../../utils/httpError"
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository"
 import { assertOperationalLotQualityEligibility } from "../../qualite/repository/quality-operational-gate.repository"
-import { syncCommandesAfterShipment } from "../../commande-client/repository/commande-fulfillment.repository"
+import { readFinalShipmentBlockers, syncCommandesAfterShipment } from "../../commande-client/repository/commande-fulfillment.repository"
 import { hashStockCommand, normalizeIdempotencyKey } from "../../stock/domain/stock-command"
 import {
   assertStockConsumptionAllowed,
@@ -37,6 +38,7 @@ import {
   shipmentBillingBoundary,
   shipmentReceiptDecision,
 } from "../domain/livraisons-policy"
+import { isVerifiedCartAllocation } from "../domain/delivery-lot-verification"
 import { isStrictHistoricalOldDeliveryGroup, type DeliveryQualityRelease } from "../domain/quality-release-gate"
 import { repoGetDeliveryQualityRelease } from "./quality-release.repository"
 import { queueCreationPdfArchive } from "../../../shared/authoritative-documents/authoritative-document.service"
@@ -59,6 +61,8 @@ type HeaderRow = {
   numero: string
   statut: "DRAFT" | "READY" | "SHIPPED" | "DELIVERED" | "CANCELLED"
   row_version: number
+  shipping_version: number
+  reservation_cart: boolean
   commande_id: string | null
   affaire_id: string | null
   order_type: string | null
@@ -82,6 +86,7 @@ type AllocationRow = {
   line_quantity: number
   article_id: string
   lot_id: string | null
+  lot_code: string | null
   lot_article_id: string | null
   lot_status: string | null
   magasin_id: string | null
@@ -104,6 +109,12 @@ type AllocationRow = {
   qty_reserved: number | null
   qty_depreciated: number | null
   pick_confirmed: boolean
+  pick_confirmed_at: string | null
+  verified_by: number | null
+  pick_reset: boolean
+  verified_at: string | null
+  verification_snapshot: unknown
+  consumed_before_departure: number | null
 }
 
 type PreparationReservationPolicy = "EXACT" | "PARTIAL_CART"
@@ -114,6 +125,7 @@ type ShipmentSnapshot = {
   allocations: AllocationRow[]
   document_pack: ShipmentPreviewPack | null
   acknowledgement_sources: DeliveryAcknowledgementSource[]
+  final_shipment_blockers?: ShipmentPreviewBlocker[]
   contract_boundary: Awaited<ReturnType<typeof readDeliveryContractBoundary>>
   prepayment: Awaited<ReturnType<typeof readDeliveryPrepaymentBoundary>>
 }
@@ -207,6 +219,9 @@ async function loadShipmentSnapshot(
         delivery.numero,
         delivery.statut,
         delivery.row_version::int AS row_version,
+      delivery.shipping_version::int AS shipping_version,
+      EXISTS (SELECT 1 FROM public.bon_livraison_prepare_receipts receipt
+        WHERE receipt.bon_livraison_id = delivery.id) AS reservation_cart,
         delivery.commande_id::text AS commande_id,
         delivery.affaire_id::text AS affaire_id,
         command.order_type,
@@ -250,6 +265,7 @@ async function loadShipmentSnapshot(
         line.quantite::float8 AS line_quantity,
         allocation.article_id::text AS article_id,
         allocation.lot_id::text AS lot_id,
+        lot.lot_code,
         lot.article_id::text AS lot_article_id,
         lot.lot_status,
         allocation.magasin_id::text AS magasin_id,
@@ -277,6 +293,14 @@ async function loadShipmentSnapshot(
         level.qty_total::float8 AS qty_on_hand,
         level.qty_reserved::float8 AS qty_reserved,
         level.qty_depreciated::float8 AS qty_depreciated,
+        reservation.qty_consumed::float8 AS consumed_before_departure,
+        allocation.verified_by,
+        allocation.verified_at::text AS verified_at,
+        COALESCE(latest_pick.event_type = 'PICK_RESET', false) AS pick_reset,
+        allocation.verification_snapshot,
+        CASE WHEN latest_pick.event_type = 'PICK_CONFIRMED'
+             THEN CASE WHEN latest_pick.source = 'RESERVATION_LOT' THEN allocation.verified_at::text
+                       ELSE latest_pick.created_at::text END END AS pick_confirmed_at,
         COALESCE(latest_pick.event_type = 'PICK_CONFIRMED', false) AS pick_confirmed
       FROM public.bon_livraison_ligne_allocations allocation
       JOIN public.bon_livraison_ligne line
@@ -286,7 +310,7 @@ async function loadShipmentSnapshot(
       LEFT JOIN public.magasins magasin ON magasin.id = allocation.magasin_id
       LEFT JOIN public.stock_reservations reservation ON reservation.id = allocation.reservation_id
       LEFT JOIN LATERAL (
-        SELECT event.event_type
+        SELECT event.event_type, event.created_at, event.new_values->>'source' AS source
         FROM public.bon_livraison_event_log event
         WHERE event.bon_livraison_id = line.bon_livraison_id
           AND event.event_type IN ('PICK_CONFIRMED', 'PICK_RESET')
@@ -330,9 +354,21 @@ async function loadShipmentSnapshot(
     header: row,
     lines: lines.rows,
     // The prepared share is already net of previous shipments on this hold.
-    allocations: allocations.rows.map(allocation => allocation.reservation_held
-      ? { ...allocation, reservation_quantity: allocation.quantite, reservation_consumed: 0 }
-      : allocation),
+    allocations: allocations.rows.map(allocation => {
+      // An existing share is usable as-is. Re-entering the legacy preparation
+      // route on a cart reverted to draft must check the original reservation.
+      const recheckingCart = row.statut === "DRAFT" && row.reservation_cart
+      const current = allocation.reservation_held && !recheckingCart
+        ? { ...allocation, reservation_quantity: allocation.quantite, reservation_consumed: 0 }
+        : allocation
+      // Les BL du panier antérieurs au rattachement PICK_CONFIRMED ont la
+      // preuve sur l'allocation. Une annulation explicite garde la priorité.
+      if (row.reservation_cart && !current.pick_confirmed && !current.pick_reset && current.verified_by &&
+          isVerifiedCartAllocation({ ...current, reservation_consumed: current.consumed_before_departure })) {
+        return { ...current, pick_confirmed: true, pick_confirmed_at: current.verified_at }
+      }
+      return current
+    }),
     document_pack: pack.rows[0] ?? null,
     acknowledgement_sources: acknowledgementSources,
     contract_boundary: await readDeliveryContractBoundary(client, bonLivraisonId),
@@ -386,7 +422,7 @@ function buildPreview(
 ): BonLivraisonShipmentPreview {
   const blockers: ShipmentPreviewBlocker[] = []
   if (snapshot.contract_boundary.blocker) blockers.push(snapshot.contract_boundary.blocker)
-  blockers.push(...snapshot.prepayment.blockers)
+  blockers.push(...snapshot.prepayment.blockers, ...(snapshot.final_shipment_blockers ?? []))
   const byLine = new Map<string, AllocationRow[]>()
   for (const allocation of snapshot.allocations) {
     const rows = byLine.get(allocation.bon_livraison_ligne_id) ?? []
@@ -524,6 +560,15 @@ function buildPreview(
         code: "ALLOCATION_ALREADY_SHIPPED",
         message: "L’allocation est déjà liée à une sortie de stock.",
         allocation_id: allocation.id,
+      })
+    }
+    if (enforcePicking && snapshot.header.reservation_cart && snapshot.header.statut === "READY"
+      && !isVerifiedCartAllocation({ ...allocation, reservation_consumed: allocation.consumed_before_departure })) {
+      blockers.push({
+        code: "LOT_VERIFICATION_REQUIRED",
+        message: "Vérifiez le lot et la quantité de ce départ avant expédition.",
+        allocation_id: allocation.id,
+        line_id: allocation.bon_livraison_ligne_id,
       })
     }
     if (enforcePicking && !allocation.pick_confirmed) {
@@ -730,15 +775,47 @@ function adjustedForOwnReservation(
   }
 }
 
+export async function readShipmentPolicy(client: Queryable, bonLivraisonId: string, forUpdate = false) {
+  const snapshot = await loadShipmentSnapshot(client, bonLivraisonId, forUpdate)
+  if (!snapshot) return null
+  const qualityRelease = await repoGetDeliveryQualityRelease(bonLivraisonId, client)
+  if (snapshot.header.statut === "READY" && !hasMissingCustomerAcknowledgement(snapshot.acknowledgement_sources))
+    snapshot.final_shipment_blockers = await readFinalShipmentBlockers(client,bonLivraisonId)
+  const preview = buildPreview(snapshot, qualityRelease, true, true, true)
+  return { snapshot, qualityRelease, preview }
+}
+
+export async function assertShipmentLots(
+  client: PoolClient,
+  policy: NonNullable<Awaited<ReturnType<typeof readShipmentPolicy>>>
+): Promise<void> {
+  const { snapshot, qualityRelease } = policy
+  const groups = buildGroups(snapshot.allocations)
+  // The signed delivery-release aggregate is the shipping policy gate. Every
+  // allocation is already backed by an ACTIVE reservation, so the per-lot
+  // gate validates current Quality state without spending that entitlement a
+  // second time.
+  for (const group of groups) {
+    const historicalOldGroup = isStrictHistoricalOldDeliveryGroup(
+      group.allocations.map((allocation) => allocation.id),
+      qualityRelease
+    )
+    if (group.lot_id && !historicalOldGroup) {
+      await assertOperationalLotQualityEligibility({
+        client,
+        lotId: group.lot_id,
+        qty: 0,
+        unit: group.unite,
+        purpose: "RESERVE",
+      })
+    }
+  }
+}
+
 export async function repoGetLivraisonShipmentPreview(
   bonLivraisonId: string
 ): Promise<BonLivraisonShipmentPreview | null> {
-  return withDeliveryReadSnapshot(async tx => {
-    const snapshot = await loadShipmentSnapshot(tx, bonLivraisonId)
-    if (!snapshot) return null
-    const qualityRelease = await repoGetDeliveryQualityRelease(bonLivraisonId, tx)
-    return buildPreview(snapshot, qualityRelease, true, true, true)
-  })
+  return withDeliveryReadSnapshot(async tx => (await readShipmentPolicy(tx, bonLivraisonId))?.preview ?? null)
 }
 
 export async function prepareLivraisonInTransaction(
@@ -756,6 +833,22 @@ export async function prepareLivraisonInTransaction(
   if (snapshot.header.statut === "READY") return
   if (snapshot.header.statut !== "DRAFT") {
     throw new HttpError(409, "INVALID_TRANSITION", "Only a DRAFT delivery can be prepared")
+  }
+
+  if (reservationPolicy === "EXACT") {
+    const ordered = snapshot.allocations.filter(item => !item.reservation_id && item.stock_batch_id)
+      .sort((a,b) => Number(a.commande_ligne_affaire_allocation_id) - Number(b.commande_ligne_affaire_allocation_id)
+        || String(a.stock_batch_id).localeCompare(String(b.stock_batch_id)))
+    for (const item of ordered) {
+      const match = await matchManualOrderReservation(client, {
+        source: item.commande_ligne_affaire_allocation_id, batch: item.stock_batch_id,
+        article: item.article_id, location: item.location_id, lot: item.lot_id, quantity: item.quantite,
+      }, { allocationId: item.id, userId })
+      if (match) Object.assign(item, {
+        reservation_id: match, reservation_status: "ACTIVE", reservation_quantity: item.quantite,
+        reservation_consumed: 0, reservation_commande_ligne_affaire_allocation_id: item.commande_ligne_affaire_allocation_id,
+      })
+    }
   }
 
   const draftPreview = buildPreview({
@@ -905,6 +998,9 @@ export async function prepareLivraisonInTransaction(
             ON source.id = allocation.commande_ligne_affaire_allocation_id
           WHERE line.id = $6::uuid
             AND delivery.id = $9::uuid
+          ON CONFLICT (commande_ligne_affaire_allocation_id, stock_batch_id)
+            WHERE status = 'ACTIVE' AND commande_ligne_affaire_allocation_id IS NOT NULL AND stock_batch_id IS NOT NULL
+            DO NOTHING
           RETURNING id::text AS id
         `,
         [
@@ -921,7 +1017,7 @@ export async function prepareLivraisonInTransaction(
         ]
       )
       const reservationId = reservation.rows[0]?.id
-      if (!reservationId) throw new Error("Failed to create delivery stock reservation")
+      if (!reservationId) throw new HttpError(409, "DELIVERY_STOCK_ALREADY_RESERVED", "La réservation a changé. Actualisez le BL et vérifiez les affaires à livrer.")
       await client.query(
         `
           UPDATE public.bon_livraison_ligne_allocations
@@ -1249,10 +1345,9 @@ export async function repoShipLivraison(
       return { ...receipt.result_payload, idempotent_replay: true }
     }
 
-    const snapshot = await loadShipmentSnapshot(client, bonLivraisonId, true)
-    if (!snapshot) throw new HttpError(404, "BON_LIVRAISON_NOT_FOUND", "Bon de livraison not found")
-    const qualityRelease = await repoGetDeliveryQualityRelease(bonLivraisonId, client)
-    const preview = buildPreview(snapshot, qualityRelease, true, true, true)
+    const policy = await readShipmentPolicy(client, bonLivraisonId, true)
+    if (!policy) throw new HttpError(404, "BON_LIVRAISON_NOT_FOUND", "Bon de livraison not found")
+    const { snapshot, preview, qualityRelease } = policy
     if (
       !shipmentConfirmationMatches({
         expectedVersion: body.expected_version,
@@ -1281,25 +1376,7 @@ export async function repoShipLivraison(
     }
 
     const groups = buildGroups(snapshot.allocations)
-    // The signed delivery-release aggregate is the shipping policy gate. Every
-    // allocation is already backed by an ACTIVE reservation, so the per-lot
-    // gate validates current Quality state without spending that entitlement a
-    // second time.
-    for (const group of groups) {
-      const historicalOldGroup = isStrictHistoricalOldDeliveryGroup(
-        group.allocations.map((allocation) => allocation.id),
-        qualityRelease
-      )
-      if (group.lot_id && !historicalOldGroup) {
-        await assertOperationalLotQualityEligibility({
-          client,
-          lotId: group.lot_id,
-          qty: 0,
-          unit: group.unite,
-          purpose: "RESERVE",
-        })
-      }
-    }
+    await assertShipmentLots(client, policy)
     const states = await lockStockStates(
       client,
       groups.map((group) => ({

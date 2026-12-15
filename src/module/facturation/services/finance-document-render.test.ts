@@ -278,6 +278,19 @@ describe("facture — rendu reel", () => {
     const bytes=await renderFinanceDocument({...FACTURE,invoiceTypeCode:386});
     expect(drawnPages(bytes).join('\n')).toMatch(/FACTURE D.ACOMPTE/i);
   });
+  it("rattache chaque ligne au bon, au numéro de commande et à la référence acheteur sans imprimer d’identifiant technique", async () => {
+    const input: FinanceDocumentInput = {
+      ...FACTURE,
+      lines: [
+        ligne({ designation: "Pièce gauche", deliveryReference: { delivery_number: "BL-0031", order_number: "CMD-3201", customer_reference: "A-651" } }),
+        ligne({ designation: "Pièce droite", deliveryReference: { delivery_number: "BL-0032", order_number: "CMD-3202", customer_reference: "B-776" } }),
+      ],
+    };
+    const text = drawnText(await renderFinanceDocument(input)).replace(/\s+/g, " ");
+    expect(text).toMatch(/BL-0031.*CMD-3201.*A-651.*BL-0032.*CMD-3202.*B-776/);
+    expect(text).not.toContain("source_line_id");
+  }, 60_000);
+
   it("affiche les quantités et taux sans les zéros de stockage, sans modifier l'instantané", async () => {
     const input: FinanceDocumentInput = {
       ...FACTURE,

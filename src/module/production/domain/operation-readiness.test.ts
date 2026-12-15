@@ -102,3 +102,20 @@ describe("Lancement des bruts utilisables",()=>{
     expect(evaluateOperationReadiness({...base,permitCoveredBlanks:true,wholeOfMaterialBlockers:["Origine interdite"]}).canStart).toBe(false)
   })
 })
+
+describe("Règle de découpe et unité du manque", () => {
+  it.each([
+    ["PENDING", "Confirmez la règle de débit"],
+    ["PIECES", "3 sur 10 pièces nécessaires"],
+    [undefined, "3 sur 10 bruts nécessaires"],
+  ] as const)("exprime les contraintes dans la bonne unité (%s)", (quantityUnit, expected) => {
+    const result = evaluateOperationReadiness({
+      ...base, targetQuantity: 10,
+      materials: [{ label: "Barre", quantityUnit, availableBlanks: 3, allowPartial: false, blockers: [] }],
+    });
+    const error = result.blockers.find(({code}) => code === "FULL_MATERIAL_REQUIRED");
+    expect(error?.message).toContain(expected);
+    if (quantityUnit === "PENDING") expect(error?.message).not.toContain("10");
+    expect(result.canStart).toBe(false);
+  });
+});

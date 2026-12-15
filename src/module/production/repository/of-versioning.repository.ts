@@ -945,7 +945,7 @@ export type ArRecalageRow = {
 const AR_SELECT = `
   SELECT d.id::text                  AS id,
          d.client_id::text            AS client_id,
-         c.nom_client                 AS client_nom,
+         COALESCE(NULLIF(btrim(c.company_name),''), NULLIF(concat_ws(' ',c.individual_first_name,c.individual_last_name),''), c.client_code) AS client_nom,
          d.commande_id::int           AS commande_id,
          NULL::int                    AS commande_ligne_id,
          d.affaire_id::int            AS affaire_id,

@@ -82,7 +82,7 @@ export async function repoGetClientById(clientId: string, options: ClientReadOpt
       c.electronic_address_scheme, c.electronic_address_value,
       c.electronic_address_directory_entry_id,
       c.electronic_address_verified_at::text AS electronic_address_verified_at,
-      c.status, c.blocked, c.reason, c.creation_date,
+      c.status, c.blocked, c.reason, c.creation_date, c.archived_at::text AS archived_at,
       c.updated_at::text AS updated_at,
       c.observations, c.provided_documents_id,
       (to_jsonb(c)->>'planning_dependency_current_pct')::float8 AS planning_dependency_current_pct,
@@ -172,6 +172,7 @@ export async function repoGetClientById(clientId: string, options: ClientReadOpt
       vat_number: r.vat_number ?? null,
       naf_code: r.naf_code ?? null,
       status: r.status,
+      archived_at:r.archived_at??null,
       blocked: !!r.blocked,
       reason: r.reason ?? null,
       creation_date: r.creation_date,
@@ -323,7 +324,7 @@ export async function repoListClients(q: string, limit = 25) {
       c.electronic_address_scheme, c.electronic_address_value,
       c.electronic_address_directory_entry_id,
       c.electronic_address_verified_at::text AS electronic_address_verified_at,
-      c.status, c.blocked, c.reason, c.creation_date,
+      c.status, c.blocked, c.reason, c.creation_date, c.archived_at::text AS archived_at,
       c.observations, c.provided_documents_id,
       -- Champs compta — lecture défensive (PK client_id → dépendance fonctionnelle OK sous GROUP BY).
       NULLIF(btrim(to_jsonb(c)->>'compte_tiers'), '') AS compte_tiers,
@@ -397,6 +398,7 @@ export async function repoListClients(q: string, limit = 25) {
     naf_code: string | null;
     status: string;
     blocked: boolean | null;
+    archived_at: string | null;
     reason: string | null;
     creation_date: string;
     observations: string | null;

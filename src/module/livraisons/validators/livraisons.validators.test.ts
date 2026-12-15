@@ -21,6 +21,13 @@ describe("preparationCartQuerySchema", () => {
     })
   })
 
+  it("limite la préparation manuelle à une ligne de commande identifiée", () => {
+    expect(preparationCartQuerySchema.parse({ manual_commande_ligne_id: "136" }).manual_commande_ligne_id).toBe(136)
+    for (const id of ["", "0", "-2", "1.5", "9007199254740993"]) {
+      expect(preparationCartQuerySchema.safeParse({ manual_commande_ligne_id: id }).success).toBe(false)
+    }
+  })
+
   it("refuse un filtre de base inconnu", () => {
     expect(() => preparationCartQuerySchema.parse({ source_scope: "LEGACY" })).toThrow()
   })

@@ -30,7 +30,8 @@ export async function readClientContractCoverageTx(tx: Pick<PoolClient, 'query'>
   const start = query.start_month ?? clock.month;
   const periods = (await tx.query<CoveragePeriod>(CONTRACT_COVERAGE_PERIODS_SQL, [start + '-01', query.months])).rows;
   const demandSource = await readContractCoverageDemands(tx, articles, periods);
-  const stock = await readContractCoverageStock(tx, articles.map(article => article.article_id));
+  const stock = await readContractCoverageStock(tx, articles.map(article => article.article_id),
+    { contractId, demands: demandSource.demands });
   const production = await readContractCoverageProduction(tx, { articleIds: articles.map(article => article.article_id),
     now: new Date(clock.now).toISOString(), endDate: periods.at(-1)!.end_date });
   const allSources = [...stock.sources, ...production.sources];

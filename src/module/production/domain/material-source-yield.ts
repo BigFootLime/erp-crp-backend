@@ -9,6 +9,8 @@ export function materialSourceYields(input: {
   scrap: number;
   varianceReason?: string | null;
   requirePhysicalMinimum?: boolean;
+  /** Quantities are in pieces for multi-material cuts with different yields. */
+  piecesPerBlank?: number;
   sources: Array<{ id: string; quantity: number; groupKey?: string; yield?: { good: number; scrap: number };
     bars?:Array<{barId:string;quantity:number;yield?:{good:number;scrap:number}}> }>;
 }):Array<{id:string;good:number;scrap:number}> {
@@ -52,8 +54,17 @@ export function materialSourceYields(input: {
     const group=groups.get(source.groupKey)??{good:0,scrap:0,quantity:0};
     groups.set(source.groupKey,{good:group.good+source.good,scrap:group.scrap+source.scrap,quantity:quantity(group.quantity+source.quantity)});
   }
+  const rate=input.piecesPerBlank??1;
+  let incomplete=0;
   for (const source of groups.values()) {
-    const expected = quantity((source.good + source.scrap) * (input.rule.unitsPerBlank + input.rule.kerfPerBlank));
+    const pieces=source.good+source.scrap;
+    // Never combine two half blanks cut from separate bars. At most one
+    // incomplete group is allowed, and only on the last debit of the order.
+    if (input.piecesPerBlank && pieces%rate && (++incomplete>1 || !( (input.good+input.scrap)%rate )))
+      throw new HttpError(422,'MIXED_CUT_BAR_GROUP','Regroupez les pièces par brut entier sur chaque barre. Seule la dernière barre du solde peut porter le reliquat.');
+    const expected = quantity(Math.ceil(pieces/rate) * (input.rule.unitsPerBlank + input.rule.kerfPerBlank));
+    if(input.piecesPerBlank && quantity(source.quantity)<expected)
+      throw new HttpError(422,'MIXED_CUT_LENGTH_REQUIRED','La longueur de chaque barre doit couvrir les bruts entiers nécessaires pour cette matière.');
     if (input.requirePhysicalMinimum && quantity(source.quantity) < expected)
       throw new HttpError(422, 'MATERIAL_BAR_SURPLUS_CAPACITY', 'La longueur coupée sur chaque barre doit couvrir tous ses bruts, surplus compris.');
     if (quantity(source.quantity) === expected) continue;

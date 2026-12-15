@@ -1,3 +1,6 @@
+import { executionSources } from "../../commande-client/repository/commande-client-execution.sql";
+import { readUnplannedAssemblyInputs } from "./assembly-schedule-inputs";
+import { planningOwner } from "../../production/repository/machining-series.sql";
 import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 import type { PoolClient } from "pg";
 import { readOfDossierTx } from "../../production/repository/of-dossier.repository";
@@ -55,7 +58,7 @@ export async function readScheduleConfirmationStates(tx: Pick<PoolClient, "query
                ) ORDER BY e.start_ts,e.end_ts,e.machine_id,e.poste_id,e.operator_id)
                  FILTER (WHERE e.archived_at IS NULL AND e.status<>'CANCELLED') AS committed,
                max(e.updated_at) AS changed_at
-        FROM public.planning_events e WHERE e.of_operation_id=op.id
+        FROM public.planning_events e WHERE e.of_operation_id=${planningOwner("op")}
       ) events ON true
       LEFT JOIN public.planning_tasks ext ON ext.operation_id=op.id AND events.committed IS NULL
         AND ${subcontractOperationSql("op", "s")}
@@ -106,6 +109,18 @@ export async function confirmOfScheduleTx(tx: PoolClient, ofId: number, actorId:
     [ofId],
   );
   const status = locked.rows[0]?.status;
+  if (status === "TERMINE" || status === "CLOTURE") {
+    // Reconcile legacy demand after a consolidated OF has already finished.
+    // No reopening, re-planning or early closure of its remaining sources.
+    const allDone = (await tx.query(`
+      SELECT 1 FROM (${executionSources}) s WHERE producer_id=$1
+      AND EXISTS(SELECT 1 FROM public.of_operations op WHERE op.of_id=$1 AND op.status='DONE')
+      AND NOT EXISTS(SELECT 1 FROM public.of_operations op WHERE op.of_id=$1
+        AND op.status::text NOT IN ('DONE','CANCELLED') AND (op.revision_id IS NULL OR EXISTS(
+          SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE')))
+      LIMIT 1`,[ofId])).rows.length;
+    if(allDone) return {kind:"ALREADY_CONFIRMED"};
+  }
   if (!status || !["BROUILLON", "PLANIFIE", "EN_COURS", "EN_PAUSE"].includes(status)) {
     return { kind: "BLOCKED", reason: "OF_INACTIVE", missingPhases: [] };
   }
@@ -121,6 +136,10 @@ export async function confirmOfScheduleTx(tx: PoolClient, ofId: number, actorId:
     return !operation.planned || !operation.start || !operation.end || !(Date.parse(operation.end) > Date.parse(operation.start));
   })
     .map(operation => operation.phase);
+  if (operations.length && !missingPhases.length) {
+    const issues = await readUnplannedAssemblyInputs(tx, "of", ofId);
+    missingPhases.push(...new Set(issues.map(issue => issue.phase)));
+  }
   if (!operations.length || missingPhases.length) {
     return { kind: "BLOCKED", reason: "OPERATIONS_NOT_FULLY_PLANNED", missingPhases };
   }

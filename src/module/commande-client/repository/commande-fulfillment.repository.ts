@@ -1,10 +1,11 @@
+import { orderExecutionIds } from "./commande-client-execution.sql";
 import type { PoolClient } from "pg";
 
 import { HttpError } from "../../../utils/httpError";
 import { repoEnsureCommandeWorkflowStatus } from "./commande-client.repository";
 import { reconcileCommandeProductionMilestonesInTransaction } from "./commande-production-milestone.repository";
 import { reconcileCommandeQualityMilestoneInTransaction } from "./commande-quality-milestone.repository";
-import { loadCommandeFulfillmentState } from "./commande-fulfillment-guards.repository";
+import { assertCommandeQualityReleased, loadCommandeFulfillmentState } from "./commande-fulfillment-guards.repository";
 
 export {
   assertCommandeFullyInvoiced,
@@ -18,13 +19,8 @@ export {
 
 type Queryable = Pick<PoolClient, "query">;
 
-/** Reconcile every order represented by the BL, including grouped deliveries. */
-export async function syncCommandesAfterShipment(
-  tx: Queryable,
-  deliveryId: string,
-  userId: number
-): Promise<void> {
-  const orders = await tx.query<{ commande_id: number }>(
+async function orderIdsForShipment(tx: Queryable, deliveryId:string) {
+  return tx.query<{ commande_id: number }>(
     `SELECT DISTINCT COALESCE(order_line.commande_id, delivery.commande_id)::int AS commande_id
      FROM public.bon_livraison delivery
      LEFT JOIN public.bon_livraison_ligne delivery_line ON delivery_line.bon_livraison_id = delivery.id
@@ -34,6 +30,69 @@ export async function syncCommandesAfterShipment(
      ORDER BY commande_id`,
     [deliveryId]
   );
+}
+async function hasUrgentTransfer(tx: Queryable,commandeId:number,pendingDeliveryId?:string) {
+    const urgent = await tx.query(
+      `SELECT 1 FROM public.bon_livraison_ligne_allocations item
+       JOIN public.bon_livraison_ligne line ON line.id = item.bon_livraison_ligne_id
+       JOIN public.bon_livraison bl ON bl.id = line.bon_livraison_id
+       JOIN public.commande_ligne_affaire_allocation allocation ON allocation.id = item.commande_ligne_affaire_allocation_id
+       JOIN public.delivery_urgency_transfers transfer ON transfer.beneficiary_reservation_id = item.reservation_id
+       JOIN public.delivery_urgency_requests request ON request.withdrawn_id = transfer.withdrawal_id
+         AND request.beneficiary_allocation_id = allocation.id
+       WHERE allocation.commande_id = $1 AND request.status = 'WITHDRAWN'
+         AND ((bl.statut IN ('SHIPPED','DELIVERED') AND item.qty_consumed > 0)
+          ${pendingDeliveryId ? "OR (bl.id=$2::uuid AND bl.statut='READY' AND item.quantite>0)" : ""})
+         AND NOT EXISTS (SELECT 1 FROM public.commande_client_workflow_checkpoint
+           WHERE commande_id = $1 AND status = 'blocked')
+       LIMIT 1`, pendingDeliveryId ? [commandeId,pendingDeliveryId] : [commandeId],
+    );
+    return urgent.rows.length>0;
+}
+
+/** Model just the lines from the READY delivery being inspected. Another
+ * prepared delivery is not a shipment. Preserve the special urgent-stock
+ * transition and the normal release check, without posting any milestone. */
+export async function readFinalShipmentBlockers(tx: Queryable, deliveryId: string) {
+  const blockers: Array<{ code: string; message: string; of_id?: number }> = [];
+  const orders = await orderIdsForShipment(tx,deliveryId);
+  for (const {commande_id: orderId} of orders.rows) {
+    const status = (await tx.query<{ nouveau_statut:string }>(
+      `SELECT nouveau_statut FROM public.commande_historique WHERE commande_id = $1
+       ORDER BY date_action DESC,id DESC LIMIT 1`, [orderId])).rows[0]?.nouveau_statut;
+    if (!status || !["AR_ENVOYE","EN_PRODUCTION","PRODUCTION_TERMINEE","CONTROLE_QUALITE"].includes(status)) continue;
+    const state = await loadCommandeFulfillmentState(tx, orderId, deliveryId);
+    if (!state.fully_shipped) continue;
+    if ((status==="AR_ENVOYE" || status==="EN_PRODUCTION") &&
+        await hasUrgentTransfer(tx,orderId,deliveryId)) continue;
+    const remaining = await tx.query<{id:number; numero:string}>(`
+      SELECT id::int,numero FROM public.ordres_fabrication
+      WHERE id IN (${orderExecutionIds}) AND statut::text NOT IN ('TERMINE','CLOTURE')
+      ORDER BY id`,[orderId]);
+    if (remaining.rows.length) {
+      for (const of of remaining.rows) if (!blockers.some(item=>item.of_id===of.id)) {
+        blockers.push({code:"PRODUCTION_NOT_COMPLETE",of_id:of.id,
+          message:`Ce départ solde la commande. Terminez l’OF ${of.numero} avant de confirmer l’expédition.`});
+      }
+      continue;
+    }
+    try {
+      await assertCommandeQualityReleased(tx, orderId);
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.code !== "QUALITY_RELEASE_REQUIRED") throw error;
+      blockers.push({code:error.code,message:error.message});
+    }
+  }
+  return blockers;
+}
+
+/** Reconcile every order represented by the BL, including grouped deliveries. */
+export async function syncCommandesAfterShipment(
+  tx: Queryable,
+  deliveryId: string,
+  userId: number
+): Promise<void> {
+  const orders = await orderIdsForShipment(tx,deliveryId);
   // Stable order matches invoice synchronization and serializes partial shipments.
   for (const row of orders.rows) {
     await syncCommandeAfterShipment(tx, Number(row.commande_id), userId);
@@ -66,21 +125,7 @@ export async function syncCommandeAfterShipment(
   if (previous === "AR_ENVOYE" || previous === "EN_PRODUCTION") {
     // After a full shipment, a withdrawn reservation is proof that the order
     // was served from stock even though its original OF is still open.
-    const urgent = await tx.query(
-      `SELECT 1 FROM public.bon_livraison_ligne_allocations item
-       JOIN public.bon_livraison_ligne line ON line.id = item.bon_livraison_ligne_id
-       JOIN public.bon_livraison bl ON bl.id = line.bon_livraison_id
-       JOIN public.commande_ligne_affaire_allocation allocation ON allocation.id = item.commande_ligne_affaire_allocation_id
-       JOIN public.delivery_urgency_transfers transfer ON transfer.beneficiary_reservation_id = item.reservation_id
-       JOIN public.delivery_urgency_requests request ON request.withdrawn_id = transfer.withdrawal_id
-         AND request.beneficiary_allocation_id = allocation.id
-       WHERE allocation.commande_id = $1 AND request.status = 'WITHDRAWN'
-         AND bl.statut IN ('SHIPPED','DELIVERED') AND item.qty_consumed > 0
-         AND NOT EXISTS (SELECT 1 FROM public.commande_client_workflow_checkpoint
-           WHERE commande_id = $1 AND status = 'blocked')
-       LIMIT 1`, [commandeId],
-    );
-    if (urgent.rows.length) {
+    if (await hasUrgentTransfer(tx,commandeId)) {
       await repoEnsureCommandeWorkflowStatus({
         tx, commande_id: commandeId, nouveau_statut: "PRET_LIVRAISON", cause: "urgent_stock_shipment",
         commentaire: "Commande couverte par le stock après prélèvement urgent et AR envoyé",
@@ -94,7 +139,7 @@ export async function syncCommandeAfterShipment(
            AND checkpoint_code IN ('production_launch','production_completion','quality_control')`,
         [commandeId, userId],
       );
-    } else if (previous === "EN_PRODUCTION") {
+    } else {
       await reconcileCommandeProductionMilestonesInTransaction({
         client: tx, actorUserId: userId, orderIds: [commandeId],
       });

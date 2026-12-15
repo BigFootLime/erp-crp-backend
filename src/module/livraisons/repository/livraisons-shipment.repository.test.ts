@@ -224,6 +224,7 @@ describe("prepareLivraisonInTransaction", () => {
             id: "44444444-4444-4444-8444-444444444444",
             numero: "BL-00000001",
             statut: "DRAFT",
+            reservation_cart: false,
             row_version: 1,
             commande_id: "12",
             affaire_id: "7",

@@ -9,6 +9,15 @@ import { createCommandeListReadRepository } from "./commande-list-read.repositor
 import { listCommandesQuerySchema } from "../validators/commande-client.validators";
 
 describe("commande list read owner", () => {
+  it("reports all open orders for the requested client, irrespective of pagination",async()=>{
+    const query=vi.fn().mockResolvedValueOnce({rows:[{total:31,open_count:17,open_ttc:1200.39}]}).mockResolvedValueOnce({rows:[]});
+    const owner=createCommandeListReadRepository({pool:{query} as unknown as Pool,
+      normalizedCommandeStatusSql:vi.fn(()=>"'ATTENTE_STOCK'"),toInt:Number});
+    expect(await owner.repoListCommandes({page:2,pageSize:5,client_id:"002",sortBy:"numero",sortDir:"asc"}))
+      .toMatchObject({total:31,commercial_open:{count:17,total_ttc:1200.39}});
+    expect(query.mock.calls[0][0]).toContain("COUNT(*) FILTER");
+    expect(query.mock.calls[0][1]).toContain("002");
+  });
   it("preserves count/data query order, pagination defaults and mapped integer ids", async () => {
     const lineSummary = { total: 1, items: [{ reference: "PL-42", indice: "A", designation: "Bride" }] };
     const query = vi.fn()
@@ -132,7 +141,16 @@ describe("commande list extraction proof", () => {
     const base = readHistoricalRepositoryFixture("commandeClientBeforeCreation");
     const owner = readFileSync(path.join(process.cwd(), "src/module/commande-client/repository/commande-list-read.repository.ts"), "utf8");
     const facade = readFileSync(path.join(process.cwd(), "src/module/commande-client/repository/commande-client.repository.ts"), "utf8");
-    expect(body(owner, "repoListCommandes", true).split("const dataSql")[0])
+    const count = body(owner, "repoListCommandes", true).split("const dataSql")[0];
+    // The total and filtering must stay identical. Only a client-scoped request adds open order aggregates.
+    expect(count).toContain("Boolean(filters.client_id?.trim())");
+    expect(count).toContain("NOT IN ('FACTURE','MIS_EN_STOCK','ARCHIVE','ANNULE')");
+    expect(count).toContain("AS open_count");
+    expect(count).toContain("AS open_ttc");
+    expect(count
+      .replace(/  \/\/ The client dashboard[\s\S]*?(?=  const countSql)/, "")
+      .replace(/AS total\$\{withSummary[\s\S]*?: ""\}/, "AS total")
+      .replace("total: number; open_count?: number; open_ttc?: number", "total: number"))
       .toBe(body(base, "repoListCommandes").split("const dataSql")[0]);
     expect(facade).toMatch(/export async function repoListCommandes\(filters: ListCommandesQueryDTO\)/);
     expect(facade).toContain("return commandeListReadRepository.repoListCommandes(filters);");
