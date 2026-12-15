@@ -8,6 +8,7 @@ import {evaluateOfPreparation,preparationAudit} from "./production-preparation.r
 import type {AuditContext} from "./production.repository";
 import {readForecastState} from '../../planning/repository/planning-forecast.repository';
 import {earliestReplenishmentTarget,readReplenishmentPlanningTargets} from '../../planning/repository/planning-replenishment-targets.repository';
+import { pendingOfDocumentReview, readCurrentOfDocuments } from "./of-dossier-documents.repository";
 import { COMMITTED_OPERATION_JOINS } from "./of-operation-progress.sql";
 
 export type DossierDb=Pick<PoolClient,"query">;
@@ -32,7 +33,7 @@ export async function readOfDossierTx(tx:DossierDb,id:number) {
     WHERE p.of_id=$1 AND(p.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=p.revision_id AND r.statut='ACTIVE'))
     ORDER BY p.phase,p.id`,[id])).rows;
   const validation=(await tx.query(`SELECT id::text,source_hash,decided_at::text,decided_by,invalidated_at::text,invalidation_reason
-    FROM public.of_dossier_validations WHERE of_id=$1 ORDER BY decided_at DESC,id DESC LIMIT 1`,[id])).rows[0]??null;
+    FROM public.of_dossier_validations WHERE of_id=$1 ORDER BY (invalidated_at IS NULL) DESC,decided_at DESC,id DESC LIMIT 1`,[id])).rows[0]??null;
   const facts:DossierFacts={id,status:row.status,technicalReadiness:row.technical_readiness,technicalHash:row.technical_snapshot_sha256,
     revision:row.piece_technique_version_id,quantity:row.quantite_lancee,operations};
   const dossier=evaluateDossier(facts,validation);
@@ -53,29 +54,44 @@ export async function readOfDossierTx(tx:DossierDb,id:number) {
     dates:{customerDue:row.customer_due,internalDue,committedStart:starts[0]??null,committedEnd:ends.at(-1)??null,
       forecastEnd:forecast?.end??null,actualStart:row.date_lancement_reelle,actualEnd:row.date_fin_reelle}};
 }
+// The explicit review has its own optimistic token. Material coverage and the
+// frozen technical definition retain their existing fingerprints.
+export async function readReviewDossierTx(tx:DossierDb,id:number) {
+  const dossier=await readOfDossierTx(tx,id);
+  const ofDocuments=await readCurrentOfDocuments(tx,id);
+  const version=ofDocuments.length
+    ? createHash("sha256").update(JSON.stringify([dossier.version,ofDocuments])).digest("hex")
+    : dossier.version;
+  return {...dossier,ofDocuments,version};
+}
 export async function repoOfDossier(id:number) {
   const tx=await pool.connect();
   try {
     await tx.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    const result=await materialWorkflowEnabled(tx)?await readOfDossierTx(tx,id):{enabled:false as const};
+    const result=await materialWorkflowEnabled(tx)?await readReviewDossierTx(tx,id):{enabled:false as const};
     await tx.query("COMMIT");
     return result;
   } catch(error) {await tx.query("ROLLBACK");throw error;} finally {tx.release();}
 }
-export async function completePreparedDossierTx(tx:DossierDb,id:number,audit:AuditContext,current?:Awaited<ReturnType<typeof readOfDossierTx>>) {
-  current ??= await readOfDossierTx(tx,id);
+export async function completePreparedDossierTx(tx:DossierDb,id:number,audit:AuditContext,current?:Awaited<ReturnType<typeof readReviewDossierTx>>) {
+  const initialValidation=!current;
+  current ??= await readReviewDossierTx(tx,id);
+  if (initialValidation && pendingOfDocumentReview(current.invalidationReason))
+    throw new HttpError(409,"DOSSIER_CHANGED","Relisez les documents de l’OF et revalidez le dossier.");
   if (!current.operations.length) throw new HttpError(422,'GAMME_REQUIRED','Le dossier doit contenir au moins une opération.');
     if(!current.canComplete) throw new HttpError(409,"DOSSIER_INCOMPLETE","Validez la définition technique avant de passer le dossier à Complet.",{blockers:current.blockers});
     const preparation=await evaluateOfPreparation(tx,id);
     if(!preparation.ready) throw new HttpError(409,"DOSSIER_TECHNICAL_CHANGED","La préparation technique doit être revue.",{items:preparation.items});
     if(current.status!=="COMPLETE"){
       await tx.query("UPDATE public.of_dossier_validations SET invalidated_at=COALESCE(invalidated_at,now()),invalidation_reason=COALESCE(invalidation_reason,'Nouvelle validation du dossier.') WHERE of_id=$1 AND invalidated_at IS NULL",[id]);
-      await tx.query(`INSERT INTO public.of_dossier_validations(of_id,source_hash,planning_revision,evidence,decided_by)
-        SELECT $1,$2,revision,$3::jsonb,$4 FROM public.planning_central_settings WHERE singleton`,[id,current.sourceHash,JSON.stringify({planning:current.planning,operations:current.operations,preparationHash:preparation.source_hash,rulesVersion:preparation.rules_version,warnings:preparation.warnings}),audit.user_id]);
+      await tx.query(`INSERT INTO public.of_dossier_validations(of_id,source_hash,planning_revision,evidence,decided_by,decided_at)
+        SELECT $1,$2,revision,$3::jsonb,$4,clock_timestamp() FROM public.planning_central_settings WHERE singleton`,[id,current.sourceHash,JSON.stringify({
+          ofDocuments:current.ofDocuments,ofDocumentRevision:preparation.of.version_id,planning:current.planning,operations:current.operations,preparationHash:preparation.source_hash,rulesVersion:preparation.rules_version,warnings:preparation.warnings}),audit.user_id]);
       // Never changes execution status or actual dates.
-      await preparationAudit(tx,audit,id,"production.of.dossier.complete",{sourceHash:current.sourceHash,operations:current.planning.total});
+      await preparationAudit(tx,audit,id,"production.of.dossier.complete",{sourceHash:current.sourceHash,operations:current.planning.total,
+        documentVersions:current.ofDocuments.map(file=>file.version_id)});
     }
-  return readOfDossierTx(tx,id);
+  return readReviewDossierTx(tx,id);
 }
 
 export async function repoCompleteOfDossier(id:number,body:{expectedVersion:string;idempotencyKey:string;materialReviewVersion?:string},audit:AuditContext) {
@@ -92,9 +108,9 @@ export async function repoCompleteOfDossier(id:number,body:{expectedVersion:stri
         throw new HttpError(409,"IDEMPOTENCY_KEY_REUSED","Cette action a déjà été utilisée avec un autre contenu.");
       return replay.response;
     }
-    const current=await readOfDossierTx(tx,id);
+    const current=await readReviewDossierTx(tx,id);
     if(current.version!==body.expectedVersion) throw new HttpError(409,"DOSSIER_CHANGED","Le dossier a changé. Relis ses conséquences avant de valider.");
-    const response={...await completePreparedDossierTx(tx,id,audit),materialDrafts:[]};
+    const response={...await completePreparedDossierTx(tx,id,audit,current),materialDrafts:[]};
     await tx.query("INSERT INTO public.of_material_commands(idempotency_key,actor_id,of_id,command_type,payload_hash,response) VALUES($1::uuid,$2,$3,'COMPLETE',$4,$5::jsonb)",[body.idempotencyKey,audit.user_id,id,payloadHash,JSON.stringify(response)]);
     return response;
   });

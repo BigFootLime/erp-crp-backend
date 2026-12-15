@@ -90,8 +90,9 @@ export async function assertSubcontractPurchaseReadyTx(tx: Db, orderId: string) 
             : line.material_origin_id !== null)
             throw new HttpError(409, 'SUBCONTRACT_ORIGIN_CHANGED', 'Les origines matière ne correspondent plus à la ligne préparée.', { lineId: line.id });
         const predecessors = await readSubcontractPredecessorsTx(tx, line.operation_id);
-        const total = Number((await tx.query(`SELECT COALESCE(sum(l.quantite),0)::float8 AS quantity FROM public.subcontract_purchase_origins p
+        const total = Number((await tx.query(`SELECT COALESCE(sum(COALESCE(fee.qty_planned,l.quantite)),0)::float8 AS quantity FROM public.subcontract_purchase_origins p
       JOIN public.commande_fournisseur_ligne l ON l.id=p.line_id JOIN public.commande_fournisseur c ON c.id=l.commande_id
+      LEFT JOIN public.subcontract_work_packages fee ON fee.supplier_order_line_id=l.id AND fee.billing_mode='FLAT_FEE'
       WHERE p.operation_id=$1::uuid AND p.preparation_snapshot->'purchase'->>'id'=$2
         AND l.statut_ligne='ACTIVE' AND c.statut<>'ANNULEE'`, [line.operation_id, line.purchase_id])).rows[0].quantity);
         assertSubcontractQuantityCeiling(total, line.of_quantity, predecessors);

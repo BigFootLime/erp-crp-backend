@@ -25,6 +25,9 @@ describe.skipIf(!enabled)('ressources de travail — PostgreSQL isolé, aucun en
    CREATE TABLE IF NOT EXISTS public.of_revisions(id uuid PRIMARY KEY,statut text);
    ALTER TABLE public.of_operations ADD COLUMN IF NOT EXISTS revision_id uuid;
    CREATE TABLE IF NOT EXISTS public.pieces_techniques_operations(id uuid PRIMARY KEY,type_operation text);
+   ALTER TABLE public.pieces_techniques_operations ADD COLUMN IF NOT EXISTS machine_id uuid, ADD COLUMN IF NOT EXISTS machine_ids uuid[],
+     ADD COLUMN IF NOT EXISTS machine_family_code text, ADD COLUMN IF NOT EXISTS cf_id uuid;
+   CREATE TABLE IF NOT EXISTS public.centres_frais(id uuid PRIMARY KEY, code text,type_cf text,statut text,machine_family_code text,archived_at timestamptz);
    CREATE TABLE IF NOT EXISTS public.erp_settings(key text PRIMARY KEY,value_json jsonb,updated_at timestamptz DEFAULT now());
    CREATE TABLE IF NOT EXISTS public.users(id integer PRIMARY KEY,name text,surname text,username text);
    CREATE TABLE IF NOT EXISTS public.piece_version_programming_tasks(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),piece_technique_version_id uuid,assignee_id integer,estimated_hours numeric,status text NOT NULL DEFAULT 'TODO',program_reference text,completed_at timestamptz,completed_by integer,updated_by integer,updated_at timestamptz DEFAULT now(),of_id bigint,
@@ -41,7 +44,7 @@ describe.skipIf(!enabled)('ressources de travail — PostgreSQL isolé, aucun en
  });
  afterAll(async()=>{await db.end();});
  beforeEach(async()=>{
-  await db.query(`TRUNCATE public.postes,public.machines,public.production_maintenance_holds,public.ordres_fabrication,public.of_operations,public.pieces_techniques_operations,
+  await db.query(`TRUNCATE public.centres_frais,public.postes,public.machines,public.production_maintenance_holds,public.ordres_fabrication,public.of_operations,public.pieces_techniques_operations,
    public.erp_settings,public.users,public.piece_version_programming_tasks,public.programmations,public.planning_central_settings,public.programmation_calendars,public.planning_resource_calendars,public.planning_resource_absences,public.planning_events,public.programmation_calendar_closures`);
   await db.query('INSERT INTO public.postes VALUES($1,\'DECOUPE\',\'Découpe\',NULL,true,NULL),($2,\'CONTROLE\',\'Contrôle\',NULL,true,NULL),($3,\'EMBALLAGE\',\'Emballage\',NULL,true,NULL)',[id(1),id(2),id(3)]);
   await db.query('INSERT INTO public.machines VALUES($1,\'F1\',\'Fraiseuse\',\'F\',\'ACTIVE\',true,true,NULL)',[id(4)]);
@@ -100,6 +103,23 @@ describe.skipIf(!enabled)('ressources de travail — PostgreSQL isolé, aucun en
   await db.query('INSERT INTO public.pieces_techniques_operations VALUES($1,\'DECOUPE\'),($2,\'CONTROLE\'),($3,\'FRAISAGE\')',[id(11),id(12),id(13)]);
   await assignGeneratedWorkstationDefaults(db,1);
   expect((await db.query('SELECT poste_id FROM public.of_operations ORDER BY phase')).rows.map(row=>row.poste_id)).toEqual([id(1),id(2),null]);
+ });
+ it('qualifie la reprise manuelle sur un poste autonome et garde les contraintes de la reprise machine',async()=>{
+   await db.query("INSERT INTO public.postes VALUES($1,'MAIN_OEUVRE','Établi',NULL,true,NULL)",[id(8)]);
+   await db.query("INSERT INTO public.centres_frais VALUES($1,'CF-MAIN-OEUVRE','MAIN_OEUVRE','ACTIF',null,null)",[id(9)]);
+   await db.query("INSERT INTO public.pieces_techniques_operations(id,type_operation,cf_id,machine_family_code) VALUES($1,'REPRISE',$3,NULL),($2,'REPRISE',$3,'F')",[id(12),id(13),id(9)]);
+   await db.query("UPDATE public.ordres_fabrication SET technical_snapshot=$1::jsonb WHERE id=1",[JSON.stringify({operations:[
+     {phase:20,type_operation:"REPRISE",cf_code:"CF-MAIN-OEUVRE"},
+     {phase:30,type_operation:"REPRISE",cf_code:"CF-MAIN-OEUVRE",machine_family_code:"F"},
+   ]})]);
+   await assignGeneratedWorkstationDefaults(db,1);
+   const qualified=await readOperationQualifications(db,[id(12),id(13)],{});
+   expect(qualified.find(q=>q.id===id(12))?.eligible).toEqual(["poste:"+id(8)]);
+   expect(qualified.find(q=>q.id===id(13))?.eligible).toEqual(["machine:"+id(4)]);
+   await expect(assertOperationResourceCompatible({tx:db,of_operation_id:id(12),resource:{machine_id:null,poste_id:id(8)}})).resolves.toBeUndefined();
+   await expect(assertOperationResourceCompatible({tx:db,of_operation_id:id(12),resource:{machine_id:null,poste_id:id(1)}})).rejects.toMatchObject({status:422});
+   await expect(assertOperationResourceCompatible({tx:db,of_operation_id:id(13),resource:{machine_id:null,poste_id:id(8)}})).rejects.toMatchObject({status:422});
+   await expect(assertOperationResourceCompatible({tx:db,of_operation_id:id(13),resource:{machine_id:id(4),poste_id:null}})).resolves.toBeUndefined();
  });
  it('utilise le calendrier atelier même si plusieurs calendriers sont actifs',async()=>{
   await db.query('INSERT INTO public.programmation_calendars(id,active,timezone,working_days,day_start,day_end) VALUES($1,true,\'Europe/Paris\',ARRAY[1,2,3,4,5],\'08:00\',\'16:00\'),($2,true,\'Europe/Paris\',ARRAY[1],\'10:00\',\'11:00\')',[id(21),id(22)]);

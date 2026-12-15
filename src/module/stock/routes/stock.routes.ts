@@ -111,7 +111,7 @@ import { roleHasStockCapability, type StockCapability } from "../domain/stock-rb
 import { readStockLaneLocations, readStockLanePositions, writeStockLaneLocation } from "../controllers/stock-lanes.controller";
 import { getLegacyDocuments, postLegacyDocument } from "../controllers/legacy-documents.controller";
 import { getStockArticleValuation } from '../controllers/cump-coverage.controller';
-import { getFinishedPackaging, postFinishedPackaging, postPackagingPrint,postPackagingVoid, getPackagingLabels } from "../controllers/finished-packaging.controller";
+import { getHistoricalPackagingProposal, getFinishedPackaging, postFinishedPackaging, postPackagingPrint,postPackagingVoid, getPackagingLabels } from "../controllers/finished-packaging.controller";
 import {readConsumableSupply,prepareConsumableSupply,finishConsumablePack,findScannedConsumable} from '../controllers/consumable-supply.controller';
 import {
   createStockIntelligencePolicy,
@@ -170,6 +170,7 @@ router.get("/positions", requireStockCapability("read"), listConsolidatedInvento
 router.get('/material-bars/batches/:batchId', requireStockCapability('read'), getMaterialBarInventory);
 router.put('/material-bars/batches/:batchId', requireStockCapability('inventory_approve'), putMaterialBarInventory);
 router.get("/inventory", requireStockCapability("read"), listConsolidatedInventory);
+router.get("/historical-imports/packaging", requireStockCapability("movement_create"), getHistoricalPackagingProposal);
 router.post("/historical-imports", requireStockCapability("movement_create"), createHistoricalImport);
 router.get("/article-categories", requireStockCapability("read"), listStockArticleCategories);
 router.get("/units", requireStockCapability("read"), listStockUnits);

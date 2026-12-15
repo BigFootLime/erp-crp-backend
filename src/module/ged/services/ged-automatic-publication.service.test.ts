@@ -57,3 +57,30 @@ describe("automatic document availability after antivirus", () => {
     await expect(automaticallyPublishCleanUpload(tx, actor, "document", "version")).rejects.toThrow("audit unavailable");
   });
 });
+
+describe("GED — seul le dépôt OF publié affecte la préparation",()=>{
+  it("joint l'ancien visa à l'événement de publication automatique et vérifie le parent",async()=>{
+    m.source.mockResolvedValue({...source,links:[{entity_type:"OF",entity_id:"75"}]});
+    tx.query.mockReset().mockResolvedValueOnce({rows:[{entity_type:"OF",entity_id:"75",version_number:2,code:"PL-75",shared:false}]})
+      .mockResolvedValueOnce({rows:[{editable:true}]}).mockResolvedValueOnce({rows:[{id:"visa-75"}]});
+    await automaticallyPublishCleanUpload(tx,actor,"document","version");
+    expect(m.parent).toHaveBeenCalledWith(7,{entity_type:"OF",entity_id:"75"});
+    expect(m.current.mock.invocationCallOrder[0]).toBeLessThan(tx.query.mock.invocationCallOrder[0]);
+    expect(m.log).toHaveBeenCalledWith(tx,expect.objectContaining({event_type:"PUBLISH",actor_id:7,
+      details:expect.objectContaining({of_dossier:{of_id:75,change:"REPLACED",invalidated_validation_id:"visa-75"}})}));
+  });
+  it("n'annonce aucun succès si l'invalidation échoue dans la même transaction",async()=>{
+    m.source.mockResolvedValue({...source,links:[{entity_type:"OF",entity_id:"75"}]});
+    tx.query.mockReset().mockResolvedValueOnce({rows:[{entity_type:"OF",entity_id:"75",version_number:1,code:"PL-75",shared:false}]})
+      .mockResolvedValueOnce({rows:[{editable:true}]}).mockRejectedValueOnce(new Error("visa indisponible"));
+    await expect(automaticallyPublishCleanUpload(tx,actor,"document","version")).rejects.toThrow("visa indisponible");
+    expect(m.log).not.toHaveBeenCalled();
+  });
+  it("ne touche ni aux OF de la PT ni au visa sur réexécution de la publication",async()=>{
+    tx.query.mockReset();
+    await automaticallyPublishCleanUpload(tx,actor,"document","version");
+    m.source.mockResolvedValue({...source,links:[{entity_type:"OF",entity_id:"75"}],status:"APPLICABLE"});
+    expect(await automaticallyPublishCleanUpload(tx,actor,"document","version")).toBe(false);
+    expect(tx.query).not.toHaveBeenCalled();
+  });
+});

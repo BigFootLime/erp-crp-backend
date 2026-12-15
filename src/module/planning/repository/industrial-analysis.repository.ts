@@ -49,14 +49,24 @@ export async function readIndustrialRouting(db: Db, articles: string[]) {
       `SELECT a.id::text AS article_id,op.id::text AS operation_id,op.phase,op.designation AS label,op.type_operation::text AS kind,
   op.tp::float8*60 AS setup_minutes,(op.tf_unit*COALESCE(op.qte,1)*COALESCE(op.coef,1))::float8*60 AS unit_minutes,
   ARRAY(SELECT 'machine:' || id::text FROM unnest(qualified.ids) id) ||
-  ARRAY(SELECT 'poste:' || p.id::text FROM public.postes p WHERE p.id=op.poste_id AND p.is_active AND p.archived_at IS NULL
+  ARRAY(SELECT 'poste:' || p.id::text FROM public.postes p
+    WHERE p.id=COALESCE(op.poste_id,CASE WHEN selection.manual_rework THEN (
+      SELECT (array_agg(standalone.id))[1] FROM public.postes standalone
+       WHERE standalone.is_active AND standalone.archived_at IS NULL AND standalone.machine_id IS NULL
+         AND upper(btrim(standalone.code))='MAIN_OEUVRE' HAVING count(*)=1) END)
+      AND p.is_active AND p.archived_at IS NULL
     AND (p.machine_id=ANY(qualified.ids) OR (p.machine_id IS NULL AND op.machine_id IS NULL
-      AND op.type_operation::text=ANY($2::text[])))) AS resource_ids
+      AND (op.type_operation::text=ANY($2::text[]) OR selection.manual_rework)))) AS resource_ids
   FROM public.articles a JOIN LATERAL(SELECT v.id FROM public.piece_technique_versions v WHERE v.piece_technique_id=a.piece_technique_id AND v.statut='APPLICABLE'
    AND(v.date_application IS NULL OR v.date_application<=CURRENT_DATE) ORDER BY v.date_application DESC NULLS LAST,v.version_interne DESC,v.created_at DESC,v.id LIMIT 1) v ON true
   JOIN public.gammes g ON g.piece_technique_version_id=v.id AND g.is_current JOIN public.pieces_techniques_operations op ON op.gamme_id=g.id
   CROSS JOIN LATERAL (SELECT COALESCE(op.machine_ids,array_remove(ARRAY[op.machine_id],NULL)) AS ids,
-    NULLIF(upper(btrim(op.machine_family_code)),'') AS family) selection
+    NULLIF(upper(btrim(op.machine_family_code)),'') AS family,
+    (op.type_operation='REPRISE' AND op.machine_family_code IS NULL AND op.machine_id IS NULL
+      AND COALESCE(cardinality(op.machine_ids),0)=0
+      AND EXISTS(SELECT 1 FROM public.centres_frais cf WHERE cf.id=op.cf_id AND cf.statut='ACTIF'
+          AND cf.archived_at IS NULL AND cf.machine_family_code IS NULL
+          AND (upper(btrim(cf.type_cf::text))='MAIN_OEUVRE' OR upper(btrim(cf.code))='CF-MAIN-OEUVRE'))) AS manual_rework) selection
   CROSS JOIN LATERAL (SELECT ARRAY(SELECT m.id FROM public.machines m
     WHERE m.archived_at IS NULL AND m.status='ACTIVE' AND m.is_available IS NOT FALSE
       AND COALESCE((to_jsonb(m)->>'scheduling_enabled')::boolean,true)

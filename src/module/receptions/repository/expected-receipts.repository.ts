@@ -15,6 +15,7 @@ export type ExpectedReceiptLine=GroupedMaterialLine&{materialBarProposal?:Return
   treatmentReturn?: true;
   treatmentInstructions?: string[];
   treatmentCustody?: number | null;
+  subcontractBillingMode?: "FLAT_FEE";
   dispatchRequired?: boolean;
   requiredCertificate?: 'CERTIFICAT_MATIERE' | 'CERTIFICAT_TRAITEMENT' | null;
   ofs:Array<{id:number;number:string}>;version:string;orderVersion:string;articleVersion:string;status:string;total:number};
@@ -29,7 +30,7 @@ export const expectedTreatmentReturnSql = `l.type='SOUS_TRAITANCE' AND l.article
 export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,filters:ExpectedReceiptsQuery,lineIds?:string[],treatmentsOnly=false){
   const values:unknown[]=[],conditions=["l.statut_ligne='ACTIVE'","c.statut IN('ENVOYEE','ACCUSE_RECU','PARTIELLEMENT_RECUE','RECUE')"];
   const bind=(v:unknown)=>{values.push(v);return `$${values.length}`;};
-  if(lineIds)conditions.push(`l.id=ANY(${bind(lineIds)}::uuid[])`);else conditions.push('l.quantite-l.qty_annulee-COALESCE(r.received,0)>0');
+  if(lineIds)conditions.push(`l.id=ANY(${bind(lineIds)}::uuid[])`);else conditions.push('COALESCE(fee.qty_planned,l.quantite)-l.qty_annulee-COALESCE(r.received,0)>0');
   if(treatmentsOnly) conditions.push(expectedTreatmentReturnSql);
   if(filters.q){const p=bind(`%${filters.q}%`);conditions.push(`concat_ws(' ',c.code,f.nom,f.raison_sociale,a.code,a.internal_reference,l.reference_fournisseur,l.designation) ILIKE ${p}`);}
   if(filters.orderId)conditions.push(`c.id=${bind(filters.orderId)}::uuid`);
@@ -41,7 +42,7 @@ export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,fil
   if(filters.ofId)conditions.push(`EXISTS(SELECT 1 FROM public.commande_fournisseur_ligne_besoin b WHERE b.ligne_id=l.id AND NOT b.annule AND b.besoin_of_id=${bind(filters.ofId)})`);
   if(filters.dateFrom)conditions.push(`COALESCE(l.date_promesse,c.date_promesse,l.date_besoin,c.date_besoin)>=${bind(filters.dateFrom)}::date`);
   if(filters.dateTo)conditions.push(`COALESCE(l.date_promesse,c.date_promesse,l.date_besoin,c.date_besoin)<=${bind(filters.dateTo)}::date`);
-  if(filters.partial==='true')conditions.push('COALESCE(r.received,0)>0 AND COALESCE(r.received,0)<l.quantite-l.qty_annulee');
+  if(filters.partial==='true')conditions.push('COALESCE(r.received,0)>0 AND COALESCE(r.received,0)<COALESCE(fee.qty_planned,l.quantite)-l.qty_annulee');
   if(filters.partial==='false')conditions.push('COALESCE(r.received,0)=0');
   const limit=lineIds?'':`LIMIT ${bind(filters.pageSize)} OFFSET ${bind((filters.page-1)*filters.pageSize)}`;
   const items=(await tx.query<ExpectedReceiptLine>(`SELECT l.id::text,c.id::text AS "orderId",c.code AS "orderCode",c.statut AS status,f.id::text AS "supplierId",COALESCE(f.nom,f.raison_sociale) AS "supplierName",COALESCE(f.code,f.code_fournisseur) AS "supplierCode",
@@ -52,10 +53,11 @@ export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,fil
     free_service.eligible AS "offStockService",
     CASE WHEN free_service.eligible THEN COALESCE(NULLIF(trim(l.unite), ''), 'prestation') ELSE l.unite END AS unit,
     CASE WHEN free_service.eligible THEN COALESCE(NULLIF(trim(l.unite), ''), 'prestation') ELSE COALESCE(l.unite_stock,a.unite,l.unite) END AS "stockUnit",
-    (CASE WHEN free_service.eligible THEN 1 ELSE COALESCE(l.coef_conversion,1) END)::float8 AS coefficient,l.quantite::float8 AS ordered,
-    COALESCE(r.received,0)::float8 AS received,GREATEST(0,l.quantite-l.qty_annulee-COALESCE(r.received,0))::float8 AS remaining,
+    (CASE WHEN free_service.eligible THEN 1 ELSE COALESCE(l.coef_conversion,1) END)::float8 AS coefficient,
+    COALESCE(fee.qty_planned,l.quantite)::float8 AS ordered,fee.billing_mode AS "subcontractBillingMode",
+    COALESCE(r.received,0)::float8 AS received,GREATEST(0,COALESCE(fee.qty_planned,l.quantite)-l.qty_annulee-COALESCE(r.received,0))::float8 AS remaining,
     COALESCE(s.qty,0)::float8 AS stocked,COALESCE(l.receipt_stock_managed,a.stock_managed,false) AS "stockManaged",
-    CASE WHEN free_service.eligible THEN false ELSE COALESCE(l.receipt_quality_required,a.receipt_quality_required,true) END AS "qualityRequired",
+    CASE WHEN fee.id IS NOT NULL THEN true WHEN free_service.eligible THEN false ELSE COALESCE(l.receipt_quality_required,a.receipt_quality_required,true) END AS "qualityRequired",
     COALESCE(l.receipt_consumption_mode,a.consumption_mode,'UNIT') AS "consumptionMode",
     ${subcontractDispatchRequiredSql('l')} AS "dispatchRequired",
     CASE WHEN ${subcontractReturnOrderLineSql('l')} THEN true END AS "treatmentReturn",
@@ -66,10 +68,11 @@ export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,fil
     ${receiptRequiredCertificateSql} AS "requiredCertificate",
     CASE WHEN custody.issued IS NULL THEN NULL ELSE GREATEST(0,custody.issued-GREATEST(COALESCE(custody.returned,0),COALESCE(r.received,0)))::float8 END AS "treatmentCustody",
     COALESCE(a.lot_tracking,false) AS "lotTracking",COALESCE(l.date_promesse,c.date_promesse,l.date_besoin,c.date_besoin)::text AS due,
-    COALESCE(l.magasin_id,c.magasin_livraison_id)::text AS "destinationId",l.prix_unitaire_ht::float8 AS price,c.devise AS currency,
+    COALESCE(l.magasin_id,c.magasin_livraison_id)::text AS "destinationId",CASE WHEN fee.id IS NULL THEN l.prix_unitaire_ht::float8 END AS price,c.devise AS currency,
     COALESCE(alloc.ofs,'[]'::jsonb) AS ofs,l.updated_at::text AS version,c.updated_at::text AS "orderVersion",a.updated_at::text AS "articleVersion",count(*) OVER()::int AS total
     FROM public.commande_fournisseur_ligne l JOIN public.commande_fournisseur c ON c.id=l.commande_id JOIN public.fournisseurs f ON f.id=c.fournisseur_id LEFT JOIN public.articles a ON a.id=l.article_id
     CROSS JOIN LATERAL (SELECT ${offStockServiceEligibilitySql} AS eligible) free_service
+    LEFT JOIN public.subcontract_work_packages fee ON fee.supplier_order_line_id=l.id AND fee.billing_mode='FLAT_FEE'
     LEFT JOIN LATERAL(SELECT array_agg(category_code) AS codes FROM public.article_category_link WHERE article_id=a.id) categories ON true
     LEFT JOIN LATERAL(SELECT sum(qty_received) AS received FROM public.reception_fournisseur_lignes WHERE commande_fournisseur_ligne_id=l.id) r ON true
     LEFT JOIN LATERAL(SELECT sum(e.qty) FILTER(WHERE e.event_type='ISSUE') AS issued,sum(e.qty) FILTER(WHERE e.event_type='RETURN') AS returned
@@ -82,6 +85,7 @@ export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,fil
     r.stock_unit AS "stockUnit",COALESCE(r.stock_conversion_coef,1)::float8 AS coefficient,r.receipt_quality_required AS "qualityRequired"
     FROM public.reception_fournisseur_lignes r WHERE r.commande_fournisseur_ligne_id=ANY($1::uuid[])`,[items.map(i=>i.id)])).rows;
   for(const item of items){
+    if (!item.subcontractBillingMode) delete item.subcontractBillingMode;
     if(item.treatmentReturn) {
       if(item.treatmentCustody != null) item.remaining=Math.min(item.remaining,item.treatmentCustody);
     } else delete item.treatmentReturn;

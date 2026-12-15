@@ -33,9 +33,10 @@ export async function readPlanningProcurementTx(tx:Pick<PoolClient,'query'>,ofId
  const material=await readMaterialTx(tx,ofId,true),service=await readSubcontractProcurementTx(tx,ofId);
  const state=(await readPlanningSupplyStates(tx,[ofId])).get(ofId);
  const {rows:lines}=await tx.query<{id:string;order_id:string;code:string;status:string;created_at:string;updated_at:string;source_ref:string|null;operation_id:string|null;quantity:number;article_id:string|null;due:string|null;supplier_name:string|null}>(`SELECT l.id::text,c.id::text AS order_id,c.code,c.statut::text AS status,c.created_at::text,l.updated_at::text,
-  COALESCE(origin.preparation_snapshot->'purchase'->>'id',b.besoin_ref) AS source_ref,origin.operation_id::text,GREATEST(0,l.quantite-COALESCE(l.qty_annulee,0))::float8 AS quantity,l.article_id::text,COALESCE(l.date_promesse,c.date_promesse)::text AS due,COALESCE(f.nom,f.raison_sociale) AS supplier_name
+  COALESCE(origin.preparation_snapshot->'purchase'->>'id',b.besoin_ref) AS source_ref,origin.operation_id::text,GREATEST(0,COALESCE(fee.qty_planned,l.quantite)-COALESCE(l.qty_annulee,0))::float8 AS quantity,l.article_id::text,COALESCE(l.date_promesse,c.date_promesse)::text AS due,COALESCE(f.nom,f.raison_sociale) AS supplier_name
   FROM public.commande_fournisseur_ligne l JOIN public.commande_fournisseur c ON c.id=l.commande_id
   LEFT JOIN public.fournisseurs f ON f.id=c.fournisseur_id
+  LEFT JOIN public.subcontract_work_packages fee ON fee.supplier_order_line_id=l.id AND fee.billing_mode='FLAT_FEE'
   LEFT JOIN public.subcontract_purchase_origins origin ON origin.line_id=l.id
   LEFT JOIN public.commande_fournisseur_ligne_besoin b ON b.ligne_id=l.id AND NOT b.annule
   WHERE (l.of_id=$1 OR b.besoin_of_id=$1 OR origin.of_id=$1) AND l.statut_ligne='ACTIVE' AND c.statut<>'ANNULEE' ORDER BY l.id`,[ofId]);

@@ -1,3 +1,4 @@
+import { frozenManualReworkSql } from "../../production/domain/manual-rework";
 import { guardIndividualPlanning } from "../../production/repository/machining-series.repository"
 import { executionSources, orderExecutionIds } from "../../commande-client/repository/commande-client-execution.sql";
 import { planningOwner } from "../../production/repository/machining-series.sql";
@@ -644,6 +645,7 @@ export async function assertOperationResourceCompatible(params: {
     machine_code: string | null;
     machine_family_code: string | null;
     operation_type?: string | null;
+    manual_rework?: boolean;
     assigned_poste_id?: string | null;
     selected_poste_id?: string | null;
     poste_active?: boolean;
@@ -662,6 +664,8 @@ export async function assertOperationResourceCompatible(params: {
           WHERE value->>'phase'=op.phase::text LIMIT 1) AS operation_type,
         (SELECT ${ROUTING_ALLOWED_MACHINES_SQL} FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'operations','[]'::jsonb))
           WHERE value->>'phase'=op.phase::text LIMIT 1) AS allowed_machine_ids,
+        (SELECT ${frozenManualReworkSql("value")} FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'operations','[]'::jsonb))
+          WHERE value->>'phase'=op.phase::text LIMIT 1) AS manual_rework,
         op.poste_id::text AS assigned_poste_id,p.id::text AS selected_poste_id,op.machine_id::text AS operation_machine_id,
         p.is_active AND p.archived_at IS NULL AS poste_active
       FROM public.of_operations op
@@ -677,6 +681,9 @@ export async function assertOperationResourceCompatible(params: {
   if (!row) throw new HttpError(404, "OF_OPERATION_NOT_FOUND", "OF operation not found");
   // A manual route explicitly assigns its autonomous workstation on the OF.
   // Never infer a qualification from a label or accept an arbitrary workstation.
+  if (row.operation_type === "REPRISE" && row.manual_rework && !row.required_machine_family_code
+      && !row.allowed_machine_ids?.length && !row.machine_id && !row.operation_machine_id && !params.resource.machine_id
+      && row.poste_active && row.assigned_poste_id && row.assigned_poste_id === row.selected_poste_id) return;
   if (isWorkstationType(row.operation_type) && !row.machine_id && !params.resource.machine_id) {
     if (!row.machine_id && !row.operation_machine_id && !params.resource.machine_id && row.poste_active &&
         row.assigned_poste_id && row.assigned_poste_id === row.selected_poste_id) return;

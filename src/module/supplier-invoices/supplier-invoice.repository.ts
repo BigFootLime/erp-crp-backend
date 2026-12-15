@@ -69,6 +69,7 @@ type OrderLineRow = {
   tva_pct: number;
   receipt_line_ids: string[];
   received_quantity: number;
+  flat_fee?: boolean;
   policy_id: string | null;
   price_tolerance_pct: number | null;
   policy_scope_type: string | null;
@@ -379,13 +380,17 @@ async function resolveOrderId(tx: Queryer, invoice: LockedInvoice, requested: st
 async function loadOrderLines(tx: Queryer, orderId: string, supplierId: string, effectiveDate: string): Promise<OrderLineRow[]> {
   const result = await tx.query<OrderLineRow>(
     `SELECT l.id::text,l.position,l.reference_fournisseur,a.code AS article_code,l.designation,
-            l.quantite::float8,l.qty_annulee::float8,l.prix_unitaire_ht::float8,l.remise_pct::float8,l.tva_pct::float8,
-            COALESCE(r.receipt_line_ids,ARRAY[]::text[]) AS receipt_line_ids,COALESCE(r.received_quantity,0)::float8 AS received_quantity,
+            l.quantite::float8 AS quantity,l.qty_annulee::float8,l.prix_unitaire_ht::float8,l.remise_pct::float8,l.tva_pct::float8,
+            COALESCE(r.receipt_line_ids,ARRAY[]::text[]) AS receipt_line_ids,
+            CASE WHEN fee.id IS NULL THEN COALESCE(r.received_quantity,0)
+                 WHEN r.received_quantity=fee.qty_planned THEN 1 ELSE 0 END::float8 AS received_quantity,
+            (fee.id IS NOT NULL) AS flat_fee,
             policy.id::text AS policy_id,policy.price_tolerance_pct::float8,policy.scope_type AS policy_scope_type,
             policy.scope_id AS policy_scope_id,policy.valid_from::text AS policy_valid_from
        FROM public.commande_fournisseur_ligne l
        JOIN public.commande_fournisseur cf ON cf.id=l.commande_id AND cf.fournisseur_id=$2::uuid
        LEFT JOIN public.articles a ON a.id=l.article_id
+       LEFT JOIN public.subcontract_work_packages fee ON fee.supplier_order_line_id=l.id AND fee.billing_mode='FLAT_FEE'
        LEFT JOIN LATERAL (
          SELECT array_agg(rl.id::text ORDER BY rl.id) AS receipt_line_ids,sum(rl.qty_received) AS received_quantity
            FROM public.reception_fournisseur_lignes rl
@@ -462,6 +467,12 @@ export async function repoMatchSupplierInvoice(params: {
     const matchedLines = lines.map((line) => {
       const orderLine = pairOrderLine(line, orderLines, used);
       if (orderLine) used.add(orderLine.id);
+      // A quantity of pieces does not establish a quantity of services, even when matched by hand.
+      if (orderLine?.flat_fee && invoice.document_type === "INVOICE" &&
+          (line.quantity !== 1 || orderLine.received_quantity !== 1)) {
+        throw new HttpError(409, "SUPPLIER_INVOICE_FLAT_FEE_QUANTITY",
+          "Le forfait correspond à une seule prestation. Vérifiez la quantité facturée et le retour de toutes les pièces.");
+      }
       if (params.body.mode === "MANUAL") {
         return { line, orderLine, quantityStatus: "MANUAL", priceStatus: "MANUAL", vatStatus: "MANUAL", priceDeltaPct: null } as const;
       }

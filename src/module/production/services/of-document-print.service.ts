@@ -12,6 +12,7 @@ import { composeWorkshopPackPdf } from "./workshop-pack-pdf";
 const digest = (pdf: Buffer) => createHash("sha256").update(pdf).digest("hex");
 export type OfPrintDelivery = {
   expectedDocumentStatus: string;
+  beforeCreate?: (tx: documents.DbQueryer, document: documents.OfDocumentRow) => Promise<void>;
   deliver: (tx: documents.DbQueryer, intent: prints.OfPrintIntent) => Promise<Buffer>;
   replay: (intent: prints.OfPrintIntent) => Promise<Buffer>;
 };
@@ -49,6 +50,8 @@ export async function requestOfDocumentPrint(ofId: number, documentId: string, k
         const copy=await readExactCopy(existing,document);
         return { intent:existing, pdf:delivery ? await delivery.deliver(tx,existing) : copy, replayed:true };
       }
+      // Only a new intent needs the live documents, after replay and under the OF lock.
+      await delivery?.beforeCreate?.(tx, document);
       const ordinal = document.statut === "OFFICIEL"
         ? nextWorkshopOfficialOrdinal(await prints.officialPrintCount(tx,ofId,document.revision_id)) : null;
       const mark = workshopCopyMark(document.statut as WorkshopCopyStatus,ordinal);

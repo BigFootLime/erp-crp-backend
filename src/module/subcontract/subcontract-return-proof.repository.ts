@@ -35,6 +35,7 @@ type ReturnSourceRow = {
   quantity: number;
   unit: string;
   lotCode: string;
+  wipPredecessorId?: string | null;
   proofs: Array<AutocontrolProof | PaperDepartureProof>;
   recorded?: RecordedReturn;
 };
@@ -45,7 +46,8 @@ export async function readSubcontractReturnSources(tx: Queryable, lineId: string
   const { rows } = await tx.query<ReturnSourceRow>(
     "SELECT b.id::text AS \"originId\", issue.id::text AS \"issueId\",op.of_id::int AS \"ofId\", " +
     "fabrication.numero AS \"ofNumber\",op.phase::int AS phase, " +
-    "op.id::text AS \"operationId\",b.quantity::float8,issue.unit,lot.lot_code AS \"lotCode\"," +
+    "op.id::text AS \"operationId\",b.quantity::float8,issue.unit,issue.wip_predecessor_id::text AS \"wipPredecessorId\"," +
+    "COALESCE(lot.lot_code,'Encours '||fabrication.numero||' · phase '||prev.phase::text) AS \"lotCode\"," +
     "COALESCE((SELECT sum(t.released_quantity) FROM public.production_transfer_batches t " +
     "WHERE t.subcontract_origin_id=b.id),0)::float8 AS transferred, " +
     "issue.qty::float8 AS \"issueQuantity\", (SELECT count(*)::int FROM public.subcontract_work_package_ledger prior " +
@@ -56,7 +58,8 @@ export async function readSubcontractReturnSources(tx: Queryable, lineId: string
     "COALESCE(evidence.proofs,'[]'::jsonb)||COALESCE(paper.response->'proofs','[]'::jsonb) AS proofs,checked.recorded " +
     "FROM public.reception_subcontract_origins b " +
     "JOIN public.subcontract_work_package_ledger issue ON issue.id=b.issue_event_id AND issue.package_id=b.package_id AND issue.event_type='ISSUE' " +
-    "JOIN public.lots lot ON lot.id=issue.lot_id " +
+    "LEFT JOIN public.lots lot ON lot.id=issue.lot_id " +
+    "LEFT JOIN public.of_operations prev ON prev.id=issue.wip_predecessor_id " +
     "JOIN public.reception_fournisseur_lignes l ON l.id=b.receipt_line_id " +
     "JOIN public.subcontract_work_package_ledger ret ON ret.id=b.return_event_id AND ret.package_id=b.package_id AND ret.event_type='RETURN' AND ret.lot_id=l.lot_id " +
     "JOIN public.subcontract_work_packages p ON p.id=b.package_id AND p.supplier_order_line_id=l.commande_fournisseur_ligne_id " +
@@ -64,12 +67,15 @@ export async function readSubcontractReturnSources(tx: Queryable, lineId: string
     "JOIN public.ordres_fabrication fabrication ON fabrication.id=op.of_id " +
     "LEFT JOIN LATERAL (SELECT jsonb_agg(ev.new_values->'proof' ORDER BY ev.id) AS proofs FROM public.quality_event_log ev " +
     "WHERE ev.entity_type='CONTROL' AND ev.event_type=$2 AND ev.new_values->>'issueId'=issue.id::text " +
-    "AND ev.new_values->>'lotId'=issue.lot_id::text AND ev.new_values->>'operationId'=op.id::text " +
+    "AND ev.new_values->>'lotId' IS NOT DISTINCT FROM issue.lot_id::text AND ev.new_values->>'operationId'=op.id::text " +
+    "AND ev.new_values->>'wipPredecessorId' IS NOT DISTINCT FROM issue.wip_predecessor_id::text " +
     "AND ev.new_values->'proof'->>'ofId'=op.of_id::text) evidence ON evidence.proofs IS NOT NULL " +
     "LEFT JOIN public.consumable_commands paper ON paper.idempotency_key=issue.id AND paper.command_type=$4 AND paper.of_id=op.of_id " +
-    "AND paper.response->>'lotId'=issue.lot_id::text AND paper.response->>'operationId'=op.id::text " +
+    "AND paper.response->>'lotId' IS NOT DISTINCT FROM issue.lot_id::text AND paper.response->>'operationId'=op.id::text " +
+    "AND paper.response->>'wipPredecessorId' IS NOT DISTINCT FROM issue.wip_predecessor_id::text " +
     "LEFT JOIN public.consumable_commands scope ON scope.idempotency_key=issue.id AND scope.command_type=$5 AND scope.of_id=op.of_id " +
-    "AND scope.response->>'lotId'=issue.lot_id::text AND scope.response->>'operationId'=op.id::text " +
+    "AND scope.response->>'lotId' IS NOT DISTINCT FROM issue.lot_id::text AND scope.response->>'operationId'=op.id::text " +
+    "AND scope.response->>'wipPredecessorId' IS NOT DISTINCT FROM issue.wip_predecessor_id::text " +
     "AND scope.response->'quantity'=to_jsonb(issue.qty) AND scope.response->>'unit'=issue.unit " +
     "LEFT JOIN LATERAL (SELECT ev.details AS recorded FROM public.reception_processing_events ev " +
     "WHERE ev.receipt_line_id=b.receipt_line_id AND ev.event_type=$3 AND ev.details->>'sourceIssueId'=issue.id::text " +
@@ -95,10 +101,10 @@ type ReturnSource = Awaited<ReturnType<typeof readSubcontractReturnSources>>[num
 export function returnProofBlock(sources: ReturnSource[]) {
   const missing = sources.find(s => s.proofStatus === "MISSING");
   if (missing) return { code: "SUBCONTRACT_RETURN_PROOF_REQUIRED",
-    message: `Lot ${missing.lotCode} : retrouvez l’autocontrôle exigé au départ dans le dossier fournisseur avant de valider le retour.` };
+    message: `${missing.wipPredecessorId ? "" : "Lot "}${missing.lotCode} · retrouvez l’autocontrôle exigé au départ dans le dossier fournisseur avant de valider le retour.` };
   const unknown = sources.find(s => s.proofStatus === "UNDETERMINED");
   if (unknown) return { code: "SUBCONTRACT_RETURN_PROOF_UNDETERMINED",
-    message: `Lot ${unknown.lotCode} : faites vérifier par Qualité les justificatifs du départ et la gamme applicable à cette date. Ne recréez pas le départ.` };
+    message: `${unknown.wipPredecessorId ? "" : "Lot "}${unknown.lotCode} · faites vérifier par Qualité les justificatifs du départ et la gamme applicable à cette date. Ne recréez pas le départ.` };
   return undefined;
 }
 

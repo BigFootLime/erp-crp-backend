@@ -1,3 +1,4 @@
+import { validatedOfDocumentsSql, type OfDossierDocument } from "./of-dossier-documents.repository";
 import type { DbQueryer, OfRevisionRow } from "./of-versioning.repository";
 import {
   documentUuid, ofDocumentCommonMachiningOf, ofDocumentComponent, ofDocumentExecution, ofDocumentFrozenDocuments, ofDocumentFrozenMaterialExemption, ofDocumentMaterialCutting,
@@ -5,10 +6,32 @@ import {
   resolveOfDocumentTechnicalSource, type WorkshopDocumentMaterial, type WorkshopDocumentMaterialDebit, type WorkshopDocumentTechnicalEvidence,
 } from "../domain/of-document-technical-source";
 
+// A local drawing has its own GED version. Do not assign it the historical PT index.
+export function reviewedWorkshopDocumentLabels(source: Parameters<typeof ofDocumentFrozenDocuments>[0], local: OfDossierDocument[]) {
+  if (!local.length) return ofDocumentFrozenDocuments(source);
+  const names: Record<string,string> = {
+    PLAN_CLIENT: "Plan client", PLAN_FABRICATION: "Plan de fabrication", PLAN_CONTROLE: "Plan de contrôle",
+    FICHE_REGLAGE: "Fiche de réglage", PROGRAMME_CN: "Programme CN", GAMME_DOC: "Document de gamme",
+    MODELE_3D: "Modèle 3D", MASTERCAM: "Mastercam", OF_DOSSIER: "Document",
+  };
+  const roles = new Set(local.map(file => file.role));
+  const retained = Array.isArray(source.snapshot.documents) ? source.snapshot.documents.filter(doc => {
+    const role = String(doc?.role);
+    if (["PLAN_CLIENT","PLAN","TECHNICAL_DRAWING"].includes(role)) return !roles.has("PLAN_CLIENT");
+    if (["PLAN_FABRICATION","MANUFACTURING_DRAWING"].includes(role)) return !roles.has("PLAN_FABRICATION");
+    return true;
+  }) : [];
+  return [
+    ...local.map(file => `${names[file.role] ?? "Document"} OF - ${file.title || file.original_name} - ${file.code} v${file.version_number}`),
+    ...ofDocumentFrozenDocuments({ ...source, snapshot: { ...source.snapshot, documents: retained } }),
+  ];
+}
+
 /** Read only the data the workshop document needs; supplier prices and private storage paths never enter its payload. */
 export async function readOfDocumentTechnical(tx: DbQueryer, ofId: number, revision: OfRevisionRow) {
-  const root = (await tx.query<{ snapshot: unknown; hash: string | null; quantity: number; archived_snapshot: unknown; archived_hash: string | null }>(
+  const root = (await tx.query<{ of_documents: OfDossierDocument[]; snapshot: unknown; hash: string | null; quantity: number; archived_snapshot: unknown; archived_hash: string | null }>(
     `SELECT o.technical_snapshot AS snapshot,o.technical_snapshot_sha256 AS hash,
+       ${validatedOfDocumentsSql("o")} AS of_documents,
        COALESCE(h.quantity,o.quantite_lancee)::float8 AS quantity,h.snapshot AS archived_snapshot,h.snapshot_sha256 AS archived_hash
        FROM public.ordres_fabrication o LEFT JOIN public.of_preplan_dossier_revisions h ON h.of_id=o.id AND h.revision_id=$2::uuid
        WHERE o.id=$1`, [ofId,revision.id])).rows[0];
@@ -106,7 +129,8 @@ export async function readOfDocumentTechnical(tx: DbQueryer, ofId: number, revis
   const evidence: WorkshopDocumentTechnicalEvidence = {
     source: { kind: source.kind, hash: source.hash, technicalVersionId: source.technicalVersionId }, materials, debits, correctionCount,
     materialNotRequired: decoupeNotRequired, ...(commonMachiningOf ? {commonMachiningOf} : {}), nomenclature,
-    documents: ofDocumentFrozenDocuments(source),
+    documents: reviewedWorkshopDocumentLabels(source,
+      revision.statut === "ACTIVE" && !root?.archived_hash ? root?.of_documents ?? [] : []),
     purchases: purchases.filter(purchase => purchase.type_achat !== "MATIERE").map(purchase => ({
       type: String(purchase.type_achat ?? "ACHAT"), designation: String(purchase.designation ?? purchase.nom ?? "Prestation à compléter"),
       phase: typeof purchase.phase === "number" ? purchase.phase : null,

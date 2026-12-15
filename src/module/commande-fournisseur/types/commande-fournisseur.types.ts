@@ -87,6 +87,9 @@ export type CommandeFournisseurLigne = {
   exigences_qualite: unknown[];
   documents_attendus: string[];
   qty_confirmee: number | null;
+  /** quantite and the financial PO remain commercial. Receipt counters count pieces. */
+  subcontract_billing_mode?: "FLAT_FEE" | "PER_PIECE";
+  subcontract_physical_quantity?: number;
   qty_recue: number;
   qty_recue_nc: number;
   qty_annulee: number;

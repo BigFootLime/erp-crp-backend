@@ -11,6 +11,7 @@ import { normalizeIdempotencyKey } from "../../stock/domain/stock-command";
 import { normalizeOperatorGrade } from "../domain/operator-control-dimensions";
 import { convertedStockQuantity } from "../domain/receipt-unit-conversion";
 import type { OperatorControlBody } from "../validators/receipt-processing.validators";
+import type { MaterialBarLabelGroup, OnReceiptApplied } from "../domain/receipt-bar-labels";
 import { insertAuditLog, lockStockReceiptCommand, repoCreateStockReceiptLocked, type AuditContext } from "./receptions.repository";
 import { processingEvent, readProcessingLine } from "./receipt-processing.repository";
 import { assertReceiptReleaseAvailable } from "./receipt-quality-release.repository";
@@ -33,6 +34,7 @@ export async function recordReceiptOperatorControl(
   lineId: string,
   body: OperatorControlBody,
   audit: AuditContext,
+  applied?: OnReceiptApplied,
 ) {
   return withRealtimeOutboxTransaction(await pool.connect(), async tx => {
     const { idempotencyKey, ...input } = body;
@@ -199,6 +201,7 @@ export async function recordReceiptOperatorControl(
         description: body.note!, severity: "MINOR", status: "OPEN" },
     });
     const result: OperatorControlResult = { controlId: control.id, decisionId, nonConformityId, verdict: body.verdict, released, held, unit: line.stockUnit };
+    let labels: MaterialBarLabelGroup[] = [];
     if (body.stock) {
       const stock = await repoCreateStockReceiptLocked(tx, materialInstalled, receptionId, lineId, {
         qty: line.received,
@@ -208,10 +211,12 @@ export async function recordReceiptOperatorControl(
       }, audit, stockKey);
       if (!stock) throw new HttpError(409, "RECEIPT_STOCK_NOT_POSTED", "La mise en stock n’a pas pu être enregistrée.");
       result.stockMovementId = stock.stock_movement_id;
+      if (!stock.idempotent_replay && stock.materialBarLabels) labels = stock.materialBarLabels;
     }
     await processingEvent(tx, lineId, audit, "OPERATOR_CONTROL_RECORDED", { ...evidence, ...result, proofSha256 });
     await saveReceipt({ client: tx, actor: audit, idempotencyKey: idem.idempotencyKey, requestHash: idem.requestHash, commandType,
       aggregateType: "CONTROL", aggregateId: control.id, requestPayload: request, resultPayload: result, correlationId: control.correlationId });
+    applied?.(labels);
     return result;
   });
 }

@@ -1,6 +1,7 @@
 import { renderCerpDocument, type CerpAddressCard, type CerpLineRow } from "../../../shared/pdf/cerp-document"
 import { issuerIdentityLine, issuerLegalMentions, type LegalParty } from "../../../shared/pdf/legal-mentions"
 
+import type { DeliveryDocumentOrder } from "../repository/delivery-document-orders.repository"
 import type { BonLivraisonHeader, BonLivraisonLigne, BonLivraisonLigneAllocation } from "../types/livraisons.types"
 
 /**
@@ -18,8 +19,11 @@ export type BonLivraisonDocumentInput = {
   legacyAppearance?: boolean
   /** Reproduce the original page breaks only for frozen editions v1 and v2. */
   legacyReceiptPlacement?: boolean
+  /** The wording and totals of existing shipped editions v1–v3 are frozen. */
+  legacyShipmentLabels?: boolean
   header: BonLivraisonHeader
   lignes: Array<Pick<BonLivraisonLigne, "ordre" | "designation" | "code_piece" | "quantite" | "unite" | "delai_client"> & {
+    document_order?: DeliveryDocumentOrder | null
     allocations: Array<Pick<BonLivraisonLigneAllocation, "lot_code">>
   }>
   version: number
@@ -76,6 +80,22 @@ export function clean(value: string | null | undefined): string | null {
   return s ? s : null
 }
 
+/** The source order belongs to this line. Do not copy a header reference to other lines. */
+export function deliveryOrderLabel(order: DeliveryDocumentOrder | null | undefined, header: BonLivraisonHeader): string | null {
+  const number = clean(order?.order_number)?.replace(/\s+/g, " ")
+  if (!number) return null
+  const buyer = clean(order?.customer_reference)?.replace(/[\r\n\t]+/g, " ")
+  const singleOrder = number === clean(header.commande?.numero) && (header.commande_numeros?.length ?? 0) <= 1
+  const reference = buyer ? `Votre référence ${buyer}` : null
+  if (singleOrder) return reference
+  return reference ? `${number}\n${reference}` : number
+}
+
+/** A date entered on a draft is not proof that the shipment has left. */
+export function deliveryShipped(header: BonLivraisonHeader): boolean {
+  return header.statut === "SHIPPED" || header.statut === "DELIVERED"
+}
+
 /** Lots reellement expedies sur une ligne, dedoublonnes. */
 export function lotCodesOf(allocations: Array<{ lot_code?: string | null }> | undefined): string[] {
   return Array.from(
@@ -105,6 +125,8 @@ function references(values: Array<string | null | undefined>): string[] {
 
 export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInput): Promise<Buffer> {
   const { header: bl, company, version } = input
+  const shipped = input.legacyShipmentLabels ? Boolean(clean(bl.date_expedition)) : deliveryShipped(bl)
+  const shipmentDate = shipped || input.legacyShipmentLabels ? bl.date_expedition : null
   const issuer = input.issuer ?? {}
   const clientName = clean(bl.client.company_name) ?? "Client"
   const commandes = references([...(bl.commande_numeros ?? []), bl.commande?.numero])
@@ -124,6 +146,8 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
 
   const rows: CerpLineRow[] = input.lignes.map((line) => {
     const lots = lotCodesOf(line.allocations)
+    const lotLabel = shipped ? "Lot(s) expédié(s)" : "Lot(s) à expédier"
+    const orderLabel = input.legacyShipmentLabels ? null : deliveryOrderLabel(line.document_order, bl)
     return {
       cells: {
         ordre: String(line.ordre ?? ""),
@@ -134,7 +158,7 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
         delai: clean(line.delai_client) ? formatDateFR(line.delai_client) : "—",
       },
       metaColumn: "designation",
-      meta: lots.length ? `Lot(s) expédié(s) : ${lots.join(", ")}` : null,
+      meta: [orderLabel, lots.length ? `${lotLabel} : ${lots.join(", ")}` : null].filter(Boolean).join("\n") || null,
     }
   })
 
@@ -145,12 +169,12 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
       name: bl.numero,
       code: `Version ${version}`,
       subtitle: clientName,
-      status: clean(bl.date_expedition) ? "Expédié" : "À expédier",
+      status: shipped ? "Expédié" : "À expédier",
       monogramName: clientName,
       // Branding is never inferred merely from an issuer name: ordinary CRP deliveries keep
       // their published logo. Intercompany delivery snapshots opt in explicitly.
       branding: input.branding ?? null,
-      generatedAt: formatDateFR(bl.date_expedition ?? bl.date_creation),
+      generatedAt: formatDateFR(shipmentDate ?? bl.date_creation),
       generatedBy: null,
       title: `Bon de livraison ${bl.numero}`,
       subject: "Bon de livraison CERP",
@@ -159,12 +183,12 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
       // joue le transfert de possession, et la clause n'a d'effet que si l'acheteur en a eu
       // connaissance au plus tard a ce moment-la.
       legalMentions: issuerLegalMentions(issuer),
-      creationDate: toUtcMidnightFromIso(bl.date_expedition ?? bl.date_creation),
+      creationDate: toUtcMidnightFromIso(shipmentDate ?? bl.date_creation),
     },
     (ctx) => {
       ctx.legalStrip([
         { label: "Date du bon", value: formatDateFR(bl.date_creation) },
-        { label: "Date d'expédition", value: clean(bl.date_expedition) ? formatDateFR(bl.date_expedition) : null },
+        { label: "Date d'expédition", value: clean(shipmentDate) ? formatDateFR(shipmentDate) : null },
         { label: "Transporteur", value: clean(bl.transporteur) },
         { label: "Numéro de suivi", value: clean(bl.tracking_number) },
       ])
@@ -182,7 +206,7 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
 
       const keepReceipt = !input.legacyReceiptPlacement
       const signatureSpace = (ctx.moduleTint ? 8 : 14) + 26 + 3 * 22
-      ctx.section("Pièces livrées", { cohesion: 104 })
+      ctx.section(shipped ? "Pièces livrées" : "Pièces à expédier", { cohesion: 104 })
       ctx.linesTable({
         columns: [
           { key: "ordre", label: "N°", flex: 0.55 },
@@ -210,7 +234,8 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
         // the physical quantities per unit on the page that will be signed.
         const totals = new Map<string, number>()
         for (const line of input.lignes) {
-          const unit = clean(line.unite)?.toUpperCase() ?? "—"
+          const sourceUnit = clean(line.unite) ?? "—"
+          const unit = input.legacyShipmentLabels ? sourceUnit.toUpperCase() : sourceUnit
           totals.set(unit, (totals.get(unit) ?? 0) + Number(line.quantite ?? 0))
         }
         const number = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 6 })
@@ -219,7 +244,7 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
         ctx.legalStrip([
           { label: "Destinataire", value: clientName },
           { label: "Bon de livraison", value: bl.numero },
-          { label: "Total livré", value: quantities || "—" },
+          { label: shipped ? "Total livré" : "Total à expédier", value: quantities || "—" },
         ])
       }
       ctx.signatureBox("Réception", ["Nom et qualité", "Date", "Signature"], { fit: keepReceipt })

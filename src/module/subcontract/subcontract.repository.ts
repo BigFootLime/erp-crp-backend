@@ -11,7 +11,7 @@ export async function repoListSubcontractWorkPackagesForOf(ofId: number) {
       o.of_id,
       o.designation AS operation_label,
       p.id, p.supplier_order_line_id, p.of_operation_id, p.status, p.unit,
-      p.qty_planned, p.row_version, p.ged_evidence_document_id, p.created_at,
+      p.qty_planned, p.billing_mode, p.row_version, p.ged_evidence_document_id, p.created_at,
       p.closed_at, p.close_reason,
       COALESCE(sum(e.qty) FILTER (WHERE e.event_type = 'ISSUE'), 0) AS issued_qty,
       COALESCE(sum(e.qty) FILTER (WHERE e.event_type = 'RETURN'), 0) AS returned_qty,
@@ -20,9 +20,9 @@ export async function repoListSubcontractWorkPackagesForOf(ofId: number) {
       count(e.id)::int AS ledger_event_count,
       max(e.created_at) AS last_ledger_at,
       COALESCE(json_agg(json_build_object(
-        'id', e.id, 'event_type', e.event_type, 'lot_id', e.lot_id,
+        'id', e.id, 'event_type', e.event_type, 'lot_id', e.lot_id, 'wip_predecessor_id', e.wip_predecessor_id,
         'qty', e.qty, 'unit', e.unit, 'created_at', e.created_at
-      ) ORDER BY e.created_at) FILTER (WHERE e.id IS NOT NULL), '[]'::json) AS ledger
+      ) ORDER BY e.created_at,e.id) FILTER (WHERE e.id IS NOT NULL), '[]'::json) AS ledger
     FROM public.subcontract_work_packages p
     JOIN public.of_operations o ON o.id = p.of_operation_id
     LEFT JOIN public.subcontract_work_package_ledger e ON e.package_id = p.id

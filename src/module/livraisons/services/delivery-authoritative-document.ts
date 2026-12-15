@@ -5,6 +5,7 @@ import { authoritativePdfFilename } from "../../../shared/authoritative-document
 import type { AuthoritativePdfArchiveRecord, AuthoritativePdfCreationInput } from "../../../shared/authoritative-documents/authoritative-document.types";
 import { buildInternalCreationSnapshot } from "../../../shared/authoritative-documents/internal-creation-snapshot";
 import { pickMention, type LegalParty } from "../../../shared/pdf/legal-mentions";
+import { withDeliveryDocumentOrders, type DeliveryDocumentOrder } from "../repository/delivery-document-orders.repository";
 import { renderBonLivraisonDocument } from "./bon-livraison-document";
 
 type Queryable = Pick<PoolClient, "query">;
@@ -21,7 +22,7 @@ type DeliverySnapshot = {
   intercompany_buyer_legal_snapshot: Record<string, unknown> | null;
   intercompany_destination_snapshot: Record<string, unknown> | null;
   is_intercompany_dropship: boolean;
-  lines: Array<{ ordre: number; designation: string; code_piece: string | null; quantite: number; unite: string | null; delai_client: string | null; lot_codes: string[] }>;
+  lines: Array<{ document_order?: DeliveryDocumentOrder | null; ordre: number; designation: string; code_piece: string | null; quantite: number; unite: string | null; delai_client: string | null; lot_codes: string[] }>;
 };
 
 /**
@@ -64,8 +65,9 @@ async function loadIssuerSnapshot(tx: Queryable, at: string | null): Promise<Leg
 
 /** Reads only persisted delivery data while the business transaction still owns its lock. */
 export async function loadDeliveryAuthoritativeSnapshot(tx: Queryable, deliveryId: string): Promise<DeliverySnapshot> {
-  const header = await tx.query<Omit<DeliverySnapshot, "lines" | "issuer" | "is_intercompany_dropship">>(`
-    SELECT bl.numero, bl.statut::text, c.company_name AS client_name, cc.numero AS commande_numero,
+  type HeaderRow = Omit<DeliverySnapshot, "lines" | "issuer" | "is_intercompany_dropship"> & { delivery_client_id: string };
+  const header = await tx.query<HeaderRow>(`
+    SELECT bl.numero, bl.statut::text, bl.client_id::text AS delivery_client_id, c.company_name AS client_name, cc.numero AS commande_numero,
       a.reference AS affaire_reference,
       ARRAY(
         SELECT reference
@@ -119,16 +121,17 @@ export async function loadDeliveryAuthoritativeSnapshot(tx: Queryable, deliveryI
       LIMIT 1
     ) request ON TRUE
     WHERE bl.id = $1::uuid`, [deliveryId]);
-  const row = header.rows[0];
-  if (!row) throw new Error("DELIVERY_AUTHORITATIVE_SNAPSHOT_NOT_FOUND");
-  const lines = await tx.query<DeliverySnapshot["lines"][number]>(`
-    SELECT line.ordre, line.designation, line.code_piece, line.quantite::float8 AS quantite, line.unite, line.delai_client::text,
+  if (!header.rows[0]) throw new Error("DELIVERY_AUTHORITATIVE_SNAPSHOT_NOT_FOUND");
+  const { delivery_client_id, ...row } = header.rows[0];
+  type SnapshotLine = DeliverySnapshot["lines"][number] & { id: string; commande_ligne_id: string | null };
+  const lines = await tx.query<SnapshotLine>(`
+    SELECT line.id::text AS id, line.commande_ligne_id::text AS commande_ligne_id, line.ordre, line.designation, line.code_piece, line.quantite::float8 AS quantite, line.unite, line.delai_client::text,
       COALESCE(array_agg(DISTINCT lot.lot_code) FILTER (WHERE lot.lot_code IS NOT NULL), ARRAY[]::text[]) AS lot_codes
     FROM public.bon_livraison_ligne line
     LEFT JOIN public.bon_livraison_ligne_allocations allocation ON allocation.bon_livraison_ligne_id = line.id
     LEFT JOIN public.lots lot ON lot.id = allocation.lot_id
     WHERE line.bon_livraison_id = $1::uuid
-    GROUP BY line.id, line.ordre, line.designation, line.code_piece, line.quantite, line.unite, line.delai_client
+    GROUP BY line.id, line.commande_ligne_id, line.ordre, line.designation, line.code_piece, line.quantite, line.unite, line.delai_client
     ORDER BY line.ordre, line.id`, [deliveryId]);
   const buyer = row.intercompany_buyer_legal_snapshot;
   const destination = row.intercompany_destination_snapshot;
@@ -139,13 +142,18 @@ export async function loadDeliveryAuthoritativeSnapshot(tx: Queryable, deliveryI
   const issuer = isIntercompanyDropship
     ? intercompanyBuyerAsIssuer(buyer as Record<string, unknown>)
     : await loadIssuerSnapshot(tx, row.date_expedition ?? row.date_creation);
+  const sourceLines = row.statut === "SHIPPED" && !isIntercompanyDropship
+    ? await withDeliveryDocumentOrders(tx, deliveryId, delivery_client_id, lines.rows)
+    : lines.rows;
   return {
     ...row,
     client_name: isIntercompanyDropship ? destinationRecipientName(destination as Record<string, unknown>) : row.client_name,
     address_label: isIntercompanyDropship ? destinationAddressLabel(destination as Record<string, unknown>) : row.address_label,
     issuer,
     is_intercompany_dropship: isIntercompanyDropship,
-    lines: lines.rows.map((line) => ({ ...line, lot_codes: Array.isArray(line.lot_codes) ? line.lot_codes : [] })),
+    lines: sourceLines.map(({ id: _lineId, commande_ligne_id: _orderLineId, ...line }) => ({
+      ...line, lot_codes: Array.isArray(line.lot_codes) ? line.lot_codes : [],
+    })),
   };
 }
 
@@ -210,7 +218,7 @@ export async function buildShippedDeliveryArtifactInput(tx: Queryable, input: { 
   if (snapshot.statut !== "SHIPPED") throw new Error("DELIVERY_SHIPPED_ARTIFACT_INVALID_STATE");
   return {
     entityType: "bon-livraison", entityId: input.deliveryId, documentKind: "DELIVERY_NOTE_SHIPPED", documentVersion: 1,
-    renderVersion: "delivery-note-shipped-v3", idempotencyKey: `delivery:${input.deliveryId}:shipped:v1`,
+    renderVersion: "delivery-note-shipped-v4", idempotencyKey: `delivery:${input.deliveryId}:shipped:v1`,
     title: `Bon de livraison expédié — ${snapshot.numero}`,
     originalName: authoritativePdfFilename(["bon-livraison", snapshot.numero, "expedie"]), sourceRevision: input.sourceRevision,
     sourceSnapshot: { type: "DELIVERY_NOTE_SHIPPED_SNAPSHOT", ...snapshot }, actorUserId: input.actorUserId,
@@ -223,14 +231,16 @@ export async function renderShippedDeliveryOfficialPdf({ archive }: { archive: A
   if (source.type !== "DELIVERY_NOTE_SHIPPED_SNAPSHOT" || !source.numero || !source.client_name || !Array.isArray(source.lines)) {
     throw new Error("DELIVERY_SHIPPED_ARTIFACT_SNAPSHOT_INVALID");
   }
+  const currentEdition = archive.renderVersion === "delivery-note-shipped-v4";
   return renderBonLivraisonDocument({
+    legacyShipmentLabels: !currentEdition,
     legacyAppearance: !hasModuleAppearance(archive.renderVersion),
-    legacyReceiptPlacement: archive.renderVersion !== "delivery-note-shipped-v3",
+    legacyReceiptPlacement: !currentEdition && archive.renderVersion !== "delivery-note-shipped-v3",
     version: archive.documentVersion, company: source.issuer && typeof source.issuer === "object" ? pickMention(source.issuer, "company_name") : null,
     issuer: source.issuer && typeof source.issuer === "object" ? source.issuer : {},
     // v1 archives deliberately retain their exact historical CRP presentation. Subsequent
     // intercompany snapshots are the only path that uses the buyer's frozen brand.
-    branding: ["delivery-note-shipped-v2", "delivery-note-shipped-v3"].includes(archive.renderVersion) && source.is_intercompany_dropship === true && source.issuer && typeof source.issuer === "object"
+    branding: ["delivery-note-shipped-v2", "delivery-note-shipped-v3", "delivery-note-shipped-v4"].includes(archive.renderVersion) && source.is_intercompany_dropship === true && source.issuer && typeof source.issuer === "object"
       ? (() => { const name = pickMention(source.issuer, "company_name"); return name ? { name } : null })()
       : null,
     header: {
@@ -245,6 +255,11 @@ export async function renderShippedDeliveryOfficialPdf({ archive }: { archive: A
       commentaire_interne: null, commentaire_client: source.commentaire_client ?? null, reception_nom_signataire: null, reception_date_signature: null,
       row_version: 1, created_at: source.date_creation ?? "", updated_at: source.updated_at ?? "", created_by: null, updated_by: null,
     },
-    lignes: source.lines.map((line) => ({ ordre: Number(line.ordre), designation: String(line.designation), code_piece: line.code_piece ?? null, quantite: Number(line.quantite), unite: line.unite ?? null, delai_client: line.delai_client ?? null, allocations: (line.lot_codes ?? []).map((lot_code) => ({ lot_code })) })),
+    lignes: source.lines.map((line) => ({
+      ordre: Number(line.ordre), designation: String(line.designation), code_piece: line.code_piece ?? null,
+      quantite: Number(line.quantite), unite: line.unite ?? null, delai_client: line.delai_client ?? null,
+      document_order: currentEdition && !source.is_intercompany_dropship ? line.document_order : null,
+      allocations: (line.lot_codes ?? []).map((lot_code) => ({ lot_code })),
+    })),
   });
 }

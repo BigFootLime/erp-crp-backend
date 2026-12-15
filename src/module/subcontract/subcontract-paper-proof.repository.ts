@@ -60,7 +60,8 @@ export async function readPinnedWorkshopPaperScan(tx: Db, proof: PaperDepartureP
 }
 
 export async function confirmPaperSubcontractIssue(tx: Db, input: {
-  issueId: string; lotId: string; originLotId: string; operationId: string; ofId: number;
+  issueId: string; lotId: string | null; originLotId: string | null; operationId: string; ofId: number;
+  wipPredecessorId?: string | null;
   quantity: number; unit: string; proofHash: string; actorId: number;
   required: string[]; attestations: PaperDepartureAttestation[];
 }) {
@@ -106,7 +107,8 @@ export async function confirmPaperSubcontractIssue(tx: Db, input: {
   await tx.query("INSERT INTO public.consumable_commands(idempotency_key,actor_id,of_id,command_type,request_hash,response) " +
     "VALUES($1::uuid,$2,$3,$4,$5,$6::jsonb)", [
     input.issueId, input.actorId, input.ofId, PAPER_SUBCONTRACT_ISSUE_COMMAND, input.proofHash,
-    JSON.stringify({ lotId: input.lotId, originLotId: input.originLotId, operationId: input.operationId, quantity: input.quantity, proofs }),
+    JSON.stringify({ lotId: input.lotId, originLotId: input.originLotId, operationId: input.operationId, quantity: input.quantity, proofs,
+      ...(input.wipPredecessorId ? { wipPredecessorId: input.wipPredecessorId } : {}) }),
   ]);
   return proofs.map(({ operationId, documentId, documentSha256, conformingQuantity }) => ({
     operationId, documentId, documentSha256, conformingQuantity,

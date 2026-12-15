@@ -1,3 +1,4 @@
+import { isFrozenManualRework } from "../../production/domain/manual-rework";
 import { createHash } from "node:crypto";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
@@ -302,14 +303,15 @@ export function frozenProgram(context: OperationContext) {
     (o: Record<string, unknown>) => Number(o.phase) === context.phase,
   );
   const decision = snapshot?.preparation_decisions?.programming;
-  const reference =
+  const manual = !context.machine_id && isFrozenManualRework(op);
+  const reference = manual ? null :
     typeof op?.numero_programme === "string" && op.numero_programme.trim()
       ? op.numero_programme.trim()
       : typeof decision?.reference === "string"
         ? decision.reference.trim()
         : null;
   const required =
-    decision?.mode !== "NONE" &&
+    !manual && decision?.mode !== "NONE" &&
     ["FRAISAGE", "TOURNAGE", "REPRISE"].includes(op?.type_operation ?? "");
   const fingerprint =
     reference && context.technical_snapshot_sha256
