@@ -184,7 +184,7 @@ export async function repoListInventorySessions(
     ) agg ON agg.session_id = s.id
     LEFT JOIN (
       SELECT snapshot.session_id,
-             COUNT(*)::int AS lines_count,
+             COUNT(DISTINCT snapshot.id)::int AS lines_count,
              COUNT(DISTINCT event.snapshot_line_id)::int AS counted_lines_count
       FROM public.stock_inventory_snapshot_lines snapshot
       LEFT JOIN public.stock_inventory_count_events event ON event.snapshot_line_id = snapshot.id
@@ -361,10 +361,10 @@ export async function repoStartInventorySession(
       return null;
     }
     if (row.status !== "DRAFT") {
-      throw new HttpError(409, "INVALID_STATUS", "Only DRAFT inventory sessions can be started");
+      throw new HttpError(409, "INVALID_STATUS", "Seul un inventaire en brouillon peut être démarré.");
     }
     if (row.row_version !== body.expected_version) {
-      throw new HttpError(409, "CONCURRENT_MODIFICATION", "Inventory session version has changed");
+      throw new HttpError(409, "CONCURRENT_MODIFICATION", "L’inventaire a changé. Rechargez-le avant de continuer.");
     }
 
     if (row.scope_emplacement_id && row.scope_magasin_id) {
@@ -381,7 +381,7 @@ export async function repoStartInventorySession(
         [row.scope_emplacement_id, row.scope_magasin_id]
       );
       if (!scopedLocation.rows[0]?.ok) {
-        throw new HttpError(409, "INVENTORY_SCOPE_INVALID", "Scoped emplacement is inactive or outside magasin");
+        throw new HttpError(409, "INVENTORY_SCOPE_INVALID", "Choisissez un emplacement actif du magasin sélectionné.");
       }
     }
 
@@ -452,7 +452,7 @@ export async function repoStartInventorySession(
       ]
     );
     if (!inserted.rows.length) {
-      throw new HttpError(409, "INVENTORY_SCOPE_EMPTY", "Inventory scope contains no stock balance");
+      throw new HttpError(409, "INVENTORY_SCOPE_EMPTY", "Aucun stock à compter sur le périmètre choisi.");
     }
 
     await client.query(
@@ -545,7 +545,7 @@ async function repoGetInventorySessionRow(id: string): Promise<StockInventorySes
       ) agg ON agg.session_id = s.id
       LEFT JOIN (
         SELECT snapshot.session_id,
-               COUNT(*)::int AS lines_count,
+               COUNT(DISTINCT snapshot.id)::int AS lines_count,
                COUNT(DISTINCT event.snapshot_line_id)::int AS counted_lines_count
         FROM public.stock_inventory_snapshot_lines snapshot
         LEFT JOIN public.stock_inventory_count_events event ON event.snapshot_line_id = snapshot.id
@@ -616,7 +616,8 @@ async function queryInventorySessionLines(
         snapshot.session_id::text AS session_id,
         snapshot.line_no::int AS line_no,
         snapshot.stock_batch_id::text AS stock_batch_id,
-        latest_count.id::text AS count_event_id,
+        CASE WHEN session.blind_count AND session.status='OPEN' THEN NULL
+             ELSE latest_count.id::text END AS count_event_id,
         snapshot.article_id::text AS article_id,
         article.code AS article_code,
         article.designation AS article_designation,
@@ -634,7 +635,10 @@ async function queryInventorySessionLines(
         COALESCE(traceability.of_references, ARRAY[]::text[]) AS of_references,
         COALESCE(traceability.mp_references, ARRAY[]::text[]) AS mp_references,
         COALESCE(traceability.tr_references, ARRAY[]::text[]) AS tr_references,
-        latest_count.counted_qty::float8 AS counted_qty,
+        CASE WHEN session.blind_count AND session.status='OPEN' THEN NULL
+             ELSE latest_count.counted_qty::float8 END AS counted_qty,
+        COALESCE(session.status='OPEN' AND session.requires_second_count AND latest_count.count_round=1
+          AND abs(latest_count.counted_qty-snapshot.theoretical_qty)>1e-9, false) AS second_count_pending,
         CASE
           WHEN session.blind_count = true AND session.status = 'OPEN' THEN NULL
           ELSE snapshot.theoretical_qty::float8
@@ -645,8 +649,8 @@ async function queryInventorySessionLines(
           ELSE (latest_count.counted_qty - snapshot.theoretical_qty)::float8
         END AS delta_qty,
         latest_count.count_round::int AS count_round,
-        latest_count.reason_code,
-        latest_count.note,
+        CASE WHEN session.blind_count AND session.status='OPEN' THEN NULL ELSE latest_count.reason_code END AS reason_code,
+        CASE WHEN session.blind_count AND session.status='OPEN' THEN NULL ELSE latest_count.note END AS note,
         COALESCE(latest_count.created_at, snapshot.created_at)::text AS updated_at,
         snapshot.created_at::text AS created_at
       FROM public.stock_inventory_snapshot_lines snapshot
@@ -1007,13 +1011,13 @@ export async function repoUpsertInventoryLine(
       return null;
     }
     if (s.status !== "OPEN") {
-      throw new HttpError(409, "INVALID_STATUS", "Only OPEN sessions can be edited");
+      throw new HttpError(409, "INVALID_STATUS", "Seul un inventaire ouvert peut être modifié.");
     }
     if (s.row_version !== body.expected_session_version) {
-      throw new HttpError(409, "CONCURRENT_MODIFICATION", "Inventory session version has changed");
+      throw new HttpError(409, "CONCURRENT_MODIFICATION", "L’inventaire a changé. Rechargez-le avant de continuer.");
     }
     if (body.count_round === 2 && !s.requires_second_count) {
-      throw new HttpError(409, "SECOND_COUNT_NOT_REQUIRED", "This inventory does not allow a second count");
+      throw new HttpError(409, "SECOND_COUNT_NOT_REQUIRED", "Cet inventaire ne prévoit pas de second comptage.");
     }
 
     // The session row above serializes counts and close. Its snapshot is
@@ -1029,6 +1033,7 @@ export async function repoUpsertInventoryLine(
       stock_batch_id: string | null;
       theoretical_qty: number;
       unit_code: string;
+      last_round: number | null;
     }>(
       `
         SELECT
@@ -1041,8 +1046,10 @@ export async function repoUpsertInventoryLine(
           stock_level_id::text AS stock_level_id,
           stock_batch_id::text AS stock_batch_id,
           theoretical_qty::float8 AS theoretical_qty,
-          unit_code
-        FROM public.stock_inventory_snapshot_lines
+          unit_code,
+          (SELECT max(e.count_round)::int FROM public.stock_inventory_count_events e
+           WHERE e.snapshot_line_id=sn.id) AS last_round
+        FROM public.stock_inventory_snapshot_lines sn
         WHERE session_id = $1::uuid
           AND article_id = $2::uuid
           AND magasin_id = $3::uuid
@@ -1056,9 +1063,14 @@ export async function repoUpsertInventoryLine(
       throw new HttpError(
         409,
         "INVENTORY_SCOPE_MISMATCH",
-        "Counted item is outside the frozen inventory scope"
+        "Cette ligne ne fait pas partie du périmètre de l’inventaire."
       );
     }
+    // The session lock serializes the append-only counts and their draft adjustment.
+    if (body.count_round === 2 && !snapshotLine.last_round)
+      throw new HttpError(409, "FIRST_COUNT_REQUIRED", "Enregistrez le premier comptage avant le second.");
+    if (body.count_round === 1 && snapshotLine.last_round === 2)
+      throw new HttpError(409, "INVENTORY_FIRST_COUNT_LOCKED", "Le second comptage est enregistré. Corrigez le second comptage.");
     if (
       Math.abs(body.counted_qty - snapshotLine.theoretical_qty) > 1e-9 &&
       !body.reason_code
@@ -1066,7 +1078,7 @@ export async function repoUpsertInventoryLine(
       throw new HttpError(
         422,
         "INVENTORY_REASON_REQUIRED",
-        "A reason code is required for an inventory discrepancy"
+        "Un motif est nécessaire pour enregistrer un écart de comptage."
       );
     }
     const traceUpdates = [
@@ -1132,22 +1144,6 @@ export async function repoUpsertInventoryLine(
         ]
       );
     }
-    if (body.count_round === 2) {
-      const firstCount = await client.query<{ ok: number }>(
-        `
-          SELECT 1::int AS ok
-          FROM public.stock_inventory_count_events
-          WHERE snapshot_line_id = $1::uuid
-            AND count_round = 1
-          LIMIT 1
-        `,
-        [snapshotLine.id]
-      );
-      if (!firstCount.rows[0]?.ok) {
-        throw new HttpError(409, "FIRST_COUNT_REQUIRED", "First count is required before second count");
-      }
-    }
-
     const countEvent = await client.query<{ id: string }>(
       `
         INSERT INTO public.stock_inventory_count_events (
@@ -1341,10 +1337,10 @@ export async function repoApproveInventorySession(
       return null;
     }
     if (row.status !== "OPEN") {
-      throw new HttpError(409, "INVALID_STATUS", "Only OPEN inventory sessions can be approved");
+      throw new HttpError(409, "INVALID_STATUS", "Seul un inventaire ouvert peut être approuvé.");
     }
     if (row.row_version !== body.expected_version) {
-      throw new HttpError(409, "CONCURRENT_MODIFICATION", "Inventory session version has changed");
+      throw new HttpError(409, "CONCURRENT_MODIFICATION", "L’inventaire a changé. Rechargez-le avant de continuer.");
     }
 
     const readiness = await client.query<{
@@ -1394,27 +1390,27 @@ export async function repoApproveInventorySession(
     );
     const counts = readiness.rows[0];
     if (!counts || counts.lines_count === 0) {
-      throw new HttpError(409, "INVENTORY_SCOPE_EMPTY", "Inventory snapshot contains no lines");
+      throw new HttpError(409, "INVENTORY_SCOPE_EMPTY", "Cet inventaire ne contient aucune ligne.");
     }
     if (counts.missing_first_count > 0) {
       throw new HttpError(
         409,
         "INVENTORY_COUNTS_INCOMPLETE",
-        `${counts.missing_first_count} first counts are missing`
+        `Premier comptage à compléter sur ${counts.missing_first_count} ligne${counts.missing_first_count>1?'s':''}.`
       );
     }
     if (counts.missing_second_count > 0) {
       throw new HttpError(
         409,
         "INVENTORY_SECOND_COUNTS_INCOMPLETE",
-        `${counts.missing_second_count} required second counts are missing`
+        `Second comptage requis sur ${counts.missing_second_count} ligne${counts.missing_second_count>1?'s':''}.`
       );
     }
     if (counts.discrepancy_without_reason > 0) {
       throw new HttpError(
         422,
         "INVENTORY_REASON_REQUIRED",
-        `${counts.discrepancy_without_reason} discrepancies have no reason`
+        `Écarts à justifier sur ${counts.discrepancy_without_reason} ligne${counts.discrepancy_without_reason>1?'s':''}.`
       );
     }
 
@@ -1498,10 +1494,10 @@ export async function repoCancelInventorySession(
       return null;
     }
     if (!["DRAFT", "OPEN", "APPROVED"].includes(row.status)) {
-      throw new HttpError(409, "INVALID_STATUS", "Inventory session can no longer be cancelled");
+      throw new HttpError(409, "INVALID_STATUS", "Cet inventaire ne peut plus être annulé.");
     }
     if (row.row_version !== body.expected_version) {
-      throw new HttpError(409, "CONCURRENT_MODIFICATION", "Inventory session version has changed");
+      throw new HttpError(409, "CONCURRENT_MODIFICATION", "L’inventaire a changé. Rechargez-le avant de continuer.");
     }
 
     const cancelledDrafts = await client.query<{ id: string; qty: number }>(
@@ -1613,10 +1609,10 @@ export async function repoCloseInventorySession(
       return null;
     }
     if (s.status !== "APPROVED") {
-      throw new HttpError(409, "INVALID_STATUS", "Only APPROVED inventory sessions can be closed");
+      throw new HttpError(409, "INVALID_STATUS", "Approuvez l’inventaire avant de le clôturer.");
     }
     if (s.row_version !== body.expected_version) {
-      throw new HttpError(409, "CONCURRENT_MODIFICATION", "Inventory session version has changed");
+      throw new HttpError(409, "CONCURRENT_MODIFICATION", "L’inventaire a changé. Rechargez-le avant de continuer.");
     }
 
     type InventoryCloseLine = {
@@ -1665,14 +1661,14 @@ export async function repoCloseInventorySession(
     );
 
     if (!lines.rows.length) {
-      throw new HttpError(409, "INVENTORY_SCOPE_EMPTY", "Inventory snapshot contains no lines");
+      throw new HttpError(409, "INVENTORY_SCOPE_EMPTY", "Cet inventaire ne contient aucune ligne.");
     }
     const missingCount = lines.rows.filter((line) => line.counted_qty === null).length;
     if (missingCount > 0) {
       throw new HttpError(
         409,
         "INVENTORY_COUNTS_INCOMPLETE",
-        `${missingCount} inventory counts are missing`
+        `Comptage à compléter sur ${missingCount} ligne${missingCount>1?'s':''}.`
       );
     }
 
@@ -1696,7 +1692,7 @@ export async function repoCloseInventorySession(
         throw new HttpError(
           409,
           "INVENTORY_SNAPSHOT_STALE",
-          "Stock changed after the inventory snapshot; cancel and restart the inventory",
+          "Le stock a changé depuis le début de l’inventaire. Annulez cet inventaire et démarrez-en un nouveau.",
           {
             snapshot_line_id: line.snapshot_line_id,
             theoretical_qty: line.theoretical_qty,
@@ -1759,7 +1755,7 @@ export async function repoCloseInventorySession(
       let movementId: string;
       if (draft) {
         if (Math.abs(draft.qty - delta) > 1e-9) {
-          throw new HttpError(409, "INVENTORY_DRAFT_MISMATCH", "Inventory draft adjustment no longer matches the approved count");
+          throw new HttpError(409, "INVENTORY_DRAFT_MISMATCH", "La correction de stock prévue ne correspond plus au comptage approuvé.");
         }
         movementId = draft.id;
         postedDraftIds.add(draft.id);

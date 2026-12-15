@@ -72,6 +72,8 @@ export type CommandeArOfficialSnapshot = {
   customer_name: string | null;
   date_commande: string;
   total_ht: string;
+  shipping_fee_ht?: number;
+  shipping_fee_tax_rate_percent?: number;
   remise_globale?: number;
   total_ttc: string;
   public_comment: string | null;
@@ -217,6 +219,8 @@ export async function buildCommandeArPdfBuffer(params: {
   statut: string | null;
   statusLabel?: string;
   totalHt: number | string;
+  shippingFeeHt?: number | null;
+  shippingFeeTaxRate?: number | null;
   remiseGlobale?: number;
   totalTtc: number | string;
   commentaire: string | null;
@@ -334,9 +338,13 @@ export async function buildCommandeArPdfBuffer(params: {
         emptyLabel: "Aucune ligne sur cette commande.",
       });
 
-      ctx.section("Totaux", { cohesion: ctx.moduleTint ? 58 : 32 });
+      ctx.section("Totaux", { cohesion: (ctx.moduleTint ? 58 : 32) + (params.shippingFeeHt ? 32 : 0) });
       if (params.remiseGlobale) {
         ctx.y = ctx.field("Remise globale appliquée", `${params.remiseGlobale.toLocaleString("fr-FR", { maximumFractionDigits: 4 })} %`, 38, half);
+      }
+      if (params.shippingFeeHt && params.shippingFeeTaxRate != null) {
+        const rate = params.shippingFeeTaxRate.toLocaleString("fr-FR", { maximumFractionDigits: 4 });
+        ctx.y = ctx.field("Dont port HT", formatCurrencyEUR(params.shippingFeeHt) + " · TVA " + rate + " %", 38, half);
       }
       const totalHtBottom = ctx.field("Total HT", formatCurrencyEUR(params.totalHt), 38, half);
       const totalTtcBottom = ctx.total(
@@ -374,6 +382,7 @@ export async function renderCommandeArOfficialPdf({ archive }: { archive: Author
     dateCommande: source.date_commande ?? "", generatedAt: archivedAt, statut: source.status ?? null,
     statusLabel: source.status_label ?? source.status ?? "PLANIFIEE",
     documentVersion: archive.documentVersion,
+    shippingFeeHt: source.shipping_fee_ht, shippingFeeTaxRate: source.shipping_fee_tax_rate_percent,
     totalHt: source.total_ht ?? "0", remiseGlobale: source.remise_globale, totalTtc: source.total_ttc ?? "0", commentaire: source.public_comment ?? null,
     clientEmail: null, clientPhone: null, billAddress: source.bill_address ?? {}, deliveryAddress: source.delivery_address ?? {},
     lines: source.lines.map((line) => ({ designation: line.designation, code_piece: line.code_piece ?? null, quantite: line.quantite, unite: line.unite ?? null, prix_unitaire_ht: line.prix_unitaire_ht, remise_ligne: line.remise_ligne, taux_tva: line.taux_tva, total_ttc: line.total_ttc, delai_client: line.delai_client,...(line.promise_schedule?.length?{promise_schedule:line.promise_schedule}:{}) })),
@@ -438,6 +447,10 @@ export async function svcGenerateCommandeAr(params: {
       status_label: acknowledgementStatusLabel(data.header.statut),
       generated_at: generatedAt.toISOString(), status: data.header.statut, customer_name: data.header.client_company_name,
       date_commande: data.header.date_commande, total_ht: String(data.header.total_ht), total_ttc: String(data.header.total_ttc),
+      ...(data.header.shipping_fee_ht && data.header.shipping_fee_tax_rate_percent != null ? {
+        shipping_fee_ht: data.header.shipping_fee_ht,
+        shipping_fee_tax_rate_percent: data.header.shipping_fee_tax_rate_percent,
+      } : {}),
       ...(data.header.remise_globale ? { remise_globale: data.header.remise_globale } : {}),
       public_comment: publicComment, bill_address: { name: data.header.bill_name, street: data.header.bill_street, house_number: data.header.bill_house_number, postal_code: data.header.bill_postal_code, city: data.header.bill_city, country: data.header.bill_country },
       delivery_address: { name: data.header.deliv_name, street: data.header.deliv_street, house_number: data.header.deliv_house_number, postal_code: data.header.deliv_postal_code, city: data.header.deliv_city, country: data.header.deliv_country },
@@ -468,6 +481,8 @@ export async function svcGenerateCommandeAr(params: {
         documentVersion: version_number,
         statut: data.header.statut, statusLabel: officialSnapshot.status_label,
         totalHt: data.header.total_ht,
+        shippingFeeHt: data.header.shipping_fee_ht,
+        shippingFeeTaxRate: data.header.shipping_fee_tax_rate_percent,
         remiseGlobale: data.header.remise_globale,
         totalTtc: data.header.total_ttc,
         commentaire: publicComment,

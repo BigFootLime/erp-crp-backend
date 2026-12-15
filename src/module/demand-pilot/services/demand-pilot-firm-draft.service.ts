@@ -1,3 +1,4 @@
+import { counterOfferSql, demandPreparationDate } from "../repository/demand-counter-offer";
 import { lockDemandSite } from "../repository/demand-ingest.repository";
 import { firmScheduleBound } from "../repository/firm-binding-scope";
 import { forecastForFirmDraft } from "../repository/demand-forecast-conversion";
@@ -57,7 +58,7 @@ export async function prepareFirmDraft(
     await lockDemandSite(tx, input.client_id, sites[0].external_site);
     const revisions = (
       await tx.query<any>(
-        `SELECT r.id::text,r.client_id,r.external_site,r.external_order_key,r.kind,r.status,r.diff_type,r.quantity::float8,r.quantity_basis,r.unit,r.need_date::text,r.article_id::text,r.article_code,r.contract_id::text,r.contract_line_id::text,r.revision_no,
+        `SELECT r.id::text,r.client_id,r.external_site,r.external_order_key,r.kind,r.status,r.diff_type,r.quantity::float8,r.quantity_basis,r.unit,r.need_date::text,r.accepted_need_date::text,${counterOfferSql} AS counter_offer,r.article_id::text,r.article_code,r.contract_id::text,r.contract_line_id::text,r.revision_no,
     article.piece_technique_id::text AS piece_technique_id,contract_line.configured_piece_technique_version_id::text AS piece_technique_version_id,
     ${firmScheduleBound} AS firm_bound,
     EXISTS(SELECT 1 FROM public.demand_pilot_firm_draft_lines dl WHERE dl.revision_id=r.id) AS drafted,
@@ -68,7 +69,7 @@ export async function prepareFirmDraft(
     WHERE r.id=ANY($1::uuid[]) AND r.client_id=$2 FOR UPDATE OF r`,
         [ids, input.client_id],
       )
-    ).rows;
+    ).rows.map(row => ({ ...row, draft_due_date: demandPreparationDate(row) }));
     if (revisions.length !== ids.length)
       throw new HttpError(
         404,
@@ -198,7 +199,7 @@ export async function prepareFirmDraft(
       if(revision.contract_line_id) allocations.set(revision.id,await forecastForFirmDraft(tx,revision.id));
     }
     const lines = revisions
-      .sort((a: any, b: any) => a.need_date.localeCompare(b.need_date) || a.id.localeCompare(b.id))
+      .sort((a: any, b: any) => a.draft_due_date.localeCompare(b.draft_due_date) || a.id.localeCompare(b.id))
       .map((r: any) => {
         const l = byId.get(r.id)!;
         return {
@@ -214,7 +215,7 @@ export async function prepareFirmDraft(
           prix_unitaire_ht: l.prix_unitaire_ht,
           taux_tva: l.taux_tva,
           remise_ligne: l.remise_ligne,
-          delai_client: r.need_date,
+          delai_client: r.draft_due_date,
           reference_price_decision: "SET" as const,
           reference_price_quote_line_id:
             l.reference_price_quote_line_id ?? null,
@@ -277,7 +278,7 @@ export async function prepareFirmDraft(
     if(orderLines.length!==revisions.length) throw new Error("DEMAND_FIRM_DRAFT_LINE_CROSSWALK_FAILED");
     for (const [index,r] of revisions.entries()) {
       const matched=orderLines[index];
-      if (matched.article_id!==r.article_id || matched.delai_client!==r.need_date) throw new Error("DEMAND_FIRM_DRAFT_LINE_CROSSWALK_FAILED");
+      if (matched.article_id!==r.article_id || matched.delai_client!==r.draft_due_date) throw new Error("DEMAND_FIRM_DRAFT_LINE_CROSSWALK_FAILED");
       await tx.query(
         "INSERT INTO public.demand_pilot_firm_draft_lines(revision_id,draft_id,commande_ligne_id,source_revision_no) VALUES($1::uuid,$2::uuid,$3::bigint,$4)",
         [r.id, draft.id, matched.id, r.revision_no],

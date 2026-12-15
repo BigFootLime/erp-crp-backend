@@ -19,6 +19,7 @@ import {
 import { projectMasterPlan } from "../domain/planning-master-plan";
 import { readMasterPlanSourceTx } from "../repository/planning-master-plan.repository";
 import { readIndustrialInput } from "../repository/industrial-input.repository";
+import { compareClientForecasts, readForecastStamp } from "../repository/industrial-forecast-freshness.repository";
 import { readIndustrialPolicy } from "../repository/industrial-policy.repository";
 import { proposeIndustrialContractTargetRecovery, simulateRecoverySlots } from "../domain/industrial-contract-target-recovery";
 import type { z } from "zod";
@@ -270,7 +271,13 @@ export async function industrialRunById(id: string) {
     )
   ).rows[0];
   if (!run) throw new HttpError(404, "PLAN_NOT_FOUND", "Calcul introuvable.");
-  return run;
+  if (!run.result || !["READY", "VALIDATED"].includes(run.status)) return run;
+  // Only the selected, complete result is compared. GET never runs compute(),
+  // locks a policy, enqueues a run or revises the stored validation status.
+  const forecast_freshness = await compareClientForecasts(
+    pool, run, run.result.sources?.client_forecast_stamp,
+  );
+  return { ...run, forecast_freshness };
 }
 export async function listIndustrialRuns(clientId: string) {
   return {
@@ -298,10 +305,25 @@ export async function processIndustrialRun() {
   try {
     await industrialTx(async (tx) => {
       const computed = await compute(tx, claim);
+      // Capture in the same REPEATABLE READ snapshot as the projection. Keep
+      // this optional label separate from the mandatory full source digest.
+      let stamp: string | null = null;
+      await tx.query("SAVEPOINT forecast_stamp");
+      try {
+        stamp = await readForecastStamp(tx, claim);
+      } catch {
+        await tx.query("ROLLBACK TO SAVEPOINT forecast_stamp");
+        logger.warn("industrial_forecast_stamp_unavailable", { run_id: claim.id });
+      }
+      await tx.query("RELEASE SAVEPOINT forecast_stamp");
+      const result = {
+        ...computed.result,
+        sources: { ...computed.result.sources, client_forecast_stamp: stamp },
+      };
       await tx.query(
         `UPDATE public.industrial_plan_runs SET status='READY',result=$3,source_digest=$4,updated_at=now()
     WHERE id=$1 AND claimed=$2 AND status='RUNNING'`,
-        [claim.id, token, JSON.stringify(computed.result), computed.digest],
+        [claim.id, token, JSON.stringify(result), computed.digest],
       );
     }, "REPEATABLE READ");
   } catch (err) {

@@ -1,3 +1,4 @@
+import { deliveryStrategy, describeDelivery, planDeliveryGroups } from "../domain/commande-delivery-groups";
 import { assertNewOrderClientTx } from "./order-client-eligibility.repository";
 import { syncOrderWorkshopPriorityTx } from "../../production/domain/order-workshop-priority";
 import { internalCommandeComment } from "../domain/commande-public-comment";
@@ -1025,13 +1026,14 @@ async function listCommandeToAffaireMappings(db: Queryable, commandeId: number):
       `
     : `
       SELECT
-        affaire_id::int AS affaire_id,
+        cta.affaire_id::int AS affaire_id,
         'LIVRAISON' AS role,
-        false AS is_principal,
-        NULL::text AS delivery_readiness_state
-      FROM commande_to_affaire
-      WHERE commande_id = $1
-      ORDER BY id ASC
+        COALESCE(a.is_principal, false) AS is_principal,
+        a.delivery_readiness_state::text AS delivery_readiness_state
+      FROM commande_to_affaire cta
+      JOIN public.affaire a ON a.id = cta.affaire_id
+      WHERE cta.commande_id = $1
+      ORDER BY cta.id ASC
       `;
 
   const res = await db.query<{
@@ -1085,6 +1087,23 @@ async function listGeneratedOfRefs(db: Queryable, commandeId: number): Promise<G
     operations_count: Number(row.operations_count ?? 0),
     technical_readiness: row.technical_readiness,
   }));
+}
+
+async function readLaunchDeliveries(db: Queryable, commandeId: number) {
+  const allocations = await db.query<{
+    affaire_id: number; commande_ligne_id: number; due_date: string | null;
+    qty_ordered: number; qty_to_produce: number; allocation_mode: string | null;
+  }>(
+    `SELECT a.livraison_affaire_id::int AS affaire_id, a.commande_ligne_id::int AS commande_ligne_id,
+            line.delai_client::text AS due_date, a.qty_ordered::float8 AS qty_ordered,
+            a.qty_to_produce::float8 AS qty_to_produce, a.allocation_mode::text AS allocation_mode
+       FROM public.commande_ligne_affaire_allocation a
+       JOIN public.commande_ligne line ON line.id = a.commande_ligne_id AND line.commande_id = a.commande_id
+      WHERE a.commande_id = $1::bigint
+      ORDER BY a.livraison_affaire_id, a.commande_ligne_id`,
+    [commandeId]
+  );
+  return allocations.rows;
 }
 
 async function listActiveCommandeReservationIds(db: Queryable, commandeId: number): Promise<string[]> {
@@ -2474,6 +2493,8 @@ type CommandeCreationPdfHeader = {
   currency: string;
   total_ht: string;
   total_ttc: string;
+  shipping_fee_ht: string | null;
+  shipping_fee_tax_rate_percent: string | null;
   remise_globale: string;
   commentaire: string | null;
   updated_at: string;
@@ -2505,6 +2526,8 @@ async function queueCommandeCreationPdf(
              cc.currency,
              cc.total_ht::text AS total_ht,
              cc.total_ttc::text AS total_ttc,
+             cc.shipping_fee_ht::text AS shipping_fee_ht,
+             cc.shipping_fee_tax_rate_percent::text AS shipping_fee_tax_rate_percent,
              cc.remise_globale::text AS remise_globale,
              cc.commentaire,
              to_char(cc.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at
@@ -2564,6 +2587,10 @@ async function queueCommandeCreationPdf(
         { label: "Client", value: header.client_name ?? header.client_id },
         { label: "Référence de commande client", value: header.customer_reference },
         { label: "Total HT", value: amount(header.total_ht) },
+        ...(header.shipping_fee_ht && Number(header.shipping_fee_ht) > 0 ? [
+          { label: "Dont port HT", value: amount(header.shipping_fee_ht) },
+          { label: "TVA du port", value: rate(toText(header.shipping_fee_tax_rate_percent)) },
+        ] : []),
         { label: "Total TTC", value: amount(header.total_ttc) },
         { label: "Remise globale", value: rate(toText(header.remise_globale)) },
       ]),
@@ -2648,6 +2675,8 @@ export async function repoUpdateCommande(
 
     const existingRes = await client.query<{
       commentaire: string | null;
+      shipping_fee_ht: number | null;
+      shipping_fee_tax_rate_percent: number | null;
       delivery_prepayment_requirement: "NOT_REQUIRED" | "PROFORMA" | null;
       numero: string;
       client_id: string | null;
@@ -2677,6 +2706,8 @@ export async function repoUpdateCommande(
         ar_sent_at::text AS ar_sent_at,
         creation_flow_version,
         delivery_prepayment_requirement,
+        shipping_fee_ht::float8 AS shipping_fee_ht,
+        shipping_fee_tax_rate_percent::float8 AS shipping_fee_tax_rate_percent,
         commentaire
       FROM commande_client
       WHERE id = $1::bigint
@@ -2705,6 +2736,17 @@ export async function repoUpdateCommande(
       throw new HttpError(409, "COMMANDE_CODE_IMMUTABLE", "Le numéro de commande est attribué par le serveur et ne peut pas être modifié.");
     }
 
+    // A pre-upgrade client omits the pair. Only two explicit nulls remove it.
+    const shippingHt = input.shipping_fee_ht === undefined ? existing.shipping_fee_ht ?? null : input.shipping_fee_ht;
+    const shippingRate = input.shipping_fee_tax_rate_percent === undefined
+      ? existing.shipping_fee_tax_rate_percent ?? null : input.shipping_fee_tax_rate_percent;
+    const shippingChanged = shippingHt !== (existing.shipping_fee_ht ?? null) ||
+      shippingRate !== (existing.shipping_fee_tax_rate_percent ?? null);
+    if ((shippingChanged || (shippingHt !== null && input.client_id !== undefined && input.client_id !== existing.client_id)) &&
+        (await client.query("SELECT public.order_shipping_started($1::bigint) AS locked",[id])).rows[0]?.locked) {
+      throw new HttpError(409,"SHIPPING_FEE_ALREADY_BILLED",
+        "Un bon de livraison figure déjà sur une facture. Conservez les frais de port et le client d’origine.");
+    }
     const existingOrderType = coerceOrderType(existing.order_type);
     if (existingOrderType === "INTERNE") {
       // Read after obtaining the header lock. A subsequent hold must not
@@ -2796,6 +2838,7 @@ export async function repoUpdateCommande(
         devis_id = $28,
         source_devis_version_id = $29,
         delivery_prepayment_requirement = COALESCE($30::text,delivery_prepayment_requirement),
+        shipping_fee_ht = $31, shipping_fee_tax_rate_percent = $32,
         updated_at = now()
       WHERE id = $1
       RETURNING id::text AS id
@@ -2831,6 +2874,7 @@ export async function repoUpdateCommande(
       devisIdForUpdate,
       input.source_devis_version_id ?? devisIdForUpdate,
       input.delivery_prepayment_requirement ?? null,
+      shippingHt, shippingRate,
     ];
 
     const updated = await client.query<{ id: string }>(updateSql, updateParams);
@@ -2860,6 +2904,11 @@ export async function repoUpdateCommande(
         user_id: actorUserId, new_values: { changes, planning_unchanged: true },
       });
     }
+    if (shippingChanged) await insertCommandeEvent(client, {
+      commande_id: toInt(id, "commande_id"), event_type: "SHIPPING_FEE_CHANGED", user_id: actorUserId,
+      old_values: {shipping_fee_ht: existing.shipping_fee_ht, shipping_fee_tax_rate_percent: existing.shipping_fee_tax_rate_percent},
+      new_values: {shipping_fee_ht: shippingHt, shipping_fee_tax_rate_percent: shippingRate},
+    });
     await insertCommandeEcheances(client, id, input.echeances ?? []);
     await insertCommandeDocuments(client, id, documents, movedDocuments);
     await transitionLinkedDevisArticlesToValide(client, toInt(id, "commande_id"), devisIdForUpdate);
@@ -3078,22 +3127,25 @@ async function analyzeCommandeStockTx(
   if (commande.order_type === "INTERNE") {
     const magasinId = commande.dest_stock_magasin_id;
     const emplacementIdRaw = commande.dest_stock_emplacement_id;
-    const emplacementId =
-      typeof emplacementIdRaw === "string" && /^\d+$/.test(emplacementIdRaw)
-        ? Number(emplacementIdRaw)
-        : null;
-    if (!magasinId || typeof emplacementId !== "number" || !Number.isFinite(emplacementId)) {
-      throw new HttpError(
-        400,
-        "DEST_STOCK_LOCATION_REQUIRED",
-        "dest_stock_magasin_id and dest_stock_emplacement_id are required for internal orders"
-      );
+    // A stock order can mix CRP and customer articles. Each OF determines its
+    // own destination at receipt. Do not invent a single location or create one
+    // during analysis. Only resolve a legacy pair supplied by the order.
+    if (magasinId != null || emplacementIdRaw != null) {
+      const emplacementId = typeof emplacementIdRaw === "string" && /^\d+$/.test(emplacementIdRaw)
+        ? Number(emplacementIdRaw) : 0;
+      if (!magasinId || !Number.isSafeInteger(emplacementId) || emplacementId < 1) {
+        throw new HttpError(
+          400,
+          "DEST_STOCK_LOCATION_REQUIRED",
+          "La destination enregistrée est incomplète. Vérifiez le magasin et l’emplacement de cette commande interne."
+        );
+      }
+      locationId = await resolveLocationIdForEmplacement(client, {
+        magasin_id: magasinId,
+        emplacement_id: emplacementId,
+        label: "dest_stock_location",
+      });
     }
-    locationId = await resolveLocationIdForEmplacement(client, {
-      magasin_id: magasinId,
-      emplacement_id: emplacementId,
-      label: "dest_stock_location",
-    });
     const lines = buildZeroStockAnalysisLines(await selectCommandeLineRefs(client, commandeId));
     analysis = {
       lines,
@@ -3242,9 +3294,6 @@ export async function repoGenerateAffairesFromOrderTx(
     }
 
     const orderType = coerceOrderType(commande.order_type);
-    const requestedLivraisonCountRaw = typeof body.livraison_count === "number" ? body.livraison_count : 1;
-    const requestedLivraisonCount = Math.max(1, Math.min(10, Math.trunc(requestedLivraisonCountRaw)));
-
     if (orderType !== "INTERNE" && commande.creation_flow_version !== 2) {
       const workflowHeader = await loadCommandeWorkflowHeaderWithStatus(client, commandeId);
       if (!workflowHeader) throw new HttpError(404, "COMMANDE_NOT_FOUND", "Commande not found");
@@ -3391,15 +3440,15 @@ export async function repoGenerateAffairesFromOrderTx(
 
     // Idempotency + split delivery support: allow multiple LIVRAISON mappings per commande.
     const existingMappings = await listCommandeToAffaireMappings(client, commandeId);
-    const existingLivraisons = existingMappings.filter((r) => r.role === "LIVRAISON" && !r.is_principal);
+    // Mappings are listed newest-first elsewhere. The launch response follows creation order.
+    const existingLivraisons = existingMappings.filter((r) => r.role === "LIVRAISON" && !r.is_principal)
+      .sort((a, b) => a.affaire_id - b.affaire_id);
     let principalAffaireId = existingMappings.find((r) => r.is_principal)?.affaire_id ?? null;
 
-    // A replay of a launched order, including a split into an additional
-    // delivery affair, creates no new stock commitment or manufacturing order.
-    if (!existingLivraisons.length || recoveredInvalidPlanningState) {
-      await assertNewOrderClientTx(client, clientId);
-    }
-    if (orderType !== "INTERNE" && principalAffaireId === null) {
+    // A replay must not turn a legacy livraison_count into new, unallocated delivery affairs.
+    const launching = !existingLivraisons.length || recoveredInvalidPlanningState;
+    if (launching) await assertNewOrderClientTx(client, clientId);
+    if (launching && orderType !== "INTERNE" && principalAffaireId === null) {
       principalAffaireId = await createAffaire(client, {
         commande_id: commandeId,
         devis_id: commande.devis_id ? toNullableInt(commande.devis_id, "commande.devis_id") : null,
@@ -3474,88 +3523,61 @@ export async function repoGenerateAffairesFromOrderTx(
       );
     }
 
-    if (orderType !== "INTERNE" && existingLivraisons.length > 0 && !recoveredInvalidPlanningState) {
-      if (existingLivraisons.length >= requestedLivraisonCount) {
-        const livraison = existingLivraisons[0]?.affaire_id ?? null;
-        const existingOfs = await listGeneratedOfRefs(client, commandeId);
-        const planningRepaired = await repairLegacyNoOperationPlanningBypass({
-          tx: client,
-          commande_id: commandeId,
-          user_id: audit.user_id,
-          ar_sent_at: commande.ar_sent_at,
-          of_ids: existingOfs.map((of) => of.id),
-        });
-        const draftOfs = existingOfs.filter((of) => of.technical_readiness !== "VALIDATED");
-        const stockOnlyRepaired = commande.creation_flow_version === 2 && await repairCustomerOrderV2StockOnlyPlanning({
-          tx: client, commande_id: commandeId, audit, ar_sent_at: commande.ar_sent_at,
-          of_ids: existingOfs.map((of) => of.id),
-        });
-        const reservationIds = await listActiveCommandeReservationIds(client, commandeId);
-        return {
-          principal_affaire_id: principalAffaireId,
-          affaire_ids: existingLivraisons.map((r) => r.affaire_id),
-          livraison_affaire_id: livraison,
-          requires_confirmation: false,
-          livraison_affaire_ids: existingLivraisons.map((l) => l.affaire_id),
-          generation_mode: "CUSTOMER_ORDER",
-          idempotent_replay: true,
-          workflow_status: stockOnlyRepaired ? "AR_PRET" : planningRepaired ? "ATTENTE_PLANNING" : null,
-          reservations_created: reservationIds,
-          of_ids: existingOfs.map((of) => of.id),
-          draft_of_ids: draftOfs.map((of) => of.id),
-          delivery_tranches: existingLivraisons.map((tranche) => ({
-            affaire_id: tranche.affaire_id,
-            parent_affaire_id: principalAffaireId,
-            readiness_state: tranche.delivery_readiness_state ?? "WAITING_STOCK",
-          })),
-          technical_warnings: draftOfs.map((of) => ({
-            commande_ligne_id: of.commande_ligne_id,
-            code: "TECHNICAL_PREPARATION_REQUIRED",
-            message: "OF brouillon : le dossier technique doit être complété et validé avant planification.",
-          })),
-          root_of_ids: existingOfs.filter((of) => of.parent_of_id === null).map((of) => of.id),
-          child_of_ids: existingOfs.filter((of) => of.parent_of_id !== null).map((of) => of.id),
-          ofs: existingOfs,
-          warnings: [
-              ...(planningRepaired ? ["LEGACY_NO_OPERATION_PLANNING_BYPASS_REPAIRED"] : []),
-              ...existingOfs
-                .filter((of) => of.operations_count === 0)
-                .map((of) => `GAMME_WITHOUT_OPERATION:OF-${of.id}`),
-            ],
-        };
-      }
-
-      // Only create additional livraison affaires. Do not re-run allocations/reservations/OF generation.
-      const missing = requestedLivraisonCount - existingLivraisons.length;
-      const created: number[] = [];
-      for (let i = 0; i < missing; i += 1) {
-        const livraisonId = await createAffaire(client, {
-          commande_id: commandeId,
-          devis_id: commande.devis_id ? toNullableInt(commande.devis_id, "commande.devis_id") : null,
-          client_id: clientId as string,
-          parent_affaire_id: principalAffaireId,
-          delivery_readiness_state: "WAITING_STOCK",
-        });
-        await insertCommandeToAffaireMapping(client, {
-          commande_id: commandeId,
-          affaire_id: livraisonId,
-          role: "LIVRAISON",
-          commentaire: `Split delivery (${existingLivraisons.length + i + 1}/${requestedLivraisonCount})`,
-        });
-        await queueAffaireCreationPdf(client, { affaireId: livraisonId, actorUserId: audit.user_id });
-        created.push(livraisonId);
-      }
-
-      const nextMappings = await listCommandeToAffaireMappings(client, commandeId);
-      const nextLivraisons = nextMappings.filter((r) => r.role === "LIVRAISON");
-      const livraison = nextLivraisons[0]?.affaire_id ?? null;
+    const persistedDeliveries = orderType !== "INTERNE" && existingLivraisons.length > 0
+      ? await readLaunchDeliveries(client, commandeId) : [];
+    if (orderType !== "INTERNE" && !launching) {
+      const livraison = existingLivraisons[0]?.affaire_id ?? null;
+      const existingOfs = await listGeneratedOfRefs(client, commandeId);
+      const dates = new Map(persistedDeliveries.map(row => [row.commande_ligne_id, row.due_date]));
+      const production = persistedDeliveries.find(row => row.qty_to_produce > 0)?.affaire_id ?? livraison;
+      const planningRepaired = await repairLegacyNoOperationPlanningBypass({
+        tx: client,
+        commande_id: commandeId,
+        user_id: audit.user_id,
+        ar_sent_at: commande.ar_sent_at,
+        of_ids: existingOfs.map((of) => of.id),
+      });
+      const draftOfs = existingOfs.filter((of) => of.technical_readiness !== "VALIDATED");
+      const stockOnlyRepaired = commande.creation_flow_version === 2 && await repairCustomerOrderV2StockOnlyPlanning({
+        tx: client, commande_id: commandeId, audit, ar_sent_at: commande.ar_sent_at,
+        of_ids: existingOfs.map((of) => of.id),
+      });
+      const reservationIds = await listActiveCommandeReservationIds(client, commandeId);
       return {
         principal_affaire_id: principalAffaireId,
-        affaire_ids: nextLivraisons.map((r) => r.affaire_id),
+        affaire_ids: existingLivraisons.map((r) => r.affaire_id),
         livraison_affaire_id: livraison,
+        production_livraison_affaire_id: production,
+        automatic_stock_production_split: persistedDeliveries.some(row => row.allocation_mode === "PARTIAL_STOCK")
+          && persistedDeliveries.some(row => row.allocation_mode === "PARTIAL_PRODUCTION"),
         requires_confirmation: false,
-        livraison_affaire_ids: nextLivraisons.map((l) => l.affaire_id),
-        split_created: created,
+        livraison_affaire_ids: existingLivraisons.map((l) => l.affaire_id),
+        generation_mode: "CUSTOMER_ORDER",
+        idempotent_replay: true,
+        workflow_status: stockOnlyRepaired ? "AR_PRET" : planningRepaired ? "ATTENTE_PLANNING" : null,
+        reservations_created: reservationIds,
+        of_ids: existingOfs.map((of) => of.id),
+        draft_of_ids: draftOfs.map((of) => of.id),
+        delivery_tranches: existingLivraisons.map((tranche) => ({
+          affaire_id: tranche.affaire_id,
+          parent_affaire_id: principalAffaireId,
+          readiness_state: tranche.delivery_readiness_state ?? "WAITING_STOCK",
+          ...describeDelivery(persistedDeliveries.filter(row => row.affaire_id === tranche.affaire_id), dates),
+        })),
+        technical_warnings: draftOfs.map((of) => ({
+          commande_ligne_id: of.commande_ligne_id,
+          code: "TECHNICAL_PREPARATION_REQUIRED",
+          message: "OF brouillon : le dossier technique doit être complété et validé avant planification.",
+        })),
+        root_of_ids: existingOfs.filter((of) => of.parent_of_id === null).map((of) => of.id),
+        child_of_ids: existingOfs.filter((of) => of.parent_of_id !== null).map((of) => of.id),
+        ofs: existingOfs,
+        warnings: [
+            ...(planningRepaired ? ["LEGACY_NO_OPERATION_PLANNING_BYPASS_REPAIRED"] : []),
+            ...existingOfs
+              .filter((of) => of.operations_count === 0)
+              .map((of) => `GAMME_WITHOUT_OPERATION:OF-${of.id}`),
+          ],
       };
     }
 
@@ -3607,9 +3629,10 @@ export async function repoGenerateAffairesFromOrderTx(
         "Le stock, la composition ou la couverture contrat a changé. Relancez l'analyse avant de valider."
       );
     }
-    const deliveryAffairPlan = resolveDeliveryAffairPlan(stockAnalysis.lines, requestedLivraisonCount, body.decision ?? null);
-    const effectiveLivraisonCount =
-      orderType === "INTERNE" ? 0 : deliveryAffairPlan.affaire_count;
+    // Use the caller's choice, before resolving the stock fallback below. In particular,
+    // a manufacturing shortage alone is not a request to merge every customer due date.
+    const deliveryAffairPlan = resolveDeliveryAffairPlan(stockAnalysis.lines, body.livraison_count, body.decision ?? null);
+    const strategy = deliveryStrategy(body, deliveryAffairPlan.automatic_stock_production_split);
 
     const hasPartial = stockAnalysis.lines.some((l) => l.status === "PARTIAL");
     const needsConfirmation = orderType !== "INTERNE" && hasPartial;
@@ -3652,10 +3675,19 @@ export async function repoGenerateAffairesFromOrderTx(
     }
     const needsProduction = Array.from(productionByLine.values()).some((quantity) => quantity > 0);
 
+    const dates = new Map(refs.map(ref => [ref.commande_ligne_id, ref.delivery_due_date]));
+    const byDate = strategy === "BY_DATE" && orderType !== "INTERNE"
+      && (body.delivery_grouping === "BY_DATE" || new Set(dates.values()).size > 1);
     let decision = body.decision ?? null;
-    if (needsConfirmation && decision === null) decision = "SHIP_AVAILABLE_NOW";
-    else if (needsProduction && decision === null) decision = "SHIP_ALL_TOGETHER";
+    if (decision === null && !byDate) {
+      if (needsConfirmation && !body.delivery_grouping) decision = "SHIP_AVAILABLE_NOW";
+      else if (needsProduction) decision = "SHIP_ALL_TOGETHER";
+    }
 
+    // BY_DATE holds the available stock with its own line until the rest is ready.
+    // Keep decision null in the audit instead of recording a choice to ship all dates together.
+    const holdsStockForGroupedDelivery =
+      orderType !== "INTERNE" && needsProduction && decision !== "SHIP_AVAILABLE_NOW";
     const overrides = new Map<number, number>();
     for (const l of commande.creation_flow_version === 2 ? [] : body.lines ?? []) {
       overrides.set(l.commande_ligne_id, Number(l.qty_ship_now));
@@ -3671,7 +3703,7 @@ export async function repoGenerateAffairesFromOrderTx(
       const qtyToDeliverNow =
         orderType === "INTERNE"
           ? 0
-          : needsProduction && decision === "SHIP_ALL_TOGETHER"
+          : holdsStockForGroupedDelivery
             ? 0
             : line.shortage_qty <= 1e-9
               ? override ?? maxShip
@@ -3702,62 +3734,6 @@ export async function repoGenerateAffairesFromOrderTx(
       immediateDeliveryByLine.set(line.commande_ligne_id, qtyToDeliverNow);
     }
 
-    const livraisonAffaireIds: number[] = orderType !== "INTERNE" && recoveredInvalidPlanningState
-      ? existingLivraisons.map((mapping) => mapping.affaire_id)
-      : [];
-
-    if (orderType !== "INTERNE" && livraisonAffaireIds.length === 0) {
-      const createdId = await createAffaire(client, {
-        commande_id: commandeId,
-        devis_id: commande.devis_id ? toNullableInt(commande.devis_id, "commande.devis_id") : null,
-        client_id: clientId as string,
-        parent_affaire_id: principalAffaireId,
-        delivery_readiness_state: "WAITING_STOCK",
-      });
-      await insertCommandeToAffaireMapping(client, {
-        commande_id: commandeId,
-        affaire_id: createdId,
-        role: "LIVRAISON",
-        commentaire: deliveryAffairPlan.automatic_stock_production_split
-          ? "Livraison partielle — quantité réservée en stock"
-          : "Generated from commande",
-      });
-      await queueAffaireCreationPdf(client, { affaireId: createdId, actorUserId: audit.user_id });
-      livraisonAffaireIds.push(createdId);
-    }
-
-    for (let i = livraisonAffaireIds.length; orderType !== "INTERNE" && i < effectiveLivraisonCount; i += 1) {
-      const extraId = await createAffaire(client, {
-        commande_id: commandeId,
-        devis_id: commande.devis_id ? toNullableInt(commande.devis_id, "commande.devis_id") : null,
-        client_id: clientId as string,
-        parent_affaire_id: principalAffaireId,
-        delivery_readiness_state: "WAITING_STOCK",
-      });
-      await insertCommandeToAffaireMapping(client, {
-        commande_id: commandeId,
-        affaire_id: extraId,
-        role: "LIVRAISON",
-        commentaire:
-          deliveryAffairPlan.automatic_stock_production_split && i === 1
-            ? "Livraison partielle — reliquat à fabriquer"
-            : `Split delivery (${i + 1}/${effectiveLivraisonCount})`,
-      });
-      await queueAffaireCreationPdf(client, { affaireId: extraId, actorUserId: audit.user_id });
-      livraisonAffaireIds.push(extraId);
-    }
-
-    const livraisonAffaireId = livraisonAffaireIds[0] ?? null;
-    const productionLivraisonAffaireId = deliveryAffairPlan.automatic_stock_production_split
-      ? livraisonAffaireIds[1] ?? null
-      : livraisonAffaireId;
-    if (orderType !== "INTERNE" && !livraisonAffaireId) {
-      throw new HttpError(500, "LIVRAISON_AFFAIRE_REQUIRED", "Aucune affaire de livraison n'a pu être préparée.");
-    }
-    if (orderType !== "INTERNE" && needsProduction && !productionLivraisonAffaireId) {
-      throw new HttpError(500, "PRODUCTION_LIVRAISON_AFFAIRE_REQUIRED", "Aucune affaire de livraison n'a pu porter le reliquat à fabriquer.");
-    }
-
     const planLines: CommandeAllocationPlanLine[] = analysis.lines.map((l) => ({
       commande_ligne_id: l.commande_ligne_id,
       code_piece: l.code_piece,
@@ -3776,62 +3752,6 @@ export async function repoGenerateAffairesFromOrderTx(
           ? "AUTO_OF"
           : "AUTO_STOCK";
 
-    if (orderType !== "INTERNE" && livraisonAffaireId !== null) {
-      if (deliveryAffairPlan.automatic_stock_production_split && productionLivraisonAffaireId !== null) {
-        const stockLines = planLines
-          .map((line) => {
-            const quantity = Number(stockCoveredByLine.get(line.commande_ligne_id) ?? 0);
-            return {
-              ...line,
-              qty_ordered: quantity,
-              qty_from_stock: quantity,
-              qty_to_produce: 0,
-            };
-          })
-          .filter((line) => line.qty_ordered > 1e-9);
-        const productionLines = planLines
-          .map((line) => {
-            const quantityToProduce = Number(productionByLine.get(line.commande_ligne_id) ?? 0);
-            const quantityFromStock = Number(stockCoveredByLine.get(line.commande_ligne_id) ?? 0);
-            return {
-              ...line,
-              qty_ordered: Math.max(0, line.qty_ordered - quantityFromStock),
-              qty_from_stock: 0,
-              qty_to_produce: quantityToProduce,
-            };
-          })
-          .filter((line) => line.qty_ordered > 1e-9 || line.qty_to_produce > 1e-9);
-
-        await upsertCommandeAllocations(client, {
-          commande_id: commandeId,
-          livraison_affaire_id: livraisonAffaireId,
-          allocation_mode: "PARTIAL_STOCK",
-          reserve_stock: false,
-          reserved_qty_by_line: stockCoveredByLine,
-          lines: stockLines,
-        });
-        await upsertCommandeAllocations(client, {
-          commande_id: commandeId,
-          livraison_affaire_id: productionLivraisonAffaireId,
-          allocation_mode: "PARTIAL_PRODUCTION",
-          reserve_stock: false,
-          reserved_qty_by_line: null,
-          lines: productionLines,
-        });
-      } else {
-        await upsertCommandeAllocations(client, {
-          commande_id: commandeId,
-          livraison_affaire_id: livraisonAffaireId,
-          allocation_mode: allocationMode,
-          reserve_stock: false,
-          reserved_qty_by_line: stockCoveredByLine,
-          lines: planLines,
-        });
-      }
-    }
-
-    const holdsStockForGroupedDelivery =
-      orderType !== "INTERNE" && needsProduction && decision === "SHIP_ALL_TOGETHER";
     // A command launch reserves traceable stock but never creates a BL.  The
     // operator deliberately groups and verifies the ready lines in Atelier BL;
     // this prevents an order page or an automated launch from becoming a
@@ -3839,17 +3759,81 @@ export async function repoGenerateAffairesFromOrderTx(
     const quantitiesToReserve = holdsStockForGroupedDelivery
       ? stockCoveredByLine
       : immediateDeliveryByLine;
+    const groups = orderType === "INTERNE" ? [] : planDeliveryGroups(planLines, dates, strategy);
+    const livraisonAffaireIds = orderType === "INTERNE" ? [] : existingLivraisons.map(row => row.affaire_id);
+    const stockAffairByLine = new Map<number, number>();
+    const productionAffairByLine = new Map<number, number>();
+    const tranches: Array<ReturnType<typeof describeDelivery> & {
+      affaire_id: number; parent_affaire_id: number | null;
+    }> = [];
+    for (const [index, group] of groups.entries()) {
+      const details = describeDelivery(group.lines, dates);
+      let affaireId = livraisonAffaireIds[index];
+      if (!affaireId) {
+        affaireId = await createAffaire(client, {
+          commande_id: commandeId,
+          devis_id: commande.devis_id ? toNullableInt(commande.devis_id, "commande.devis_id") : null,
+          client_id: clientId as string,
+          parent_affaire_id: principalAffaireId,
+          delivery_readiness_state: "WAITING_STOCK",
+        });
+        await insertCommandeToAffaireMapping(client, {
+          commande_id: commandeId,
+          affaire_id: affaireId,
+          role: "LIVRAISON",
+          commentaire: group.part === "STOCK" ? "Livraison partielle — quantité réservée en stock"
+            : group.part === "PRODUCTION" ? "Livraison partielle — reliquat à fabriquer"
+            : strategy === "TOGETHER" ? "Livraison groupée"
+            : details.due_date ? "Livraison prévue le " + details.due_date.split("-").reverse().join("/")
+            : "Livraison sans date",
+        });
+        await queueAffaireCreationPdf(client, { affaireId, actorUserId: audit.user_id });
+        livraisonAffaireIds.push(affaireId);
+      }
+      tranches.push({ affaire_id: affaireId, parent_affaire_id: principalAffaireId, ...details });
+      for (const line of group.lines) {
+        if (group.part !== "PRODUCTION") stockAffairByLine.set(line.commande_ligne_id, affaireId);
+        if (line.qty_to_produce > 0) productionAffairByLine.set(line.commande_ligne_id, affaireId);
+      }
+    }
+    const livraisonAffaireId = livraisonAffaireIds[0] ?? null;
+    const productionLivraisonAffaireId = productionAffairByLine.values().next().value ?? livraisonAffaireId;
+    if (orderType !== "INTERNE" && !livraisonAffaireId) {
+      throw new HttpError(400, "COMMANDE_LINES_REQUIRED", "Au moins une ligne de commande est nécessaire.");
+    }
+    // Recovery may re-use existing commitments, never move them to another delivery.
+    if (recoveredInvalidPlanningState && persistedDeliveries.some(row => {
+      const mapping = row.allocation_mode === "PARTIAL_PRODUCTION" ? productionAffairByLine : stockAffairByLine;
+      return mapping.get(row.commande_ligne_id) !== row.affaire_id;
+    })) {
+      throw new HttpError(409, "COMMANDE_AFFAIRE_MAPPING_INVALID",
+        "Les affectations de livraison existantes ne correspondent pas aux départs demandés.");
+    }
+    for (const [index, group] of groups.entries()) {
+      await upsertCommandeAllocations(client, {
+        commande_id: commandeId,
+        livraison_affaire_id: tranches[index]!.affaire_id,
+        allocation_mode: group.part === "STOCK" ? "PARTIAL_STOCK"
+          : group.part === "PRODUCTION" ? "PARTIAL_PRODUCTION" : allocationMode,
+        reserve_stock: false,
+        reserved_qty_by_line: group.part === "PRODUCTION" ? null : quantitiesToReserve,
+        lines: group.lines,
+        capture_promises: index === groups.length - 1,
+      });
+    }
     const reservationsCreated = orderType !== "INTERNE" && livraisonAffaireId !== null
       ? (
           (recoveredInvalidPlanningState
             ? await reuseRecoveredCommandeStockReservations(client, {
                 commande_id: commandeId,
                 quantities_by_line: quantitiesToReserve,
+                livraison_affaire_by_line: stockAffairByLine,
               })
             : null) ??
           await reserveCommandeStockForLaterDelivery(client, {
             commande_id: commandeId,
-            livraison_affaire_id: livraisonAffaireId as number,
+            livraison_affaire_id: livraisonAffaireId,
+            livraison_affaire_by_line: stockAffairByLine,
             user_id: audit.user_id,
             analysis_lines: stockAnalysis.lines,
             quantities_by_line: quantitiesToReserve,
@@ -3872,6 +3856,10 @@ export async function repoGenerateAffairesFromOrderTx(
         const qtyToProduce = Number(productionByLine.get(l.commande_ligne_id) ?? 0);
         if (!Number.isFinite(qtyToProduce) || qtyToProduce <= 0) continue;
 
+        const productionAffairId = productionAffairByLine.get(l.commande_ligne_id) ?? null;
+        if (orderType !== "INTERNE" && productionAffairId === null) {
+          throw new HttpError(500, "PRODUCTION_LIVRAISON_AFFAIRE_REQUIRED", "Aucune livraison ne porte cette ligne à fabriquer.");
+        }
         const ref = byLine.get(l.commande_ligne_id) ?? null;
         const pieceTechniqueId = ref?.piece_technique_id ?? null;
         if (!pieceTechniqueId) {
@@ -3890,7 +3878,7 @@ export async function repoGenerateAffairesFromOrderTx(
         ) {
           contractAllocations.push(...await allocateInternalContractOfs(client, {
             commande_ligne_id: l.commande_ligne_id,
-            livraison_affaire_id: productionLivraisonAffaireId,
+            livraison_affaire_id: productionAffairId,
             allocations: l.assembly_plan.contract_allocations,
             user_id: audit.user_id,
           }));
@@ -3913,7 +3901,7 @@ export async function repoGenerateAffairesFromOrderTx(
             commande_id: commandeId,
             commande_numero: commande.numero,
             commande_ligne_id: l.commande_ligne_id,
-            livraison_affaire_id: productionLivraisonAffaireId,
+            livraison_affaire_id: productionAffairId,
             client_id: orderType === "INTERNE" ? ref?.piece_client_id ?? clientId : clientId,
             root_article_id: l.article_id,
             root_piece_technique_id: pieceTechniqueId,
@@ -3953,7 +3941,7 @@ export async function repoGenerateAffairesFromOrderTx(
             commande_id: commandeId,
             commande_numero: commande.numero,
             commande_ligne_id: l.commande_ligne_id,
-            livraison_affaire_id: productionLivraisonAffaireId,
+            livraison_affaire_id: productionAffairId,
             client_id: orderType === "INTERNE" ? ref?.piece_client_id ?? clientId : clientId,
             article_id: l.article_id,
             piece_technique_id: pieceTechniqueId,
@@ -3978,30 +3966,31 @@ export async function repoGenerateAffairesFromOrderTx(
     for (const root of generatedOfs.filter((of) => of.parent_of_id === null)) {
       await queueRootOfCreationPdf(client, { ofId: root.id, actorUserId: audit.user_id });
     }
-    const reservedTotal = Array.from(quantitiesToReserve.values()).reduce((sum, value) => sum + Number(value), 0);
-    const livraisonCarriesOpenProduction = needsProduction
-      && productionLivraisonAffaireId === livraisonAffaireId;
-    const livraisonReadinessState = resolveDeliveryReadinessState({
-      technicalWarningCount: technicalWarnings.length,
-      carriesOpenProduction: livraisonCarriesOpenProduction,
-      reservedQuantity: reservedTotal,
-    });
-    if (livraisonAffaireId !== null) {
+    const warningLines = new Set(technicalWarnings.map(warning => warning.commande_ligne_id));
+    const deliveryTranches = tranches.map(tranche => ({
+      ...tranche,
+      readiness_state: resolveDeliveryReadinessState({
+        technicalWarningCount: tranche.commande_ligne_ids.filter(id =>
+          productionAffairByLine.get(id) === tranche.affaire_id && warningLines.has(id)).length,
+        carriesOpenProduction: tranche.commande_ligne_ids.some(id => productionAffairByLine.get(id) === tranche.affaire_id),
+        reservedQuantity: tranche.commande_ligne_ids.reduce((total, id) =>
+          total + (stockAffairByLine.get(id) === tranche.affaire_id ? quantitiesToReserve.get(id) ?? 0 : 0), 0),
+      }),
+    }));
+    for (const tranche of deliveryTranches) {
       await client.query(
         `UPDATE public.affaire
             SET delivery_readiness_state = $2, updated_at = now()
           WHERE id = $1::bigint`,
-        [livraisonAffaireId, livraisonReadinessState]
+        [tranche.affaire_id, tranche.readiness_state]
       );
     }
-    if (productionLivraisonAffaireId !== null && productionLivraisonAffaireId !== livraisonAffaireId) {
-      await client.query(
-        `UPDATE public.affaire
-            SET delivery_readiness_state = $2, updated_at = now()
-          WHERE id = $1::bigint`,
-        [productionLivraisonAffaireId, technicalWarnings.length > 0 ? "WAITING_TECHNICAL" : "WAITING_STOCK"]
-      );
-    }
+    const stockTranche = deliveryTranches.find(tranche => tranche.commande_ligne_ids.some(id =>
+      stockAffairByLine.get(id) === tranche.affaire_id && (quantitiesToReserve.get(id) ?? 0) > 1e-9));
+    const deliveryHistory = orderType === "INTERNE" ? {} : {
+      delivery_grouping: strategy === "STOCK_FIRST" ? null : strategy,
+      delivery_tranches: deliveryTranches,
+    };
     let workflowStatus: string | null = null;
     if (orderType === "INTERNE") {
       await advanceInternalOrderWorkflowAfterGeneration({
@@ -4054,9 +4043,10 @@ export async function repoGenerateAffairesFromOrderTx(
         order_type: orderType,
         decision,
         livraison_affaire_ids: livraisonAffaireIds,
-        stock_livraison_affaire_id: livraisonAffaireId,
+        stock_livraison_affaire_id: stockTranche?.affaire_id ?? null,
         production_livraison_affaire_id: productionLivraisonAffaireId,
         automatic_stock_production_split: deliveryAffairPlan.automatic_stock_production_split,
+        ...deliveryHistory,
         bon_livraison_id: bonLivraisonId,
         reservations_created: reservationsCreated.length,
         of_created: ofIds.length,
@@ -4083,6 +4073,7 @@ export async function repoGenerateAffairesFromOrderTx(
         livraison_affaire_ids: livraisonAffaireIds,
         production_livraison_affaire_id: productionLivraisonAffaireId,
         automatic_stock_production_split: deliveryAffairPlan.automatic_stock_production_split,
+        ...deliveryHistory,
         bon_livraison_id: bonLivraisonId,
         reservations_created: reservationsCreated,
         of_ids: ofIds,
@@ -4133,16 +4124,7 @@ export async function repoGenerateAffairesFromOrderTx(
       draft_of_ids: generatedOfs
         .filter((of) => technicalWarnings.some((warning) => warning.commande_ligne_id === of.commande_ligne_id))
         .map((of) => of.id),
-      delivery_tranches: livraisonAffaireIds.map((affaireId) => ({
-        affaire_id: affaireId,
-        parent_affaire_id: principalAffaireId,
-        readiness_state:
-          affaireId === livraisonAffaireId
-            ? livraisonReadinessState
-            : technicalWarnings.length > 0
-              ? "WAITING_TECHNICAL"
-              : "WAITING_STOCK",
-      })),
+      delivery_tranches: deliveryTranches,
       technical_warnings: technicalWarnings,
       root_of_ids: generatedOfs.filter((of) => of.parent_of_id === null).map((of) => of.id),
       child_of_ids: generatedOfs.filter((of) => of.parent_of_id !== null).map((of) => of.id),
@@ -5100,6 +5082,7 @@ export async function reserveCommandeStockForLaterDelivery(
     user_id: number;
     analysis_lines: CommandeStockAnalysisLine[];
     quantities_by_line: ReadonlyMap<number, number>;
+    livraison_affaire_by_line?: ReadonlyMap<number, number>;
   }
 ): Promise<string[]> {
   const positiveQuantities = new Map(
@@ -5118,20 +5101,29 @@ export async function reserveCommandeStockForLaterDelivery(
   const candidates = await loadScopedDeliveryStockCandidates(db, articleIds);
   const allocations = planDeliveryAllocations(params.analysis_lines, positiveQuantities, candidates);
   const reservationIds: string[] = [];
-  const allocationRows = await db.query<{ id: number; commande_ligne_id: number }>(
-    `
-      SELECT id::bigint::int AS id, commande_ligne_id::bigint::int AS commande_ligne_id
-      FROM public.commande_ligne_affaire_allocation
-      WHERE commande_id = $1::bigint AND livraison_affaire_id = $2::bigint
-      FOR UPDATE
-    `,
-    [params.commande_id, params.livraison_affaire_id]
+  // Allocate across the complete stock pool once, then attach each physical reservation
+  // to the matching business allocation. Two dates can draw from the same lot.
+  const deliveryId = (lineId: number) => params.livraison_affaire_by_line
+    ? params.livraison_affaire_by_line.get(lineId) : params.livraison_affaire_id;
+  const deliveryIds = new Set(allocations.map(row => deliveryId(row.commande_ligne_id)));
+  const allocationRows = await db.query<{ id: number; commande_ligne_id: number; livraison_affaire_id: number }>(
+    `SELECT id::int AS id, commande_ligne_id::int AS commande_ligne_id, livraison_affaire_id::int AS livraison_affaire_id
+       FROM public.commande_ligne_affaire_allocation
+      WHERE commande_id = $1::bigint AND livraison_affaire_id = ANY($2::bigint[])
+      ORDER BY id FOR UPDATE`,
+    [params.commande_id, [...deliveryIds]]
   );
-  const allocationIdByLine = new Map(allocationRows.rows.map((row) => [row.commande_ligne_id, row.id] as const));
+  const allocationIdByLine = new Map<number, number>();
+  for (const row of allocationRows.rows) {
+    if (!params.livraison_affaire_by_line || row.livraison_affaire_id === deliveryId(row.commande_ligne_id)) {
+      allocationIdByLine.set(row.commande_ligne_id, row.id);
+    }
+  }
 
   for (const allocation of allocations) {
     const businessAllocationId = allocationIdByLine.get(allocation.commande_ligne_id);
-    if (!businessAllocationId) {
+    const livraisonAffaireId = deliveryId(allocation.commande_ligne_id);
+    if (!businessAllocationId || !livraisonAffaireId) {
       throw new HttpError(409, "COMMANDE_ALLOCATION_NOT_FOUND", `Allocation de livraison absente pour la ligne ${allocation.commande_ligne_id}.`);
     }
     if (!allocation.lot_id) {
@@ -5256,7 +5248,7 @@ export async function reserveCommandeStockForLaterDelivery(
         allocation.location_id,
         allocation.quantity,
         allocation.commande_ligne_id,
-        params.livraison_affaire_id,
+        livraisonAffaireId,
         allocation.lot_id,
         allocation.stock_batch_id,
         businessAllocationId,
@@ -5285,6 +5277,7 @@ export async function reuseRecoveredCommandeStockReservations(
   params: {
     commande_id: number;
     quantities_by_line: ReadonlyMap<number, number>;
+    livraison_affaire_by_line?: ReadonlyMap<number, number>;
   }
 ): Promise<string[] | null> {
   const expected = new Map(
@@ -5295,9 +5288,11 @@ export async function reuseRecoveredCommandeStockReservations(
     id: string;
     commande_ligne_id: number;
     qty_reserved: number;
+    livraison_affaire_id: number | null;
   }>(
     `
       SELECT reservation.id::text AS id,
+             COALESCE(reservation.livraison_affaire_id, reservation.affaire_id)::int AS livraison_affaire_id,
              reservation.commande_ligne_id::bigint::int AS commande_ligne_id,
              reservation.qty_reserved::float8 AS qty_reserved
       FROM public.stock_reservations reservation
@@ -5322,6 +5317,8 @@ export async function reuseRecoveredCommandeStockReservations(
     );
   }
   const mismatch =
+    reservations.rows.some(row => params.livraison_affaire_by_line &&
+      params.livraison_affaire_by_line.get(row.commande_ligne_id) !== row.livraison_affaire_id) ||
     [...expected.entries()].some(([lineId, quantity]) =>
       Math.abs((covered.get(lineId) ?? 0) - Number(quantity)) > 1e-9
     ) ||
@@ -5397,6 +5394,7 @@ type AllocationUpsertInput = {
   allocation_mode: string | null;
   reserve_stock: boolean;
   reserved_qty_by_line?: Map<number, number> | null;
+  capture_promises?: boolean;
   lines: CommandeAllocationPlanLine[];
 };
 
@@ -5451,7 +5449,9 @@ async function upsertCommandeAllocations(db: PoolClient, input: AllocationUpsert
     );
   }
   // Allocations can be created after an AR; only the original sent snapshot is accepted.
-  await db.query("SELECT public.capture_initial_delivery_promises($1::bigint)", [input.commande_id]);
+  if (input.capture_promises !== false) {
+    await db.query("SELECT public.capture_initial_delivery_promises($1::bigint)", [input.commande_id]);
+  }
 }
 
 /**
@@ -6051,8 +6051,9 @@ export async function repoDuplicateCommande(id: string) {
         compte_vente_id,
         commentaire,
         remise_globale,
-        total_ht,
-        total_ttc
+        currency,
+        shipping_fee_ht::text AS shipping_fee_ht,
+        shipping_fee_tax_rate_percent::text AS shipping_fee_tax_rate_percent
       FROM commande_client
       WHERE id = $1
       FOR UPDATE
@@ -6067,6 +6068,12 @@ export async function repoDuplicateCommande(id: string) {
 
     await assertNewOrderClientTx(client,original.client_id);
     const duplicateLines = await readCommandeDuplicateLinesTx(client, originalCommandeId);
+    // Copy the agreed terms, never an invoice binding, an urgency or the old totals.
+    // insertCommandeLignes will recalculate this order before its creation receipt.
+    if (original.shipping_fee_ht != null && !duplicateLines.length) {
+      throw new HttpError(409, "SHIPPING_DUPLICATE_LINES_REQUIRED",
+        "Une commande avec frais de port doit contenir au moins une ligne à livrer.");
+    }
 
     const seq = await client.query<{ id: string }>(
       `SELECT nextval('public.commande_client_id_seq')::bigint::text AS id`
@@ -6106,9 +6113,12 @@ export async function repoDuplicateCommande(id: string) {
         commentaire,
         remise_globale,
         total_ht,
-        total_ttc
+        total_ttc,
+        currency,
+        shipping_fee_ht,
+        shipping_fee_tax_rate_percent
       ) VALUES (
-        $1,$2,$3,$4,$5,$6,$7,$8, CURRENT_DATE, false, NULL, $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24
+        $1,$2,$3,$4,$5,$6,$7,$8, CURRENT_DATE, false, NULL, $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27
       )
       `,
       [
@@ -6136,6 +6146,9 @@ export async function repoDuplicateCommande(id: string) {
         original.order_type === "INTERNE" ? 0 : original.remise_globale,
         0,
         0,
+        original.currency,
+        original.shipping_fee_ht ?? null,
+        original.shipping_fee_tax_rate_percent ?? null,
       ]
     );
 
@@ -6167,6 +6180,13 @@ export async function repoDuplicateCommande(id: string) {
       });
     }
 
+    if (original.shipping_fee_ht != null) {
+      await insertCommandeEvent(client, {
+        commande_id: newIdInt, event_type: "SHIPPING_FEE_COPIED",
+        new_values: { source_commande_id: originalCommandeId, currency: original.currency,
+          shipping_fee_ht: original.shipping_fee_ht, shipping_fee_tax_rate_percent: original.shipping_fee_tax_rate_percent },
+      });
+    }
     await repoEnsureCommandeWorkflowCheckpoints(client, newIdInt, initialWorkflowStatus);
 
     await client.query(

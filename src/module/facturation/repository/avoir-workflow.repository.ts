@@ -85,6 +85,7 @@ type AvoirSourceRow = {
   credited_tax:string;
   credited_gross:string;
   is_advance_source:boolean;
+  shipping_fee?:boolean;
 };
 
 export type AvoirDocumentSnapshot = {
@@ -157,6 +158,12 @@ async function loadAvoirSources(
             AND bl.id::text = src.source_id AND bl.client_id = f.client_id
           WHERE src.facture_id = f.id AND src.facture_ligne_id = fl.id
             AND src.source_type = 'DELIVERY_LINE' AND src.allocation_status = 'CONSUMED'
+          UNION
+          SELECT COALESCE(fl.snapshot_json #>> '{delivery_reference,delivery_number}', anchor_bl.numero)
+          FROM public.facture_shipping_charges shipping
+          JOIN public.bon_livraison_ligne anchor ON anchor.id=shipping.delivery_line_id
+          JOIN public.bon_livraison anchor_bl ON anchor_bl.id=anchor.bon_livraison_id AND anchor_bl.client_id=f.client_id
+          WHERE shipping.facture_id=f.id AND shipping.facture_ligne_id=fl.id
           ORDER BY 1
         ) AS delivery_numbers,
         f.total_ht::numeric(18,2)::text AS document_net,
@@ -209,7 +216,7 @@ async function loadAvoirSources(
       if(!line||typeof line!=="object"||Array.isArray(line))throw new HttpError(409,"AVOIR_ORIGINAL_LINES_INVALID","Les lignes figées de la facture doivent être vérifiées.");
       for(const key of ["quantity","unit_price_ex_tax","discount_percent","tax_rate_percent","total_ex_tax","tax_amount","total_incl_tax"])
         if(typeof line[key]!=="string")throw new HttpError(409,"AVOIR_ORIGINAL_LINES_INVALID","Les montants figés de la facture doivent être vérifiés.");
-      return {...row,quantity_invoiced:line.quantity,unit_price_ex_tax:line.unit_price_ex_tax,discount_percent:line.discount_percent,
+      return {...row,shipping_fee:line.rule_code==="SHIPPING_ONCE_PER_ORDER",quantity_invoiced:line.quantity,unit_price_ex_tax:line.unit_price_ex_tax,discount_percent:line.discount_percent,
         tax_rate_percent:line.tax_rate_percent,original_net:line.total_ex_tax,original_tax:line.tax_amount,original_gross:line.total_incl_tax};
     });
   }
@@ -241,7 +248,7 @@ async function buildAvoirPreview(
   const originalGlobalDiscount=typeof (header.original_snapshot?.totals as Record<string,unknown>|undefined)?.global_discount_percent==="string"
     ? String((header.original_snapshot!.totals as Record<string,unknown>).global_discount_percent):header.original_global_discount_percent;
   const creditFacts=(row:AvoirSourceRow):OriginalCreditLine=>({id:row.facture_line_id,quantity:row.quantity_invoiced,net:row.original_net,tax:row.original_tax,
-    gross:row.original_gross,rate:row.tax_rate_percent,discount:row.discount_percent,creditedQuantity:row.quantity_already_credited,
+    gross:row.original_gross,fixed:row.shipping_fee,rate:row.tax_rate_percent,discount:row.discount_percent,creditedQuantity:row.quantity_already_credited,
     creditedNet:row.credited_net,creditedTax:row.credited_tax,creditedGross:row.credited_gross});
   const budgets=originalInvoiceCreditBudgets({snapshot:header.original_snapshot,lines:rows.map(creditFacts),net:header.document_net,tax:header.document_tax,gross:header.document_gross});
   const seen = new Set<number>();
@@ -299,8 +306,9 @@ async function buildAvoirPreview(
       quantity_selected: monetary ? "1.000" : formatDecimal(selected,3),
       unit: monetary ? "acompte" : row.unit,
       unit_price_ex_tax: monetary ? totals.net : row.unit_price_ex_tax,
-      discount_percent: monetary ? "0.0000" : originalCreditEffectiveDiscount(row.discount_percent,originalGlobalDiscount),
+      discount_percent: monetary || row.shipping_fee ? "0.0000" : originalCreditEffectiveDiscount(row.discount_percent,originalGlobalDiscount),
       original_line_discount_percent:row.discount_percent,
+      ...(row.shipping_fee ? {shipping_fee:true as const} : {}),
       ...(monetary ? {credit_basis:"AMOUNT_EX_TAX" as const,source_quantity_selected:"0.000",advance_amount_ex_tax:totals.net} : {}),
       tax_rate_percent: row.tax_rate_percent,
       total_ex_tax: totals.net,
@@ -333,8 +341,10 @@ async function buildAvoirPreview(
       total_incl_tax: totals.totalInclTax,
     },
     blockers: [],
-    warnings: parseDecimal(originalGlobalDiscount,4,"Remise d'origine")>0n
-      ? [{code:"AVOIR_ORIGINAL_ALLOWANCE_INCLUDED",message:"La remise de la facture d'origine est incluse dans les montants de l'avoir."}]:[],
+    warnings: parseDecimal(originalGlobalDiscount,4,"Remise d'origine")>0n && lines.some(line=>!line.shipping_fee)
+      ? [{code:"AVOIR_ORIGINAL_ALLOWANCE_INCLUDED",message:lines.some(line=>line.shipping_fee)
+          ? "La remise de la facture d’origine est comprise dans les lignes hors frais de port."
+          : "La remise de la facture d'origine est incluse dans les montants de l'avoir."}]:[],
   };
   return { ...unsigned, preview_hash: financePreviewHash(unsigned) };
 }

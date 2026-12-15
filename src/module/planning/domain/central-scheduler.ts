@@ -45,7 +45,7 @@ export function committedCapacityMinutes(resource: Resource, interval: Interval,
 }
 
 /** Sweep shared opening intervals and reservations once; closed shifts may be bridged, reservations may not. */
-export function capacitySlot(resources: Resource[], occupied: Map<string, Interval[]>, earliest: number, minutes: number): Interval | null {
+export function capacitySlot(resources: Resource[], occupied: Map<string, Interval[]>, earliest: number, minutes: number, finishBy?: number): Interval | null {
   if (!resources.length || minutes <= 0 || !Number.isFinite(minutes) || !Number.isFinite(earliest)) return null;
   let windows = calendarWindows(resources[0]);
   for (const r of resources.slice(1)) {
@@ -84,15 +84,50 @@ export function capacitySlot(resources: Resource[], occupied: Map<string, Interv
       return { start, end, rate };
     }).filter(window => window.end > window.start && window.rate > 0);
   }) : free.map(window => ({ ...window, rate: 1 }));
+  if (finishBy !== undefined) {
+    // Fit backwards on the very same effective shifts. Re-run the ordinary
+    // sweep at that lower bound so fractional rates replay down to the ms.
+    const start = latestCapacityStart(working, blocked, minutes, finishBy);
+    if (start === null || start < earliest) return null;
+    earliest = start;
+  }
   let remaining = minutes * 60000, first: number | null = null, lastEnd = earliest, barrier = 0;
   for (const window of working) {
+    if (window.end <= earliest) continue;
+    const start = Math.max(earliest, window.start);
     while (barrier < blocked.length && blocked[barrier].end <= lastEnd) barrier++;
-    if (blocked[barrier]?.start < window.start && blocked[barrier].end > lastEnd) { first = null; remaining = minutes * 60000; }
-    if (first === null) first = window.start;
-    const used = Math.min(remaining,(window.end-window.start)*window.rate);
+    if (blocked[barrier]?.start < start && blocked[barrier].end > lastEnd) { first = null; remaining = minutes * 60000; }
+    if (first === null) first = start;
+    const used = Math.min(remaining,(window.end-start)*window.rate);
     remaining -= used;
-    if (remaining <= 0) return {start:iso(first),end:iso(window.start+used/window.rate)};
+    // Decimal routing minutes can leave 2e-10 ms at an exact shift end.
+    // Never roll this representational error into a later shift.
+    if (remaining <= capacityEpsilon(minutes)) {
+      const end = iso(start+used/window.rate);
+      return finishBy !== undefined && ms(end) > finishBy ? null : { start:iso(first), end };
+    }
     lastEnd = window.end;
+  }
+  return null;
+}
+const capacityEpsilon = (minutes: number) => Math.min(1e-6, 8 * Number.EPSILON * minutes * 60000);
+function latestCapacityStart(working: Array<NumericInterval & { rate: number }>, blocked: NumericInterval[],
+  minutes: number, finishBy: number): number | null {
+  if (!Number.isFinite(finishBy)) return null;
+  let remaining = minutes * 60000, nextStart = finishBy, barrier = blocked.length - 1;
+  for (let i = working.length - 1; i >= 0; i--) {
+    const { start, end, rate } = working[i];
+    const until = Math.min(end, finishBy);
+    if (until <= start) continue;
+    while (barrier >= 0 && blocked[barrier].start >= nextStart) barrier--;
+    // An intervening reservation breaks continuity even inside a closed shift.
+    if (blocked[barrier]?.end > until) remaining = minutes * 60000;
+    const available = (until - start) * rate;
+    if (remaining <= available + capacityEpsilon(minutes)) {
+      return Math.max(start, until - Math.ceil((remaining - capacityEpsilon(minutes)) / rate));
+    }
+    remaining -= available;
+    nextStart = start;
   }
   return null;
 }
@@ -141,6 +176,8 @@ export type ScheduleInput = {
   limitToRequestedTasks?: boolean;
   manualPlacement?: boolean;
   capacityBookings?: CapacityBooking[];
+  /** Internal OF advance only. Ordinary scheduling remains earliest-first. */
+  advanceFinishBy?: string;
 };
 
 export function schedule(input: ScheduleInput): ScheduleResult {
@@ -239,6 +276,9 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
     }
   }
   const conflicted = new Set<string>();
+  const align = input.advanceFinishBy && input.limitToRequestedTasks && !input.manualPlacement &&
+    input.requested.every(request => request.autoAssign && !byId.get(request.taskId)?.committed);
+  const steps: AdvanceStep[] = [];
   const conflict = (taskId: string, code: string, message: string, relatedTaskId?: string) => {
     const task = byId.get(taskId);
     // A future step without any commitment may await preparation. Its unavailable
@@ -357,6 +397,7 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
       if (blocked) continue;
       // Unresolved physical blockers require a dated availability supplied by the owning module.
       if (t.blockers.length && !t.earliestStart) { conflict(t.id, "PREREQUISITE_MISSING", t.blockers.join(" · ")); continue; }
+      if (align) steps.push({task:t, earliest, resources});
       const alternatives = req?.autoAssign ? resources.flatMap(resource => {
         const minutes = operationCapacityMinutes(t, t.resourceEstimates?.[resource.id] ?? t.estimate!, margin);
         const slot = capacitySlot([resource], occupied, earliest, minutes);
@@ -372,6 +413,9 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
       if (!t.committed || t.committed.start !== slot.start || t.committed.end !== slot.end ||
         ids.join("|") !== t.resourceIds.join("|")) result.changes.push({ taskId: t.id, before: t.committed, beforeResourceIds: t.resourceIds, after: slot, resourceIds: ids });
     }
+  }
+  if (align && steps.length === requests.size && !conflicted.size) {
+    alignAdvance(steps, ms(input.advanceFinishBy!), outgoing, occupied, margin, result);
   }
   // A fixed downstream commitment that has become impossible is surfaced; never silently moved.
   for (const d of dependencies) {
@@ -389,5 +433,51 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
   }
   result.feasible = !result.conflicts.some(conflict => conflict.blocking !== false);
   return result;
+}
+type AdvanceStep = { task: CentralTask; earliest: number; resources: Resource[] };
+
+/** For a serial routing the first pass proves the earliest reachable input
+ * of each step. A single backwards pass can therefore move the finish as
+ * close as possible to the deadline without starving any predecessor.
+ * Never expose an incomplete adjustment or reuse other OFs' capacity. */
+function alignAdvance(steps: AdvanceStep[], deadline: number, outgoing: Map<string, Dependency[]>,
+  occupied: Map<string, Interval[]>, margin: number, result: ScheduleResult) {
+  if (!steps.length || steps.length !== result.changes.length || !Number.isFinite(deadline)) return;
+  const active = steps.map(({ task }) => (outgoing.get(task.id) ?? []).filter(edge =>
+    edge.transferQuantity === null || edge.releasedQuantity < edge.transferQuantity));
+  if (!steps.every(({task}, i) => task.ofId && task.ofId === steps[0].task.ofId && task.source === "OPERATION" &&
+      task.commitment === "FORECAST" && !task.machiningSeries && !task.external && !task.actual &&
+      result.changes[i].taskId === task.id && (i === steps.length - 1 ||
+        active[i].some(edge => edge.successorId === steps[i+1].task.id && edge.lagMinutes >= 0)))) return;
+
+  // Only free the tentative slots from this invocation. Capacity aliases,
+  // existing events and additional bookings remain exactly as loaded.
+  const temporary = new Set(result.changes.map(change => change.after));
+  const fixed = new Map<string, Interval[]>();
+  const chosen = new Map<string, { slot: Interval; id: string }>();
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const { task, earliest, resources } = steps[i];
+    let end = deadline;
+    for (const edge of active[i]) {
+      const successor = chosen.get(edge.successorId)?.slot ?? result.forecasts[edge.successorId];
+      if (successor) end = Math.min(end, ms(successor.start) - edge.lagMinutes * 60000);
+    }
+    const candidates = resources.flatMap(resource => {
+      const id = resource.capacityId ?? resource.id;
+      if (!fixed.has(id)) fixed.set(id, (occupied.get(id) ?? []).filter(slot => !temporary.has(slot)));
+      const minutes = operationCapacityMinutes(task, task.resourceEstimates?.[resource.id] ?? task.estimate!, margin);
+      const slot = capacitySlot([resource], fixed, earliest, minutes, end);
+      return slot ? [{ slot, id: resource.id }] : [];
+    });
+    const best = candidates.sort((a,b) => ms(b.slot.end)-ms(a.slot.end) ||
+      ms(b.slot.start)-ms(a.slot.start) || a.id.localeCompare(b.id))[0];
+    if (!best) return;
+    chosen.set(task.id, best);
+  }
+  for (const change of result.changes) {
+    const selected = chosen.get(change.taskId)!;
+    result.forecasts[change.taskId] = change.after = selected.slot;
+    change.resourceIds = [selected.id];
+  }
 }
 export function intervalsOverlap(a: Interval, b: Interval): boolean { return intersects(a, b); }

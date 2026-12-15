@@ -400,6 +400,8 @@ const SHARED_COMMERCIAL_REFERENCE_READS: Readonly<Record<string, readonly string
   "/compte-vente": ["clients", "devis"],
 };
 
+// Label printing is a stock operation, including for operators with no Production access.
+const RETURN_PRINT_REFERENCE = /^\/receptions\/[^/]+\/lines\/[^/]+\/operator-control\/return\/stock-movements\/[^/]+\/stock-reference$/;
 const RECEPTION_READ_PATH = /^\/receptions(?:\/(?:processing|kpis|expected-lines|[^/]+(?:\/lines\/[^/]+\/(?:processing|operator-control\/return(?:\/[^/]+\/documents\/[^/]+)?)|\/documents\/[^/]+\/download)?))?$/;
 const RECEPTION_TREATMENT_WRITE_PATH = /^\/receptions\/(?:grouped|[^/]+\/(?:confirm|documents|lines\/[^/]+\/(?:operator-control\/return|subcontract-origins)))$/;
 
@@ -415,6 +417,7 @@ export function resolveModuleAccessKeysForRequest(
   if (typeof path !== "string" || path.length === 0) return null;
 
   const normalized = normalizePath(path);
+  if (method?.toUpperCase() === "GET" && RETURN_PRINT_REFERENCE.test(normalized)) return ["stock"];
   if ((method?.toUpperCase() === "GET" && RECEPTION_READ_PATH.test(normalized)) ||
       (method?.toUpperCase() === "POST" && RECEPTION_TREATMENT_WRITE_PATH.test(normalized))) {
     return ["qualite", "stock"];

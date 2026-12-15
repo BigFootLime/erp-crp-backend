@@ -42,6 +42,7 @@ export async function writeImmutableFactureDocument(
       designation: line.designation,
       codePiece: line.code_piece,
       deliveryReference: line.delivery_reference,
+      ...(line.rule_code==="SHIPPING_ONCE_PER_ORDER" ? {shippingFee:true} : {}),
       quantity: line.quantity,
       unit: line.unit,
       unitPriceExTax: line.unit_price_ex_tax,

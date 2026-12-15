@@ -7,6 +7,7 @@ import type { StockMovementCompensationPreview, StockMovementDetail, StockMoveme
 import type { CompensateMovementBodyDTO, CreateMovementBodyDTO, CreateMovementLineDTO } from "../validators/stock.validators";
 import { assemblyComponentWithdrawalOwnsMovement } from "./assembly-component-movement-guard";
 import { consumableWithdrawalOwnsMovement } from "./consumable-movement-guard";
+import { customerReturnOwnsMovement, returnCompensationBlocker } from "./customer-return-guard";
 import { previewMaterialBarCompensationTx } from "./material-bar-compensation.repository";
 import { assertMaterialBarPostingInputs, readMaterialBarPostingScope, readMaterialBarTracking } from "./material-bar-posting.repository";
 import {
@@ -465,6 +466,8 @@ export async function repoPreviewMovementCompensation(
     [id]
   );
   const built = buildCompensatingMovementBody(detail, body);
+  if (detail.movement.source_document_type === "BON_LIVRAISON" && await customerReturnOwnsMovement(db, id))
+    built.blockers.push(returnCompensationBlocker);
   if(await consumableWithdrawalOwnsMovement(db,id))built.blockers.push({code:'CONSUMABLE_WITHDRAWAL_CORRECTION_REQUIRED',message:'Ce mouvement est lié à un prélèvement OF. Sa correction doit rapprocher la sortie et la réservation consommée.'});
   if (await assemblyComponentWithdrawalOwnsMovement(db, id)) built.blockers.push({ code: 'ASSEMBLY_COMPONENT_CORRECTION_REQUIRED', message: 'La correction doit rapprocher les composants mis en montage et leurs réservations consommées.' });
   const materialOwned=(await db.query(`SELECT 1 FROM public.production_material_debit_sources WHERE stock_movement_id=$1::uuid

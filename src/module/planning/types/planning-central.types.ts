@@ -56,6 +56,14 @@ export type CentralTask = {
     acknowledgedServices?: SupplierMaterialOrder[];
     preparationIssues?: string[];
     fullReadyAt:string|null; firstBatchReadyAt:string|null; issues:string[];plannedReturnAt?:string;forecastLeadDays?:number };
+  /** Read-only impact on the reserved routing. Technical readiness remains independent. */
+  materialImpact?: {
+    status: 'BLOCKED' | 'PARTIAL' | 'UNCONFIRMED' | 'UPSTREAM'
+    availableAt: string | null
+    message: string
+    affected: number
+    completion: string | null
+  }
   procurementWarnings?:string[];
   resourceEstimates?: Record<string, Estimate>;
   cuttingSurplusPieces?: number;

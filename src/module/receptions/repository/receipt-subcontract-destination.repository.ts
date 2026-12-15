@@ -1,3 +1,4 @@
+import { packagingForOfSql, quarantineBatches } from "../../production/repository/receipt-packaging.repository";
 import type { OfReceiptBodyDTO } from "../../production/validators/production.validators";
 import { readOfDeliveryAffairs } from "../../production/repository/of-document-commercial.repository";
 import { randomUUID } from "node:crypto";
@@ -29,9 +30,10 @@ type ReturnStock = { lineId: string; lotId: string; ofId: number; operationId: s
 async function readOperation(tx: PoolClient, ofId: number, operationId: string) {
   const row = (await tx.query<{
     final: boolean; status: string; operation_status: string; quantity: number; piece_id: string;
-    article_id: string | null; version_id: string | null;
+    article_id: string | null; version_id: string | null; packaging_policy: unknown;
   }>(`SELECT o.quantite_lancee::float8 AS quantity,o.statut::text AS status,op.status::text AS operation_status,
       o.piece_technique_id::text AS piece_id,o.article_id::text,o.piece_technique_version_id::text AS version_id,
+      ${packagingForOfSql("o")} AS packaging_policy,
       op.id=(SELECT route.id FROM public.of_operations route WHERE route.of_id=o.id AND route.status::text<>'CANCELLED'
         AND(route.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions r WHERE r.id=route.revision_id AND r.statut='ACTIVE'))
         ORDER BY route.phase DESC,route.id DESC LIMIT 1) AS final
@@ -64,7 +66,7 @@ async function createReturnLot(tx: PoolClient, input: ReturnStock, operation: Aw
   await tx.query(`INSERT INTO public.stock_lot_genealogy_edges(parent_lot_id,child_lot_id,operation_type,qty_contributed,unit_code,correlation_id,created_by)
     VALUES($1::uuid,$2::uuid,'TRANSFORM',$3,$4,$5::uuid,$6)`,
   [input.lotId, lot.id, input.quantity, input.unit, correlation, input.actor.user_id]);
-  return { id: lot.id, articleId: article.id };
+  return { id: lot.id, articleId: article.id, lotCode: code };
 }
 
 export async function quarantineSubcontractReturn(tx: PoolClient, input: ReturnStock) {
@@ -88,7 +90,9 @@ export async function quarantineSubcontractReturn(tx: PoolClient, input: ReturnS
   const posted = await repoPostMovement(created.movement.id, {}, input.actor, `${key}:post`, tx);
   if (posted?.movement.status !== "POSTED") throw new Error("SUBCONTRACT_QUARANTINE_MOVEMENT_NOT_POSTED");
   return { lotId: lot.id, movementId: posted.movement.id, quarantineLocationCode: destination.locationCode,
-    quarantineLocationId: destination.locationId };
+    quarantineLocationId: destination.locationId,
+    quarantineLabels: { qualityStatus: "QUARANTAINE" as const, ofId: input.ofId, lotId: lot.id, lotCode: lot.lotCode,
+      movementId: posted.movement.id, unit: input.unit, batches: quarantineBatches(operation.packaging_policy, input.quantity) } };
 }
 
 export async function routeConformingSubcontractReturn(tx: PoolClient, input: ReturnStock & {
@@ -155,7 +159,7 @@ export async function routeConformingSubcontractReturn(tx: PoolClient, input: Re
   }
   const result = { destination: "FINISHED_STOCK" as const, productionReceiptId: receipt.receipt_id,
     stockLotId: lot.id, laneDistribution: receipt.lane_distribution,
-    ...(receipt.label_batches?.length ? {labels: { ofId:input.ofId, lotId:lot.id, lotCode:receipt.lot_code,
+    ...(receipt.label_batches?.length ? {labels: { qualityStatus:"LIBERE" as const, ofId:input.ofId, lotId:lot.id, lotCode:receipt.lot_code,
       movementId:receipt.stock_movement_id, unit:input.unit, batches:receipt.label_batches, affairs }} : {}) };
   await processingEvent(tx, input.lineId, input.actor, SUBCONTRACT_FINISHED_STOCK, { ...result, operationId: input.operationId,
     originIds: input.sources.map(origin => origin.originId),

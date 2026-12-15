@@ -14,10 +14,14 @@ export function packagingForOfSql(alias: "o" | "fabrication" | "production") {
         AND (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions rev
           WHERE rev.id=op.revision_id AND rev.statut='ACTIVE'))
       ORDER BY op.phase DESC LIMIT 1),
-    (SELECT step->'packaging_policy' FROM jsonb_array_elements(COALESCE(
-         ${alias}.technical_snapshot#>'{preparation_evidence,operations}',${alias}.technical_snapshot->'operations','[]'::jsonb)) step
+    (SELECT step->'packaging_policy' FROM jsonb_array_elements(CASE
+         WHEN jsonb_typeof(${alias}.technical_snapshot#>'{preparation_evidence,operations}')='array'
+           THEN ${alias}.technical_snapshot#>'{preparation_evidence,operations}'
+         WHEN jsonb_typeof(${alias}.technical_snapshot->'operations')='array'
+           THEN ${alias}.technical_snapshot->'operations'
+         ELSE '[]'::jsonb END) step
       WHERE step->>'type_operation'='EMBALLAGE' AND jsonb_typeof(step->'packaging_policy')='object'
-      ORDER BY (step->>'phase')::int DESC LIMIT 1),
+      ORDER BY CASE WHEN step->>'phase' ~ '^[0-9]{1,9}$' THEN (step->>'phase')::int END DESC NULLS LAST LIMIT 1),
     ${alias}.technical_snapshot#>'{preparation_evidence,version,packaging_policy}',
     ${alias}.technical_snapshot#>'{version,packaging_policy}'
   )`
@@ -63,4 +67,18 @@ export async function planReceiptLabels(tx: Pick<PoolClient,"query">, input: {
   if (targets.reduce((n,t)=>n+t.quantity,0)!==input.quantity)
     throw new HttpError(409,"OF_RECEIPT_LABEL_DISTRIBUTION","La répartition a changé depuis la préparation. Actualisez les pistes.")
   return receiptLabelBatches(policy,targets,input.manual)
+}
+
+/** The receipt remains isolated. A bag size never represents availability,
+ * a sales allocation or an instruction to move the lot into a stock lane. */
+export function quarantineBatches(value: unknown, quantity: number, _legacyBatches?: LabelBatch[]): LabelBatch[] {
+  // Historical callers may have supplied commercial batches. The frozen policy alone applies to a hold.
+  const policy = packagingPolicySchema.safeParse(value)
+  // Older files and non-discrete units retain a single label with the exact total.
+  // Never block a physical isolation because an old packaging policy is unusable.
+  const size = !policy.success || policy.data.mode === "GLOBAL" ? quantity
+    : policy.data.mode === "UNIT" ? 1 : policy.data.lotSize
+  if (!policy.success || !Number.isSafeInteger(quantity) || Math.floor(quantity / size) > 1_000_000)
+    return [{ pieces:quantity, copies:1, lane:null }]
+  return receiptLabelBatches(policy.data, [{lane:"FREE",quantity}]).map(({pieces,copies}) => ({pieces,copies,lane:null}))
 }

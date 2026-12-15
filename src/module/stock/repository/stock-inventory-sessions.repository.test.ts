@@ -23,7 +23,7 @@ vi.mock("./stock-movement-core.repository", () => ({
 }));
 
 import { beginStockCommand, completeStockCommand, insertAuditLog } from "./stock-movement-core.repository";
-import { repoCloseInventorySession, repoStartInventorySession, repoUpsertInventoryLine } from "./stock-inventory-sessions.repository";
+import { repoGetInventorySession, repoListInventorySessions, repoCloseInventorySession, repoStartInventorySession, repoUpsertInventoryLine } from "./stock-inventory-sessions.repository";
 
 describe("stock inventory session owner", () => {
   beforeEach(() => {
@@ -46,6 +46,33 @@ describe("stock inventory session owner", () => {
       .mockResolvedValueOnce({ rows: [] });
     return { session, lines: [], adjustment_movement_ids: [] };
   }
+
+  it.each([
+    [null, 2, "FIRST_COUNT_REQUIRED"],
+    [2, 1, "INVENTORY_FIRST_COUNT_LOCKED"],
+  ] as const)("protège la séquence après le tour %s et avant le tour %s", async (last_round, count_round, code) => {
+    mocks.query.mockResolvedValue({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ status: "OPEN", row_version: 3, requires_second_count: true }] })
+      .mockResolvedValueOnce({ rows: [{ id: "ligne", last_round, theoretical_qty: 12 }] });
+    await expect(repoUpsertInventoryLine("session", {
+      article_id: "article", magasin_id: "depot", emplacement_id: 1, lot_id: "lot", counted_qty: 11,
+      expected_session_version: 3, count_round, reason_code: "COMPTAGE",
+    } as never, {} as never, "idem")).rejects.toMatchObject({ status: 409, code });
+    expect(mocks.query.mock.calls.at(-1)?.[0]).toBe("ROLLBACK");
+    expect(mocks.query.mock.calls.some(([sql]) => /INSERT INTO|UPDATE public/.test(sql))).toBe(false);
+  });
+
+  it.each([[null, 1], [1, 2], [2, 2]] as const)("admet la saisie après le tour %s vers %s et vérifie le motif", async (last_round, count_round) => {
+    mocks.query.mockResolvedValue({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ status: "OPEN", row_version: 3, requires_second_count: true }] })
+      .mockResolvedValueOnce({ rows: [{ id: "ligne", last_round, theoretical_qty: 12 }] });
+    await expect(repoUpsertInventoryLine("session", {
+      article_id: "article", magasin_id: "depot", emplacement_id: 1, lot_id: "lot", counted_qty: 11,
+      expected_session_version: 3, count_round,
+    } as never, {} as never, "idem")).rejects.toMatchObject({ code: "INVENTORY_REASON_REQUIRED" });
+  });
 
   it("locks the session and reads the immutable snapshot using SELECT only",async()=>{
     mocks.query.mockResolvedValueOnce({rows:[]})
@@ -131,6 +158,17 @@ describe("stock inventory session owner", () => {
     expect(mocks.query.mock.calls.map(([sql]) => sql)).toContain("ROLLBACK");
     expect(mocks.release).toHaveBeenCalledTimes(1);
     expect(mocks.query.mock.calls[1]?.[0]).toContain("FOR UPDATE");
+  });
+
+  it("counts a stock line once in both list and details after a recount", async () => {
+    const id = "00000000-0000-0000-0000-000000000002";
+    mocks.readQuery.mockResolvedValueOnce({ rows: [{total: 1}] }).mockResolvedValueOnce({rows:[]});
+    await repoListInventorySessions({ page: 1, pageSize: 50, sortBy: "started_at", sortDir: "desc" });
+    returnSessionDetail(id, "OPEN");
+    await repoGetInventorySession(id);
+    const queries = mocks.readQuery.mock.calls.map(([sql]) => sql).filter(sql => sql.includes("progress.lines_count"));
+    expect(queries).toHaveLength(2);
+    for(const text of queries) expect(text).toContain("COUNT(DISTINCT snapshot.id)::int AS lines_count");
   });
 
   it("keeps close in its transaction when the locked version is stale", async () => {

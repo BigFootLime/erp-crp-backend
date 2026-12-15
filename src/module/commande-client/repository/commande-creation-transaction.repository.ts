@@ -83,9 +83,10 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
     const orderType = input.order_type ?? "FERME";
     const initialWorkflowStatus: CommandeWorkflowStatus = origin === "client_demand" ? "BROUILLON" : "ATTENTE_TECHNIQUE";
     const inserted = await client.query<{ id: string }>(`
-      INSERT INTO commande_client (id,numero,client_id,contact_id,destinataire_id,adresse_facturation_id,emetteur,code_client,date_commande,arc_edi,arc_date_envoi,compteur_affaire_id,type_affaire,order_type,cadre_start_date,cadre_end_date,dest_stock_magasin_id,dest_stock_emplacement_id,mode_port_id,mode_reglement_id,conditions_paiement_id,biller_id,compte_vente_id,commentaire,remise_globale,total_ht,total_ttc,devis_id,source_devis_version_id,creation_flow_version,delivery_prepayment_requirement)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31) RETURNING id::text AS id`, [
+      INSERT INTO commande_client (id,numero,client_id,contact_id,destinataire_id,adresse_facturation_id,emetteur,code_client,date_commande,arc_edi,arc_date_envoi,compteur_affaire_id,type_affaire,order_type,cadre_start_date,cadre_end_date,dest_stock_magasin_id,dest_stock_emplacement_id,mode_port_id,mode_reglement_id,conditions_paiement_id,biller_id,compte_vente_id,commentaire,remise_globale,total_ht,total_ttc,devis_id,source_devis_version_id,creation_flow_version,delivery_prepayment_requirement,shipping_fee_ht,shipping_fee_tax_rate_percent)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33) RETURNING id::text AS id`, [
         commandeIdInt, numero, input.client_id ?? null, input.contact_id ?? null, input.destinataire_id ?? null, input.adresse_facturation_id ?? null, input.emetteur ?? null, input.code_client ?? null, input.date_commande, input.arc_edi ?? false, input.arc_date_envoi ?? null, input.compteur_affaire_id ?? null, "livraison", orderType, input.cadre_start_date ?? null, input.cadre_end_date ?? null, input.dest_stock_magasin_id ?? null, input.dest_stock_emplacement_id ?? null, input.mode_port_id ?? null, input.mode_reglement_id ?? null, input.conditions_paiement_id ?? null, input.biller_id ?? null, input.compte_vente_id ?? null, input.commentaire ?? null, orderType === "INTERNE" ? 0 : input.remise_globale ?? 0, 0, 0, input.devis_id ?? null, input.source_devis_version_id ?? input.devis_id ?? null, input.creation_flow_version ?? 1, orderType === "INTERNE" ? "NOT_REQUIRED" : input.delivery_prepayment_requirement ?? "NOT_REQUIRED",
+      input.shipping_fee_ht ?? null, input.shipping_fee_tax_rate_percent ?? null,
       ]);
     const commandeId = inserted.rows[0]?.id;
     if (!commandeId) throw new Error("Failed to create commande");
@@ -95,7 +96,7 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
     await transitionLinkedDevisArticlesToValide(client, commandeIdInt, input.devis_id ?? null);
     await repoEnsureCommandeWorkflowCheckpoints(client, commandeIdInt, initialWorkflowStatus);
     await client.query("INSERT INTO commande_historique (commande_id,user_id,ancien_statut,nouveau_statut,commentaire) VALUES ($1,$2,$3,$4,$5)", [commandeIdInt, actorUserId, null, initialWorkflowStatus, origin === "client_demand" ? "Brouillon issu du programme client, à vérifier par l’ADV" : "Commande de reprise creee - brouillon a verifier"]);
-    await insertCommandeEvent(client, { commande_id: commandeIdInt, event_type: "WORKFLOW_INITIALIZED", old_values: { statut: null }, new_values: { statut: initialWorkflowStatus, active_checkpoint: origin === "client_demand" ? "order_intake" : "technical_analysis", cutover_draft: origin === "cutover" }, user_id: actorUserId });
+    await insertCommandeEvent(client, { commande_id: commandeIdInt, event_type: "WORKFLOW_INITIALIZED", old_values: { statut: null }, new_values: { statut: initialWorkflowStatus, active_checkpoint: origin === "client_demand" ? "order_intake" : "technical_analysis", cutover_draft: origin === "cutover", ...(input.shipping_fee_ht != null ? {shipping_fee_ht:input.shipping_fee_ht,shipping_fee_tax_rate_percent:input.shipping_fee_tax_rate_percent} : {}) }, user_id: actorUserId });
     return { id: commandeIdInt, numero };
   }
 
@@ -171,9 +172,10 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
           creation_flow_version,
           delivery_prepayment_requirement,
           fulfilment_mode,
-          intercompany_delivery_address
+          intercompany_delivery_address,
+          shipping_fee_ht, shipping_fee_tax_rate_percent
         ) VALUES (
-          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33::jsonb
+          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33::jsonb,$34,$35
         )
         RETURNING id::text AS id
       `;
@@ -211,6 +213,7 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
         orderType === "INTERNE" ? "NOT_REQUIRED" : input.delivery_prepayment_requirement ?? "NOT_REQUIRED",
         input.fulfilment_mode ?? "STANDARD",
         JSON.stringify(resolvedIntercompanyDeliveryAddress),
+        input.shipping_fee_ht ?? null, input.shipping_fee_tax_rate_percent ?? null,
       ];
       const ins = await client.query<{ id: string }>(insertSql, insertParams);
       const commandeId = ins.rows[0]?.id;
@@ -256,9 +259,10 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
         old_values: { statut: null },
         new_values: {
           statut: initialWorkflowStatus,
+          ...(input.shipping_fee_ht != null ? {shipping_fee_ht:input.shipping_fee_ht,shipping_fee_tax_rate_percent:input.shipping_fee_tax_rate_percent} : {}),
           active_checkpoint: input.fulfilment_mode === "SUPPLIER_DROPSHIP" ? "supplier_shipment_sync" : orderType === "INTERNE" ? "of_generation" : "stock_check",
         },
-        user_id: null,
+        user_id: input.shipping_fee_ht != null ? actorUserId : null,
       });
 
       if (input.fulfilment_mode !== "SUPPLIER_DROPSHIP") notifications = await notifyWorkflowRole(client, {

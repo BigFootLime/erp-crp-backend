@@ -1,3 +1,4 @@
+import { readReturnPrintReference } from "../repository/receipt-return-labels.repository";
 import type { Request } from "express";
 import { z } from "zod";
 import { asyncHandler } from "../../../utils/asyncHandler";
@@ -101,6 +102,25 @@ export const getReturnControl = asyncHandler(async (req, res) => {
   const rights = await requireTreatmentReturnAccess(req);
   res.json(await readReceiptReturnControl(...scope, rights.treatmentReturn, !rights.documents));
 });
+const returnLabelScope = z.object({
+  ofId: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).refine(n => n <= 2147483647),
+  lotId: z.string().guid(),
+}).strict();
+
+export const getReturnPrintReference = asyncHandler(async (req, res) => {
+  const [receptionId, lineId] = returnControlIds(req);
+  // A read-only Quality profile can inspect the return but cannot dispatch labels.
+  await requireTreatmentReturnAccess(req, true);
+  const scope = returnLabelScope.safeParse(req.query);
+  const movement = z.string().guid().safeParse(req.params.movementId);
+  if (!scope.success || !movement.success)
+    throw new HttpError(400, "SUBCONTRACT_LABEL_SCOPE_INVALID", "Vérifiez la réception, l’OF, le lot et le mouvement.");
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json(await readReturnPrintReference({
+    receptionId, lineId, ofId:scope.data.ofId, lotId:scope.data.lotId.toLowerCase(), movementId:movement.data.toLowerCase(),
+  }));
+});
+
 export const postReturnControl = asyncHandler(async (req, res) => {
   const scope = returnControlIds(req);
   await requireTreatmentReturnAccess(req, true);

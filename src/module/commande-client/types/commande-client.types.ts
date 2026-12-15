@@ -45,6 +45,10 @@ export type CommandeClient = {
   biller_id: string | null;
   compte_vente_id: string | null;
   commentaire: string | null;
+  shipping_fee_ht?: number | null;
+  shipping_fee_tax_rate_percent?: number | null;
+  shipping_fee_tax_amount?: number | null;
+  shipping_fee_ttc?: number | null;
   remise_globale: number;
   total_ht: number;
   total_ttc: number;
@@ -296,6 +300,8 @@ export type CreateCommandeInput = {
   biller_id?: string | null;
   compte_vente_id?: string | null;
   commentaire?: string | null;
+  shipping_fee_ht?: number | null;
+  shipping_fee_tax_rate_percent?: number | null;
   remise_globale?: number;
   total_ht?: number;
   total_ttc?: number;

@@ -1,3 +1,4 @@
+import { receiptStillIntactSql } from "./receipt-print-safety";
 import { z } from "zod";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
@@ -81,10 +82,11 @@ export async function repoListProductionReferencePieceVersions(pieceId: string):
 }
 
 const storedBatches = z.array(z.object({
-  pieces: z.number().int().positive().safe(), copies: z.number().int().min(1).max(250),
+  pieces: z.number().positive().finite(), copies: z.number().int().min(1).max(250),
   lane: z.enum(["FREE", "DELIVERY", "ASSEMBLY"]).nullable(),
   affaire_id: z.number().int().positive().optional(),
-})).nonempty();
+}).refine(row => Number.isSafeInteger(row.pieces) ||
+  (row.copies === 1 && row.lane === null && !row.affaire_id))).nonempty();
 
 type SavedLabelPlan = {
   batches: z.infer<typeof storedBatches>;
@@ -95,6 +97,8 @@ type SavedLabelPlan = {
 
 export type ReceiptStockReference = {
   receipt_labels?: SavedLabelPlan;
+  quality_status?: string | null;
+  printable?: boolean;
   lot_id: string;
   lot_code: string;
   client_code: string | null;
@@ -113,8 +117,14 @@ export async function repoGetReceiptStockReference(params: { ofId: number; movem
     lot_id: string; lot_code: string; treatment_code?: string | null;
     unit: string | null; label_batches: unknown;
     printable: boolean; quantity: number;
+    frozen_reference?: string | null; frozen_index?: string | null;
+    quality_status: string | null; of_number: string | null;
   }>(
-    `SELECT receipt.lot_id::text AS lot_id, lot.lot_code,
+    `SELECT source.*,
+            COALESCE(NULLIF(trim(frozen.plan_reference), ''), item.code) AS frozen_reference,
+            frozen.indice AS frozen_index
+       FROM (
+     SELECT receipt.lot_id::text AS lot_id, lot.lot_code,
             (SELECT parent.lot_code FROM public.stock_lot_genealogy_edges edge
               JOIN public.lots parent ON parent.id=edge.parent_lot_id
               JOIN public.reception_fournisseur_lignes line ON line.lot_id=parent.id
@@ -122,20 +132,61 @@ export async function repoGetReceiptStockReference(params: { ofId: number; movem
                 AND ev.event_type='SUBCONTRACT_FINISHED_STOCK' AND ev.details->>'productionReceiptId'=receipt.id::text
               WHERE edge.child_lot_id=receipt.lot_id AND edge.operation_type='TRANSFORM'
               ORDER BY ev.created_at DESC LIMIT 1) AS treatment_code,
+       receipt.quality_status::text AS quality_status, fabrication.numero::text AS of_number,
        receipt.result_payload->'label_batches' AS label_batches,
-       receipt.request_payload->>'unite' AS unit, receipt.qty_ok::float8 AS quantity,
-       (receipt.quality_status='LIBERE' AND lot.lot_status='LIBERE'
+       COALESCE(NULLIF(trim(receipt.request_payload->>'unite'),''),ml.unite) AS unit, receipt.qty_ok::float8 AS quantity,
+       (receipt.quality_status IN ('LIBERE','QUARANTAINE','BLOQUE') AND lot.lot_status::text=receipt.quality_status::text
          AND movement.status='POSTED' AND movement.movement_type='IN'
-         AND receipt.qty_ok>0
+         AND receipt.qty_ok>0 AND receipt.qty_ok=movement.qty
          AND NOT EXISTS (SELECT 1 FROM public.stock_movements reversal
                          WHERE reversal.reversal_of_id=movement.id AND reversal.status='POSTED')
-         AND receipt.qty_ok <= (SELECT SUM(b.qty_total) FROM public.stock_batches b
-                               WHERE b.lot_id=receipt.lot_id)) AS printable
+         AND ${receiptStillIntactSql("movement")}) AS printable
      FROM public.of_receipts receipt
+     JOIN public.ordres_fabrication fabrication ON fabrication.id=receipt.of_id
      JOIN public.stock_movements movement ON movement.id=receipt.stock_movement_id
      JOIN public.lots lot ON lot.id = receipt.lot_id
+     JOIN public.stock_movement_lines ml ON ml.movement_id=movement.id AND ml.lot_id=lot.id
+       AND ml.article_id=lot.article_id AND ml.qty=receipt.qty_ok
      WHERE receipt.stock_movement_id = $1::uuid
        AND receipt.of_id = $2::bigint
+     UNION ALL
+     -- An isolated treatment return is not an OF receipt. Its own posted
+     -- movement must match this OF, the original dispatch and the isolated lot.
+     SELECT lot.id::text, lot.lot_code, treatment.lot_code,
+            'QUARANTAINE'::text, fabrication.numero::text, q.details#>'{quarantineLabels,batches}',
+            ml.unite, ml.qty::float8,
+            (lot.lot_status='QUARANTAINE' AND ml.qty>0
+             AND NOT EXISTS (SELECT 1 FROM public.stock_movements reversal
+                             WHERE reversal.reversal_of_id=m.id AND reversal.status='POSTED')
+             AND ${receiptStillIntactSql("m")})
+       FROM public.stock_movements m
+       JOIN public.stock_movement_lines ml ON ml.movement_id=m.id AND ml.qty=m.qty
+       JOIN public.lots lot ON lot.id=ml.lot_id AND lot.article_id=ml.article_id
+       JOIN public.reception_fournisseur_lignes source ON source.id::text=m.source_document_id
+       JOIN public.lots treatment ON treatment.id=source.lot_id AND treatment.id<>lot.id
+       JOIN public.reception_processing_events q ON q.receipt_line_id=source.id
+         AND q.event_type='SUBCONTRACT_QUARANTINE_STOCK' AND q.details->>'destination'='QUARANTINE'
+         AND q.details->>'movementId'=m.id::text AND q.details->>'lotId'=lot.id::text
+         AND q.details->>'sourceLotId'=treatment.id::text AND q.details->'quantity'=to_jsonb(ml.qty)
+       JOIN public.reception_subcontract_origins origin ON origin.receipt_line_id=source.id
+         AND origin.id::text=q.details->>'originId' AND origin.issue_event_id::text=q.details->>'sourceIssueId'
+       JOIN public.subcontract_work_packages p ON p.id=origin.package_id
+         AND p.supplier_order_line_id=source.commande_fournisseur_ligne_id
+       JOIN public.of_operations op ON op.id=p.of_operation_id
+       JOIN public.ordres_fabrication fabrication ON fabrication.id=op.of_id
+      WHERE m.id=$1::uuid AND op.of_id=$2::bigint AND m.status='POSTED' AND m.movement_type='IN'
+        AND m.source_document_type='RECEPTION_FOURNISSEUR' AND m.reason_code='SUBCONTRACT_QUARANTINE'
+     ) source
+     JOIN public.lots label_lot ON label_lot.id=source.lot_id::uuid
+     JOIN public.articles item ON item.id=label_lot.article_id
+     JOIN public.ordres_fabrication label_of ON label_of.id=$2::bigint
+     LEFT JOIN public.piece_technique_versions frozen
+       ON frozen.id=COALESCE(label_lot.piece_technique_version_id,
+         CASE WHEN item.piece_technique_id=label_of.piece_technique_id THEN label_of.piece_technique_version_id END)
+       AND frozen.piece_technique_id=item.piece_technique_id
+     WHERE (label_lot.piece_technique_version_id IS NULL OR frozen.id IS NOT NULL)
+       AND (item.piece_technique_id IS DISTINCT FROM label_of.piece_technique_id
+         OR label_of.piece_technique_version_id IS NULL OR label_of.piece_technique_version_id=frozen.id)
      LIMIT 1`,
     [params.movementId, params.ofId],
   );
@@ -160,6 +211,9 @@ export async function repoGetReceiptStockReference(params: { ofId: number; movem
   let saved: SavedLabelPlan | undefined;
   const parsed = storedBatches.safeParse(linked.label_batches);
   if (linked.printable && parsed.success &&
+      (linked.quality_status === "LIBERE" || parsed.data.every(batch => !batch.lane && !batch.affaire_id)) &&
+      (parsed.data.every(batch => Number.isSafeInteger(batch.pieces)) ||
+        ((linked.quality_status === "QUARANTAINE" || linked.quality_status === "BLOQUE") && parsed.data.length === 1)) &&
       parsed.data.reduce((n, batch) => n + batch.pieces * batch.copies, 0) === linked.quantity) {
     const ids = [...new Set(parsed.data.flatMap(batch => batch.affaire_id ? [batch.affaire_id] : []))];
     const affairs = ids.length ? (await pool.query<SavedLabelPlan["affairs"][number]>(
@@ -171,13 +225,14 @@ export async function repoGetReceiptStockReference(params: { ofId: number; movem
   }
   return {
     ...(saved ? { receipt_labels: saved } : {}),
+    ...(linked.quality_status !== undefined ? { quality_status: linked.quality_status, printable: linked.printable === true } : {}),
     lot_id: linked.lot_id,
     lot_code: linked.lot_code,
     client_code: row.client_code,
-    article_reference: row.article_reference,
-    piece_indice: row.piece_indice,
+    article_reference: linked.frozen_reference === undefined ? row.article_reference : linked.frozen_reference,
+    piece_indice: linked.frozen_index === undefined ? row.piece_indice : linked.frozen_index,
     article_designation: row.article_designation,
-    of_references: row.of_references,
+    of_references: linked.quality_status === "QUARANTAINE" && linked.of_number ? [linked.of_number] : row.of_references,
     mp_references: row.mp_references,
     tr_references: linked.treatment_code
       ? Array.from(new Set([linked.treatment_code, ...row.tr_references.filter(code=>code.trim() && code!=="—")]))

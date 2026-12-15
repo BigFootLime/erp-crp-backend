@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks';
 import type { PoolClient } from 'pg';
 import { reconcileCumpOpenings } from '../domain/cump-opening';
 import { readCumpMaterialReturnOriginal } from '../domain/cump-material-return-source';
+import { originalCustomerIssue } from '../repository/customer-return-guard';
 import { readCumpManufacturingReceipt } from '../domain/cump-manufacturing-source';
 import { readCumpPostingSource, checkCumpTransferGroup, type CumpJournalSource,
   type CumpPostingSource } from '../domain/cump-posting-source';
@@ -105,7 +106,9 @@ async function projectPosting(tx: Tx, row: CumpJournalSource, posting: CumpPosti
   transfer?: { valid: boolean; movementIds: string[] }): Promise<void> {
   // Fee quantity is counted once per receipt, never once per owner scope/portion.
   const materialReturn = posting.reversalOfId ? null : readCumpMaterialReturnOriginal(row,posting.scopes[0].scope.currency);
-  const originalMovementId = posting.reversalOfId ?? materialReturn?.originalMovementId;
+  const customerReturn = posting.kind==='RECEIPT' && !posting.reversalOfId && !materialReturn?.detected
+    ? await originalCustomerIssue(tx,row) : null;
+  const originalMovementId = posting.reversalOfId ?? materialReturn?.originalMovementId ?? customerReturn?.original_movement_id;
   const manufacturing = posting.kind==='RECEIPT' && !posting.reversalOfId && !materialReturn?.detected
     ? readCumpManufacturingReceipt(row,posting.scopes[0].scope.currency) : null;
   const acquisition = posting.kind==='RECEIPT' && !originalMovementId && !materialReturn?.detected
@@ -124,6 +127,7 @@ async function projectPosting(tx: Tx, row: CumpJournalSource, posting: CumpPosti
       const original = await resolveCumpManufacturingLinkedReturnTx(tx,row,originalMovementId,moved.scope,moved.quantity,id);
       transition = { ...base,kind: original.kind,cost: original.cost,originalMovementRef: originalMovementId };
       proof = { ...original.proof,return_source_sha256: row.return_sha256 ?? null }; issues.push(...original.issues);
+      if (customerReturn) proof.customer_return_id=customerReturn.id;
     } else if (posting.kind==='RECEIPT') {
       const receiptValue=manufacturing?.detected
         ?await resolveCumpManufacturingReceiptTx(tx,row,manufacturing,moved.scope,moved.quantity,id):acquisition;

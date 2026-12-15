@@ -328,3 +328,90 @@ describe("validation structurelle bornée des archives uploadées", () => {
     }, signal())).toBe(false);
   });
 });
+
+describe("déclarations de classeur pour les deux dépôts CARCO", () => {
+  const xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+  const xml = '<Default Extension="xml" ContentType="' + xlsx + '"/>';
+  const main = '<Override PartName="/xl/workbook.xml" ContentType="' + xlsx + '"/>';
+  const generic = '<Default Extension="xml" ContentType="application/xml"/>';
+  const other = '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>';
+  const relation = '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="/xl/workbook.xml"/>';
+  function workbook(declarations: string, relations = relation) {
+    const parts = ooxmlEntries(".xlsx");
+    parts[0] = { ...parts[0], content: '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' + declarations + '</Types>' };
+    parts[1] = { ...parts[1], content: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + relations + '</Relationships>' };
+    return parts;
+  }
+  function carco(entries: ZipFixtureEntry[], extension: StructuralArchiveExtension = ".xlsx") {
+    return archiveMatchesExtension(extension, source(makeZip(entries)), signal(), "carco-xlsx");
+  }
+
+  it("réserve la déclaration par défaut au seul profil CARCO", async () => {
+    const file = source(makeZip(workbook(xml)));
+    expect(await archiveMatchesExtension(".xlsx", file, signal())).toBe(false);
+    expect(await archiveMatchesExtension(".xlsx", file, signal(), "carco-xlsx")).toBe(true);
+    expect(await carco(workbook(xml.replace('Extension="xml"', 'Extension="XML"')))).toBe(true);
+  });
+
+  it("conserve le modèle à déclaration explicite et les classeurs Excel classiques", async () => {
+    for (const declarations of [main, generic + main, xml + main]) {
+      const file = workbook(declarations);
+      expect(await carco(file)).toBe(true);
+      expect(await archiveMatchesExtension(".xlsx", source(makeZip(file)), signal())).toBe(true);
+    }
+    const styles = { name: "xl/styles.xml", content: "<styleSheet/>" };
+    expect(await carco([...workbook(xml + other), styles])).toBe(true);
+    expect(await carco([...workbook(xml), styles])).toBe(false);
+  });
+
+  it.each([
+    ["type générique sans déclaration spécifique", generic],
+    ["type XLSM", xml.replace(xlsx, "application/vnd.ms-excel.sheet.macroEnabled.main+xml")],
+    ["autre type imposé à la partie principale", xml + main.replace(xlsx, "application/xml")],
+    ["déclaration sans type", xml + '<Override PartName="/xl/workbook.xml"/>'],
+    ["deux types par défaut", xml + generic],
+    ["deux défauts identiques", xml + xml],
+    ["deux défauts de casse différente", xml + generic.replace('Extension="xml"', 'Extension="XML"')],
+    ["deux déclarations spécifiques", main + main],
+    ["déclarations spécifiques contradictoires", main + main.replace(xlsx, "application/xml")],
+    ["partie principale non canonique", xml + main.replace("workbook.xml", "WORKBOOK.xml")],
+    ["type contradictoire sur un alias encodé du classeur explicite", generic + main + main.replace("/xl/workbook.xml", "/xl/%77orkbook.xml").replace(xlsx, "application/xml")],
+    ["type contradictoire sur un alias encodé du classeur par défaut", xml + main.replace("/xl/workbook.xml", "/xl%2Fworkbook.xml").replace(xlsx, "application/xml")],
+    ["seconde partie principale", xml + main.replace("/xl/workbook.xml", "/xl/autre.xml")],
+    ["déclaration mixte", xml.replace('Extension="xml"', 'Extension="xml" PartName="/xl/workbook.xml"')],
+    ["déclaration ambiguë malgré la présence de la clé native", xml.replace('ContentType=', 'xmlns:x="urn:autre" x:ContentType="application/xml" ContentType=')],
+    ["type par défaut incohérent malgré la déclaration principale", xml.replace(xlsx,"application/zip") + main],
+    ["partie XML secondaire sans type spécifique", xml + other.replace("spreadsheetml.styles", "spreadsheetml.sheet.main")],
+    ["élément imbriqué", "<Extension>" + xml + "</Extension>"],
+    ["mauvais espace de noms", xml.replace("<Default", '<Default xmlns="urn:autre"')],
+    ["attribut de type qualifié", xml.replace("ContentType=", 'xmlns:m="urn:exemple" m:ContentType=')],
+    ["attribut dupliqué", xml.replace("ContentType=", 'ContentType="application/xml" ContentType=')],
+    ["chemin non canonique", xml + main.replace("xl/workbook.xml", "xl/../xl/workbook.xml")],
+  ])("refuse un manifeste ambigu ou invalide, %s", async (_reason, declarations) => {
+    expect(await carco(workbook(declarations))).toBe(false);
+  });
+
+  it("exige une relation interne unique et un classeur cohérent", async () => {
+    for (const relations of ["", relation + relation.replace("rId1", "rId2"),
+      relation.replace("Target=", 'TargetMode="External" Target='), relation.replace("workbook.xml", "styles.xml")]) {
+      expect(await carco(workbook(xml, relations))).toBe(false);
+    }
+    expect(await carco(workbook(xml, relation + relation.replace("/xl/workbook.xml", "/docProps/app.xml").replace("relationships/officeDocument", "relationships/extended-properties")))).toBe(false);
+    const parts = workbook(xml);
+    expect(await carco(parts.slice(0, 2))).toBe(false);
+    expect(await carco([...parts.slice(0, 2), { ...parts[2], content: "<notWorkbook/>" }])).toBe(false);
+    expect(await carco([...parts.slice(0, 2), { ...parts[2], crcOverride: 0 }])).toBe(false);
+    const aborted = AbortSignal.abort();
+    expect(await archiveMatchesExtension(".xlsx", source(makeZip(parts)), aborted, "carco-xlsx")).toBe(false);
+  });
+
+  it("ne généralise pas le type par défaut aux documents texte ou aux présentations", async () => {
+    for (const ext of [".docx", ".pptx"] as const) {
+      const parts = ooxmlEntries(ext);
+      expect(await carco(parts, ext)).toBe(true);
+      const content = String(parts[0].content).replace(/Override PartName="[^"]+"/, 'Default Extension="xml"');
+      expect(await carco([{...parts[0], content}, ...parts.slice(1)], ext)).toBe(false);
+      expect(await carco(workbook(xml), ext)).toBe(false);
+    }
+  });
+});

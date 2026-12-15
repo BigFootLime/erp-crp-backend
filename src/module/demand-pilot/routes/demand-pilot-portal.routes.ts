@@ -30,7 +30,7 @@ router.get(
 );
 router.post(
   "/carco",
-  upload.single("file"),
+  createSecureUpload("import-tabular", { storage: "memory", archiveProfile: "carco-xlsx" }).single("file"),
   asyncHandler(async (req, res) => {
     const input = z
       .object({

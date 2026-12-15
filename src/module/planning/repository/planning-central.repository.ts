@@ -1,6 +1,10 @@
 import { executionSources } from "../../commande-client/repository/commande-client-execution.sql";
 import { assemblyEdgesSql } from "./assembly-schedule-inputs";
-import { readSeriesPhases } from "../../production/repository/machining-series.repository";
+import { materialDelays, type MaterialSignals } from '../domain/material-delay';
+import { applyMaterialForecast, materialDelaySchedule } from '../domain/material-delay-schedule';
+import { dependencyClosure } from '../domain/central-dependencies';
+import { computeSchedule } from '../services/central-compute';
+import { activeSeriesLinks, readSeriesPhases } from "../../production/repository/machining-series.repository";
 import { planningOwner } from "../../production/repository/machining-series.sql";
 import { attachCuttingSurplus, readCuttingSurplusProofs } from './cutting-surplus.repository';
 import { resolvePlanningClientColor } from "../domain/planning-client-color";
@@ -383,16 +387,20 @@ export async function readCentralDependencies(tx: CentralQuery): Promise<Depende
   return dependencies;
 }
 
+type MaterialInspection = {signals: MaterialSignals; graph: Dependency[]};
+
 export async function readCentralSnapshot(query: Omit<CentralWindow,'include_coverage'> & {
   includeTaskIds?: string[]; include_coverage?: boolean; taskIdsOnly?:boolean; capacityResourceIds?:string[];
   completeOf?: boolean; committedCapacityOnly?: boolean;
   includeResourceAvailability?: boolean
-}, tx?: CentralQuery, includeCoverage = true): Promise<CentralSnapshot> {
+}, tx?: CentralQuery, includeCoverage = true, inspection?: MaterialInspection): Promise<CentralSnapshot> {
   if (!tx) {
     const client = await pool.connect();
     try {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      const out = await readCentralSnapshot(query,client,includeCoverage);
+      const observed: MaterialInspection = {signals: new Map(), graph: []};
+      const out = await readCentralSnapshot(query,client,includeCoverage,observed);
+      if (observed.signals.size) await refreshMaterialForecast(client, out, observed, query);
       await client.query("COMMIT");return out;
     } catch(e) {await client.query("ROLLBACK");throw e;} finally {client.release();}
   }
@@ -450,7 +458,9 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
     .update(task.version+JSON.stringify(task.estimate)+JSON.stringify(task.resourceEstimates)).digest('hex');
   const taskIds = new Set(tasks.map(task=>task.id));
   // Keep boundary edges for the inspector and scheduler, without sending the complete graph on every UI page.
-  const dependencies = (await readCentralDependencies(tx)).filter(d=>taskIds.has(d.predecessorId)||taskIds.has(d.successorId));
+  const graph = await readCentralDependencies(tx);
+  if (inspection) inspection.graph = graph;
+  const dependencies = graph.filter(d=>taskIds.has(d.predecessorId)||taskIds.has(d.successorId));
   await hydrateExternalPlanning(tx,tasks,resources,dependencies,query.from,query.to);
   const ofIds = [...new Set(tasks.flatMap(task => task.ofId !== null && task.source === 'OPERATION' ? [task.ofId] : []))];
   const paired = new Map((await readSeriesPhases(tx, ofIds)).flatMap(phase =>
@@ -473,7 +483,7 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
     for (const task of placed) task.requiresPlanningConfirmation = pending.has(task.ofId!) || (confirmations.get(task.ofId!)?.required ?? false);
   }
   attachCuttingSurplus(tasks, await readCuttingSurplusProofs(tx, ofIds));
-  await hydratePlanningSupply(tx,tasks);
+  await hydratePlanningSupply(tx,tasks,inspection?.signals);
   // Historical transfers covered the previous cycle. A restarted successor
   // must wait for the newly added pieces when forecasting the complete batch.
   const byTaskId=new Map(tasks.map(task=>[task.id,task]));
@@ -488,4 +498,57 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
     tasks,resources,dependencies,...coverage,forecastState:await readForecastState(tx),
     ...(settings.activation==='LEARN'?{learningState:await readLearningState(tx)}:{}),total:num(rows[0]?.total),
     nextCursor:more ? String(visible[visible.length-1].id) : null};
+}
+
+/** A plan is often opened one day or one machine at a time. Resolve the
+ * dependency chain and the future calendar inside the same read transaction.
+ * Command snapshots and the asynchronous worker never use this decoration. */
+async function refreshMaterialForecast(tx: CentralQuery, view: CentralSnapshot, inspection: MaterialInspection,
+  window: {from: string; to: string}) {
+  const {signals, graph} = inspection;
+  const seen = new Set(view.tasks.map(task => task.id));
+  const roots = [...materialDelays(view.tasks, signals).keys(), ...[...signals.keys()].filter(id => !seen.has(id))];
+  if (!roots.length) return;
+  for (const {leader, follower} of await activeSeriesLinks(tx)) {
+    const link = {transferQuantity: null, releasedQuantity: 0, lagMinutes: 0};
+    graph.push({...link, predecessorId: leader, successorId: follower}, {...link, predecessorId: follower, successorId: leader});
+  }
+  const bound = graph.length + roots.length;
+  const route = dependencyClosure(graph, roots, 'downstream', bound);
+  const scope = dependencyClosure(graph, [...route], 'upstream', bound);
+  const now = view.generatedAt;
+  // Same horizon as the forecast worker. Never extrapolate a shift outside
+  // a loaded calendar, including when a supplier's promise is beyond it.
+  let to = new Date(Date.parse(now) + 180 * 86400000).toISOString();
+  let selected = {...view, tasks: view.tasks.filter(task => scope.has(task.id))};
+  if (scope.size > 10000) {
+    for (const task of selected.tasks) if (route.has(task.id) && task.commitment !== 'DONE') {
+      task.forecast = null;
+      task.forecastResourceIds = null;
+      task.blockers = [...task.blockers, 'Le calcul du report matière dépasse 10 000 opérations. Vérifiez les dépendances.'];
+    }
+    return;
+  }
+  const extend = Date.parse(window.from) > Date.parse(now) || Date.parse(window.to) < Date.parse(to);
+  if (selected.tasks.length < scope.size || (extend && selected.tasks.some(task => task.external))) {
+    selected = await readCentralSnapshot({from: now, to, limit: 10000, taskIdsOnly: true,
+      includeTaskIds: [...scope]}, tx, false, {signals, graph: []});
+  } else if (extend) {
+    // All operations are already in memory. Only the shifts are missing.
+    selected.resources = await readCentralResources(tx, now, to);
+  } else to = window.to;
+  const delays = materialDelays(selected.tasks, signals);
+  if (!delays.size) return;
+  const input = materialDelaySchedule(selected, delays, now);
+  const ids = new Set(input.tasks.flatMap(task => [...task.resourceIds, ...task.eligibleResourceIds]));
+  const capacities = new Set(input.resources.filter(r => ids.has(r.id)).map(r => r.capacityId ?? r.id));
+  const aliases = input.resources.filter(r => capacities.has(r.capacityId ?? r.id)).map(r => r.id);
+  input.capacityBookings = await readAdditionalCapacityBookings(tx, now, to, aliases, input.tasks);
+  // A busy calculator must not take the read-only planning view down or
+  // resurrect an earlier date while the shop waits for a new calculation.
+  const result = await computeSchedule(input).catch((error: unknown) => {
+    if (!(error instanceof HttpError) || error.status !== 503) throw error;
+    return {feasible: false, changes: [], conflicts: [], forecasts: {}, affected: []};
+  });
+  applyMaterialForecast(view.tasks, input, delays, result);
 }

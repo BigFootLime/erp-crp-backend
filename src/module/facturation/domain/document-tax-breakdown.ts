@@ -4,6 +4,8 @@ import { apportionExactCents } from "./final-prepayment-targets";
 
 export type DocumentTaxLine = {
   ratePercent: string;
+  /** Net transport fee. Never apportion the goods allowance to this line. */
+  fixed?: boolean;
   net: string;
   tax: string;
 };
@@ -41,23 +43,27 @@ export function allocateDocumentTaxBreakdown(args: {
 }): DocumentTaxBreakdown {
   const net = moneyToCents(args.totalExTax), tax = moneyToCents(args.totalTax), gross = moneyToCents(args.totalInclTax);
   if (net < 0n || tax < 0n || gross !== net + tax) invalid();
-  const groups = new Map<string, { rate: bigint; net: bigint; tax: bigint }>();
+  const groups = new Map<string, { rate: bigint; net: bigint; tax: bigint; fixedNet:bigint; fixedTax:bigint }>();
   for (const line of args.lines) {
     const rate = parseDecimal(line.ratePercent, 4, "Taux de TVA");
     const lineNet = moneyToCents(line.net), lineTax = moneyToCents(line.tax);
     if (rate < 0n || rate > 1_000_000n || lineNet < 0n || lineTax < 0n || (rate === 0n && lineTax !== 0n)) invalid();
-    const key = formatDecimal(rate, 4), group = groups.get(key) ?? { rate, net: 0n, tax: 0n };
+    const key = formatDecimal(rate, 4), group = groups.get(key) ?? { rate, net: 0n, tax: 0n, fixedNet:0n, fixedTax:0n };
+    if (line.fixed) { group.fixedNet += lineNet; group.fixedTax += lineTax; }
     group.net += lineNet; group.tax += lineTax; groups.set(key, group);
   }
   const subtotal = [...groups.values()].reduce((sum, group) => sum + group.net, 0n);
   if (net > subtotal || (!groups.size && gross !== 0n)) invalid();
-  const bases = apportionExactCents(net, [...groups].map(([key, group]) => ({ key, weight: group.net })));
+  const fixedNet = [...groups.values()].reduce((sum, group) => sum + group.fixedNet, 0n);
+  const fixedTax = [...groups.values()].reduce((sum, group) => sum + group.fixedTax, 0n);
+  if (net < fixedNet || tax < fixedTax) invalid();
+  const bases = apportionExactCents(net - fixedNet, [...groups].map(([key, group]) => ({ key, weight: group.net - group.fixedNet })));
   const retainedTax = [...groups.values()].reduce((sum, group) => sum + group.tax, 0n);
   const taxes = net === subtotal && tax === retainedTax
-    ? new Map([...groups].map(([key, group]) => [key, group.tax]))
-    : apportionExactCents(tax, [...groups].map(([key, group]) => ({ key, weight: bases.get(key)! * group.rate })));
+    ? new Map([...groups].map(([key, group]) => [key, group.tax - group.fixedTax]))
+    : apportionExactCents(tax - fixedTax, [...groups].map(([key, group]) => ({ key, weight: bases.get(key)! * group.rate })));
   const entries = [...groups].sort((a,b) => a[1].rate < b[1].rate ? -1 : a[1].rate > b[1].rate ? 1 : 0).map(([key, group]) => {
-    const base = bases.get(key)!, allocatedTax = taxes.get(key)!;
+    const base = bases.get(key)! + group.fixedNet, allocatedTax = taxes.get(key)! + group.fixedTax;
     // EN16931 BR-S-09 permits line-rounding differences strictly below one
     // monetary unit. Preserve declared line-rounded VAT; reject incoherence.
     const expectedTax = divideHalfUp(base * group.rate, 1_000_000n);

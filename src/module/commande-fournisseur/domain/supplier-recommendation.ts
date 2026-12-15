@@ -1,3 +1,4 @@
+import { planMaterialPurchase } from '../../production/domain/of-material';
 import { priceCatalogueLine, type CataloguePriceSnapshot } from './catalogue-line-pricing';
 import type { PurchaseQualification } from '../../fournisseurs/domain/purchase-qualification';
 import { ZodError } from 'zod';
@@ -9,6 +10,7 @@ export type SupplierHistory = {
   actual_days: number | null;
 };
 export type RecommendationCatalogue = CataloguePriceSnapshot & {
+  source_bar_length_mm?: number | null;
   supplier_id: string; stock_unit: string | null; coefficient: number | null; pack: number | null;
   pricing_basis: string | null; price_multiple: number | null; delay_days: number | null; type: string;
 };
@@ -44,8 +46,20 @@ export function estimateRecommendationPrice(catalogue: RecommendationCatalogue, 
   if (!coefficient || !Number.isFinite(coefficient) || coefficient <= 0 || (catalogue.stock_unit ?? catalogue.unit) !== unit ||
     [catalogue.moq, catalogue.forfait_ht, catalogue.minimum_facturation_ht].some(value => value !== null && (!Number.isFinite(value) || value < 0)) ||
     (catalogue.pack !== null && (!Number.isFinite(catalogue.pack) || catalogue.pack <= 0))) return null;
-  const minimum = Math.max(quantity / coefficient, catalogue.moq ?? 0);
-  const purchaseQuantity = catalogue.pack ? Math.ceil((minimum - 1e-9) / catalogue.pack) * catalogue.pack : Math.ceil((minimum - 1e-9) * 1000) / 1000;
+  let purchaseQuantity: number;
+  if (/^barres?$/i.test(catalogue.unit.trim()) && /^(mm|m)$/i.test(unit.trim())) {
+    // Match OF confirmation even when the supplier did not specify a pack.
+    // The source length belongs to the article, not to the required cut.
+    const plan = planMaterialPurchase(quantity, unit, catalogue.source_bar_length_mm, {
+      unite: catalogue.unit, unite_stock: catalogue.stock_unit, coef_conversion: coefficient,
+      moq: catalogue.moq, lot_achat: catalogue.pack,
+    });
+    if (plan.problem || plan.ordered <= 0) return null;
+    purchaseQuantity = plan.ordered;
+  } else {
+    const minimum = Math.max(quantity / coefficient, catalogue.moq ?? 0);
+    purchaseQuantity = catalogue.pack ? Math.ceil((minimum - 1e-9) / catalogue.pack) * catalogue.pack : Math.ceil((minimum - 1e-9) * 1000) / 1000;
+  }
   try {
     return { total: priceCatalogueLine(catalogue, purchaseQuantity).net_ht, quantity: purchaseQuantity };
   } catch (error) {

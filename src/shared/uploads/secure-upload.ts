@@ -22,6 +22,7 @@ import { getImagesRootPath } from "../../utils/imageStorage";
 import logger from "../../utils/logger";
 import {
   archiveMatchesExtension,
+  type ArchiveValidationProfile,
   isStructurallyValidatedArchiveExtension,
 } from "./archive-validator";
 import {
@@ -55,6 +56,8 @@ type SecureUploadScan = "immediate" | "deferred";
 
 export type SecureUploadOptions = Readonly<{
   storage?: SecureUploadStorage;
+  /** Server-side opt-in on the two CARCO deposit routes only. */
+  archiveProfile?: ArchiveValidationProfile;
   maxFiles?: number;
   /**
    * `deferred` is reserved for a server-side owner that persists the pending
@@ -1859,7 +1862,8 @@ async function validateFiles(
   files: Express.Multer.File[],
   policy: UploadPolicy,
   signal: AbortSignal,
-  scanMode: SecureUploadScan
+  scanMode: SecureUploadScan,
+  profile?: ArchiveValidationProfile
 ): Promise<void> {
   throwIfUploadAborted(signal);
   if (files.length > policy.maxFiles) {
@@ -1883,7 +1887,7 @@ async function validateFiles(
       ? await archiveMatchesExtension(extension, {
         ...(file.buffer ? { buffer: file.buffer } : { path: file.path }),
         size: file.size,
-      }, signal)
+      }, signal, profile)
       : !extension || contentMatchesExtension(extension, sample, file.size);
     throwIfUploadAborted(signal);
     if (!contentMatches) {
@@ -2105,6 +2109,10 @@ export function createSecureUpload(usage: UploadUsage, options: SecureUploadOpti
     : basePolicy;
   const storage = options.storage ?? "staging";
   const scanMode = options.scan ?? "immediate";
+  const archiveProfile = options.archiveProfile;
+  if (archiveProfile && (usage !== "import-tabular" || storage !== "memory" || scanMode !== "immediate")) {
+    throw new TypeError("CARCO spreadsheets require an in-memory table import with immediate scanning");
+  }
   const isMemory = storage === "memory";
   const stagingPathsByRequest = new WeakMap<Request, Set<string>>();
   const quarantineDirectory = isMemory ? null : ensurePrivateQuarantineDirectory(usage);
@@ -2262,7 +2270,7 @@ export function createSecureUpload(usage: UploadUsage, options: SecureUploadOpti
         if (uploadError) throw translateMulterError(uploadError, policy);
         if (!isMemory) await hardenStagingFilePermissions(files);
         throwIfUploadAborted(abortController.signal);
-        await validateFiles(files, policy, abortController.signal, scanMode);
+        await validateFiles(files, policy, abortController.signal, scanMode, archiveProfile);
         throwIfUploadAborted(abortController.signal);
         settleValidation();
         auditUpload(req, usage, "accepted", {

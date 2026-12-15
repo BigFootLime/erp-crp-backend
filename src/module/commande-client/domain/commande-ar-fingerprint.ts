@@ -18,6 +18,8 @@ type CommandeArFingerprintSource = {
     date_commande: unknown;
     commentaire: unknown;
     total_ht: unknown;
+    shipping_fee_ht?: unknown;
+    shipping_fee_tax_rate_percent?: unknown;
     remise_globale?: unknown;
     total_ttc: unknown;
     client_company_name: unknown;
@@ -96,6 +98,15 @@ function normalizedLine(source: Record<string, unknown>): Record<string, unknown
  * excluded: they are not rendered in the acknowledgement and must not make a
  * freshly generated document obsolete.
  */
+function normalizedShipping(header: { shipping_fee_ht?: unknown; shipping_fee_tax_rate_percent?: unknown }) {
+  // Garder intactes les empreintes des commandes sans port, y compris les anciens AR.
+  if (!(Number(header.shipping_fee_ht) > 0)) return {};
+  return {
+    shipping_fee_ht: Number(header.shipping_fee_ht),
+    shipping_fee_tax_rate_percent: Number(header.shipping_fee_tax_rate_percent),
+  };
+}
+
 export function buildCommandeArContentSnapshot(data: CommandeArFingerprintSource) {
   return {
     schema_version: 3,
@@ -107,6 +118,7 @@ export function buildCommandeArContentSnapshot(data: CommandeArFingerprintSource
       date_commande: data.header.date_commande,
       commentaire: data.header.commentaire,
       total_ht: data.header.total_ht,
+      ...normalizedShipping(data.header),
       ...(Number(data.header.remise_globale) > 0 ? { remise_globale: Number(data.header.remise_globale) } : {}),
       total_ttc: data.header.total_ttc,
       client_company_name: data.header.client_company_name,
@@ -155,6 +167,7 @@ export function normalizeCommandeArContentSnapshot(value: unknown) {
       date_commande: header.date_commande,
       commentaire: header.commentaire,
       total_ht: header.total_ht,
+      ...normalizedShipping(header),
       ...(Number(header.remise_globale) > 0 ? { remise_globale: Number(header.remise_globale) } : {}),
       total_ttc: header.total_ttc,
       client_company_name: header.client_company_name,

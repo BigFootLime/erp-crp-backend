@@ -24,12 +24,14 @@ export async function syncCommandeAmounts(tx: Pick<PoolClient, "query">, orderId
       [orderId],
     );
   }
-  // Apply the global discount once, on the sum of the actual persisted cents.
+  // The global discount applies to persisted merchandise only. Shipping is an agreed net fee.
   await tx.query(
     `UPDATE public.commande_client c
-     SET total_ht = round(lines.ht * (1 - COALESCE(c.remise_globale, 0) / 100.0), 2),
+     SET total_ht = round(lines.ht * (1 - COALESCE(c.remise_globale, 0) / 100.0), 2)
+                   + COALESCE(c.shipping_fee_ht,0),
          total_ttc = round(lines.ht * (1 - COALESCE(c.remise_globale, 0) / 100.0), 2)
                    + round((lines.ttc - lines.ht) * (1 - COALESCE(c.remise_globale, 0) / 100.0), 2)
+                   + COALESCE(c.shipping_fee_ht + round(c.shipping_fee_ht*c.shipping_fee_tax_rate_percent/100,2),0)
      FROM (
        SELECT COALESCE(sum(total_ht), 0) AS ht, COALESCE(sum(total_ttc), 0) AS ttc
        FROM public.commande_ligne WHERE commande_id = $1::bigint

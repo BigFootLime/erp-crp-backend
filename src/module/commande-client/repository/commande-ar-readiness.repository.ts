@@ -214,7 +214,9 @@ export async function readOrderArCoverage(db: Db, orderId: number, lineId?: numb
             SELECT 1 FROM public.commande_client c
             WHERE c.id = $1
               AND c.total_ht = round((SELECT sum(ht) FROM lines) * (1 - COALESCE(c.remise_globale, 0) / 100.0), 2)
+                             + COALESCE(c.shipping_fee_ht,0)
               AND c.total_ttc = c.total_ht + round((SELECT sum(ttc - ht) FROM lines) * (1 - COALESCE(c.remise_globale, 0) / 100.0), 2)
+                             + COALESCE(round(c.shipping_fee_ht * c.shipping_fee_tax_rate_percent / 100, 2), 0)
           ) AS amounts_valid,
           EXISTS(SELECT 1 FROM lines) AND NOT EXISTS(
             SELECT 1 FROM lines l
@@ -256,7 +258,7 @@ export async function assertOrderArReady(db: Db, orderId: number) {
   if (coverage.amounts_valid === false) {
     throw new HttpError(
       409, "COMMAND_AR_AMOUNTS_MISMATCH",
-      "Les totaux de la commande diffèrent des lignes après remise. Vérifiez et enregistrez la commande avant d’émettre l’accusé de réception.",
+      "Les totaux de la commande diffèrent du montant des articles après remise et des frais de port. Vérifiez et enregistrez la commande avant d’émettre l’accusé de réception.",
     );
   }
 }
