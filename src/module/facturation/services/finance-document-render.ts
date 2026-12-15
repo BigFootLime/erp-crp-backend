@@ -46,6 +46,7 @@ export type FinanceDocumentLine = {
   designation: string;
   codePiece: string | null;
   deliveryReference?: InvoiceDeliveryReference | null;
+  shippingFee?: boolean;
   quantity: string;
   unit: string | null;
   unitPriceExTax: string;
@@ -396,7 +397,7 @@ export async function renderFinanceDocument(input: FinanceDocumentInput): Promis
   const documentType = isAvoir ? "Avoir" : input.invoiceTypeCode===386 ? "Facture d’acompte" : "Facture";
   const clientName = pick(input.client, "company_name", "name", "raison_sociale") ?? "Client";
   const taxes = input.taxBreakdown ? documentTaxBreakdownFromSnapshot({snapshot:{tax_breakdown:input.taxBreakdown},
-    lines:input.lines.map(line=>({ratePercent:line.taxRatePercent,net:line.totalExTax,tax:line.taxAmount})),
+    lines:input.lines.map(line=>({ratePercent:line.taxRatePercent,net:line.totalExTax,tax:line.taxAmount,fixed:line.shippingFee})),
     totalExTax:input.totals.totalExTax,totalTax:input.totals.totalTax,totalInclTax:input.totals.totalInclTax}).entries.map(entry=>({
       ratePercent:entry.rate_percent,baseExTax:entry.taxable_amount,taxAmount:entry.tax_amount})) : taxBreakdown(input.lines);
   const soleDue=input.dueDates.length===1?input.dueDates[0]:undefined;
@@ -495,7 +496,7 @@ export async function renderFinanceDocument(input: FinanceDocumentInput): Promis
             ? [
                 { label: "Sous-total HT", value: money(input.totals.subtotalExTax, input.currency) },
                 {
-                  label: `Remise globale (${rate(input.totals.globalDiscountPercent)})`,
+                  label: input.lines.some(line => line.shippingFee) ? `Remise hors port (${rate(input.totals.globalDiscountPercent)})` : `Remise globale (${rate(input.totals.globalDiscountPercent)})`,
                   value: `- ${money(input.totals.globalDiscountAmount, input.currency)}`,
                 },
               ]
@@ -551,8 +552,10 @@ export async function renderFinanceDocument(input: FinanceDocumentInput): Promis
       if (clean(input.customerText)) {
         ctx.notes(input.customerText as string);
       }
-      if (isAvoir && input.originalGlobalDiscountPercent && parseDecimal(input.originalGlobalDiscountPercent,4,"Remise d'origine")>0n) {
-        ctx.notes(`Remise de la facture d’origine comprise dans les lignes : ${rate(input.originalGlobalDiscountPercent)}.`);
+      if (isAvoir && input.lines.some(line => !line.shippingFee) && input.originalGlobalDiscountPercent && parseDecimal(input.originalGlobalDiscountPercent,4,"Remise d'origine")>0n) {
+        ctx.notes(input.lines.some(line => line.shippingFee)
+          ? `La remise de ${rate(input.originalGlobalDiscountPercent)} de la facture d’origine s’applique aux seules lignes hors port.`
+          : `Remise de la facture d’origine comprise dans les lignes : ${rate(input.originalGlobalDiscountPercent)}.`);
       }
 
     }

@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 
 import pool from "../../../config/database";
 import { todayInParis } from "../domain/reporting-policy";
+import { SHIPPING_RULE, bindInvoiceShippingChargeTx, includeShipping, readInvoiceShippingChargesTx } from "./facture-shipping-charges.repository";
 import { bindInvoiceUrgencyChargeTx, readInvoiceUrgencyChargesTx } from './facture-urgency-charges.repository';
 import { bindProformaDepositInvoiceSourceTx,buildProformaDepositInvoiceLine,readProformaDepositInvoiceSources } from './proforma-deposit-invoice.repository';
 import { planProformaFinalInvoice } from "../domain/proforma-final-invoice";
@@ -676,7 +677,15 @@ async function buildFacturePreview(
     try {lines.push(buildProformaDepositInvoiceLine(source,selection,input.client_id,input.currency));}
     catch(error){if(!(error instanceof HttpError)||error.status>=500)throw error;blockers.push({code:error.code,message:error.message,source_line_id:selection.source_line_id});}
   }
-  const totals = computeExactDocumentTotals(
+  const shipping = await readInvoiceShippingChargesTx(queryer, {
+    deliveries: rows.flatMap(row => {
+      const delivery = lines.find(line => line.source_type === "DELIVERY_LINE" && line.source_line_id === row.source_line_id && line.source_id === row.source_id);
+      return row.source_type === "DELIVERY_LINE" && delivery
+        ? [{commande_id:row.commande_id, source_line_id:row.source_line_id, delivery_reference:delivery.delivery_reference}] : [];
+    }),
+    clientId: input.client_id, currency: input.currency, lock, invoiceId,
+  });
+  const beforeShipping = computeExactDocumentTotals(
     lines.map((line) => ({
       quantity: line.quantity,
       unitPriceExTax: line.unit_price_ex_tax,
@@ -685,8 +694,10 @@ async function buildFacturePreview(
     })),
     input.global_discount_percent
   );
-  const prepaymentTargets = finalPrepaymentTargets(lines, totals.totalInclTax);
-  const taxBreakdown=allocateDocumentTaxBreakdown({lines:lines.map(line=>({ratePercent:line.tax_rate_percent,net:line.total_ex_tax,tax:line.tax_amount})),
+  const prepaymentTargets = finalPrepaymentTargets(lines, beforeShipping.totalInclTax);
+  const totals = includeShipping(beforeShipping, shipping);
+  lines.push(...shipping);
+  const taxBreakdown=allocateDocumentTaxBreakdown({lines:lines.map(line=>({ratePercent:line.tax_rate_percent,net:line.total_ex_tax,tax:line.tax_amount,fixed:line.rule_code===SHIPPING_RULE})),
     totalExTax:totals.totalExTax,totalTax:totals.totalTax,totalInclTax:totals.totalInclTax});
   const prepayments = planFinalInvoicePrepayments({
     billedClientId: input.client_id, currency: input.currency, invoiceTotalInclTax: totals.totalInclTax,
@@ -1051,6 +1062,10 @@ export async function repoCreateFactureDraft(params: {
       const factureLineId = lineInsert.rows[0]?.id;
       if (!factureLineId) throw new Error("Failed to insert facture line");
       if (line.source_type === 'ORDER_CHARGE') {
+        if (line.rule_code === SHIPPING_RULE) {
+          await bindInvoiceShippingChargeTx(client,{line,invoiceId:factureId,lineId:factureLineId,actor:params.actor.userId});
+          continue;
+        }
         await bindInvoiceUrgencyChargeTx(client, { chargeId: line.source_line_id, invoiceId: factureId,
           lineId: factureLineId, actor: params.actor.userId });
         continue;

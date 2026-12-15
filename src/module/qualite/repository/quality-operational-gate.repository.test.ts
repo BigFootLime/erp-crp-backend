@@ -14,6 +14,7 @@ function queryClient(input: {
   released?: number;
   historicalMaterial?: boolean;
   historicalComponent?: boolean;
+  customerReturn?: { quantity: number; released: number; spent: number };
   historicalOpening?: { physical: number; reserved: number };
   withoutControl?: boolean;
   consumed?: number;
@@ -28,7 +29,8 @@ function queryClient(input: {
 }) {
   const query = vi.fn(async (sql: string) => {
     if (sql.includes('FROM public.reception_stock_portions') || sql.includes('FROM public.stock_lot_genealogy_edges edge')) return { rows: [] };
-    if (sql.includes("FROM public.lots")) return { rows: [{ lot_code: "LOT-616", lot_status: input.status ?? "LIBERE", article_unit: input.articleUnit ?? "PCS", expiry_at: input.expiryAt ?? null, historical_material: input.historicalMaterial ?? false, historical_component: input.historicalComponent ?? false }] };
+    if (sql.includes("FROM public.lots")) return { rows: [{ lot_code: "LOT-616", lot_status: input.status ?? "LIBERE", article_unit: input.articleUnit ?? "PCS", expiry_at: input.expiryAt ?? null, historical_material: input.historicalMaterial ?? false, historical_component: input.historicalComponent ?? false, customer_return_quantity: input.customerReturn?.quantity ?? null }] };
+    if (sql.includes("FROM public.delivery_customer_returns r")) return { rows: input.customerReturn ? [input.customerReturn] : [] };
     if (sql.includes("FROM public.quality_control qc")) {
       return {
         rows: input.withoutControl ? [] : [{ id: "00000000-0000-4000-8000-000000000001", qty_released: String(input.released ?? 10), qty_held: "0", qty_consumed: String(input.consumed ?? 0), unite: input.controlUnit ?? "PCS", pending: input.pending ?? false,trigger_type:input.receiptLineId?"RECEPTION":"RECHECK",reception_ligne_id:input.receiptLineId??null }],
@@ -50,6 +52,19 @@ function queryClient(input: {
 }
 
 describe("operational Quality 360 gate", () => {
+  it("plafonne le retour de 4 à ses 2 libérées, même après un second contrôle ou une sortie partielle", async () => {
+    const snapshot = { quantity: 4, released: 2, spent: 1 };
+    for (const committed of [0,1]) {
+      const client = queryClient({ customerReturn: snapshot, released: 4, committed });
+      const reserve = (qty: number) => assertOperationalLotQualityEligibility({ client: client as never, lotId: LOT_ID, qty, unit: "PCS", purpose: "RESERVE" });
+      await expect(reserve(2-committed)).rejects.toMatchObject({ status:409 });
+      await expect(reserve(1-committed)).resolves.toMatchObject({ target: { qty_released: 2, qty_consumed: 1 } });
+    }
+  });
+  it("refuse de rendre commercialisable une pièce de retour sans décision RECHECK", async () => {
+    const client = queryClient({ customerReturn:{quantity:4,released:0,spent:0}, released:4 });
+    await expect(assertOperationalLotQualityEligibility({client: client as never, lotId: LOT_ID, qty:1, unit:"PCS", purpose:"RESERVE"})).rejects.toMatchObject({status:409});
+  });
   it("refuses use of an expired released lot even after its reservation was made", async () => {
     const client = queryClient({ expiryAt: "2000-01-01", committed: 5 });
     await expect(assertOperationalLotQualityEligibility({ client: client as never, lotId: LOT_ID, qty: 0, purpose: "RESERVE" }))

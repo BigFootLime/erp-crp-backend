@@ -1,3 +1,4 @@
+import { mayReceiveProductionSql, receiptStillIntactSql } from "./receipt-print-safety"
 import { packagingForOfSql, readPackagingPolicy } from "./receipt-packaging.repository"
 import { componentCoverage, componentSourceIds } from "./component-supply.sql";
 import {assemblySnapshotSql, readAssemblyOutputBlock} from "./assembly-output.repository"
@@ -187,7 +188,7 @@ export async function repoGetOfReceiptContext(params: { of_id: number }): Promis
         l.updated_at::text AS updated_at
       FROM public.lots l
       LEFT JOIN public.stock_batches sb ON sb.lot_id = l.id
-      WHERE l.article_id = $1::uuid
+      WHERE l.article_id = $1::uuid AND ${mayReceiveProductionSql("l")}
       GROUP BY l.id, l.lot_code, l.lot_status, l.updated_at
       ORDER BY l.updated_at DESC, l.lot_code ASC
       LIMIT 200
@@ -381,8 +382,11 @@ export async function repoGetOfTraceability(params: { of_id: number }): Promise<
       SELECT
         r.id::text AS receipt_id,
         m.id::text AS stock_movement_id,
-        COALESCE(r.of_id=$2::bigint AND r.lot_id=ml.lot_id AND r.quality_status='LIBERE'
-          AND l.lot_status='LIBERE' AND m.status='POSTED'
+        COALESCE(r.of_id=$2::bigint AND r.lot_id=ml.lot_id AND r.quality_status IN ('LIBERE','QUARANTAINE')
+          AND l.lot_status::text=r.quality_status::text AND m.status='POSTED'
+          AND ml.article_id=l.article_id AND ml.qty=r.qty_ok AND m.qty=r.qty_ok
+          AND ${receiptStillIntactSql("m", "l")}
+          AND NOT EXISTS (SELECT 1 FROM public.stock_movements rev WHERE rev.reversal_of_id=m.id AND rev.status='POSTED')
           AND jsonb_typeof(r.result_payload->'label_batches')='array'
           AND r.result_payload->'label_batches' <> '[]'::jsonb, false) AS has_label_batches,
         m.movement_no,

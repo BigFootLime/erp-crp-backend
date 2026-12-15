@@ -3,7 +3,6 @@ import { readOfDeliveryAffairs } from "../../production/repository/of-document-c
 import { packagingForOfSql, readPackagingPolicy } from "../../production/repository/receipt-packaging.repository"
 import { readReceiptAssemblyTargets } from "../../production/repository/production-receipts.read-model.repository"
 import { readSubcontractSuccessors } from "../../subcontract/subcontract-flow.service"
-import { SUBCONTRACT_FINISHED_STOCK } from "./receipt-subcontract-stock-evidence"
 
 type Db = Pick<PoolClient, "query">
 
@@ -22,14 +21,4 @@ export async function treatmentBags(tx: Db, ofId: number, operationId: string) {
       ({affaire_id,reference,quantity,delivered_quantity,remaining_quantity:quantity_to_allocate ?? remaining_quantity})),
     assembly_targets:(await readReceiptAssemblyTargets(tx,ofId)).map(({remaining_quantity})=>({remaining_quantity})),
   }
-}
-
-export async function latestTreatmentLabels(tx: Db, lineId: string) {
-  return (await tx.query<{labels:unknown}>(`SELECT e.details->'labels' AS labels
-    FROM public.reception_processing_events e
-    JOIN public.of_receipts r ON r.id=(e.details->>'productionReceiptId')::uuid
-    JOIN public.stock_movements m ON m.id=r.stock_movement_id AND m.status='POSTED'
-    WHERE e.receipt_line_id=$1::uuid AND e.event_type=$2 AND e.details ? 'labels'
-      AND e.details#>>'{labels,lotId}'=r.lot_id::text AND e.details#>>'{labels,movementId}'=r.stock_movement_id::text
-    ORDER BY e.created_at DESC,e.id LIMIT 1`,[lineId,SUBCONTRACT_FINISHED_STOCK])).rows[0]?.labels
 }

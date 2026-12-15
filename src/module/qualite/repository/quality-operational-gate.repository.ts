@@ -67,9 +67,11 @@ async function inspectOperationalLotQualityEligibility(params: {
     expiry_at: string | null;
     historical_material: boolean;
     historical_component: boolean;
+    customer_return_quantity: string | null;
   }>(
     `
       SELECT lot.lot_code, lot.lot_status::text AS lot_status, article.unite AS article_unit, lot.expiry_at::text,
+        (SELECT r.quantity::text FROM public.delivery_customer_returns r WHERE r.lot_id=lot.id) AS customer_return_quantity,
         (lot.origin_stock_scope='OLD' AND article.article_category='matiere') AS historical_material,
         (lot.origin_stock_scope='OLD' AND lot.source_scope='OLD'
          AND article.article_category='fabrique' AND article.article_type='PIECE_TECHNIQUE'
@@ -138,6 +140,23 @@ async function inspectOperationalLotQualityEligibility(params: {
   // applicable control. Summing historical
   // controls for the same population would over-authorize physical stock.
   const controlIds = controls.rows.map((row) => row.id);
+  // A later inspection of an allocation cannot enlarge the released quantity of a returned lot.
+  // A new whole-lot check also cannot forget physical OUTs charged to previous controls.
+  // Reserved/consumed stock commitments are added separately below; do not charge them twice.
+  const returned = lot.customer_return_quantity != null ? (await params.client.query<{
+    released: string; spent: string;
+  }>(`SELECT COALESCE(CASE WHEN current_check.validation_date IS NOT NULL AND EXISTS (
+          SELECT 1 FROM public.quality_release_decision d WHERE d.quality_control_id=current_check.id
+            AND d.object_type='LOT' AND d.object_id=r.lot_id::text AND d.decision IN ('FULL','PARTIAL')
+            AND upper(trim(d.unite))=upper(trim(r.unit))
+        ) THEN LEAST(current_check.qty_released,r.quantity) END,0)::text AS released,
+        (SELECT COALESCE(sum(q.qty_consumed),0)::text FROM public.quality_control q WHERE q.lot_id=r.lot_id) AS spent
+      FROM public.delivery_customer_returns r LEFT JOIN LATERAL (
+        SELECT q.id,q.qty_released,q.validation_date FROM public.quality_control q
+        WHERE q.lot_id=r.lot_id AND q.source_type='LOT' AND q.source_id=r.lot_id::text
+          AND q.trigger_type='RECHECK' AND q.status::text<>'CANCELLED'
+        ORDER BY q.control_date DESC,q.id DESC LIMIT 1
+      ) current_check ON true WHERE r.lot_id=$1::uuid`,[params.lotId])).rows[0] : null;
   // A received MP sub-lot inherits the actual source control, bounded by the
   // packed portion. No synthetic control or duplicate release is created.
   const portion = !params.receiptLineId ? (await params.client.query<{
@@ -317,6 +336,10 @@ async function inspectOperationalLotQualityEligibility(params: {
     pending_mandatory_controls: controls.rows.filter((row) => row.pending).length,
     derogation: derogation.rows[0] ?? null,
   };
+  if (lot.customer_return_quantity != null) {
+    target.qty_released = Math.min(target.qty_released, numeric(returned?.released), numeric(lot.customer_return_quantity));
+    target.qty_consumed = Math.max(target.qty_consumed, numeric(returned?.spent));
+  }
   const at = new Date();
   // Call the evaluator explicitly before asserting to preserve a single,
   // inspectable decision snapshot for the enclosing audit record.

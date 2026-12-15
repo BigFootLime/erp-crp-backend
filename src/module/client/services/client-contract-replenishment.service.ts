@@ -10,6 +10,7 @@ import * as repo from '../repository/client-contract-replenishment.repository';
 import { readClientContractCoverageTx } from './client-contract-coverage.service';
 import { prepareContractReplenishmentWithIntents } from '../domain/client-contract-replenishment-intent-preparation';
 import { readReplenishmentProducerIntents } from '../repository/client-contract-replenishment-intents.repository';
+import { readReplenishmentTargetReviews } from '../repository/client-contract-target-reviews.repository';
 import type { AuditContext } from '../repository/client.repository';
 import type { ClientReplenishmentPreparationCommand } from '../validators/client-contract-replenishment.validators';
 import type { PreparedContractReplenishmentResult } from '../types/client-contract-replenishment.types';
@@ -80,7 +81,12 @@ export async function prepareClientReplenishment(clientId: string, contractId: s
         plan = await repo.readReplenishmentPlan(tx, contractId, id);
         if (!plan) throw new Error('CONTRACT_REPLENISHMENT_WRITE_NOT_VISIBLE');
       }
-      const eventId = randomUUID(), result: PreparedContractReplenishmentResult = { event_id: eventId, unchanged, plan };
+      // Keep immutable coverage and quantities untouched. The existing event
+      // carries this preparation's warning across replay and subsequent reads.
+      const target_reviews = await readReplenishmentTargetReviews(tx, preparation);
+      const eventId = randomUUID(), result: PreparedContractReplenishmentResult = {
+        event_id: eventId, unchanged, plan: { ...plan, target_reviews },
+      };
       await repo.appendReplenishmentEvent(tx, { eventId, contractId, actor: audit.user_id, key, hash, previousId: before?.id ?? null, result });
       const inserted = await repoInsertAuditLog({ tx, user_id: audit.user_id, ip: audit.ip, user_agent: audit.user_agent,
         device_type: audit.device_type, os: audit.os, browser: audit.browser,

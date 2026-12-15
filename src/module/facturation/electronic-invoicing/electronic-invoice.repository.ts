@@ -86,6 +86,7 @@ function issuedInvoiceLines(snapshot: Record<string, unknown> | null, legacyLine
   }
   return snapshot.lines.map((line, index) => ({
     id: line.source_line_id ?? index + 1,
+    ...(line.rule_code==="SHIPPING_ONCE_PER_ORDER" ? {shipping_fee:true} : {}),
     order: index + 1,
     description: line.designation,
     item_code: line.code_piece,
@@ -481,7 +482,7 @@ export async function repoLoadElectronicInvoiceSource(
     );
   }
   return {...source,taxBreakdown:documentTaxBreakdownFromSnapshot({snapshot:row.immutable_snapshot,
-    lines:source.lines.map(line=>({ratePercent:String(line.vat_rate),net:String(line.total_ex_tax),
+    lines:source.lines.map(line=>({ratePercent:String(line.vat_rate),net:String(line.total_ex_tax),fixed:line.shipping_fee===true,
       tax:formatDecimal(moneyToCents(String(line.total_incl_tax))-moneyToCents(String(line.total_ex_tax)),2)})),
     totalExTax:source.totals.net,totalTax:source.totals.tax,totalInclTax:source.totals.gross})};
 }

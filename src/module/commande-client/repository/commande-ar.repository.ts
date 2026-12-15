@@ -101,6 +101,8 @@ type CommandeArHeader = {
   updated_at: string;
   commentaire: string | null;
   total_ht: number;
+  shipping_fee_ht?: number | null;
+  shipping_fee_tax_rate_percent?: number | null;
   remise_globale?: number;
   total_ttc: number;
   arc_edi: boolean;
@@ -401,6 +403,8 @@ export async function repoLoadCommandeArGenerationData(tx: DbQueryer, commandeId
         cc.updated_at::text AS updated_at,
         cc.commentaire,
         cc.total_ht::float8 AS total_ht,
+        cc.shipping_fee_ht::float8 AS shipping_fee_ht,
+        cc.shipping_fee_tax_rate_percent::float8 AS shipping_fee_tax_rate_percent,
         cc.remise_globale::float8 AS remise_globale,
         cc.total_ttc::float8 AS total_ttc,
         cc.arc_edi,

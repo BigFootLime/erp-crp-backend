@@ -18,6 +18,8 @@ import { PROGRAMMING_ASSIGNEE_PREDICATE_SQL } from "../../production/repository/
 import { readSymmetricOfMemberTx } from "../../production/repository/symmetric-of-split.repository";
 import {scopeClientUrgency,assertUrgencyResult} from './client-urgency-scope';
 import { isPendingRecoveryPlanningTx } from '../repository/recovery-planning-permission.repository';
+import { advanceInput, advanceSlots, advanceTasks, advanceWindow, assessAdvance, type OfAdvance } from '../domain/of-advance';
+import { confirmAdvanceNeed, type AdvanceIdentity } from '../repository/of-advance.repository';
 
 const levels: CentralSnapshot["activation"][] = ["OBSERVE","READ","SIMULATE","COMMIT","EXECUTE","LEARN"];
 const noSlotChanges = (): ScheduleResult => ({ changes: [], forecasts: {}, conflicts: [], affected: [], feasible: true });
@@ -85,7 +87,27 @@ export function assertCentralActivation(actual: CentralSnapshot["activation"], r
 }
 function stale() { return new HttpError(409,"PLANNING_SIMULATION_OBSOLETE",
   "Les données ont changé. Recalculez la simulation avant de l'appliquer.",{recalculate:true}); }
-type SimulationInput = CentralSimulationInput & { cuttingSurplus?: CuttingSurplusIntent; planningScopeVersion?: 1 };
+type SimulationInput = CentralSimulationInput & { cuttingSurplus?: CuttingSurplusIntent; planningScopeVersion?: 1; advance?: OfAdvance };
+
+// Only this trusted path constructs an advance. A public generic simulation
+// cannot supply a target, a scope or a synthetic set of OF changes.
+export async function previewOfAdvance(request: AdvanceIdentity & { revision: string }, audit: AuditContext, key: string) {
+  return command(audit, key, 'preview-of-advance', request, async tx => {
+    const settings = await readCentralSettings(tx);
+    assertCentralActivation(settings.activation, 'SIMULATE');
+    if (settings.revision !== request.revision) throw stale();
+    const candidate = await confirmAdvanceNeed(tx, request);
+    const { ofId, token, targetDay, count } = candidate;
+    const advance = { ofId, token, targetDay, count };
+    const window = advanceWindow(targetDay, Date.now());
+    const own = await readCentralSnapshot({ ...window, of_id: ofId, completeOf: true, limit: 10000 }, tx, false);
+    if (own.revision !== request.revision || own.nextCursor) throw stale();
+    const input = advanceInput(advance, window, own);
+    const { id, revision, result } = await createCentralSimulationTx(input, audit, tx);
+    return { id, revision, ofId, token, targetDay, feasible: result.feasible,
+      notice: result.conflicts[0]?.message ?? null, slots: advanceSlots(advanceTasks(own, advance), own, result) };
+  });
+}
 async function assertCuttingSurplusInput(input: SimulationInput, tx: PoolClient) {
   if (!input.cuttingSurplus) return [];
   const { ofId, token, debitIds } = input.cuttingSurplus;
@@ -201,12 +223,24 @@ async function createCentralSimulationTx(input: SimulationInput, audit: AuditCon
       const task=tasksById.get(change.taskId);
       if(!task || task.version!==change.expectedVersion)throw stale();
     }
-    const result = snapshot ? assertUrgencyResult(commandResult(await computeSchedule({tasks:snapshot.tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,
+    const align = !!input.advance && input.changes.every(change => change.autoAssign && !change.rescheduleCommitted);
+    const calculated = snapshot ? assertUrgencyResult(commandResult(await computeSchedule({tasks:snapshot.tasks,resources:snapshot.resources,dependencies:snapshot.dependencies,
+      ...(align ? { advanceFinishBy: input.to } : {}),
       from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks,manualPlacement:input.manualPlacement,capacityBookings:snapshot.capacityBookings})),snapshot,input) : noSlotChanges();
+    const result = input.advance && snapshot ? assessAdvance({ ...input, advance: input.advance }, snapshot, calculated) : calculated;
+    // Keep the accepted lower bounds and explicit resources, never a second
+    // optimisation under the apply lock. Apply still recalculates every slot
+    // from current data and rejects any difference before writing an event.
+    const proposed = new Map(result.changes.map(change => [change.taskId, change]));
+    const replay = align && result.feasible ? { ...input, changes:input.changes.map(change => {
+      const move = proposed.get(change.taskId);
+      if (!move || move.resourceIds.length !== 1) throw stale();
+      return { ...change, autoAssign:false, resourceIds:move.resourceIds, earliestStart:move.after.start };
+    }) } : input;
     const latest=(await tx.query<{revision:string}>('SELECT revision::text FROM public.planning_central_settings WHERE singleton FOR SHARE')).rows[0];
     if(latest.revision!==input.revision)throw stale();
     const {rows}=await tx.query<{id:string}>(`INSERT INTO public.planning_simulations(created_by,base_revision,request,result)
-      VALUES($1,$2,$3::jsonb,$4::jsonb) RETURNING id::text`,[audit.user_id,input.revision,JSON.stringify(input.preserveCommitted ? {...input,planningScopeVersion:1} : input),JSON.stringify(result)]);
+      VALUES($1,$2,$3::jsonb,$4::jsonb) RETURNING id::text`,[audit.user_id,input.revision,JSON.stringify(replay.preserveCommitted ? {...replay,planningScopeVersion:1} : replay),JSON.stringify(result)]);
     return {id:rows[0].id,revision:input.revision,result};
 }
 export async function getCentralSimulation(id:string,audit:AuditContext) {
@@ -237,13 +271,19 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
     const input=simulation.request;
     // Older whole-OF previews could include work exclusively owned by another OF.
     if (input.preserveCommitted && input.planningScopeVersion !== 1) throw stale();
+    if (input.advance) {
+      const currentNeed = await confirmAdvanceNeed(tx, input.advance);
+      if (currentNeed.targetDay !== input.advance.targetDay || currentNeed.count !== input.advance.count ||
+          simulation.result.changes.some(change => Date.parse(change.after.start) <= Date.now())) throw stale();
+    }
     if (input.cuttingSurplus && (Date.now() >= Date.parse(input.cuttingSurplus.expiresAt) ||
         simulation.result.changes.some(change => Date.parse(change.after.start) < Date.now()))) throw stale();
     const current = input.cuttingSurplus && !input.changes.length ? null : await simulationSnapshot(input, tx);
     if (!current) await assertCuttingSurplusInput(input, tx);
     // Recompute from canonical state, never trust a client-supplied or outdated schedule result.
-    const result = current ? assertUrgencyResult(commandResult(await computeSchedule({tasks:current.tasks,resources:current.resources,dependencies:current.dependencies,from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks,manualPlacement:input.manualPlacement,capacityBookings:current.capacityBookings})),current,input)
+    const calculated = current ? assertUrgencyResult(commandResult(await computeSchedule({tasks:current.tasks,resources:current.resources,dependencies:current.dependencies,from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks,manualPlacement:input.manualPlacement,capacityBookings:current.capacityBookings})),current,input)
       : noSlotChanges();
+    const result = input.advance && current ? assessAdvance({ ...input, advance: input.advance }, current, calculated) : calculated;
     if(!result.feasible || centralCanonicalJson(result.changes)!==centralCanonicalJson(simulation.result.changes))throw stale();
     if (input.limitToRequestedTasks) {
       const requestedIds = new Set(input.changes.map(change => change.taskId));

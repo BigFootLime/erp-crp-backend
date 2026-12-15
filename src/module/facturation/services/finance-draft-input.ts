@@ -53,7 +53,7 @@ export async function readFinanceDraftInput(tx:Pick<PoolClient,"query">,kind:"FA
     ${invoice?`COALESCE((SELECT jsonb_agg(jsonb_build_object('dueDate',due.due_date::text,'label',due.label,'amount',due.amount_due::numeric(18,2)::text)
       ORDER BY due.due_date,due.id) FROM public.facture_echeance due WHERE due.facture_id=record.id),'[]'::jsonb)`:"'[]'::jsonb"} AS due_dates,
     COALESCE((SELECT jsonb_agg(jsonb_build_object('designation',line.designation,'codePiece',line.code_piece,
-      ${invoice?"'deliveryReference',line.snapshot_json->'delivery_reference',":""}
+      ${invoice?"'deliveryReference',line.snapshot_json->'delivery_reference','shippingFee',line.snapshot_json->>'rule_code'='SHIPPING_ONCE_PER_ORDER',":"'shippingFee',line.snapshot_json->'shipping_fee',"}
       'quantity',line.quantite::numeric(18,3)::text,'unit',line.unite,'unitPriceExTax',line.prix_unitaire_ht::numeric(18,4)::text,
       'discountPercent',COALESCE(line.remise_ligne,0)::numeric(9,4)::text,'taxRatePercent',COALESCE(line.taux_tva,0)::numeric(9,4)::text,
       'totalExTax',line.total_ht::numeric(18,2)::text,'taxAmount',COALESCE(line.tax_amount,line.total_ttc-line.total_ht)::numeric(18,2)::text,
@@ -65,7 +65,7 @@ export async function readFinanceDraftInput(tx:Pick<PoolClient,"query">,kind:"FA
   if(isInvoiceIssuedForSettlement({documentStatus:row.document_status,legacyStatus:row.legacy_status}))
     throw new HttpError(409,invoice?"FACTURE_DOCUMENT_IMMUTABLE":"AVOIR_DOCUMENT_IMMUTABLE","Le PDF émis doit être relu dans ses archives ; il ne peut pas être régénéré.");
   const tax=documentTaxBreakdownFromSnapshot({snapshot:row.immutable_snapshot,
-    lines:row.lines.map(line=>({ratePercent:line.taxRatePercent,net:line.totalExTax,tax:line.taxAmount})),
+    lines:row.lines.map(line=>({ratePercent:line.taxRatePercent,net:line.totalExTax,tax:line.taxAmount,fixed:line.shippingFee})),
     totalExTax:row.total_ex_tax,totalTax:row.total_tax,totalInclTax:row.total_incl_tax});
   const prepayments=invoice?await readSavedFinalInvoicePrepayments(tx,id):undefined;
   return{kind,invoiceTypeCode:row.invoice_type_code??undefined,number:row.number,draft:true,draftReference:row.number,issueDate:row.issue_date,currency:row.currency,client:row.client,lines:row.lines,

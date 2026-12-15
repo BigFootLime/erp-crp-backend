@@ -38,6 +38,7 @@ export async function writeImmutableAvoirDocument(
       designation: line.designation,
       codePiece: line.code_piece,
       quantity: line.quantity_selected,
+      ...(line.shipping_fee ? {shippingFee:true} : {}),
       unit: line.unit,
       unitPriceExTax: line.unit_price_ex_tax,
       discountPercent: line.discount_percent,

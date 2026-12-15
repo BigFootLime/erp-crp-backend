@@ -85,8 +85,8 @@ async function requireActiveMachine(tx: DbQueryer, machineId: string) {
     [machineId]
   );
   const machine = result.rows[0];
-  if (!machine) throw new HttpError(404, "MACHINE_NOT_FOUND", "Machine not found.");
-  if (machine.archived_at) throw new HttpError(409, "MACHINE_ARCHIVED", "Archived machine cannot be scheduled.");
+  if (!machine) throw new HttpError(404, "MACHINE_NOT_FOUND", "Machine introuvable.");
+  if (machine.archived_at) throw new HttpError(409, "MACHINE_ARCHIVED", "Cette machine est archivée. Choisissez une machine active.");
   return machine;
 }
 
@@ -219,7 +219,7 @@ export async function createMachineUnavailabilityTx(
   await requireActiveMachine(client, params.machineId);
   if (params.body.maintenance_plan_id) {
     const plan = await client.query(`SELECT 1 FROM public.production_machine_maintenance_plans WHERE id = $1::uuid AND machine_id = $2::uuid AND archived_at IS NULL`, [params.body.maintenance_plan_id, params.machineId]);
-    if (!plan.rowCount) throw new HttpError(422, "MAINTENANCE_PLAN_INVALID", "Maintenance plan does not belong to the machine.");
+    if (!plan.rowCount) throw new HttpError(422, "MAINTENANCE_PLAN_INVALID", "Choisissez un plan de maintenance de cette machine.");
   }
 
   const planningEventId = crypto.randomUUID();
@@ -271,7 +271,7 @@ export async function repoCreateMachineUnavailability(params: CreateMachineUnava
   } catch (error) {
     await client.query("ROLLBACK");
     if (isExclusionViolation(error)) {
-      throw new HttpError(409, "MACHINE_UNAVAILABILITY_OVERLAP", "The machine already has a planning event that overlaps this period.");
+      throw new HttpError(409, "MACHINE_UNAVAILABILITY_OVERLAP", "Cette machine est déjà planifiée sur cette période. Vérifiez le planning ou choisissez un autre créneau.");
     }
     throw error;
   } finally {
@@ -292,7 +292,7 @@ export async function archiveMachineUnavailabilityTx(
     [params.unavailabilityId, params.machineId]
   );
   const existing = row.rows[0];
-  if (!existing) throw new HttpError(404, "MACHINE_UNAVAILABILITY_NOT_FOUND", "Machine unavailability not found.");
+  if (!existing) throw new HttpError(404, "MACHINE_UNAVAILABILITY_NOT_FOUND", "Cette indisponibilité est introuvable.");
   await client.query(`UPDATE public.production_machine_unavailability SET archived_at = now(), archived_by = $3, updated_at = now(), updated_by = $3 WHERE id = $1::uuid AND machine_id = $2::uuid`, [params.unavailabilityId, params.machineId, params.audit.user_id]);
   await client.query(`UPDATE public.planning_events SET status = 'CANCELLED', archived_at = now(), archived_by = $2, updated_at = now(), updated_by = $2 WHERE id = $1::uuid`, [existing.planning_event_id, params.audit.user_id]);
   await audit(client, params.audit, { action: "production.machines.unavailability.archive", entityType: "production_machine_unavailability", entityId: params.unavailabilityId, details: { machine_id: params.machineId, planning_event_id: existing.planning_event_id } });
@@ -398,7 +398,7 @@ export async function repoUpdateMachineMaintenancePlan(params: { machineId: stri
       [params.planId, params.machineId]
     );
     const current = currentResult.rows[0];
-    if (!current) throw new HttpError(404, "MAINTENANCE_PLAN_NOT_FOUND", "Maintenance plan not found.");
+    if (!current) throw new HttpError(404, "MAINTENANCE_PLAN_NOT_FOUND", "Plan de maintenance introuvable.");
     if (Date.parse(current.updated_at) !== Date.parse(params.body.expected_updated_at)) throw new HttpError(409, "CONCURRENT_MODIFICATION", "Le plan de maintenance a changé. Rechargez avant de modifier.");
     const b = params.body;
     const next = {
@@ -463,7 +463,7 @@ export async function repoCreateMachineMaintenanceEvent(params: { machineId: str
     await requireActiveMachine(client, params.machineId);
     if (params.body.maintenance_plan_id) {
       const plan = await client.query<{ frequency_days: number | null }>(`SELECT frequency_days FROM public.production_machine_maintenance_plans WHERE id=$1::uuid AND machine_id=$2::uuid AND archived_at IS NULL FOR UPDATE`, [params.body.maintenance_plan_id, params.machineId]);
-      if (!plan.rows[0]) throw new HttpError(422, "MAINTENANCE_PLAN_INVALID", "Maintenance plan does not belong to the machine.");
+      if (!plan.rows[0]) throw new HttpError(422, "MAINTENANCE_PLAN_INVALID", "Choisissez un plan de maintenance de cette machine.");
     }
     const id = crypto.randomUUID();
     const b = params.body;
@@ -495,7 +495,7 @@ export async function repoReactivateMachine(params: { machineId: string; expecte
         WHERE id=$1::uuid AND archived_at IS NOT NULL AND updated_at::text=$2`,
       [params.machineId, params.expectedUpdatedAt, params.audit.user_id]
     );
-    if (!updated.rowCount) throw new HttpError(409, "CONCURRENT_MODIFICATION", "Machine cannot be reactivated from the supplied version.");
+    if (!updated.rowCount) throw new HttpError(409, "CONCURRENT_MODIFICATION", "La fiche machine a changé. Rechargez-la avant de réactiver la machine.");
     await audit(client, params.audit, { action: "production.machines.reactivate", entityType: "machines", entityId: params.machineId });
     await client.query("COMMIT");
     return true;
@@ -677,7 +677,7 @@ export async function repoRemoveMachineDocument(params: { machineId: string; doc
         WHERE id=$1::uuid AND machine_id=$2::uuid AND removed_at IS NULL`,
       [params.documentId, params.machineId, params.audit.user_id]
     );
-    if (!updated.rowCount) throw new HttpError(404, "MACHINE_DOCUMENT_NOT_FOUND", "Machine document not found.");
+    if (!updated.rowCount) throw new HttpError(404, "MACHINE_DOCUMENT_NOT_FOUND", "Document de la machine introuvable.");
     await audit(client, params.audit, { action: "production.machines.document.remove", entityType: "production_machine_documents", entityId: params.documentId, details: { machine_id: params.machineId } });
     await client.query("COMMIT");
     return true;

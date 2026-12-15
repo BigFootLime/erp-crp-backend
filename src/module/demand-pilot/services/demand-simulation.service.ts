@@ -1,3 +1,4 @@
+import { counterOfferSql, demandPreparationDate } from "../repository/demand-counter-offer";
 import { createHash } from "node:crypto";
 import { customerStockCanCoverRequestedQuantity, customerStockFromSnapshot } from "./customer-stock-snapshot";
 import { HttpError } from "../../../utils/httpError";
@@ -17,7 +18,7 @@ export async function simulateDemand(clientId: string, revisionId: string) {
   return industrialTx(async (tx) => {
     const row = (
       await tx.query<DemandRow & { today: string }>(
-        `SELECT r.*,r.need_date::text,r.quantity::text,
+        `SELECT r.*,r.need_date::text,r.accepted_need_date::text,r.quantity::text,${counterOfferSql} AS counter_offer,
     to_char(now() AT TIME ZONE 'Europe/Paris','YYYY-MM-DD') AS today FROM public.demand_pilot_revisions r
     WHERE r.id=$1 AND r.client_id=$2`,
         [revisionId, clientId],
@@ -31,6 +32,7 @@ export async function simulateDemand(clientId: string, revisionId: string) {
         "DEMAND_ARTICLE_REQUIRED",
         "Associez une référence CERP pour simuler cette échéance.",
       );
+    const needDate = demandPreparationDate(row);
     const source = await readIndustrialInput(tx, clientId, row.today);
     if (!source.articles.some((a) => a.id === row.article_id))
       throw new HttpError(
@@ -45,7 +47,7 @@ export async function simulateDemand(clientId: string, revisionId: string) {
       articleId: row.article_id,
       quantity: scenario.quantity,
       unit: row.unit,
-      needDate: row.need_date,
+      needDate,
       allocationId: scenario.bound?.allocation,
       orderLineId: scenario.bound?.line,
     });
@@ -64,7 +66,7 @@ export async function simulateDemand(clientId: string, revisionId: string) {
           quantity: scenario.quantity,
           kind: row.kind,
           priceEur: null,
-          due: row.need_date,
+          due: needDate,
           contractLine: row.contract_line_id,
           orderLine: scenario.bound?.line ?? null,
           allocation: scenario.bound?.allocation ?? null,
@@ -113,7 +115,7 @@ export async function simulateDemand(clientId: string, revisionId: string) {
         code: "STOCK",
         label: "Servir à la date demandée",
         quantity: Number(scenario.quantity),
-        date: row.need_date,
+        date: needDate,
         conditions: [],
       });
     else if (Number(evidence.available_quantity) > 0)
@@ -121,14 +123,14 @@ export async function simulateDemand(clientId: string, revisionId: string) {
         code: "PARTIAL",
         label: "Proposer une livraison partielle",
         quantity: Number(evidence.available_quantity),
-        date: row.need_date,
+        date: needDate,
         conditions: [
           "Accord sur le fractionnement et vérification de la date du solde.",
         ],
       });
     for (const p of matchingPlacements) {
       if (p.article_id !== row.article_id || !p.projected_finish) continue;
-      const afterRequestedDate = p.projected_finish.slice(0, 10) > row.need_date;
+      const afterRequestedDate = p.projected_finish.slice(0, 10) > needDate;
       const proposeDeferral = reviewCustomerDeferral && afterRequestedDate && p.status === "CAPACITY_SIMULATED";
       options.push({
         code: proposeDeferral ? "DEFER" : "CAPACITY",

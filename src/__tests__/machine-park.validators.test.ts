@@ -134,3 +134,11 @@ describe("machine park RBAC deny-by-default matrix", () => {
     expect(roleHasMachineCapability("Comptabilite", "update")).toBe(false);
   });
 });
+
+it("explique comment corriger une indisponibilité inversée", () => {
+  const result = createMachineUnavailabilitySchema.safeParse({body:invalidPeriods[0].body});
+  expect(result.success).toBe(false);
+  if (!result.success) expect(result.error.issues).toContainEqual(expect.objectContaining({
+    path:["body","end_ts"],message:"La fin de l’indisponibilité doit être postérieure au début.",
+  }));
+});

@@ -63,6 +63,12 @@ export function affairInvoiceShares(scope: "a.id" | "$1::bigint"): string {
           JOIN public.commande_ligne_affaire_allocation alloc ON alloc.id=req.beneficiary_allocation_id
           WHERE l.snapshot_json->>'source_type'='ORDER_CHARGE' AND ch.client_id=f.client_id
             AND ch.id::text=l.snapshot_json->>'source_line_id' AND ch.commande_id=alloc.commande_id
+          UNION ALL
+          SELECT delivery.affaire_id AS affair_id
+          FROM public.facture_shipping_charges shipping
+          JOIN public.bon_livraison_ligne anchor ON anchor.id=shipping.delivery_line_id
+          JOIN public.bon_livraison delivery ON delivery.id=anchor.bon_livraison_id
+          WHERE shipping.facture_id=f.id AND shipping.facture_ligne_id=l.id AND delivery.client_id=f.client_id
         ) charge ON TRUE
         WHERE l.facture_id=f.id
         GROUP BY l.id, COALESCE(bl.affaire_id, charge.affair_id, f.affaire_id)

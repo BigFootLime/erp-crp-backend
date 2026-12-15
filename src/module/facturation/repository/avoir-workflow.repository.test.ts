@@ -11,6 +11,21 @@ const rows=[{...common,facture_line_id:"1",line_order:1,designation:"Pièce A",t
  {...common,facture_line_id:"2",line_order:2,designation:"Pièce B",tax_rate_percent:"5.5000",original_net:"100.00",original_tax:"5.50",original_gross:"105.50"}];
 beforeEach(()=>query.mockReset().mockResolvedValue({rows:structuredClone(rows)}));
 describe("credit source preview",()=>{
+ it("excludes the original goods allowance from a shipping-only credit",async()=>{
+   const snapshot={invoice_type_code:380,totals:{global_discount_percent:"10.0000"},
+    lines:[{quantity:"1.000",unit_price_ex_tax:"100.00",discount_percent:"0.0000",tax_rate_percent:"20.0000",
+            total_ex_tax:"100.00",tax_amount:"20.00",total_incl_tax:"120.00"},
+           {quantity:"1.000",unit_price_ex_tax:"8.50",discount_percent:"0.0000",tax_rate_percent:"20.0000",
+            total_ex_tax:"8.50",tax_amount:"1.70",total_incl_tax:"10.20",rule_code:"SHIPPING_ONCE_PER_ORDER"}]};
+   const saved=rows.map(row=>({...row,original_snapshot:snapshot,document_net:"98.50",document_tax:"19.70",document_gross:"118.20"}));
+   query.mockResolvedValue({rows:saved});
+   const input={facture_id:42,reason_code:"COMMERCIAL_GESTURE" as const,reason:"Remboursement du port",lines:[{facture_line_id:2,quantity:"1"}]};
+   const credit=await repoPreviewAvoir(input);
+   expect(credit.lines[0]).toMatchObject({shipping_fee:true,discount_percent:"0.0000",total_incl_tax:"10.20"});
+   expect(credit.warnings).toEqual([]);
+   saved[1].quantity_already_credited="1.000";
+   await expect(repoPreviewAvoir(input)).rejects.toMatchObject({code:"AVOIR_QUANTITY_EXCEEDS_REMAINING"});
+ });
  it("keeps the same hash before and after PostgreSQL normalizes a quantity to three decimals",async()=>{
   const input={facture_id:42,reason_code:"QUALITY" as const,reason:"Retour de qualification",lines:[{facture_line_id:1,quantity:"1"}]};
   const typed=await repoPreviewAvoir(input),persisted=await repoPreviewAvoir({...input,lines:[{facture_line_id:1,quantity:"1.000"}]});

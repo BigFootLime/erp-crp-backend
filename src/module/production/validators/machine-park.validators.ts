@@ -29,10 +29,10 @@ export const listMachineUnavailabilitySchema = z.object({
     include_archived: z.enum(["true", "false"]).optional().default("false").transform((v) => v === "true"),
   }).strict().superRefine((v, ctx) => {
     if ((v.from && !v.to) || (!v.from && v.to)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [v.from ? "to" : "from"], message: "from and to must be provided together" });
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [v.from ? "to" : "from"], message: "Indiquez le début et la fin de la période." });
     }
     if (v.from && v.to && Date.parse(v.from) >= Date.parse(v.to)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["to"], message: "from must be before to" });
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["to"], message: "La fin de la période doit suivre son début." });
     }
   }),
 }).strict();
@@ -47,10 +47,10 @@ export const createMachineUnavailabilitySchema = z.object({
     maintenance_plan_id: uuid.optional().nullable(),
   }).strict().superRefine((v, ctx) => {
     if (Date.parse(v.start_ts) >= Date.parse(v.end_ts)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["end_ts"], message: "start_ts must be before end_ts" });
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["end_ts"], message: "La fin de l’indisponibilité doit être postérieure au début." });
     }
     if (v.cause === "OTHER" && !v.comment) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["comment"], message: "A reason is required for OTHER" });
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["comment"], message: "Précisez le motif de cette indisponibilité." });
     }
   }),
 }).strict();
@@ -73,10 +73,10 @@ const machineMaintenancePlanBody = z.object({
 
 export const validatedMachineMaintenancePlanBody = machineMaintenancePlanBody.superRefine((v, ctx) => {
     if (!v.frequency_days && !v.frequency_counter && !v.next_due_at) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["next_due_at"], message: "A date or frequency is required" });
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["next_due_at"], message: "Indiquez une date ou une fréquence de maintenance." });
     }
     if (v.frequency_counter && !v.counter_unit) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["counter_unit"], message: "Counter unit is required" });
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["counter_unit"], message: "Précisez l’unité du compteur." });
     }
     if(v.frequency_counter && v.next_due_counter==null)ctx.addIssue({code:z.ZodIssueCode.custom,path:["next_due_counter"],message:"Définissez le premier seuil du compteur."});
     if(v.status==="ACTIVE"&&!v.checklist.length)ctx.addIssue({code:z.ZodIssueCode.custom,path:["checklist"],message:"Définissez les contrôles à effectuer avant d’activer ce plan."});

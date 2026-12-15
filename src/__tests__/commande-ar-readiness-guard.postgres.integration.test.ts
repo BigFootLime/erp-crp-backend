@@ -90,7 +90,8 @@ describePg("AR readiness barrier — isolated PostgreSQL", () => {
       const db = tx;
       const ht = "round(quantite * prix_unitaire_ht * (1 - remise_ligne / 100), 2)";
       await db.query(`CREATE TEMP TABLE commande_client (
-        id bigint, remise_globale numeric, total_ht numeric(18,2), total_ttc numeric(18,2)
+        id bigint, remise_globale numeric, total_ht numeric(18,2), total_ttc numeric(18,2),
+        shipping_fee_ht numeric(12,2), shipping_fee_tax_rate_percent numeric(9,4)
       ) ON COMMIT DROP;
       CREATE TEMP TABLE commande_ligne (
         commande_id bigint, quantite numeric, prix_unitaire_ht numeric, remise_ligne numeric, taux_tva numeric,
@@ -111,6 +112,10 @@ describePg("AR readiness barrier — isolated PostgreSQL", () => {
       await syncCommandeAmounts(adapter, "3");
       expect((await db.query("SELECT total_ht, total_ttc FROM pg_temp.commande_client ORDER BY id")).rows)
         .toEqual([{ total_ht: "105.60", total_ttc: "126.72" }, { total_ht: "20.00", total_ttc: "24.00" }, { total_ht: "0.02", total_ttc: "0.03" }]);
+      await db.query("UPDATE pg_temp.commande_client SET remise_globale=10,shipping_fee_ht=8.50,shipping_fee_tax_rate_percent=5.5 WHERE id=2");
+      await syncCommandeAmounts(adapter, "2");
+      expect((await db.query("SELECT total_ht, total_ttc FROM pg_temp.commande_client WHERE id=2")).rows)
+        .toEqual([{ total_ht: "26.50", total_ttc: "30.57" }]);
     });
 
   it("refuses a historical AR_PRET that predates every OF, planning proof and AR preparation", async () => {
@@ -211,6 +216,15 @@ describePg("AR readiness barrier — isolated PostgreSQL", () => {
     await tx.query("UPDATE public.commande_ligne SET prix_unitaire_ht=20 WHERE id=$1::bigint", [line.rows[0].id]);
     await expect(readiness.assertOrderArReady(tx, orderId)).rejects.toMatchObject({ code: "COMMAND_AR_AMOUNTS_MISMATCH" });
     await tx.query("UPDATE public.commande_ligne SET prix_unitaire_ht=0 WHERE id=$1::bigint", [line.rows[0].id]);
+
+    // A real shipping fee needs no stock coverage of its own. Its VAT still has to balance exactly.
+    await tx.query("UPDATE public.commande_client SET shipping_fee_ht=8.50,shipping_fee_tax_rate_percent=5.5 WHERE id=$1", [orderId]);
+    await syncCommandeAmounts(tx, String(orderId));
+    await expect(readiness.assertOrderArReady(tx, orderId)).resolves.toBeUndefined();
+    await tx.query("UPDATE public.commande_client SET total_ttc=8.96 WHERE id=$1", [orderId]);
+    await expect(readiness.assertOrderArReady(tx, orderId)).rejects.toMatchObject({ code: "COMMAND_AR_AMOUNTS_MISMATCH" });
+    await tx.query("UPDATE public.commande_client SET shipping_fee_ht=NULL,shipping_fee_tax_rate_percent=NULL WHERE id=$1", [orderId]);
+    await syncCommandeAmounts(tx, String(orderId));
 
     // The cart can hold three out of five. The two unprepared units remain
     // reserved on this same row. A mismatched hold must still fail closed.

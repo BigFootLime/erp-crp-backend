@@ -10,6 +10,7 @@ import { cancelDeliveryUrgencyRetainingProduction, restoreDeliveryUrgency } from
 import { previewRecoveryGrouping,applyRecoveryGrouping,listRecoveryGroupingCandidates } from '../controllers/recovery-consolidation.controller';
 import { previewOfLaunchQuantity, updateOfLaunchQuantity } from '../../production/controllers/of-launch-quantity.controller';
 import { getCuttingSurplus, previewCuttingSurplus } from '../controllers/cutting-surplus.controller';
+import { centralOfAdvances, centralPreviewOfAdvance } from '../controllers/of-advance.controller';
 const router=Router();
 router.use('/industrial',industrialRouter);
 // Authentication and module scope are enforced by the parent planning router.
@@ -22,6 +23,8 @@ router.post("/workshop-calendar",requirePlanningCapability("manage_schedule"),ce
 router.get('/ofs/:ofId/preparation',requirePlanningCapability('read'),centralOfProcurement);
 router.post('/ofs/:ofId/preparation',requirePlanningCapability('manage_schedule'),centralSaveOfProcurement);
 router.post('/ofs/:ofId/auto-plan',requirePlanningCapability('manage_schedule'),centralAutoOf);
+router.get('/of-advances',requirePlanningCapability('manage_schedule'),centralOfAdvances);
+router.post('/of-advances/:ofId/preview',requirePlanningCapability('manage_schedule'),centralPreviewOfAdvance);
 router.get('/ofs/:id/launch-quantity',requirePlanningCapability('manage_schedule'),previewOfLaunchQuantity);
 router.patch('/ofs/:id/launch-quantity',requirePlanningCapability('manage_schedule'),updateOfLaunchQuantity);
 router.get('/ofs/:id/cutting-surplus',requirePlanningCapability('manage_schedule'),getCuttingSurplus);

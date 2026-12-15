@@ -425,6 +425,14 @@ describe("facture — rendu reel", () => {
 });
 
 describe("avoir — rendu reel", () => {
+  it("ne présente pas la remise des marchandises sur un avoir limité au port",async()=>{
+    const shipping=ligne({designation:"Frais de port",shippingFee:true,codePiece:null,quantity:"1",unit:"forfait",
+      unitPriceExTax:"8.50",totalExTax:"8.50",taxAmount:"1.70",totalInclTax:"10.20"});
+    const text=drawnText(await renderFinanceDocument({...AVOIR,lines:[shipping],originalGlobalDiscountPercent:"10.0000",
+      totals:{...AVOIR.totals,subtotalExTax:"8.50",totalExTax:"8.50",totalTax:"1.70",totalInclTax:"10.20"}}));
+    expect(text).toContain("Frais de port");
+    expect(text).not.toContain("Remise de la facture");
+  });
   it("scenario 6 (avoir emis) : facture corrigee et motif portes", async () => {
     const bytes = await renderFinanceDocument(AVOIR);
     keep("65-avoir-emis", bytes);

@@ -802,6 +802,7 @@ export type StockInventorySessionLine = {
   qty_on_hand: number | null;
   delta_qty: number | null;
   count_round: 1 | 2 | null;
+  second_count_pending?: boolean;
   reason_code: string | null;
   note: string | null;
   updated_at: string;

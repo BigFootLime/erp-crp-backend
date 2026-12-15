@@ -1,7 +1,7 @@
 import { HttpError } from "../../../../../utils/httpError";
 import type { ElectronicInvoiceSourceDocument } from "../../electronic-invoice.domain";
 import { parseInvoiceRegulatorySnapshot } from "../../electronic-invoice-regulatory.domain";
-import { moneyToCents } from "../../../domain/decimal-money";
+import { moneyToCents, formatDecimal as formatFixed, parseDecimal } from "../../../domain/decimal-money";
 import { documentTaxBreakdownFromSnapshot } from "../../../domain/document-tax-breakdown";
 
 type JsonRecord = Record<string, unknown>;
@@ -51,6 +51,7 @@ const UNIT_CODES: Readonly<Record<string, string>> = {
   lot: "SET",
   lots: "SET",
   acompte: "C62",
+  forfait: "C62",
 };
 
 function normalizedLookupKey(value: string): string {
@@ -265,12 +266,19 @@ export function buildSuperPdpEn16931Invoice(source: ElectronicInvoiceSourceDocum
   const buyerIdentifier = partyLegalIdentifier(buyerSiret, null, "acheteur");
   const lineResults = source.lines.map((line, index) => lineRecord(record(line, `lines[${index}]`), index));
   const taxBreakdown=documentTaxBreakdownFromSnapshot({snapshot:source.taxBreakdown?{tax_breakdown:source.taxBreakdown}:{},
-    lines:lineResults.map(line=>({ratePercent:line.vatRate,net:formatDecimal(line.net),tax:formatDecimal(line.tax)})),
+    lines:lineResults.map((line,index)=>({fixed:source.lines[index].shipping_fee===true,ratePercent:line.vatRate,net:formatDecimal(line.net),tax:formatDecimal(line.tax)})),
     totalExTax:source.totals.net,totalTax:source.totals.tax,totalInclTax:source.totals.gross});
   const currency = source.currency.toUpperCase();
   if(source.prepayments && (source.documentType!=="INVOICE" || moneyToCents(source.prepayments.amountPaid)<0n
     || moneyToCents(source.prepayments.amountDue)<0n || moneyToCents(source.prepayments.amountPaid)+moneyToCents(source.prepayments.amountDue)!==moneyToCents(source.totals.gross)))
     throw new HttpError(409,"EINVOICE_PREPAYMENT_TOTAL_MISMATCH","Les acomptes et le net à payer doivent correspondre à la facture émise.");
+  // Same-rate charges are not part of the commercial allowance base.
+  const shippingByRate = new Map<string,bigint>();
+  source.lines.forEach((line,index)=>{
+    if (line.shipping_fee !== true) return;
+    const key=formatFixed(parseDecimal(lineResults[index].vatRate,4,"TVA du port"),4);
+    shippingByRate.set(key,(shippingByRate.get(key)??0n)+moneyToCents(String(line.total_ex_tax)));
+  });
   const iban = optionalString(issuer, "iban")?.replace(/\s/g, "") ?? null;
   const bic = optionalString(issuer, "bic")?.replace(/\s/g, "") ?? null;
   return {
@@ -287,7 +295,8 @@ export function buildSuperPdpEn16931Invoice(source: ElectronicInvoiceSourceDocum
     currency_code: currency,
     ...(moneyToCents(taxBreakdown.allowance_ex_tax)>0n?{document_level_allowances:taxBreakdown.entries
       .filter(entry=>moneyToCents(entry.allowance_ex_tax)>0n).map(entry=>({amount:entry.allowance_ex_tax,
-        base_amount:entry.subtotal_ex_tax,reason:"Remise globale",vat_category_code:"S",
+        base_amount:formatFixed(moneyToCents(entry.subtotal_ex_tax)-(shippingByRate.get(entry.rate_percent)??0n),2),
+        reason:shippingByRate.size ? "Remise hors port" : "Remise globale",vat_category_code:"S",
         vat_rate:formatDecimal(decimal(entry.rate_percent,"Taux de remise"))}))}:{}),
     process_control: {
       business_process_type: regulatory.billingFrameCode,

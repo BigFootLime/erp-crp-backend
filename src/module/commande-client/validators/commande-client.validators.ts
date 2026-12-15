@@ -216,6 +216,9 @@ z.object({
   biller_id: z.string().guid().optional().nullable(),
   compte_vente_id: z.string().guid().optional().nullable(),
   commentaire: z.string().optional().nullable(),
+  // Zero-rated shipping is explicit. Never infer the VAT from an unrelated item.
+  shipping_fee_ht: z.number().positive().lt(1_000_000_000).multipleOf(0.01).nullish(),
+  shipping_fee_tax_rate_percent: z.number().min(0).max(100).multipleOf(0.0001).nullish(),
   remise_globale: z.number().min(0).optional().default(0),
   total_ht: z.number().min(0).optional().default(0),
   total_ttc: z.number().min(0).optional().default(0),
@@ -223,6 +226,15 @@ z.object({
   echeances: z.array(commandeEcheanceInputSchema).optional().default([]),
 }))
   .superRefine((val, ctx) => {
+    const fee = val.shipping_fee_ht
+    const rate = val.shipping_fee_tax_rate_percent
+    if ((fee === undefined) !== (rate === undefined) || (fee == null) !== (rate == null)) {
+      ctx.addIssue({code:"custom",path:[fee == null ? "shipping_fee_ht" : "shipping_fee_tax_rate_percent"],
+        message:"Indiquez le forfait HT et sa TVA ou effacez les deux champs."})
+    }
+    if (fee != null && (val.order_type !== "FERME" || val.fulfilment_mode !== "STANDARD")) {
+      ctx.addIssue({code:"custom",path:["shipping_fee_ht"],message:"Les frais de port concernent une commande ferme livrée par bon de livraison."})
+    }
     if (val.fulfilment_mode === "SUPPLIER_DROPSHIP") {
       if (val.order_type !== "FERME") ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["order_type"], message: "Supplier dropship is only available for firm customer orders." });
       if (val.devis_id != null) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["devis_id"], message: "Supplier dropship orders cannot originate from a quote." });
@@ -296,7 +308,7 @@ z.object({
         if (!articleId && !codePiece) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
-            message: "article_id is required for internal order lines",
+            message: "Sélectionnez un article sur chaque ligne de la commande interne.",
             path: ["lignes", i, "article_id"],
           });
         }
@@ -310,7 +322,7 @@ z.object({
       if (!articleId && !codePiece) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: "article_id is required for order lines",
+          message: "Sélectionnez un article sur chaque ligne de la commande.",
           path: ["lignes", i, "article_id"],
         });
       }
@@ -573,6 +585,7 @@ export const generateAffairesV3Schema = z
     body: z
       .object({
         decision: commandesStockDecisionSchema.nullable().optional().default(null),
+        delivery_grouping: z.enum(["BY_DATE", "TOGETHER"]).optional(),
         // #168 : jeton d'aperçu optionnel. Si fourni, doit égaler commande_client.updated_at,
         // sinon 409 COMMANDE_PREVIEW_STALE (l'aperçu « Vérifier et lancer » est périmé).
         expected_updated_at: z.string().min(1).optional(),

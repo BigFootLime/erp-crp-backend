@@ -44,6 +44,20 @@ const source = {
 };
 
 describe("empreinte documentaire AR", () => {
+  it("inclut les frais de port HT et leur taux seulement si le forfait est prévu", () => {
+    const withShipping = (ht: number | null, vat: number | null) => buildCommandeArContentSnapshot({
+      ...source, header: { ...source.header, shipping_fee_ht: ht, shipping_fee_tax_rate_percent: vat },
+    })
+    const stored = withShipping(8.5, 0)
+    expect(stored.header).toMatchObject({ shipping_fee_ht: 8.5, shipping_fee_tax_rate_percent: 0 })
+    expect(withShipping(null, null)).toEqual(buildCommandeArContentSnapshot(source))
+    const current = (value: typeof stored) =>
+      isCommandeArSnapshotCurrent({ storedSnapshot: stored, storedFingerprint: null, currentSnapshot: value })
+    expect(current(stored)).toBe(true)
+    expect(current(withShipping(8.5, 20))).toBe(false)
+    expect(current(withShipping(null, null))).toBe(false)
+  })
+
   it("considère un snapshot v1 identique malgré les timestamps et identifiants techniques", () => {
     const current = buildCommandeArContentSnapshot(source);
     const legacy = {

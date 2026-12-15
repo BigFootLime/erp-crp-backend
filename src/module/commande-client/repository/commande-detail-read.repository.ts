@@ -66,6 +66,10 @@ export function createCommandeDetailReadRepository(deps: {
         cc.biller_id::text AS biller_id,
         cc.compte_vente_id::text AS compte_vente_id,
         cc.commentaire,
+        cc.shipping_fee_ht::float8 AS shipping_fee_ht,
+        cc.shipping_fee_tax_rate_percent::float8 AS shipping_fee_tax_rate_percent,
+        round(cc.shipping_fee_ht * cc.shipping_fee_tax_rate_percent / 100, 2)::float8 AS shipping_fee_tax_amount,
+        (cc.shipping_fee_ht + round(cc.shipping_fee_ht * cc.shipping_fee_tax_rate_percent / 100, 2))::float8 AS shipping_fee_ttc,
         cc.remise_globale::float8 AS remise_globale,
         cc.total_ht::float8 AS total_ht,
         cc.total_ttc::float8 AS total_ttc,
@@ -124,6 +128,10 @@ export function createCommandeDetailReadRepository(deps: {
       biller_id: string | null;
       compte_vente_id: string | null;
       commentaire: string | null;
+      shipping_fee_ht: number | null;
+      shipping_fee_tax_rate_percent: number | null;
+      shipping_fee_tax_amount: number | null;
+      shipping_fee_ttc: number | null;
       remise_globale: number;
       total_ht: number;
       total_ttc: number;

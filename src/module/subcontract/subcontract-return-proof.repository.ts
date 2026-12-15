@@ -26,6 +26,8 @@ type ReturnSourceRow = {
   originId: string;
   issueId: string;
   issueSequence?: number;
+  ofNumber?: string;
+  phase?: number;
   issueQuantity?: number;
   transferred: number;
   ofId: number;
@@ -42,6 +44,7 @@ type Queryable = Pick<PoolClient, "query">;
 export async function readSubcontractReturnSources(tx: Queryable, lineId: string) {
   const { rows } = await tx.query<ReturnSourceRow>(
     "SELECT b.id::text AS \"originId\", issue.id::text AS \"issueId\",op.of_id::int AS \"ofId\", " +
+    "fabrication.numero AS \"ofNumber\",op.phase::int AS phase, " +
     "op.id::text AS \"operationId\",b.quantity::float8,issue.unit,lot.lot_code AS \"lotCode\"," +
     "COALESCE((SELECT sum(t.released_quantity) FROM public.production_transfer_batches t " +
     "WHERE t.subcontract_origin_id=b.id),0)::float8 AS transferred, " +
@@ -58,6 +61,7 @@ export async function readSubcontractReturnSources(tx: Queryable, lineId: string
     "JOIN public.subcontract_work_package_ledger ret ON ret.id=b.return_event_id AND ret.package_id=b.package_id AND ret.event_type='RETURN' AND ret.lot_id=l.lot_id " +
     "JOIN public.subcontract_work_packages p ON p.id=b.package_id AND p.supplier_order_line_id=l.commande_fournisseur_ligne_id " +
     "JOIN public.of_operations op ON op.id=p.of_operation_id " +
+    "JOIN public.ordres_fabrication fabrication ON fabrication.id=op.of_id " +
     "LEFT JOIN LATERAL (SELECT jsonb_agg(ev.new_values->'proof' ORDER BY ev.id) AS proofs FROM public.quality_event_log ev " +
     "WHERE ev.entity_type='CONTROL' AND ev.event_type=$2 AND ev.new_values->>'issueId'=issue.id::text " +
     "AND ev.new_values->>'lotId'=issue.lot_id::text AND ev.new_values->>'operationId'=op.id::text " +
