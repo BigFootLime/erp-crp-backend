@@ -1,3 +1,4 @@
+import { frozenManualReworkSql } from "../../production/domain/manual-rework";
 import { executionSources } from "../../commande-client/repository/commande-client-execution.sql";
 import { assemblyEdgesSql } from "./assembly-schedule-inputs";
 import { materialDelays, type MaterialSignals } from '../domain/material-delay';
@@ -369,7 +370,8 @@ export async function readCentralDependencies(tx: CentralQuery): Promise<Depende
       AND pr.id::text=programming.value->>'task_id' AND (pr.of_id IS NULL OR pr.of_id=o.id)
       AND(op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'))
       AND EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'operations','[]')) value
-      WHERE value->>'phase'=op.phase::text AND value->>'type_operation' IN ('FRAISAGE','TOURNAGE','REPRISE'))`);
+      WHERE value->>'phase'=op.phase::text AND value->>'type_operation' IN ('FRAISAGE','TOURNAGE','REPRISE')
+        AND NOT ${frozenManualReworkSql("value")})`);
   const dependencies = rows.map(r => ({ predecessorId:String(r.predecessor_id),successorId:String(r.successor_id),
     transferQuantity:r.transfer_quantity == null ? null : num(r.transfer_quantity),
     releasedQuantity:num(r.released_quantity),lagMinutes:num(r.lag_minutes), ...(r.route_sequence === true ? { routeSequence: true } : {}),
@@ -430,7 +432,10 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
       task.operationType = str(qualification?.operation_type);
       task.eligibleResourceIds = qualification?.eligible ?? [];
       const type = qualification?.operation_type;
-      if (isWorkstationType(type)) {
+      if (type === 'REPRISE' && !qualification?.family && task.eligibleResourceIds.length===1
+          && task.eligibleResourceIds[0].startsWith('poste:') && !task.resourceIds.length && !task.committed) {
+        task.resourceIds=[task.eligibleResourceIds[0]];
+      } else if (isWorkstationType(type)) {
         if (!task.eligibleResourceIds.length) {
           const issue={code:"WORKSTATION_NOT_CONFIGURED",message:`Aucun poste de travail utilisable pour ${WORKSTATION_LABELS[type]} (phase ${task.phase ?? '—'}). Configurez un poste autonome actif ou vérifiez l’affectation de cet OF.`,actionPath:"/administration/erp-settings?setup=machines&view=postes"};
           task.resourceIssues=[issue];task.blockers.push(issue.message);

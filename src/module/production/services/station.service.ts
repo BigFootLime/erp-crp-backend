@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { stationMayReadOfFiles, stationOfFiles } from "../domain/station-of-documents";
 import { resolveIdentification } from "../../identification/identification.service";
 import { readOfDeliveryAffairs } from "../repository/of-document-commercial.repository";
 // Service du poste opérateur tablette (#159).
@@ -893,16 +894,26 @@ export async function svcDossier(params: {
     ? await readOfDeliveryAffairs(pool, params.ofId) : undefined;
 
   // --- Plan : le snapshot FIGÉ fait foi, jamais « la dernière version ». -----
-  const documents: PlanDocumentRef[] = (r.plan_documents ?? []).map((d: any) => ({
-    id: d.id,
-    label: d.label ?? null,
-    original_name: d.original_name,
-    mime_type: d.mime_type,
-    size_bytes: Number(d.size_bytes ?? 0),
-    sha256: d.sha256 ?? null,
-    piece_technique_id: core.piece_technique_id,
-    piece_technique_version_id: d.piece_technique_version_id,
-  }));
+  const planRows: Array<Record<string, unknown>> = r.plan_documents ?? [];
+  const ofFiles = stationMayReadOfFiles(params.station.user, params.jwtActor) &&
+    Number(core.of_id) === params.ofId && core.operation_id === params.operationId &&
+    core.piece_technique_version_id && core.technical_snapshot_sha256
+    ? stationOfFiles(raw.of_documents).filter(file => file.role !== "PLAN_CLIENT" ||
+      planRows.some(row => row.from_of === true && row.id === file.id && row.sha256 === file.sha256))
+    : [];
+  const plans = new Map(ofFiles.filter(file => file.role === "PLAN_CLIENT").map(file => [file.id, file]));
+  const documents: PlanDocumentRef[] = planRows
+    .filter(row => !row.from_of || (typeof row.sha256 === "string" && plans.get(String(row.id))?.sha256 === row.sha256))
+    .map((d: any) => ({
+      id: d.id,
+      label: d.label ?? null,
+      original_name: d.original_name,
+      mime_type: d.mime_type,
+      size_bytes: Number(d.size_bytes ?? 0),
+      sha256: d.sha256 ?? null,
+      piece_technique_id: core.piece_technique_id,
+      piece_technique_version_id: d.piece_technique_version_id,
+    }));
 
   const planResolution = resolvePlanForSnapshot({
     snapshot: {
@@ -1094,7 +1105,8 @@ export async function svcDossier(params: {
       document: planResolution.document
         ? {
             id: planResolution.document.id,
-            label: planResolution.document.label,
+            label: plans.get(planResolution.document.id)?.label ?? planResolution.document.label,
+            ...(plans.has(planResolution.document.id) ? { version_number: plans.get(planResolution.document.id)?.version_number } : {}),
             file_name: planResolution.document.original_name,
             mime_type: planResolution.document.mime_type,
             size_bytes: planResolution.document.size_bytes,
@@ -1110,6 +1122,8 @@ export async function svcDossier(params: {
       warning: planResolution.warning,
     },
 
+    // The main viewer already shows the first approved client plan.
+    of_documents: ofFiles.filter(file => file.id !== planResolution.document?.id),
     documents: (r.documents ?? []).map((d: any) => ({
       id: d.id,
       label: d.label,

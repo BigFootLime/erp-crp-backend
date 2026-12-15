@@ -1,3 +1,4 @@
+import { isManualRework } from "../../production/domain/manual-rework";
 import { pieceOperationSource, operationPackagingSql, saveDraftPackaging } from "./workshop-settings.sql"
 import type { PackagingPolicy } from "../../stock/domain/finished-packaging"
 // Opérations de gamme — création, modification, suppression, numérotation,
@@ -86,6 +87,7 @@ const OP_JOINS = `
 
 const OP_JOIN_COLS = `
   cf.code AS cf_code, cf.designation AS cf_designation, cf.devise AS cf_devise,
+  cf.type_cf AS cf_type, cf.machine_family_code AS cf_family, cf.statut AS cf_status, cf.archived_at AS cf_archived_at,
   fam.libelle AS machine_family_libelle, fam.programme_requis AS famille_programme_requis,
   m.code AS machine_code, m.name AS machine_name, m.status::text AS machine_status,
   m.archived_at::text AS machine_archived_at,
@@ -177,6 +179,11 @@ function mapOperation(row: Record<string, unknown>, at: string): GammeOperationD
       (validTo !== null && at > validTo));
 
   const preparationIssues = preparationOperationIssues({
+    manual_rework: isManualRework({
+      type_operation: row.type_operation as string | null, machine_family_code: row.machine_family_code as string | null,
+      machine_id: row.machine_id as string | null, machine_ids: row.machine_ids as string[] | null,
+    }, { code: row.cf_code as string | null, type_cf: row.cf_type as string | null,
+      statut: row.cf_status as string | null, machine_family_code: row.cf_family as string | null, archived_at: row.cf_archived_at }),
     designation: String(row.designation ?? ''), type_operation: (row.type_operation as string | null) ?? null,
     cf_id: (row.cf_id as string | null) ?? null, machine_family_code: (row.machine_family_code as string | null) ?? null,
     tp: Number(row.tp), tf_unit: Number(row.tf_unit),
@@ -319,10 +326,10 @@ async function loadMachine(tx: Pick<PoolClient, "query">, machineId: string | nu
     : null;
 }
 
-async function loadCostCenter(tx: Pick<PoolClient, "query">, cfId: string | null): Promise<(CostCenterRef & { type_cf: string | null }) | null> {
+async function loadCostCenter(tx: Pick<PoolClient, "query">, cfId: string | null): Promise<(CostCenterRef & { type_cf: string | null; archived_at: unknown }) | null> {
   if (!cfId) return null;
   const res = await tx.query(
-    `SELECT id::text AS id, code, designation, statut, devise, machine_family_code, type_cf,
+    `SELECT id::text AS id, code, designation, statut, devise, machine_family_code, type_cf, archived_at,
             designation_auto, designation_modele
        FROM public.centres_frais WHERE id = $1`,
     [cfId]
@@ -336,6 +343,7 @@ async function loadCostCenter(tx: Pick<PoolClient, "query">, cfId: string | null
         statut: String(row.statut ?? "ACTIF"),
         devise: String(row.devise ?? "EUR"),
         type_cf: (row.type_cf as string | null) ?? null,
+        archived_at: row.archived_at,
         machine_family_code: (row.machine_family_code as string | null) ?? null,
         designation_auto: Boolean(row.designation_auto),
         designation_modele: (row.designation_modele as string | null) ?? null,
@@ -632,7 +640,10 @@ async function resolveOperation(
       assertMachineFamilyConsistent(candidate, familyCode);
     }
   }
-  if (typeOperation === "REPRISE" && (!cfId || !familyCode)) {
+  const manualRework = isManualRework({
+    type_operation: typeOperation, machine_family_code: familyCode, machine_id: machineId, machine_ids: machineIds,
+  }, costCenter);
+  if (typeOperation === "REPRISE" && !manualRework && (!cfId || !familyCode)) {
     // Une ancienne fiche reste retouchable à affectation identique. Pour une
     // nouvelle affectation, exiger les deux données que vérifie la préparation OF.
     const previous = existing?.machine_ids ?? (existing?.machine_id ? [existing.machine_id] : []);
@@ -642,7 +653,7 @@ async function resolveOperation(
       && previous.length === selected.length && selected.every(id => previous.includes(id));
     if (!unchanged) {
       throw new HttpError(422, "MACHINE_COST_CENTER_REQUIRED",
-        "Choisissez un centre de frais associé à une famille de machines pour la reprise.", { field: "cf_id" });
+        "Choisissez Main-d’œuvre ou un centre d’usinage pour cette reprise.", { field: "cf_id" });
     }
   }
   const machiningFamilies = typeOperation === "FRAISAGE" ? ["F", "FTRAD"] : typeOperation === "TOURNAGE" ? ["T", "TTRAD"] : null;
@@ -657,9 +668,9 @@ async function resolveOperation(
       FROM public.postes WHERE id=$1`, [posteId]);
     const poste = result.rows[0];
     const posteMachine = await loadMachine(tx, poste?.machine_id ?? null);
-    const manual = isWorkstationType(typeOperation);
+    const manual = manualRework || isWorkstationType(typeOperation);
     const compatible = poste?.active && (posteMachine
-      ? (!machineId || machineId === posteMachine.id)
+      ? !manualRework && (!machineId || machineId === posteMachine.id)
         && (!machineIds?.length || machineIds.includes(posteMachine.id))
         && (!familyCode || familyCode === posteMachine.machine_family_code)
       : manual && !machineId && !machineIds?.length);

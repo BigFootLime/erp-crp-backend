@@ -2,7 +2,7 @@ import { invoiceHeaderFactsSql } from '../../supplier-invoices/supplier-invoice-
 
 export const SUPPLIER_RECEIPT_COSTS_SQL = `
   WITH receipts AS (
-    SELECT receipt_line.id,receipt.id AS receipt_id,receipt_line.updated_at,
+    SELECT receipt_line.id,receipt.id AS receipt_id,receipt_line.updated_at,fee.qty_planned AS flat_fee_qty,
       receipt_line.qty_received,order_line.id AS order_line_id,order_line.unite,
       order_line.quantite,order_line.prix_unitaire_ht,order_line.remise_pct,order_line.frais_ht,
       supplier_order.frais_port_ht,supplier_order.devise,
@@ -12,10 +12,13 @@ export const SUPPLIER_RECEIPT_COSTS_SQL = `
     JOIN public.receptions_fournisseurs receipt ON receipt.id=receipt_line.reception_id
     JOIN public.commande_fournisseur_ligne order_line ON order_line.id=receipt_line.commande_fournisseur_ligne_id
     JOIN public.commande_fournisseur supplier_order ON supplier_order.id=order_line.commande_id
+  LEFT JOIN public.subcontract_work_packages fee ON fee.supplier_order_line_id=order_line.id AND fee.billing_mode='FLAT_FEE'
     WHERE order_line.of_id=$1::bigint AND order_line.type IN ('SOUS_TRAITANCE','PRESTATION')
       AND order_line.statut_ligne<>'ANNULEE' AND receipt.status::text<>'CANCELLED' AND receipt_line.qty_received>0
   ), qualified AS (
-    SELECT receipts.*,CASE
+    SELECT receipts.*,round(round(prix_unitaire_ht,2)-round(prix_unitaire_ht*remise_pct/100.0,2)+frais_ht,2) AS fee_total,CASE
+      WHEN flat_fee_qty IS NOT NULL AND (quantite<>1 OR before_quantity+qty_received>flat_fee_qty)
+        THEN 'Le nombre de pièces reçues ne correspond pas au forfait.'
       WHEN ARRAY[quantite::text,qty_received::text,before_quantity::text,prix_unitaire_ht::text,
         remise_pct::text,frais_ht::text,frais_port_ht::text] && ARRAY['NaN','Infinity','-Infinity']
         THEN 'Montants ou quantités non finis.'
@@ -28,13 +31,18 @@ export const SUPPLIER_RECEIPT_COSTS_SQL = `
     FROM receipts
   )
   SELECT concat('supplier-receipt:',id::text) AS key,'SUBCONTRACTING'::text AS category,
-    CASE WHEN issue IS NULL THEN (round(qty_received*prix_unitaire_ht*(1-remise_pct/100.0),6)
+    CASE WHEN issue IS NULL AND flat_fee_qty IS NOT NULL THEN
+      (round(fee_total*(before_quantity+qty_received)/flat_fee_qty,6)
+       -round(fee_total*before_quantity/flat_fee_qty,6))::text
+      WHEN issue IS NULL THEN (round(qty_received*prix_unitaire_ht*(1-remise_pct/100.0),6)
       + round(frais_ht*LEAST(before_quantity+qty_received,quantite)/NULLIF(quantite,0),6)
       - round(frais_ht*LEAST(before_quantity,quantite)/NULLIF(quantite,0),6))::text ELSE NULL END AS amount_ht,
     'SUPPLIER_RECEPTION_ACTUAL'::text AS source_type,receipt_id::text AS source_ref,
     updated_at::text AS observed_at,CASE WHEN issue IS NULL THEN 'DECLARED' ELSE 'UNKNOWN' END AS source_reliability,
     devise::text AS currency,order_line_id::text,qty_received::text AS receipt_quantity,unite::text AS purchase_unit,
-    COALESCE(issue,'Estimation HT de commande ; forfait cumulé plafonné, arrondi à six décimales et attribué par identifiant de réception.') AS definition
+    flat_fee_qty::float8 AS flat_fee_pieces,
+    COALESCE(issue,CASE WHEN flat_fee_qty IS NOT NULL THEN 'Forfait unique HT réparti au prorata des pièces reçues, arrondi cumulé à six décimales.' END,
+      'Estimation HT de commande ; forfait cumulé plafonné, arrondi à six décimales et attribué par identifiant de réception.') AS definition
   FROM qualified ORDER BY id
 `;
 
@@ -60,7 +68,8 @@ export const SUPPLIER_APPROVED_INVOICE_COSTS_SQL = `
       WHERE receipt_line.id IS NULL OR receipt_line.commande_fournisseur_ligne_id<>order_line.id
         OR receipt.status::text='CANCELLED' OR receipt_line.qty_received<=0
     ) AND (invoice.document_type='CREDIT_NOTE' OR (invoice_line.quantity IS NOT NULL AND invoice_line.quantity>0
-      AND invoice_line.quantity<=(SELECT COALESCE(sum(linked_receipt.qty_received),0)
+      AND (fee.id IS NULL OR invoice_line.quantity=1)
+      AND invoice_line.quantity*COALESCE(fee.qty_planned,1)<=(SELECT COALESCE(sum(linked_receipt.qty_received),0)
         FROM public.reception_fournisseur_lignes linked_receipt WHERE linked_receipt.id=ANY(line_match.reception_line_ids))))) AS receipt_links_valid,
     (SELECT count(*)>0 AND bool_and(artifact.scan_status='CLEAN' AND artifact.ged_document_id IS NOT NULL
       AND artifact.ged_version_id IS NOT NULL AND artifact.archived_at IS NOT NULL)
@@ -90,6 +99,7 @@ export const SUPPLIER_APPROVED_INVOICE_COSTS_SQL = `
     AND invoice_line.supplier_invoice_id=invoice.id
   JOIN public.commande_fournisseur_ligne order_line ON order_line.id=line_match.purchase_order_line_id
   JOIN public.commande_fournisseur supplier_order ON supplier_order.id=order_line.commande_id
+  LEFT JOIN public.subcontract_work_packages fee ON fee.supplier_order_line_id=order_line.id AND fee.billing_mode='FLAT_FEE'
   WHERE order_line.of_id=$1::bigint AND order_line.type IN ('SOUS_TRAITANCE','PRESTATION')
     AND invoice.status IN ('APPROVED','ACCOUNTING_EXPORTED','CLOSED')
     AND invoice.approved_at IS NOT NULL AND invoice.approved_by IS NOT NULL

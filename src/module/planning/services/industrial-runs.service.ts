@@ -19,7 +19,8 @@ import {
 import { projectMasterPlan } from "../domain/planning-master-plan";
 import { readMasterPlanSourceTx } from "../repository/planning-master-plan.repository";
 import { readIndustrialInput } from "../repository/industrial-input.repository";
-import { compareClientForecasts, readForecastStamp } from "../repository/industrial-forecast-freshness.repository";
+import { inspectClientForecasts, readForecastStamp } from "../repository/industrial-forecast-freshness.repository";
+import { readForecastRefresh } from "../repository/industrial-forecast-refresh.repository";
 import { readIndustrialPolicy } from "../repository/industrial-policy.repository";
 import { proposeIndustrialContractTargetRecovery, simulateRecoverySlots } from "../domain/industrial-contract-target-recovery";
 import type { z } from "zod";
@@ -243,10 +244,20 @@ export async function enqueueIndustrialRun(
 ) {
   return industrialTx(async (tx) => {
     await readIndustrialPolicy(tx, input.client_id, true);
+    // The automatic refresh and this explicit request serialize on the same
+    // client. A still-queued identical job will read all committed changes.
+    const pending = (await tx.query<Run>(
+      `SELECT ${columns} FROM public.industrial_plan_runs
+        WHERE client_id=$1 AND start=$2::date AND label=$3 AND capacity_percent=$4::numeric(6,2)
+          AND months=$5 AND weeks=$6 AND status='QUEUED'
+        ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE`,
+      [input.client_id, input.start, input.label, input.capacity_percent, input.months, input.weeks],
+    )).rows[0];
+    if (pending) return pending;
     const row = (
       await tx.query<Run>(
-        `INSERT INTO public.industrial_plan_runs(client_id,start,label,capacity_percent,months,weeks,created_by)
-   VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING ${columns}`,
+        `INSERT INTO public.industrial_plan_runs(client_id,start,label,capacity_percent,months,weeks,created_by,created_at)
+   VALUES($1,$2,$3,$4,$5,$6,$7,statement_timestamp()) RETURNING ${columns}`,
         [
           input.client_id,
           input.start,
@@ -274,10 +285,13 @@ export async function industrialRunById(id: string) {
   if (!run.result || !["READY", "VALIDATED"].includes(run.status)) return run;
   // Only the selected, complete result is compared. GET never runs compute(),
   // locks a policy, enqueues a run or revises the stored validation status.
-  const forecast_freshness = await compareClientForecasts(
+  const { freshness: forecast_freshness, stamp } = await inspectClientForecasts(
     pool, run, run.result.sources?.client_forecast_stamp,
   );
-  return { ...run, forecast_freshness };
+  const forecast_refresh = forecast_freshness === "CHANGED"
+    ? await readForecastRefresh(pool, run, stamp)
+    : undefined;
+  return { ...run, forecast_freshness, ...(forecast_refresh ? { forecast_refresh } : {}) };
 }
 export async function listIndustrialRuns(clientId: string) {
   return {

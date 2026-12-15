@@ -1,3 +1,5 @@
+import { portalDemandDate, readPortalCommitments, type PortalCommitment } from "../services/portal-demand-commitments.service";
+import type { DemandRow } from "../types/demand-pilot.types";
 import { customerStockFromSnapshot } from "../services/customer-stock-snapshot";
 import { readPortalCrpStock, type PortalCrpStock } from "../services/portal-crp-stock.service";
 import { qualifyDemandPreview } from "../services/demand-preview.service";
@@ -45,7 +47,7 @@ const portal = (req: Parameters<RequestHandler>[0]) => {
   return req.portalIdentity;
 };
 /** Keep private scenario notes, ERP bindings and other customers' planning information inside CRP. */
-function portalSafe<T extends Record<string, unknown>>(record: T, crpStock?: PortalCrpStock) {
+function portalSafe(record: DemandRow, commitments: ReadonlyMap<string, PortalCommitment>, crpStock?: PortalCrpStock) {
   const keys = [
     "id",
     "external_site",
@@ -67,16 +69,15 @@ function portalSafe<T extends Record<string, unknown>>(record: T, crpStock?: Por
     "status",
     "created_at",
     "decided_at",
-    "accepted_need_date",
     "counter_offer",
     "customer_proposed_date",
     "customer_message",
   ];
   const fields = Object.fromEntries(
-    keys.filter((key) => key in record).map((key) => [key, record[key]]),
+    keys.filter((key) => key in record).map((key) => [key, record[key as keyof DemandRow]]),
   );
   const stock = customerStockFromSnapshot(record.after_snapshot, record.unit);
-  return { ...fields, ...(stock ? { customer_stock: stock } : {}), ...(crpStock ? { crp_stock: crpStock } : {}) };
+  return { ...fields, ...portalDemandDate(record, commitments), ...(stock ? { customer_stock: stock } : {}), ...(crpStock ? { crp_stock: crpStock } : {}) };
 }
 export const list: RequestHandler = async (req, res, next) => {
   try {
@@ -294,8 +295,9 @@ export const listPortal: RequestHandler = async (req, res, next) => {
         pageSize: q.page_size,
         portalAccountId: identity.accountId,
       });
+    const commitments = await readPortalCommitments(identity, result.data);
     const stock = await readPortalCrpStock(identity.clientId, result.data);
-    res.json({ ...result, data: result.data.map(row => portalSafe(row, stock.get(row.article_id ?? ""))) });
+    res.json({ ...result, data: result.data.map(row => portalSafe(row, commitments, stock.get(row.article_id ?? ""))) });
   } catch (e) {
     next(e);
   }
@@ -342,8 +344,9 @@ export const getPortal: RequestHandler = async (req, res, next) => {
   try {
     const identity = portal(req);
     const row = await service.getDemand(identity.clientId, String(req.params.id), identity.accountId);
+    const commitments = await readPortalCommitments(identity, [row]);
     const stock = await readPortalCrpStock(identity.clientId, [row]);
-    res.json({ data: portalSafe(row, stock.get(row.article_id ?? "")) });
+    res.json({ data: portalSafe(row, commitments, stock.get(row.article_id ?? "")) });
   } catch (e) {
     next(e);
   }
@@ -368,7 +371,8 @@ export const responsePortal: RequestHandler = async (req, res, next) => {
       actor: { portalAccountId: identity.accountId },
       idempotencyKey: key(req),
     });
-    res.json({ ...result, data: portalSafe(result.data) });
+    const commitments = await readPortalCommitments(identity, [result.data]);
+    res.json({ ...result, data: portalSafe(result.data, commitments) });
   } catch (e) {
     next(e);
   }

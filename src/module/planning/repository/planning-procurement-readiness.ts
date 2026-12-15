@@ -7,9 +7,10 @@ import {provisionalServiceQuantity} from '../domain/procurement-forecast';
 
 /** Current ledgers own readiness; historical preview messages are never reused. */
 export async function readProcurementWarningsTx(tx:Pick<PoolClient,'query'>,ofId:number,versionId:string|null,planned:number,purchases:Array<{id:string;type_achat:string;article_id?:string|null;designation?:string|null;nom?:string|null;gamme_operation_id?:string|null}>){
- const orders=(await tx.query<{source:string;code:string;status:string;quantity:number;forecast:boolean;promise:string|null;operation:string|null}>(`SELECT DISTINCT COALESCE(origin.preparation_snapshot->'purchase'->>'id',b.besoin_ref) AS source,c.code,c.statut::text AS status,GREATEST(0,l.quantite-COALESCE(l.qty_annulee,0))::float8 AS quantity,COALESCE(origin.preparation_snapshot->>'planningForecast'='true',false) AS forecast,COALESCE(l.date_promesse,c.date_promesse)::text AS promise,origin.operation_id::text AS operation
+ const orders=(await tx.query<{source:string;code:string;status:string;quantity:number;forecast:boolean;promise:string|null;operation:string|null}>(`SELECT DISTINCT COALESCE(origin.preparation_snapshot->'purchase'->>'id',b.besoin_ref) AS source,c.code,c.statut::text AS status,GREATEST(0,COALESCE(fee.qty_planned,l.quantite)-COALESCE(l.qty_annulee,0))::float8 AS quantity,COALESCE(origin.preparation_snapshot->>'planningForecast'='true',false) AS forecast,COALESCE(l.date_promesse,c.date_promesse)::text AS promise,origin.operation_id::text AS operation
   FROM public.commande_fournisseur_ligne l JOIN public.commande_fournisseur c ON c.id=l.commande_id
   LEFT JOIN public.commande_fournisseur_ligne_besoin b ON b.ligne_id=l.id AND NOT b.annule
+  LEFT JOIN public.subcontract_work_packages fee ON fee.supplier_order_line_id=l.id AND fee.billing_mode='FLAT_FEE'
   LEFT JOIN public.subcontract_purchase_origins origin ON origin.line_id=l.id
   WHERE (l.of_id=$1 OR b.besoin_of_id=$1) AND l.statut_ligne='ACTIVE' AND c.statut<>'ANNULEE'`,[ofId])).rows;
  const needs=(await tx.query<{source:string;operation:string|null;reviewed:boolean;mode:string;required:number;physical:number;rule:DebitRule|null;good:number}>(`SELECT n.source_ref AS source,n.operation_id::text AS operation,n.specification_reviewed_at IS NOT NULL AS reviewed,n.supply_mode AS mode,n.required_qty::float8 AS required,

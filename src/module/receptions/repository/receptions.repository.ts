@@ -50,6 +50,7 @@ import { enqueueReceptionChanged, receptionRealtimeActionFromAudit } from "./rec
 import { postPieceReceiptStockTx } from './receipt-processing-stock.repository'
 import { lockMaterialBarReceiptLotTx, prepareMaterialBarReceiptTx, applyMaterialBarReceiptTx } from '../../stock/repository/material-bar-receipt.repository'
 import { receivedMaterialBarLengths } from '../../stock/domain/material-bar-receipt'
+import type { ReceiptEffects } from '../domain/receipt-bar-labels'
 import {readProcessingLine} from './receipt-processing.repository'
 import { assertReceiptProcessingClosed } from './receipt-processing-guard'
 import { offStockServiceEligibilitySql } from './receipt-article-context'
@@ -934,6 +935,7 @@ export async function repoCreateLine(receptionId: string, body: ReceiptLineInput
     // fournisseur/article/état vérifiée, puis recalcul transactionnel de l'état de la
     // commande (sur-réception bloquée sans la capacité dédiée — motif requis).
     let commandeIdToRefresh: string | null = null
+    let flatFeeReturn=false
     let purchaseConversion:{unit:string|null;stockUnit:string|null;coefficient:number|null}|null=null
     if (body.commande_fournisseur_ligne_id) {
       const cfl = await tx.query<{
@@ -950,15 +952,24 @@ export async function repoCreateLine(receptionId: string, body: ReceiptLineInput
         coefficient:number|null
         off_stock_service: boolean
         dispatch_required: boolean
+        flat_fee_remaining: number | null
       }>(
         `SELECT l.id::text AS ligne_id, l.commande_id::text AS commande_id, l.statut_ligne,
                 l.article_id::text AS ligne_article_id,l.unite AS purchase_unit,l.unite_stock AS stock_unit,l.coef_conversion::float8 AS coefficient,
                 (${offStockServiceEligibilitySql}) AS off_stock_service,
                 ${subcontractDispatchRequiredSql('l')} AS dispatch_required,
+                CASE WHEN fee.id IS NOT NULL THEN GREATEST(0,
+                  LEAST(fee.qty_planned,COALESCE((SELECT sum(e.qty) FROM public.subcontract_work_package_ledger e
+                    WHERE e.package_id=fee.id AND e.event_type='ISSUE'),0))
+                  - GREATEST(COALESCE((SELECT sum(e.qty) FROM public.subcontract_work_package_ledger e
+                    WHERE e.package_id=fee.id AND e.event_type='RETURN'),0),
+                    COALESCE((SELECT sum(prior.qty_received) FROM public.reception_fournisseur_lignes prior
+                      WHERE prior.commande_fournisseur_ligne_id=l.id),0)))::float8 END AS flat_fee_remaining,
                 c.statut AS cf_statut, c.fournisseur_id::text AS cf_fournisseur_id, c.code AS cf_code,
                 r.fournisseur_id::text AS reception_fournisseur_id
            FROM public.commande_fournisseur_ligne l
            JOIN public.commande_fournisseur c ON c.id = l.commande_id
+           LEFT JOIN public.subcontract_work_packages fee ON fee.supplier_order_line_id=l.id AND fee.billing_mode='FLAT_FEE'
            CROSS JOIN (SELECT fournisseur_id FROM public.receptions_fournisseurs WHERE id = $2::uuid) r
           WHERE l.id = $1::uuid`,
         [body.commande_fournisseur_ligne_id, receptionId]
@@ -987,6 +998,9 @@ export async function repoCreateLine(receptionId: string, body: ReceiptLineInput
       if (link.dispatch_required) {
         throw new HttpError(409, 'SUBCONTRACT_DISPATCH_REQUIRED', 'Enregistrez le départ réel des pièces vers le sous-traitant avant de valider cette réception.')
       }
+      flatFeeReturn=link.flat_fee_remaining!=null
+      if (link.flat_fee_remaining!=null && (!Number.isSafeInteger(body.qty_received) || body.qty_received>link.flat_fee_remaining))
+        throw new HttpError(409,'SUBCONTRACT_OVER_RETURN','Le retour doit compter des pièces entières dans la limite du solde expédié.')
       commandeIdToRefresh = link.commande_id
       purchaseConversion={unit:link.purchase_unit,stockUnit:link.stock_unit,coefficient:link.coefficient}
     }
@@ -1045,9 +1059,9 @@ export async function repoCreateLine(receptionId: string, body: ReceiptLineInput
     if (!lineId) throw new Error("Failed to create reception line")
     await tx.query(`UPDATE public.reception_fournisseur_lignes r SET
       stock_managed=COALESCE(l.receipt_stock_managed,a.stock_managed),
-      receipt_quality_required=COALESCE(l.receipt_quality_required,a.receipt_quality_required)
+      receipt_quality_required=CASE WHEN $3::boolean THEN true ELSE COALESCE(l.receipt_quality_required,a.receipt_quality_required) END
       FROM public.articles a LEFT JOIN public.commande_fournisseur_ligne l ON l.id=$2::uuid
-      WHERE r.id=$1::uuid AND a.id=r.article_id`,[lineId,body.commande_fournisseur_ligne_id??null])
+      WHERE r.id=$1::uuid AND a.id=r.article_id`,[lineId,body.commande_fournisseur_ligne_id??null,flatFeeReturn])
 
     await insertAuditLog(tx, audit, {
       action: "receptions.lines.create",
@@ -1862,6 +1876,12 @@ export function lockStockReceiptCommand(tx: PoolClient, audit: AuditContext, rec
   return tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`reception-stock-receipt:${audit.user_id}:${receiptKey}`])
 }
 
+type PostedStockReceipt = ReceiptEffects & {
+  stock_movement_id: string
+  movement_no: string | null
+  posted: StockMovementDetail
+}
+
 export async function repoCreateStockReceiptLocked(
   tx:PoolClient,
   materialInstalled:boolean,
@@ -1870,7 +1890,7 @@ export async function repoCreateStockReceiptLocked(
   body: StockReceiptBodyDTO,
   audit: AuditContext,
   idempotencyKey: string
-): Promise<{ stock_movement_id: string; movement_no: string | null; posted: StockMovementDetail } | null> {
+): Promise<PostedStockReceipt | null> {
   const rawRequestHash=hashStockCommand("RECEPTION_STOCK_RECEIPT",{receptionId,lineId,body})
   const normalizedReceiptKey=normalizeIdempotencyKey(idempotencyKey)
   const replay=(await tx.query<{request_hash:string;stock_movement_id:string}>(`SELECT request_hash,stock_movement_id::text
@@ -1879,12 +1899,20 @@ export async function repoCreateStockReceiptLocked(
     if(replay.request_hash!==rawRequestHash)throw new HttpError(409,"IDEMPOTENCY_KEY_REUSED","Cette action a déjà été utilisée avec une autre réception ou quantité.")
     const posted=await repoGetMovement(replay.stock_movement_id,tx)
     if(!posted)throw new Error("Receipt command points to a missing stock movement")
-    return {stock_movement_id:posted.movement.id,movement_no:posted.movement.movement_no,posted}
+    return {stock_movement_id:posted.movement.id,movement_no:posted.movement.movement_no,posted,idempotent_replay:true}
   }
-  const processing = (await tx.query<{ processing_policy: string }>('SELECT processing_policy FROM public.reception_fournisseur_lignes WHERE id=$1::uuid AND reception_id=$2::uuid', [lineId, receptionId])).rows[0];
+  const processing = (await tx.query<{ processing_policy: string; flat_fee: boolean }>(
+    `SELECT processing_policy, EXISTS (
+       SELECT 1 FROM public.subcontract_work_packages fee
+       WHERE fee.supplier_order_line_id=r.commande_fournisseur_ligne_id AND fee.billing_mode='FLAT_FEE'
+     ) AS flat_fee FROM public.reception_fournisseur_lignes r WHERE r.id=$1::uuid AND r.reception_id=$2::uuid`,
+    [lineId, receptionId])).rows[0];
+  if (processing?.flat_fee) throw new HttpError(409, "SUBCONTRACT_OF_RECEIPT_REQUIRED",
+    "Transférez les pièces contrôlées vers la phase suivante ou réceptionnez le produit fini depuis l’OF.");
   if (processing?.processing_policy === 'PIECES_CONTROLE_EMBALLAGE') {
     if (body.material_bars) throw new HttpError(422, 'MATERIAL_BAR_RECEIPT_UNSUPPORTED', 'Les barres se renseignent sur une réception de matière, pas sur des pièces emballées.');
-    return postPieceReceiptStockTx(tx, receptionId, lineId, body, audit, idempotencyKey);
+    const result = await postPieceReceiptStockTx(tx, receptionId, lineId, body, audit, idempotencyKey);
+    return { ...result, idempotent_replay: false };
   }
   const lineRes = await tx.query<{
     id: string
@@ -2008,6 +2036,7 @@ export async function repoCreateStockReceiptLocked(
       stock_movement_id: posted.movement.id,
       movement_no: posted.movement.movement_no,
       posted,
+      idempotent_replay: true,
     }
   }
 
@@ -2026,7 +2055,7 @@ export async function repoCreateStockReceiptLocked(
 
   await assertReceiptLotQualityEligibility({client:tx,lotId:line.lot_id,receiptLineId:lineId,qty:convertedStockQuantity(already+body.qty,conversion.coefficient),unit:conversion.stockUnit})
 
-  if(millimetres)await lockMaterialBarReceiptLotTx(tx,line.lot_id)
+  const lockedLotStatus = millimetres ? await lockMaterialBarReceiptLotTx(tx,line.lot_id) : null
   const created = await repoCreateMovement(movementBody, audit, { trusted_source_flow: true,client:tx })
   const barReceipt=millimetres?await prepareMaterialBarReceiptTx(tx,{movementId:created.movement.id,required:line.bar_to_cut===true,groups:body.material_bars}):null
 
@@ -2040,7 +2069,7 @@ export async function repoCreateStockReceiptLocked(
     barReceipt?.postingOwner
   )
   if (!posted) throw new Error("Failed to post stock movement")
-  if(barReceipt)await applyMaterialBarReceiptTx(tx,barReceipt,audit.user_id)
+  const received = barReceipt ? await applyMaterialBarReceiptTx(tx,barReceipt,audit.user_id) : null
 
   const receiptInsert=await tx.query<{id:string}>(
     `
@@ -2071,6 +2100,10 @@ export async function repoCreateStockReceiptLocked(
     stock_movement_id: posted.movement.id,
     movement_no: posted.movement.movement_no,
     posted,
+    idempotent_replay: false,
+    ...(received?.createdBars.length ? { materialBarLabels: [{
+      batchId: received.batch.id, bars: received.createdBars, lotStatus: lockedLotStatus,
+    }] } : {}),
   }
 }
 
@@ -2080,7 +2113,7 @@ export async function repoCreateStockReceipt(
   body: StockReceiptBodyDTO,
   audit: AuditContext,
   idempotencyKey: string
-): Promise<{ stock_movement_id: string; movement_no: string | null; posted: StockMovementDetail } | null> {
+): Promise<PostedStockReceipt | null> {
   const receiptKey=normalizeIdempotencyKey(idempotencyKey)
   return withRealtimeOutboxTransaction(await db.connect(),async tx=>{
     const materialInstalled=await lockMaterialReceiptRecipientsTx(tx,lineId)

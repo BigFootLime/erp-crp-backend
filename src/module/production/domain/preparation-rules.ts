@@ -80,6 +80,7 @@ export type PreparationFacts = {
     id?: string;
     phase?: number | null;
     type_operation?: string | null;
+    manual_rework?: boolean;
     programmation_minutes?: number | null;
     numero_programme?: string | null;
   }[];
@@ -97,6 +98,7 @@ export type PreparationFacts = {
 };
 
 export type PreparationOperation = {
+  manual_rework?: boolean;
   designation: string;
   type_operation?: string | null;
   cf_id: string | null;
@@ -110,7 +112,8 @@ export type PreparationOperation = {
 export function preparationOperationIssues(operation: PreparationOperation): string[] {
   const issues: string[] = [];
   const type = operation.type_operation;
-  const cnc = !type || ["TOURNAGE", "FRAISAGE", "REPRISE"].includes(type);
+  const manualRework = type === "REPRISE" && !!operation.cf_id && operation.manual_rework === true && !operation.machine_family_code;
+  const cnc = !type || (!manualRework && ["TOURNAGE", "FRAISAGE", "REPRISE"].includes(type));
   if (!operation.designation?.trim()) issues.push("Désignation manquante");
   if (cnc && !operation.cf_id) issues.push("Centre de frais manquant");
   if (cnc && !operation.machine_family_code) issues.push("Famille machine manquante");
@@ -325,7 +328,7 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
   );
   if (assembly && !p && !f.operations?.some(op =>
     op.programmation_minutes != null || op.numero_programme?.trim()
-      || ["TOURNAGE", "FRAISAGE", "REPRISE"].includes(op.type_operation ?? ""))) {
+      || (!op.manual_rework && ["TOURNAGE", "FRAISAGE", "REPRISE"].includes(op.type_operation ?? "")))) {
     const programming = items[items.length - 1];
     programming.status = "NOT_REQUIRED";
     programming.detail = "Aucune programmation définie pour les opérations de cet assemblage.";

@@ -4,6 +4,7 @@ import { repoLockAutomaticPublicationSource, type AutomaticPublicationSource } f
 import { repoLogAccess, repoObsoletePreviousApplicable, repoSetCurrentVersion, repoSetVersionStatus } from "../repository/ged.repository";
 import { assertGedParentLinkWritable } from "./ged-parent-authorization.service";
 import type { GedActor } from "./ged.service";
+import { isOfDocumentParent, reopenOfForDocument } from "../../production/repository/of-dossier-documents.repository";
 
 export const AUTOMATIC_PUBLICATION_POLICY = "ged-clean-upload-20261023";
 
@@ -31,10 +32,13 @@ export async function automaticallyPublishCleanUpload(
   await repoObsoletePreviousApplicable(tx, documentId, versionId);
   await repoSetVersionStatus(tx, versionId, "APPLICABLE", actor.id);
   await repoSetCurrentVersion(tx, documentId, versionId);
+  const ofDossier = source.links.some(isOfDocumentParent)
+    ? await reopenOfForDocument(tx, versionId, "APPLICABLE") : null;
   await repoLogAccess(tx, {
     document_id: documentId, version_id: versionId, event_type: "PUBLISH", actor_id: actor.id,
     details: { from: "BROUILLON", to: "APPLICABLE", publication_mode: "AUTOMATIC_AFTER_CLEAN_SCAN",
-      policy: AUTOMATIC_PUBLICATION_POLICY, antivirus: "clean", quarantine: "released", human_approval: false },
+      policy: AUTOMATIC_PUBLICATION_POLICY, antivirus: "clean", quarantine: "released", human_approval: false,
+      ...(ofDossier ? { of_dossier: ofDossier } : {}) },
   });
   return true;
 }

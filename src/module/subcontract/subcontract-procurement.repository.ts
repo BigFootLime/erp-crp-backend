@@ -161,9 +161,10 @@ export async function readSubcontractProcurementTx(tx: Db, ofId: number, selecti
         status: string;
     }>(`
     SELECT COALESCE((p.preparation_snapshot->>'planningForecast')::boolean,false) AND c.statut='BROUILLON' AS "forecastOnly",p.line_id::text AS "lineId",p.preparation_snapshot->'purchase'->>'id' AS "purchaseId",
-      p.operation_id::text AS "operationId",p.material_origin_id::text AS "originId",GREATEST(0,l.quantite-COALESCE(l.qty_annulee,0))::float8 AS quantity,
+      p.operation_id::text AS "operationId",p.material_origin_id::text AS "originId",GREATEST(0,COALESCE(fee.qty_planned,l.quantite)-COALESCE(l.qty_annulee,0))::float8 AS quantity,
       c.id::text AS "orderId",c.code,c.statut::text AS status FROM public.subcontract_purchase_origins p
     JOIN public.commande_fournisseur_ligne l ON l.id=p.line_id JOIN public.commande_fournisseur c ON c.id=l.commande_id
+    LEFT JOIN public.subcontract_work_packages fee ON fee.supplier_order_line_id=l.id AND fee.billing_mode='FLAT_FEE'
     WHERE p.of_id=$1 AND l.statut_ligne='ACTIVE' AND c.statut<>'ANNULEE' ORDER BY p.created_at,p.line_id`, [ofId])).rows;
     const destinations = (await tx.query<{
         id: string;

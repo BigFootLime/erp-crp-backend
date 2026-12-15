@@ -9,6 +9,12 @@ vi.mock('../config/database', () => ({ default: {
 } }));
 vi.mock('../shared/realtime/realtime-outbox.service', () => ({ enqueueAuditNew: f.enqueue }));
 vi.mock('../module/receptions/repository/receipt-processing-guard', () => ({ assertReceiptProcessingClosed: vi.fn() }));
+// Audit tests use an isolated custody fixture without an OF/material schema.
+// The issue resolution and transaction guards are exercised separately.
+vi.mock('../module/subcontract/subcontract-issue-proposal.repository', () => ({
+  readIssueProposalTx: async () => ({ of_id: 101, available_qty: 10, remaining_qty: 10,
+    origins: [{ lot_id: lotId, available_qty: 10 }], blocker: null }),
+}));
 vi.mock('../module/subcontract/subcontract-flow.repository', () => ({
   subcontractFlowInstalled: async () => false, readSubcontractFlows: f.flows,
   assertSubcontractOriginQuality: f.quality,
@@ -86,7 +92,8 @@ const create = () => request(app).post('/subcontract').send({ supplier_order_lin
 const transfer = (action: SubcontractTransferInput['action'] = 'RELEASE', quantity = 2) =>
   transferSubcontractReturn(packageId, { return_id: returnId, successor_operation_id: successorId,
     quantity, expected_version: version, reason: 'Fictive recipe only', action },
-  { user_id: 7, role: 'Production Achat', request_id: null, correlation_id: null }, 'transfer-recipe-1');
+  { user_id: 7, role: 'Production Achat', ip: null, user_agent: null, device_type: null, os: null, browser: null,
+    path: null, page_key: null, client_session_id: null }, 'transfer-recipe-1');
 
 describe('subcontract custody writes use the complete canonical audit', () => {
   it('replays the immutable dossier of the same line without adding another dossier or audit event', async () => {

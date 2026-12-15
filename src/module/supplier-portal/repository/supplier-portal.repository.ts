@@ -187,25 +187,39 @@ export async function markRecoveryRequested(email: string) {
     [email],
   );
 }
+// Supplier promises concern the physical balance only. The purchase price and the
+// one commercial service never leave the purchasing circuit. concat_ws skips the
+// null suffix, so ordinary lines retain their previously issued fingerprints.
+const portalReceiptBalances = `
+  LEFT JOIN public.subcontract_work_packages fee
+    ON fee.supplier_order_line_id=l.id AND fee.billing_mode='FLAT_FEE'
+  LEFT JOIN LATERAL (
+    SELECT COALESCE(sum(rl.qty_received),0) qty
+    FROM reception_fournisseur_lignes rl JOIN receptions_fournisseurs rh ON rh.id=rl.reception_id
+    WHERE rl.commande_fournisseur_ligne_id=l.id AND rh.status NOT IN('ANNULEE','CANCELLED')
+  ) received ON TRUE`;
+const portalRemaining = `GREATEST(COALESCE(fee.qty_planned,l.quantite-l.qty_annulee)-COALESCE(received.qty,0),0)`;
+const portalLineVersion = `md5(concat_ws('|',c.id,l.id,c.statut,l.statut_ligne,l.quantite,l.qty_annulee,
+  COALESCE(received.qty,0),l.date_promesse,c.updated_at,l.updated_at,
+  CASE WHEN fee.id IS NOT NULL THEN 'FLAT_FEE:'||fee.qty_planned::text END))`;
+
 export async function listPortalOrders(identity: SupplierPortalIdentity) {
   return (
     await pool.query(
       `SELECT c.id::text AS order_id,c.code AS order_number,l.id::text AS line_id,l.position,l.designation,
-    l.quantite::text AS ordered_quantity,l.qty_annulee::text AS cancelled_quantity,COALESCE(received.qty,0)::text AS received_quantity,
-    GREATEST(l.quantite-l.qty_annulee-COALESCE(received.qty,0),0)::text AS remaining_quantity,
+    COALESCE(fee.qty_planned,l.quantite)::text AS ordered_quantity,l.qty_annulee::text AS cancelled_quantity,COALESCE(received.qty,0)::text AS received_quantity,
+    ${portalRemaining}::text AS remaining_quantity,
     COALESCE(l.date_besoin,c.date_besoin)::text AS need_date,COALESCE(l.date_promesse,c.date_promesse)::text AS official_promise_date,
     estimate.estimated_treatment_return_date::text AS estimated_treatment_return_date,
     CASE WHEN estimate.estimated_treatment_return_date IS NULL THEN 'UNAVAILABLE' ELSE 'UNCONFIRMED_EXTERNAL_ESTIMATE' END AS treatment_estimate_status,
-    md5(concat_ws('|',c.id,l.id,c.statut,l.statut_ligne,l.quantite,l.qty_annulee,COALESCE(received.qty,0),l.date_promesse,c.updated_at,l.updated_at)) AS version
+    ${portalLineVersion} AS version
     FROM supplier_portal_account_orders access JOIN commande_fournisseur c ON c.id=access.order_id
-    JOIN commande_fournisseur_ligne l ON l.commande_id=c.id LEFT JOIN LATERAL(
-      SELECT COALESCE(sum(rl.qty_received),0) qty FROM reception_fournisseur_lignes rl JOIN receptions_fournisseurs rh ON rh.id=rl.reception_id
-      WHERE rl.commande_fournisseur_ligne_id=l.id AND rh.status NOT IN('ANNULEE','CANCELLED')) received ON TRUE
+    JOIN commande_fournisseur_ligne l ON l.commande_id=c.id ${portalReceiptBalances}
     LEFT JOIN LATERAL(SELECT estimated_treatment_return_date FROM supplier_portal_promise_reviews proposal
       WHERE proposal.account_id=access.account_id AND proposal.line_id=l.id AND proposal.estimated_treatment_return_date IS NOT NULL
       ORDER BY proposal.submitted_at DESC LIMIT 1) estimate ON TRUE
     WHERE access.account_id=$1::uuid AND c.fournisseur_id=$2::uuid AND c.statut IN('ENVOYEE','ACCUSE_RECU','PARTIELLEMENT_RECUE')
-      AND l.statut_ligne='ACTIVE' AND l.quantite-l.qty_annulee-COALESCE(received.qty,0)>0 ORDER BY c.code,l.position`,
+      AND l.statut_ligne='ACTIVE' AND ${portalRemaining}>0 ORDER BY c.code,l.position`,
       [identity.accountId, identity.supplierId],
     )
   ).rows;
@@ -264,10 +278,10 @@ export async function createPromiseReview(input: {
       );
     const row = (
       await tx.query<any>(
-        `SELECT md5(concat_ws('|',c.id,l.id,c.statut,l.statut_ligne,l.quantite,l.qty_annulee,COALESCE(received.qty,0),l.date_promesse,c.updated_at,l.updated_at)) AS version,
-      GREATEST(l.quantite-l.qty_annulee-COALESCE(received.qty,0),0)::float8 AS remaining
+        `SELECT ${portalLineVersion} AS version,
+      ${portalRemaining}::float8 AS remaining,(fee.id IS NOT NULL) AS flat_fee
       FROM supplier_portal_account_orders access JOIN commande_fournisseur c ON c.id=access.order_id JOIN commande_fournisseur_ligne l ON l.commande_id=c.id
-      LEFT JOIN LATERAL(SELECT COALESCE(sum(rl.qty_received),0) qty FROM reception_fournisseur_lignes rl JOIN receptions_fournisseurs rh ON rh.id=rl.reception_id WHERE rl.commande_fournisseur_ligne_id=l.id AND rh.status NOT IN('ANNULEE','CANCELLED')) received ON TRUE
+      ${portalReceiptBalances}
       WHERE access.account_id=$1::uuid AND c.fournisseur_id=$2::uuid AND c.id=$3::uuid AND l.id=$4::uuid AND c.statut IN('ENVOYEE','ACCUSE_RECU','PARTIELLEMENT_RECUE') AND l.statut_ligne='ACTIVE'`,
         [
           input.identity.accountId,
@@ -288,6 +302,12 @@ export async function createPromiseReview(input: {
         412,
         "SUPPLIER_PORTAL_VERSION_STALE",
         "La commande a changé. Actualisez avant de proposer.",
+      );
+    if (row.flat_fee && (!Number.isSafeInteger(input.quantity) || input.quantity <= 0))
+      throw new HttpError(
+        422,
+        "SUPPLIER_PORTAL_WHOLE_PIECES_REQUIRED",
+        "Pour cette prestation, indiquez un nombre entier de pièces à retourner.",
       );
     if (input.quantity > row.remaining)
       throw new HttpError(
@@ -494,9 +514,15 @@ export async function decideReview(
         "La décision est déjà enregistrée.",
       );
     }
+    // Wait for any conversion or receipt before refreshing the balance in a new statement.
+    await tx.query(
+      `SELECT l.id FROM commande_fournisseur c JOIN commande_fournisseur_ligne l ON l.commande_id=c.id
+       WHERE c.id=$1::uuid AND l.id=$2::uuid AND c.fournisseur_id=$3::uuid FOR SHARE OF c,l`,
+      [row.order_id, row.line_id, row.supplier_id],
+    );
     const current = (
       await tx.query<any>(
-        `SELECT c.fournisseur_id::text AS supplier_id,md5(concat_ws('|',c.id,l.id,c.statut,l.statut_ligne,l.quantite,l.qty_annulee,COALESCE(received.qty,0),l.date_promesse,c.updated_at,l.updated_at)) AS version,GREATEST(l.quantite-l.qty_annulee-COALESCE(received.qty,0),0)::float8 AS remaining FROM commande_fournisseur c JOIN commande_fournisseur_ligne l ON l.commande_id=c.id LEFT JOIN LATERAL(SELECT COALESCE(sum(rl.qty_received),0) qty FROM reception_fournisseur_lignes rl JOIN receptions_fournisseurs rh ON rh.id=rl.reception_id WHERE rl.commande_fournisseur_ligne_id=l.id AND rh.status NOT IN('ANNULEE','CANCELLED')) received ON TRUE WHERE c.id=$1::uuid AND l.id=$2::uuid AND c.statut IN('ENVOYEE','ACCUSE_RECU','PARTIELLEMENT_RECUE') AND l.statut_ligne='ACTIVE'`,
+        `SELECT c.fournisseur_id::text AS supplier_id,${portalLineVersion} AS version,${portalRemaining}::float8 AS remaining,(fee.id IS NOT NULL) AS flat_fee FROM commande_fournisseur c JOIN commande_fournisseur_ligne l ON l.commande_id=c.id ${portalReceiptBalances} WHERE c.id=$1::uuid AND l.id=$2::uuid AND c.statut IN('ENVOYEE','ACCUSE_RECU','PARTIELLEMENT_RECUE') AND l.statut_ligne='ACTIVE'`,
         [row.order_id, row.line_id],
       )
     ).rows[0];
@@ -504,6 +530,7 @@ export async function decideReview(
       !current ||
       current.supplier_id !== row.supplier_id ||
       current.version !== row.source_version ||
+      (current.flat_fee && !Number.isSafeInteger(Number(row.promise_quantity))) ||
       Number(row.promise_quantity) > Number(current.remaining)
     )
       throw new HttpError(

@@ -18,6 +18,7 @@ export type SupplierCostSource = {
 export type SupplierReceiptCost = SupplierCostSource & {
   order_line_id: string;
   receipt_quantity: string;
+  flat_fee_pieces?: number | null;
   purchase_unit: string | null;
 };
 export type SupplierInvoiceCost = SupplierCostSource & {
@@ -108,11 +109,18 @@ export function reconcileSupplierCostSources(receipts: SupplierReceiptCost[], in
     const receiptQuantities = lineReceipts.map(row => knownDecimal(row.receipt_quantity));
     const receiptQuantityInvalid = receiptQuantities.some(quantity => quantity === null || quantity <= 0n);
     const received = receiptQuantities.reduce<bigint>((total, quantity) => total + (quantity ?? 0n), 0n);
-    const billed = lineInvoices.filter(row => row.document_type === "INVOICE" && row.invoiced_quantity !== null)
-      .reduce((total, row) => total + (knownDecimal(row.invoiced_quantity) ?? 0n), 0n);
+    // Compare in pieces, keeping commercial quantities and invoice amounts unchanged.
+    const feePieces = lineReceipts[0]?.flat_fee_pieces ?? null;
+    const charges = lineInvoices.filter(row => row.document_type === "INVOICE");
+    const invalidFee = lineReceipts.some(row => (row.flat_fee_pieces ?? null) !== feePieces)
+      || (feePieces !== null && (!Number.isSafeInteger(feePieces) || feePieces <= 1
+        || received > BigInt(feePieces) * 1_000_000n
+        || charges.some(row => knownDecimal(row.invoiced_quantity) !== 1_000_000n)));
+    const billed = charges.reduce((total, row) => total + (knownDecimal(row.invoiced_quantity) ?? 0n), 0n)
+      * BigInt(feePieces !== null && !invalidFee ? feePieces : 1);
     const invalidInvoice = lineInvoices.map(invoice => ({ invoice, issue: invoiceIssue(invoice) })).find(result => result.issue !== null);
     const issue = invalidInvoice?.issue
-      ?? (receiptQuantityInvalid ? "Quantité de réception inconnue ou invalide."
+      ?? (invalidFee ? "Une seule prestation peut couvrir les pièces du forfait." : receiptQuantityInvalid ? "Quantité de réception inconnue ou invalide."
         : received <= 0n ? "Aucune réception physique utilisable pour ce rapprochement."
         : billed > received ? "Quantité cumulée facturée supérieure aux réceptions physiques." : null);
     if (issue) {

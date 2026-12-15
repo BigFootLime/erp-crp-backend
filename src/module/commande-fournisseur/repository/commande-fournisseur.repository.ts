@@ -488,8 +488,10 @@ export async function repoListCommandesFournisseurs(
       JOIN public.fournisseurs f ON f.id = cf.fournisseur_id
       LEFT JOIN LATERAL (
         SELECT count(*) FILTER (WHERE l.statut_ligne = 'ACTIVE') AS nb_lignes,
-               COALESCE(sum(l.quantite - l.qty_annulee) FILTER (WHERE l.statut_ligne = 'ACTIVE'), 0) AS qty_commandee
-          FROM public.commande_fournisseur_ligne l WHERE l.commande_id = cf.id
+               COALESCE(sum(COALESCE(fee.qty_planned,l.quantite) - l.qty_annulee) FILTER (WHERE l.statut_ligne = 'ACTIVE'), 0) AS qty_commandee
+          FROM public.commande_fournisseur_ligne l
+          LEFT JOIN public.subcontract_work_packages fee ON fee.supplier_order_line_id=l.id AND fee.billing_mode='FLAT_FEE'
+         WHERE l.commande_id = cf.id
       ) lg ON TRUE
       LEFT JOIN LATERAL (
         SELECT sum(rl.qty_received) AS qty_recue
@@ -568,10 +570,12 @@ async function fetchLignes(tx: DbQueryer, commandeId: string): Promise<CommandeF
             l.date_besoin::text AS date_besoin_t, l.date_promesse::text AS date_promesse_t,
             a.code AS article_code, a.designation AS article_designation,
             (SELECT updated_at::text FROM public.fournisseur_catalogue WHERE id=l.catalogue_id) AS catalogue_updated_at,
+            work.billing_mode AS subcontract_billing_mode,work.qty_planned::float8 AS subcontract_physical_quantity,
             COALESCE(rc.qty_recue, 0)::text AS qty_recue_t,
             COALESCE(rc.qty_nc, 0)::text AS qty_nc_t
        FROM public.commande_fournisseur_ligne l
        LEFT JOIN public.articles a ON a.id = l.article_id
+       LEFT JOIN public.subcontract_work_packages work ON work.supplier_order_line_id=l.id
        LEFT JOIN LATERAL (
          SELECT sum(rl.qty_received) AS qty_recue,
                 sum(CASE WHEN lo.lot_status IN ('BLOQUE','QUARANTAINE') THEN rl.qty_received ELSE 0 END) AS qty_nc
@@ -654,7 +658,12 @@ async function fetchLignes(tx: DbQueryer, commandeId: string): Promise<CommandeF
       qty_recue: qtyRecue,
       qty_recue_nc: num(r.qty_nc_t),
       qty_annulee: qtyAnnulee,
-      qty_restante: Math.max(0, roundMoney(quantite - qtyAnnulee - qtyRecue)),
+      ...(r.subcontract_billing_mode ? {
+        subcontract_billing_mode: r.subcontract_billing_mode,
+        subcontract_physical_quantity: Number(r.subcontract_physical_quantity),
+      } : {}),
+      qty_restante: Math.max(0, roundMoney((r.subcontract_billing_mode === "FLAT_FEE"
+        ? Number(r.subcontract_physical_quantity) : quantite) - qtyAnnulee - qtyRecue)),
       statut_ligne: r.statut_ligne,
       motif_annulation: r.motif_annulation,
       besoins: besoinsByLigne.get(r.id) ?? [],
@@ -2081,10 +2090,11 @@ export async function repoRefreshCommandeReceptionState(
     statut_ligne: string;
     qty_recue: string;
   }>(
-    `SELECT l.id, l.quantite::text, l.qty_annulee::text, l.statut_ligne,
+    `SELECT l.id, COALESCE(fee.qty_planned,l.quantite)::text AS quantite, l.qty_annulee::text, l.statut_ligne,
             COALESCE((SELECT sum(rl.qty_received) FROM public.reception_fournisseur_lignes rl
                        WHERE rl.commande_fournisseur_ligne_id = l.id), 0)::text AS qty_recue
        FROM public.commande_fournisseur_ligne l
+       LEFT JOIN public.subcontract_work_packages fee ON fee.supplier_order_line_id=l.id AND fee.billing_mode='FLAT_FEE'
       WHERE l.commande_id = $1::uuid`,
     [commandeId]
   );

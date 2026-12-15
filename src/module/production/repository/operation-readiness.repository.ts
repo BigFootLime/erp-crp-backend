@@ -1,3 +1,4 @@
+import { frozenManualReworkSql } from "../domain/manual-rework";
 import {assertMixedCutBatch, mixedBarStep, mixedCutCapacity, type MixedCut} from "../domain/mixed-bar-cut";
 import { allowedAfterSortingTx, EXPLICIT_OPERATION_HOLD } from "./operation-nc-scope";
 import { blankCoverage, blankShortfallMessage } from "../domain/blank-coverage";
@@ -52,7 +53,23 @@ export async function usesOperationReadiness(tx:DossierDb,ofId:number){
     SELECT 1 FROM public.data_cutover_wip_resumptions WHERE of_id=$1
   ) AS resumed`,[ofId])).rows[0]?.resumed===true;
 }
-export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material?:Awaited<ReturnType<typeof readMaterialTx>>,reservationAvailability?:MaterialReservationAvailability){
+// Internal, transaction-local observer. Never add procurement/lot evidence to
+// the public readiness response, its version, or an OPERATION_NOT_READY error.
+export type OperationInputEvidence = {
+  operationId: string;
+  observe: (evidence: {
+    upstream: OperationReadinessFacts["predecessors"];
+    route: { id: string; kind: string | null | undefined; conversion: { input: number; output: number } | null }[];
+    dependencies: Pick<DependencyRow, "predecessor" | "successor" | "good">[];
+    operations: Awaited<ReturnType<typeof readOfDossierTx>>["operations"];
+    material: Pick<Awaited<ReturnType<typeof readMaterialTx>>, "debits" | "originPolicy" | "needs" | "previousNeeds" | "retainedNeeds">;
+    external: Awaited<ReturnType<typeof readSubcontractFlows>>;
+    transfers: Awaited<ReturnType<typeof readExternalTransfers>>;
+    supplierTransfers: Awaited<ReturnType<typeof readSupplierSubcontractAvailabilityTx>>["transfers"];
+  }) => void;
+};
+
+export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material?:Awaited<ReturnType<typeof readMaterialTx>>,reservationAvailability?:MaterialReservationAvailability,evidence?:OperationInputEvidence){
   const dossier=await readOfDossierTx(tx,ofId);
   const symmetricMember = await readSymmetricOfMemberTx(tx, ofId);
   const finishingMember = symmetricMember?.member_role !== "COMMON" ? symmetricMember : null;
@@ -71,7 +88,9 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       (to_jsonb(op)->>'conversion_output_qty')::integer AS conversion_output_qty,
       (m.archived_at IS NOT NULL OR m.is_available IS FALSE OR EXISTS(SELECT 1 FROM public.production_maintenance_holds h WHERE h.machine_id=m.id AND h.resolved_at IS NULL) OR EXISTS(SELECT 1 FROM public.production_machine_unavailability u JOIN public.planning_events e ON e.id=u.planning_event_id WHERE u.machine_id=m.id AND u.archived_at IS NULL AND e.archived_at IS NULL AND e.status NOT IN ('DONE','CANCELLED') AND e.start_ts<=statement_timestamp() AND e.end_ts>statement_timestamp())) AS machine_unavailable,
       COALESCE(q.good,0)::float8 AS good,COALESCE(q.scrap,0)::float8 AS scrap,COALESCE(q.pending,0)::float8 AS pending,COALESCE(q.rework,0)::float8 AS rework,
-       (frozen.value->>'type_operation' IN ('FRAISAGE','TOURNAGE','REPRISE') AND (COALESCE(programming.value->>'mode','')<>'NONE'
+       (frozen.value->>'type_operation' IN ('FRAISAGE','TOURNAGE','REPRISE')
+         AND NOT (${frozenManualReworkSql("frozen.value")} AND op.machine_id IS NULL AND op.machine_family_code IS NULL)
+         AND (COALESCE(programming.value->>'mode','')<>'NONE'
          OR length(btrim(COALESCE(programming.value->>'reason','')))<3)) AS program_required,
        (CASE programming.value->>'mode'
          WHEN 'NONE' THEN length(btrim(COALESCE(programming.value->>'reason','')))>=3
@@ -268,6 +287,13 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       ? { piecesPerBlank: proposedYield.conversion.output, blanks: Math.ceil(finishingQuantity / proposedYield.conversion.output) }
       : null;
     const readiness = evaluateOperationReadiness(facts);
+    if (evidence?.operationId === op.id) evidence.observe({
+      upstream: facts.predecessors, dependencies, operations: dossier.operations,
+      route: physicalRoute.map(stage => barYield?.successorId === stage.id ? { ...stage, conversion: barYield.conversion } : stage),
+      material: { debits: coverage.debits, originPolicy: coverage.originPolicy, needs: coverage.needs,
+        previousNeeds: coverage.previousNeeds, retainedNeeds: coverage.retainedNeeds },
+      external, transfers: externalTransfers, supplierTransfers: supplier.transfers,
+    });
     const blanks=row?.kind==="DECOUPE" ? blankCoverage({
       route:physicalRoute,cutId:op.id,targetBlanks:targetQuantity,finishedQuantity:finishingQuantity,
       good:Number(row.good??0)+(opening?.quantityGood??0),processed:facts.processedQuantity,
@@ -303,7 +329,7 @@ export async function getOperationReadiness(ofId:number){
 
 /** Called before OF/pointage locks. The canonical gate rechecks quality under
  * lot locks so a concurrent quarantine cannot race a successful start. */
-export async function assertMaterialOperationStartTx(tx:PoolClient,ofId:number,operationId:string|null|undefined,expectedVersion?:string,machineId?:string|null,acknowledgedWarnings?:string[],reopenEmpty=false){
+export async function assertMaterialOperationStartTx(tx:PoolClient,ofId:number,operationId:string|null|undefined,expectedVersion?:string,machineId?:string|null,acknowledgedWarnings?:string[],reopenEmpty=false,evidence?:OperationInputEvidence){
   if(!await usesOperationReadiness(tx,ofId))return null;
   await tx.query('SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE');
   await assertUrgencyRecoveryStartTx(tx,ofId);
@@ -334,7 +360,7 @@ export async function assertMaterialOperationStartTx(tx:PoolClient,ofId:number,o
     for(const lot of rows)externalLots.add(lot.id);
   }
   for(const id of [...externalLots].sort())await tx.query('SELECT id FROM public.lots WHERE id=$1::uuid FOR UPDATE',[id]);
-  const current=await readOperationReadinessTx(tx,ofId);
+  const current=await readOperationReadinessTx(tx,ofId,undefined,undefined,evidence);
   if(expectedVersion&&expectedVersion!==current.version)throw new HttpError(409,'OPERATION_READINESS_CHANGED','La matière, le programme ou le planning a changé. Relisez les disponibilités avant de démarrer.');
   const operation=current.operations.find(o=>o.id===operationId);
   if(!operation)throw new HttpError(404,'OF_OPERATION_NOT_FOUND','Opération introuvable dans cet OF.');

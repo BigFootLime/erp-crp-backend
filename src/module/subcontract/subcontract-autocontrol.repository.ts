@@ -76,13 +76,16 @@ export async function readPaperSubcontractIssueHash(tx: Db, issueId: string) {
 export async function bindSubcontractIssueAutocontrol(
   tx: PoolClient,
   input: {
-    ofId: number; operationId: string; issueId: string; lotId: string;
+    ofId: number; operationId: string; issueId: string; lotId: string | null; wipPredecessorId?: string | null;
     materialOriginId: string | null; quantity: number; unit: string;
     paperAttestations?: PaperDepartureAttestation[];
   },
   actor: QualityActor,
 ) {
   const { planned, paper, routeKnown, byId } = await getMachiningProofRoute(tx, input.ofId, input.operationId);
+  const wip = input.lotId === null;
+  if (wip && (!input.wipPredecessorId || !routeKnown || !byId.has(input.wipPredecessorId) || input.materialOriginId))
+    throw new HttpError(409, "SUBCONTRACT_WIP_PREDECESSOR", "Vérifiez le lien de la phase précédente avant le départ de l’encours.");
   const attestations = input.paperAttestations ?? [];
   const proofHash = hashPaperSubcontractAttestations(attestations);
   if (!paper.length && proofHash) {
@@ -93,6 +96,7 @@ export async function bindSubcontractIssueAutocontrol(
   if (!proofHash && (planned.length || routeKnown)) {
     const scope = {
       lotId: input.lotId, operationId: input.operationId, quantity: input.quantity, unit: input.unit,
+      ...(wip ? { wipPredecessorId: input.wipPredecessorId } : {}),
       proofScope: planned.length ? "REQUIRED" : "NOT_APPLICABLE",
       machiningOperationIds: planned.map(op => op.id),
     };
@@ -100,14 +104,26 @@ export async function bindSubcontractIssueAutocontrol(
       SELECT i.id,$2,$3,$4,$5,$6::jsonb FROM public.subcontract_work_package_ledger i
       JOIN public.subcontract_work_packages p ON p.id=i.package_id
       JOIN public.commande_fournisseur_ligne cl ON cl.id=p.supplier_order_line_id
-      WHERE i.id=$1::uuid AND i.event_type='ISSUE' AND p.of_operation_id=$7::uuid AND i.lot_id=$8::uuid
+      WHERE i.id=$1::uuid AND i.event_type='ISSUE' AND p.of_operation_id=$7::uuid
+        AND i.lot_id IS NOT DISTINCT FROM $8::uuid AND i.wip_predecessor_id IS NOT DISTINCT FROM $9::uuid
         AND EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=cl.article_id)`,
     [input.issueId, actor.user_id, input.ofId, SUBCONTRACT_ISSUE_SCOPE, qualitySha256(scope),
-      JSON.stringify(scope), input.operationId, input.lotId]);
+      JSON.stringify(scope), input.operationId, input.lotId, input.wipPredecessorId ?? null]);
   }
   if (!planned.length && !paper.length) return [];
 
   const lots = await readMachiningAutocontrolLots(tx, input.ofId);
+  if (input.lotId === null) {
+    if (lots.length) throw new HttpError(409, "SUBCONTRACT_AUTOCONTROL_LOT_UNVERIFIED",
+      "Des lots sont associés à cet OF. Faites vérifier leur traçabilité avant le départ.");
+    await recordSubcontractIssueAutocontrol(tx, {
+      ...input, originLotId: null, checkedReturnLot: false, unambiguousOfOrigin: true,
+      machiningPredecessors: planned.map(op => op.id),
+    }, actor);
+    return proofHash ? confirmPaperSubcontractIssue(tx, {
+      ...input, actorId: actor.user_id, originLotId: null, proofHash, required: paper.map(op => op.id), attestations,
+    }) : [];
+  }
   const matching = (await tx.query<{ id: string }>(
     "WITH RECURSIVE ancestry(id) AS (SELECT $1::uuid UNION SELECT e.parent_lot_id " +
     "FROM ancestry a JOIN public.stock_lot_genealogy_edges e ON e.child_lot_id=a.id) " +
@@ -121,7 +137,7 @@ export async function bindSubcontractIssueAutocontrol(
   if (!originLotId) throw new HttpError(409, "SUBCONTRACT_AUTOCONTROL_LOT_UNVERIFIED",
     "L’origine de ce lot doit être reliée sans ambiguïté à l’OF avant le départ.");
   const machiningPredecessors = planned.map(op => op.id);
-  const checkedReturnLot = await returnedLotForMachiningTx(tx, { ...input, originLotId }, byId, machiningPredecessors);
+  const checkedReturnLot = await returnedLotForMachiningTx(tx, { ...input, lotId: input.lotId, originLotId }, byId, machiningPredecessors);
   await recordSubcontractIssueAutocontrol(tx, {
     ...input, originLotId, checkedReturnLot, unambiguousOfOrigin: lots.length === 1 && !checkedReturnLot, machiningPredecessors,
   }, actor);

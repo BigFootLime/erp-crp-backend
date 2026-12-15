@@ -72,6 +72,7 @@ import {
   GedCommitUncertainError,
   type GedUploadSessionInternal,
 } from "../repository/ged.repository";
+import { reopenOfForDocument } from "../../production/repository/of-dossier-documents.repository";
 import { assertGedParentLinkWritable, assertGedVersionParentReadable, readableGedParentTypes } from "./ged-parent-authorization.service";
 import { automaticallyPublishCleanUpload } from "./ged-automatic-publication.service";
 import { repoListHistoricalFolderDocuments } from "../repository/ged-historical-documents.repository";
@@ -1189,6 +1190,8 @@ async function transitionVersion(
       });
     }
 
+    const ofDossier = target === "APPLICABLE" || (target === "OBSOLETE" && version.status === "APPLICABLE")
+      ? await reopenOfForDocument(tx, version.id, target, link => assertGedParentLinkWritable(actor.id, link)) : null;
     const eventByTarget: Record<string, string> = {
       EN_REVUE: "SUBMIT", APPROUVE: "APPROVE", APPLICABLE: "PUBLISH", OBSOLETE: "OBSOLETE", BROUILLON: "SUBMIT",
     };
@@ -1198,6 +1201,7 @@ async function transitionVersion(
       event_type: eventByTarget[target] ?? "SUBMIT",
       actor_id: actor.id,
       details: { from: version.status, to: target, version_number: version.version_number,
+        ...(ofDossier ? { of_dossier: ofDossier } : {}),
         ...(target === "APPROUVE" ? { self_approval_by_superadmin: selfApprovalBySuperadmin, approval_policy: "ged-758" } : {}) },
     });
 

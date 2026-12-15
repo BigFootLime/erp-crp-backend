@@ -8,6 +8,7 @@ import { roleHasStockCapability } from '../../stock/domain/stock-rbac';
 import { expectedReceiptsQuerySchema,prepareGroupedReceiptSchema,confirmGroupedReceiptSchema } from '../validators/grouped-receipts.validators';
 import { getExpectedReceiptLines } from '../repository/expected-receipts.repository';
 import { prepareGroupedReceipt,confirmGroupedReceipt } from '../repository/grouped-receipts.repository';
+import { withReceiptBarLabels } from '../domain/receipt-bar-labels';
 const permissions=consumableAccountRights;
 async function assertReceive(req:Request){
   const access = await permissions(req);
@@ -22,4 +23,9 @@ export const expectedReceiptLines=asyncHandler(async(req,res)=>{
   res.json({...result,permissions:{...access,treatmentsOnly,...(treatmentsOnly ? {receive:access.treatmentReturn,documents:access.treatmentReturn} : {})},items:result.items.map(l=>({...l,price:access.prices?l.price:null}))});
 });
 export const stageGroupedReceipt=asyncHandler(async(req,res)=>{const treatmentsOnly=await assertReceive(req);res.status(201).json(await prepareGroupedReceipt(prepareGroupedReceiptSchema.parse(req.body),buildAuditContext(req),treatmentsOnly));});
-export const validateGroupedReceipt=asyncHandler(async(req,res)=>{const treatmentsOnly=await assertReceive(req);res.json(await confirmGroupedReceipt(z.string().guid().parse(req.params.id),confirmGroupedReceiptSchema.parse(req.body),buildAuditContext(req),treatmentsOnly));});
+export const validateGroupedReceipt=asyncHandler(async(req,res)=>{
+  const treatmentsOnly=await assertReceive(req);
+  res.json(await withReceiptBarLabels(applied =>
+    confirmGroupedReceipt(z.string().guid().parse(req.params.id),confirmGroupedReceiptSchema.parse(req.body),buildAuditContext(req),treatmentsOnly,applied)
+  ));
+});

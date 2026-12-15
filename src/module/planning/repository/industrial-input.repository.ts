@@ -409,7 +409,7 @@ export async function readIndustrialInput(
 }
 // Conservative upper bound across the selected references. Stock, unreceived output and
 // outstanding purchases are disjoint quantities. Unknown value disables forecast spending.
-const industrialExposureSql = `WITH physical AS (
+export const industrialExposureSql = `WITH physical AS (
  SELECT s.article_id,GREATEST(s.qty_total,0) AS qty,r.unit_cost_eur AS price FROM public.stock_levels s
  LEFT JOIN public.industrial_article_rules r ON r.article_id=s.article_id WHERE s.article_id=ANY($1::uuid[])
 ), wip AS (
@@ -417,10 +417,22 @@ const industrialExposureSql = `WITH physical AS (
  FROM public.ordres_fabrication o LEFT JOIN public.industrial_article_rules r ON r.article_id=o.article_id
  WHERE o.article_id=ANY($1::uuid[]) AND o.statut::text IN ('PLANIFIE','EN_COURS','EN_PAUSE')
 ), orders AS (
- SELECT l.article_id,GREATEST(l.quantite-l.qty_annulee-COALESCE((SELECT sum(x.qty_received) FROM public.reception_fournisseur_lignes x
- JOIN public.receptions_fournisseurs h ON h.id=x.reception_id WHERE h.status<>'CANCELLED' AND x.commande_fournisseur_ligne_id=l.id),0),0) AS qty,
- CASE WHEN c.devise='EUR' THEN NULLIF(l.prix_unitaire_ht,0) END AS price
+ SELECT l.article_id,
+ -- Keep the whole confirmed service at risk until the last physical return.
+ CASE WHEN fee.id IS NULL THEN GREATEST(l.quantite-l.qty_annulee-received.qty,0)
+      WHEN received.qty<fee.qty_planned THEN 1 ELSE 0 END AS qty,
+ CASE WHEN c.devise='EUR' THEN
+   CASE WHEN fee.id IS NULL THEN NULLIF(l.prix_unitaire_ht,0)
+        WHEN l.quantite=1 AND l.qty_annulee=0 AND l.prix_unitaire_ht>=0 AND l.remise_pct BETWEEN 0 AND 100 AND l.frais_ht>=0
+        THEN NULLIF(round(round(l.prix_unitaire_ht,2)-round(l.prix_unitaire_ht*l.remise_pct/100.0,2)+l.frais_ht,2),0)
+   END
+ END AS price
  FROM public.commande_fournisseur_ligne l JOIN public.commande_fournisseur c ON c.id=l.commande_id
+ LEFT JOIN public.subcontract_work_packages fee ON fee.supplier_order_line_id=l.id AND fee.billing_mode='FLAT_FEE'
+ CROSS JOIN LATERAL (
+    SELECT COALESCE(sum(x.qty_received),0) AS qty FROM public.reception_fournisseur_lignes x
+    JOIN public.receptions_fournisseurs h ON h.id=x.reception_id WHERE h.status<>'CANCELLED' AND x.commande_fournisseur_ligne_id=l.id
+ ) received
  WHERE l.article_id=ANY($1::uuid[]) AND l.statut_ligne='ACTIVE' AND c.statut IN('ENVOYEE','ACCUSE_RECU','PARTIELLEMENT_RECUE')
 ), exposure AS (SELECT * FROM physical UNION ALL SELECT * FROM wip UNION ALL SELECT * FROM orders)
  SELECT CASE WHEN count(*) FILTER(WHERE qty>0 AND price IS NULL)>0 THEN NULL ELSE COALESCE(sum(qty*price),0)::text END AS value FROM exposure`;

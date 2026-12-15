@@ -5,6 +5,7 @@ import { HttpError } from "../../../utils/httpError";
 import type { PoolClient } from "pg";
 import { executeClientForecastCommandTx } from "../../client/services/client-contract-forecast.service";
 import { reviseDeliveryPromises } from "../../affaire/repository/delivery-promises.repository";
+import { refreshMaterializedForecastsTx } from "../../planning/repository/industrial-forecast-refresh.repository";
 
 type ClaimedJob = {
   revision_id: string;
@@ -133,9 +134,10 @@ async function applyMonth(
       managed: boolean;
       status: string;
       converted: string;
+      remaining: string;
       delivery_due: string;
     }>(
-      `SELECT f.id::text,f.version,f.status,f.delivery_due::text,
+      `SELECT f.id::text,f.version,f.status,f.delivery_due::text,COALESCE(c.remaining_quantity,0)::text AS remaining,
   COALESCE(c.converted_quantity,0)::text AS converted, EXISTS(SELECT 1 FROM public.demand_pilot_forecast_bindings b WHERE b.forecast_id=f.id) AS managed
   FROM public.client_contract_forecasts f JOIN public.v_client_contract_forecast_coverage c ON c.forecast_id=f.id
   WHERE f.contract_id=$1 AND f.contract_line_id=$2 AND f.month=$3 FOR UPDATE OF f`,
@@ -153,7 +155,7 @@ async function applyMonth(
       "Une prévision hors pilote existe déjà pour cette ligne et ce mois.",
     );
   if ((!existing || inactive) && !Number(aggregate.quantity))
-    return { month: params.month, skipped: true };
+    return { result: { month: params.month, skipped: true }, refresh: false };
   if (converted && aggregate.has_total && aggregate.has_remaining)
     throw new HttpError(
       409,
@@ -204,7 +206,10 @@ async function applyMonth(
       JSON.stringify(result),
     ],
   );
-  return result;
+  // Both the removed and the new month matter. A cancelled or completely
+  // converted month with no remaining forecast on either side is not a PDP input.
+  const wasProjected = existing?.status === "ACTIVE" && Number(existing.remaining) > 0;
+  return { result, refresh: !saved.replayed && (wasProjected || quantity > converted) };
 }
 
 async function materializeBoundFirm(
@@ -379,18 +384,20 @@ export async function processDemandMaterialization(revisionId: string) {
       "demand-forecast:" + row.contract_line_id,
     ]);
     const results = [];
-    for (const month of months)
-      results.push(
-        await applyMonth(tx, {
-          revisionId,
-          clientId: row.client_id,
-          contractId: row.contract_id,
-          contractLineId: row.contract_line_id,
-          month,
-          contractVersion: contract.version,
-          actorId: job.requested_by_user_id,
-        }),
-      );
+    const changedMonths: string[] = [];
+    for (const month of months) {
+      const { result, refresh } = await applyMonth(tx, {
+        revisionId,
+        clientId: row.client_id,
+        contractId: row.contract_id,
+        contractLineId: row.contract_line_id,
+        month,
+        contractVersion: contract.version,
+        actorId: job.requested_by_user_id,
+      });
+      results.push(result);
+      if (refresh) changedMonths.push(month);
+    }
     await tx.query(
       "UPDATE public.demand_pilot_materialization_jobs SET status='DONE',result=$2,last_error=NULL,updated_at=now() WHERE revision_id=$1",
       [revisionId, JSON.stringify(results)],
@@ -399,6 +406,8 @@ export async function processDemandMaterialization(revisionId: string) {
       "UPDATE public.demand_pilot_revisions SET status='MATERIALIZED',materialization_ref=$2 WHERE id=$1 AND status='ACCEPTED_PENDING_MATERIALIZATION'",
       [revisionId, "forecast:" + row.contract_line_id + ":" + months.join(",")],
     );
+    if (changedMonths.length)
+      await refreshMaterializedForecastsTx(tx, row.client_id, job.requested_by_user_id, changedMonths);
     await tx.query("COMMIT");
     return { materialized: true, months: results };
   } catch (error) {

@@ -50,21 +50,30 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
   const links = (
     await tx.query(
       `SELECT b.id::text,b.package_id::text,b.return_event_id::text,b.issue_event_id::text,b.quantity::float8,
-    i.lot_id::text AS source_lot_id,lot.lot_code AS source_lot_code,p.of_operation_id::text,o.of_id,of_doc.numero AS of_number,o.phase::int AS phase,${issueSequence}
+    i.lot_id::text AS source_lot_id,i.wip_predecessor_id::text,
+    COALESCE(lot.lot_code,'Encours '||of_doc.numero||' · phase '||prev.phase::text) AS source_lot_code,
+    p.of_operation_id::text,o.of_id,of_doc.numero AS of_number,o.phase::int AS phase,${issueSequence}
     FROM public.reception_subcontract_origins b JOIN public.subcontract_work_package_ledger i ON i.id=b.issue_event_id
-    JOIN public.lots lot ON lot.id=i.lot_id JOIN public.subcontract_work_packages p ON p.id=b.package_id
+      AND i.package_id=b.package_id AND i.event_type='ISSUE'
+    LEFT JOIN public.lots lot ON lot.id=i.lot_id
+    LEFT JOIN public.of_operations prev ON prev.id=i.wip_predecessor_id
+    JOIN public.subcontract_work_packages p ON p.id=b.package_id
     JOIN public.of_operations o ON o.id=p.of_operation_id JOIN public.ordres_fabrication of_doc ON of_doc.id=o.of_id WHERE b.receipt_line_id=$1::uuid ORDER BY i.created_at,i.id`,
       [lineId],
     )
   ).rows;
   const options = (
     await tx.query(
-      `SELECT p.id::text AS package_id,p.of_operation_id::text,o.of_id,of_doc.numero AS of_number,o.phase::int AS phase,p.unit,i.id::text AS issue_event_id,i.lot_id::text,lot.lot_code,${issueSequence},
+      `SELECT p.id::text AS package_id,p.of_operation_id::text,o.of_id,of_doc.numero AS of_number,o.phase::int AS phase,p.unit,
+    i.id::text AS issue_event_id,i.lot_id::text,i.wip_predecessor_id::text,
+    COALESCE(lot.lot_code,'Encours '||of_doc.numero||' · phase '||prev.phase::text) AS lot_code,${issueSequence},
     (i.qty-COALESCE((SELECT sum(b.quantity) FROM public.reception_subcontract_origins b WHERE b.issue_event_id=i.id),0))::float8 AS available,
     (SELECT COALESCE(sum(e.qty) FILTER(WHERE e.event_type='ISSUE'),0)-COALESCE(sum(e.qty) FILTER(WHERE e.event_type='RETURN'),0) FROM public.subcontract_work_package_ledger e WHERE e.package_id=p.id)::float8 AS outstanding
     FROM public.subcontract_work_packages p JOIN public.of_operations o ON o.id=p.of_operation_id
     JOIN public.ordres_fabrication of_doc ON of_doc.id=o.of_id
-    JOIN public.subcontract_work_package_ledger i ON i.package_id=p.id AND i.event_type='ISSUE' JOIN public.lots lot ON lot.id=i.lot_id
+    JOIN public.subcontract_work_package_ledger i ON i.package_id=p.id AND i.event_type='ISSUE'
+    LEFT JOIN public.lots lot ON lot.id=i.lot_id
+    LEFT JOIN public.of_operations prev ON prev.id=i.wip_predecessor_id AND prev.of_id=o.of_id
     WHERE p.supplier_order_line_id=$1::uuid AND p.status='SENT' ORDER BY i.created_at,i.id`,
       [context.line_id],
     )
@@ -106,7 +115,7 @@ export async function assertReceiptSubcontractLinked(
     throw new HttpError(
       409,
       "SUBCONTRACT_RECEIPT_ORIGINS_REQUIRED",
-      "Rattachez ce retour au dossier de sous-traitance et aux lots réellement expédiés.",
+      "Rattachez ce retour au dossier de sous-traitance et aux départs de pièces concernés.",
     );
   if (context) await assertSubcontractReturnVerified(tx, lineId);
 }
@@ -190,20 +199,24 @@ export async function bindReceiptSubcontractTx(tx: PoolClient, receptionId: stri
           "Les origines doivent couvrir exactement la quantité reçue.",
         );
       const grouped = new Map<string, number>();
+      const byIssue = new Set<string>();
       for (const origin of body.origins) {
         const item = context.options.find(
           (o) => o.issue_event_id === origin.issueEventId,
         );
         if (
-          !item ||
+          !item || byIssue.has(origin.issueEventId) ||
           item.unit?.trim().toUpperCase() !== line.unit?.trim().toUpperCase() ||
+          !Number.isFinite(origin.quantity) || origin.quantity <= 0 ||
+          (item.wip_predecessor_id && !Number.isSafeInteger(origin.quantity)) ||
           origin.quantity > item.available + 0.000001
         )
           throw new HttpError(
             409,
             "SUBCONTRACT_RETURN_ORIGIN_INVALID",
-            "Le lot expédié, la quantité ou l’unité ne correspond pas au dossier.",
+            "La provenance des pièces, la quantité ou l’unité ne correspond pas au dossier.",
           );
+        byIssue.add(origin.issueEventId);
         grouped.set(
           item.package_id,
           (grouped.get(item.package_id) ?? 0) + origin.quantity,
@@ -273,7 +286,9 @@ export async function bindReceiptSubcontractTx(tx: PoolClient, receptionId: stri
               audit.user_id,
             ],
           );
-          await tx.query(
+          // A WIP dispatch already has an immutable issue → receipt binding.
+          // Only an actual outbound lot can be a stock genealogy parent.
+          if (item.lot_id) await tx.query(
             `INSERT INTO public.stock_lot_genealogy_edges(parent_lot_id,child_lot_id,operation_type,qty_contributed,unit_code,correlation_id,created_by) VALUES($1::uuid,$2::uuid,'TRANSFORM',$3,$4,$5::uuid,$6)`,
             [
               item.lot_id,

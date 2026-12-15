@@ -24,6 +24,7 @@ import type { PoolClient } from "pg";
 import { EMPTY_CUT_CANDIDATE_SQL } from "./empty-cut.sql";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
+import { stationOfDocumentsSql } from "./station-dossier-documents.sql";
 import { frozenStationPlansSql } from "./station-plan.sql";
 import { OPERATION_PROGRESS_SQL } from "./of-operation-progress.sql";
 import { dossierSourceHash, type DossierOperation } from "../domain/of-dossier";
@@ -1415,6 +1416,7 @@ export type DossierRaw = {
   client: Record<string, unknown> | null;
   documents: Array<Record<string, unknown>>;
   plan_documents: Array<Record<string, unknown>>;
+  of_documents: Array<Record<string, unknown>>;
   instructions: Array<Record<string, unknown>>;
   materials: Array<Record<string, unknown>>;
   characteristics: Array<Record<string, unknown>>;
@@ -1501,6 +1503,11 @@ export async function repoDossier(params: {
         SELECT jsonb_agg(to_jsonb(plan) - 'position' ORDER BY plan.position)
           FROM (${frozenStationPlansSql("b")}) plan
       ), '[]'::jsonb) AS plan_documents,
+
+      COALESCE((
+        SELECT jsonb_agg(to_jsonb(annex) - 'position' ORDER BY annex.position)
+          FROM (${stationOfDocumentsSql()}) annex
+      ), '[]'::jsonb) AS of_documents,
 
       -- Documents de la pièce technique : jamais storage_path.
       COALESCE((

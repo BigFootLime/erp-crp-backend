@@ -7,6 +7,7 @@ import { buildAuditContext } from "../../production/controllers/production.contr
 import { consumableAccountRights } from "../../stock/domain/consumable-access";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import { withTreatmentTransfer } from "../domain/receipt-processing";
+import { withReceiptBarLabels } from "../domain/receipt-bar-labels";
 import * as repo from "../repository/receipt-processing.repository";
 import * as schema from "../validators/receipt-processing.validators";
 import { repoCreateStockReceipt } from "../repository/receptions.repository";
@@ -89,7 +90,9 @@ export const operatorControl = asyncHandler(async (req, res) => {
   if (!params.success) throw new HttpError(400, "RECEIPT_LINE_INVALID", "La réception ou sa ligne est invalide.");
   const body = schema.operatorControlSchema.safeParse(req.body);
   if (!body.success) throw new HttpError(422, "RECEIPT_OPERATOR_CONTROL_INVALID", "Vérifiez et confirmez chaque mesure requise avant d’enregistrer le contrôle.");
-  res.json(await recordReceiptOperatorControl(params.data.id, params.data.lineId, body.data, buildAuditContext(req)));
+  res.json(await withReceiptBarLabels(applied =>
+    recordReceiptOperatorControl(params.data.id, params.data.lineId, body.data, buildAuditContext(req), applied)
+  ));
 });
 function returnControlIds(req: Request) {
   if (req.terminal) throw new HttpError(403, "TERMINAL_KIND_FORBIDDEN", "Ouvrez CERP pour vérifier le retour de traitement.");
@@ -164,7 +167,7 @@ export const stockProcessing = asyncHandler(async (req, res) => {
   await requireReceiptProcessingAccess(req, true);
   const body = schema.stockProcessingSchema.parse(req.body);
   const [receptionId, lineId] = ids(req);
-  await repoCreateStockReceipt(
+  const posting = await repoCreateStockReceipt(
     receptionId,
     lineId,
     {
@@ -177,7 +180,12 @@ export const stockProcessing = asyncHandler(async (req, res) => {
     buildAuditContext(req),
     body.idempotencyKey,
   );
-  res.json(await repo.getProcessingLine(receptionId, lineId));
+  if (!posting) throw new HttpError(404, "RECEIPT_LINE_NOT_FOUND", "Ligne de réception introuvable.");
+  res.json({
+    ...await repo.getProcessingLine(receptionId, lineId),
+    idempotent_replay: posting.idempotent_replay,
+    ...(posting.materialBarLabels ? { materialBarLabels: posting.materialBarLabels } : {}),
+  });
 });
 export const toolStockProcessing = asyncHandler(async (req, res) => {
   await requireReceiptProcessingAccess(req, true);

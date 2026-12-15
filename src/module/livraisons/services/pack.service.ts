@@ -8,6 +8,7 @@ import { HttpError } from "../../../utils/httpError"
 
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository"
 
+import { withDeliveryDocumentOrders } from "../repository/delivery-document-orders.repository"
 import { repoGetLivraisonPackPreview } from "../repository/pack.repository"
 import { repoGetDeliveryQualityDossier } from "../repository/quality-dossier.repository"
 import type { PackGenerateBodyDTO } from "../validators/pack.validators"
@@ -195,6 +196,11 @@ export async function svcGenerateLivraisonPack(params: {
   const includeDocuments = params.body.include_documents
   const commentairePack = params.body.commentaire_pack?.trim() ? params.body.commentaire_pack.trim() : null
 
+  // Resolve the buyer reference once for both PDFs, without expanding the public preview.
+  const documentPreview = {
+    ...preview,
+    lignes: await withDeliveryDocumentOrders(pool, params.bonLivraisonId, preview.bon_livraison.client.client_id, preview.lignes),
+  }
   const docsDir = await ensureDocsDir()
   const numeroToken = safeFileToken(preview.bon_livraison.numero)
 
@@ -217,9 +223,9 @@ export async function svcGenerateLivraisonPack(params: {
     const blPath = path.join(docsDir, `${blDocumentId}.pdf`)
     const cofcPath = path.join(docsDir, `${cofcDocumentId}.pdf`)
 
-    const blPdf = await svcRenderPackBonLivraisonPdf({ preview, version })
+    const blPdf = await svcRenderPackBonLivraisonPdf({ preview: documentPreview, version })
     const cofcPdf = await svcRenderPackCofcPdf({
-      preview,
+      preview: documentPreview,
       version,
       signataireLabel,
       commentairePack,
