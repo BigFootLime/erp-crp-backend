@@ -395,6 +395,7 @@ export async function repoCreateProductionGroup(params: {
     const ins = await client.query<{ id: string }>(
       `
       INSERT INTO production_group (
+        id,
         code,
         client_id,
         piece_technique_id,
@@ -404,7 +405,7 @@ export async function repoCreateProductionGroup(params: {
         notes,
         created_by,
         updated_by
-      ) VALUES ($1,$2,$3::uuid,$4,$5,$6,$7,$8,$9)
+      ) VALUES (gen_random_uuid(),$1,$2,$3::uuid,$4,$5,$6,$7,$8,$9)
       RETURNING id::text AS id
       `,
       [
@@ -429,6 +430,11 @@ export async function repoCreateProductionGroup(params: {
       details: { code },
     });
 
+    // Creation and assignment are one user action. A missing OF must not
+    // leave an unassigned group behind.
+    if (b.affaire_ids?.length || b.of_ids?.length) {
+      await linkMembers(client, { id, body: b, audit: params.audit });
+    }
     await client.query("COMMIT");
     return { id };
   } catch (err) {
@@ -509,7 +515,7 @@ async function assertGroupExistsForUpdate(client: DbQueryer, id: string) {
 async function assertAllAffairesExist(tx: DbQueryer, ids: number[]) {
   if (!ids.length) return;
   const res = await tx.query<{ id: number }>(`SELECT id FROM affaire WHERE id = ANY($1::bigint[])`, [ids]);
-  const found = new Set(res.rows.map((r) => r.id));
+  const found = new Set(res.rows.map((r) => toInt(r.id)));
   const missing = ids.filter((id) => !found.has(id));
   if (missing.length) {
     throw new HttpError(404, "AFFAIRE_NOT_FOUND", `Affaire not found: ${missing.slice(0, 5).join(",")}`);
@@ -519,11 +525,41 @@ async function assertAllAffairesExist(tx: DbQueryer, ids: number[]) {
 async function assertAllOfsExist(tx: DbQueryer, ids: number[]) {
   if (!ids.length) return;
   const res = await tx.query<{ id: number }>(`SELECT id FROM ordres_fabrication WHERE id = ANY($1::bigint[])`, [ids]);
-  const found = new Set(res.rows.map((r) => r.id));
+  const found = new Set(res.rows.map((r) => toInt(r.id)));
   const missing = ids.filter((id) => !found.has(id));
   if (missing.length) {
     throw new HttpError(404, "OF_NOT_FOUND", `OF not found: ${missing.slice(0, 5).join(",")}`);
   }
+}
+
+async function linkMembers(client: DbQueryer, params: { id: string; body: { affaire_ids?: number[]; of_ids?: number[] }; audit: AuditContext }) {
+  const affaireIds = params.body.affaire_ids ?? [];
+  const ofIds = params.body.of_ids ?? [];
+
+  await assertAllAffairesExist(client, affaireIds);
+  await assertAllOfsExist(client, ofIds);
+
+  if (affaireIds.length) {
+    await client.query(
+      `UPDATE affaire SET production_group_id = $2::uuid, updated_at = now() WHERE id = ANY($1::bigint[])`,
+      [affaireIds, params.id]
+    );
+  }
+  if (ofIds.length) {
+    await client.query(
+      `UPDATE ordres_fabrication SET production_group_id = $2::uuid, updated_at = now(), updated_by = $3 WHERE id = ANY($1::bigint[])`,
+      [ofIds, params.id, params.audit.user_id]
+    );
+  }
+
+  await client.query(`UPDATE production_group SET updated_by = $2 WHERE id = $1::uuid`, [params.id, params.audit.user_id]);
+
+  await insertAuditLog(client, params.audit, {
+    action: "production.groups.link",
+    entity_type: "production_group",
+    entity_id: params.id,
+    details: { affaire_ids: affaireIds, of_ids: ofIds },
+  });
 }
 
 export async function repoLinkProductionGroup(params: {
@@ -537,34 +573,7 @@ export async function repoLinkProductionGroup(params: {
     await client.query(`SELECT id FROM production_group WHERE id = $1::uuid FOR UPDATE`, [params.id]);
     await assertGroupExistsForUpdate(client, params.id);
 
-    const affaireIds = params.body.affaire_ids ?? [];
-    const ofIds = params.body.of_ids ?? [];
-
-    await assertAllAffairesExist(client, affaireIds);
-    await assertAllOfsExist(client, ofIds);
-
-    if (affaireIds.length) {
-      await client.query(
-        `UPDATE affaire SET production_group_id = $2::uuid, updated_at = now() WHERE id = ANY($1::bigint[])`,
-        [affaireIds, params.id]
-      );
-    }
-    if (ofIds.length) {
-      await client.query(
-        `UPDATE ordres_fabrication SET production_group_id = $2::uuid, updated_at = now(), updated_by = $3 WHERE id = ANY($1::bigint[])`,
-        [ofIds, params.id, params.audit.user_id]
-      );
-    }
-
-    await client.query(`UPDATE production_group SET updated_by = $2 WHERE id = $1::uuid`, [params.id, params.audit.user_id]);
-
-    await insertAuditLog(client, params.audit, {
-      action: "production.groups.link",
-      entity_type: "production_group",
-      entity_id: params.id,
-      details: { affaire_ids: affaireIds, of_ids: ofIds },
-    });
-
+    await linkMembers(client, params);
     await client.query("COMMIT");
     return { ok: true };
   } catch (err) {

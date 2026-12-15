@@ -46,7 +46,7 @@ function commandArticleReference(article: StockArticleListItem) {
 export async function listCommandeClientReferences(value: unknown) {
   const { q, limit } = query(value, CLIENT_REFERENCE_LIMIT);
   const rows = await svcListClients(q, limit);
-  return rows.map((row) => ({ client_id: row.client_id, client_code: row.client_code, company_name: row.company_name, status: row.status, blocked: Boolean(row.blocked) }));
+  return rows.map((row) => ({ client_id: row.client_id, client_code: row.client_code, company_name: row.company_name, status: row.status, blocked: Boolean(row.blocked), archived: Boolean(row.archived_at) }));
 }
 
 export async function getCommandeClientReference(clientId: string) {
@@ -54,7 +54,7 @@ export async function getCommandeClientReference(clientId: string) {
   if (!client) throw new HttpError(404, "CLIENT_NOT_FOUND", "Client introuvable.");
   const detail = await svcGetClientById(clientId, { includeSensitiveFinance: false });
   if (!detail) throw new HttpError(404, "CLIENT_NOT_FOUND", "Client introuvable.");
-  return { client, biller: detail.biller ? { id: detail.biller.id, name: detail.biller.name } : null,
+  return { client: { ...client, status:detail.client.status, blocked:detail.client.blocked, archived:Boolean(detail.client.archived_at) }, biller: detail.biller ? { id: detail.biller.id, name: detail.biller.name } : null,
     bill_address: detail.bill_address, delivery_address: detail.delivery_address };
 }
 

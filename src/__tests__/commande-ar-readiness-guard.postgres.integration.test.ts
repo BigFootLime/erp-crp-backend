@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { syncCommandeAmounts } from "../module/commande-client/repository/commande-amounts.repository";
 import type { PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -82,6 +83,35 @@ describePg("AR readiness barrier — isolated PostgreSQL", () => {
     tx?.release();
     tx = null;
   });
+
+  it.each([[false, false], [true, true], [true, false], [false, true]])(
+    "synchronises inserted amounts with generated columns HT=%s TTC=%s", async (generatedHt, generatedTtc) => {
+      if (!tx) throw new Error("transaction unavailable");
+      const db = tx;
+      const ht = "round(quantite * prix_unitaire_ht * (1 - remise_ligne / 100), 2)";
+      await db.query(`CREATE TEMP TABLE commande_client (
+        id bigint, remise_globale numeric, total_ht numeric(18,2), total_ttc numeric(18,2)
+      ) ON COMMIT DROP;
+      CREATE TEMP TABLE commande_ligne (
+        commande_id bigint, quantite numeric, prix_unitaire_ht numeric, remise_ligne numeric, taux_tva numeric,
+        total_ht numeric(18,2) ${generatedHt ? "GENERATED ALWAYS AS (" + ht + ") STORED" : "DEFAULT 0"},
+        total_ttc numeric(18,2) ${generatedTtc ? "GENERATED ALWAYS AS (round(" + ht + " * (1 + taux_tva / 100), 2)) STORED" : "DEFAULT 0"}
+      ) ON COMMIT DROP;
+      INSERT INTO pg_temp.commande_client VALUES (1,0,999,999),(2,0,20,24),(3,50,0,0);
+      INSERT INTO pg_temp.commande_ligne(commande_id,quantite,prix_unitaire_ht,remise_ligne,taux_tva)
+      VALUES (1,10,12.35,5,20),(2,2,10,0,20),(3,1,0.03,0,20)`);
+      // Redirect the statements and PostgreSQL attribute lookup to the same temporary relations.
+      const adapter = { query: (sql: string, values?: unknown[]) =>
+        db.query(sql.replaceAll("public.commande_", "pg_temp.commande_"), values) } as Pick<PoolClient, "query">;
+      await syncCommandeAmounts(adapter, "1");
+      expect((await db.query("SELECT total_ht, total_ttc FROM pg_temp.commande_ligne WHERE commande_id=1")).rows)
+        .toEqual([{ total_ht: "117.33", total_ttc: "140.80" }]);
+      await db.query("UPDATE pg_temp.commande_client SET remise_globale=10 WHERE id=1");
+      await syncCommandeAmounts(adapter, "1");
+      await syncCommandeAmounts(adapter, "3");
+      expect((await db.query("SELECT total_ht, total_ttc FROM pg_temp.commande_client ORDER BY id")).rows)
+        .toEqual([{ total_ht: "105.60", total_ttc: "126.72" }, { total_ht: "20.00", total_ttc: "24.00" }, { total_ht: "0.02", total_ttc: "0.03" }]);
+    });
 
   it("refuses a historical AR_PRET that predates every OF, planning proof and AR preparation", async () => {
     if (!tx) throw new Error("transaction unavailable");
@@ -178,6 +208,20 @@ describePg("AR readiness barrier — isolated PostgreSQL", () => {
 
     await expect(readiness.assertOrderArReady(tx, orderId)).resolves.toBeUndefined();
 
+    await tx.query("UPDATE public.commande_ligne SET prix_unitaire_ht=20 WHERE id=$1::bigint", [line.rows[0].id]);
+    await expect(readiness.assertOrderArReady(tx, orderId)).rejects.toMatchObject({ code: "COMMAND_AR_AMOUNTS_MISMATCH" });
+    await tx.query("UPDATE public.commande_ligne SET prix_unitaire_ht=0 WHERE id=$1::bigint", [line.rows[0].id]);
+
+    // The cart can hold three out of five. The two unprepared units remain
+    // reserved on this same row. A mismatched hold must still fail closed.
+    await tx.query("UPDATE public.stock_reservations SET qty_prepared=3 WHERE id=$1::uuid", [reservation.rows[0].id]);
+    await tx.query("UPDATE public.bon_livraison_ligne SET quantite=3 WHERE id=$1::uuid", [deliveryLine.rows[0].id]);
+    await tx.query("UPDATE public.bon_livraison_ligne_allocations SET quantite=3 WHERE reservation_id=$1::uuid", [reservation.rows[0].id]);
+    await expect(readiness.assertOrderArReady(tx, orderId)).resolves.toBeUndefined();
+    await tx.query("UPDATE public.bon_livraison_ligne_allocations SET quantite=2 WHERE reservation_id=$1::uuid", [reservation.rows[0].id]);
+    await expect(readiness.assertOrderArReady(tx, orderId)).rejects.toMatchObject({ code: "COMMAND_AR_COVERAGE_REQUIRED" });
+    await tx.query("UPDATE public.stock_reservations SET qty_prepared=0 WHERE id=$1::uuid", [reservation.rows[0].id]);
+    await tx.query("UPDATE public.bon_livraison_ligne SET quantite=5 WHERE id=$1::uuid", [deliveryLine.rows[0].id]);
     await tx.query("UPDATE public.bon_livraison_ligne_allocations SET quantite=4 WHERE reservation_id=$1::uuid", [reservation.rows[0].id]);
     await expect(readiness.assertOrderArReady(tx, orderId)).rejects.toMatchObject({ status: 409, code: "COMMAND_AR_COVERAGE_REQUIRED" });
     await tx.query("UPDATE public.bon_livraison_ligne_allocations SET quantite=5, article_id=$2::uuid WHERE reservation_id=$1::uuid", [reservation.rows[0].id, otherArticle.rows[0].id]);

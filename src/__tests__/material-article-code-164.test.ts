@@ -217,7 +217,7 @@ describe("Contrat HTTP", () => {
   it("accepte les absences explicites dans l’aperçu et la création", () => {
     const article_matiere = { nuance_id: 1, etat_id: null, sous_etat_id: null, diametre_mm: 20 };
     const preview = previewMaterialArticleCodeSchema.parse({ body: { family_code: "RO", ...article_matiere } });
-    const creation = createArticleSchema.parse({ body: { article_category: "matiere", family_code: "RO", article_matiere } });
+    const creation = createArticleSchema.parse({ body: { article_category: "matiere", family_code: "RO", article_matiere, traceability:{no_certificate:true,no_heat_number:true} } });
     expect(preview.body.etat_id).toBeNull();
     expect(preview.body.sous_etat_id).toBeNull();
     expect(creation.body.article_matiere).toMatchObject(article_matiere);
@@ -226,6 +226,7 @@ describe("Contrat HTTP", () => {
     const parsed = createArticleSchema.safeParse({
       body: {
         article_category: "matiere",
+        traceability:{certificate_reference:"MAT-164",heat_number:"C-164"},
         family_code: "PL",
         article_matiere: { nuance_id: 1, etat_id: 2, largeur_mm: 100, epaisseur_mm: 10 },
       },

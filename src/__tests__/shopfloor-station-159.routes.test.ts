@@ -6,10 +6,12 @@
 // et l'ABSENCE d'effet de bord hors du périmètre.
 
 import request from "supertest";
+vi.mock("../module/identification/identification.service", () => ({ resolveIdentification: mocks.resolveLabel }));
 import { EventEmitter } from "events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  resolveLabel: vi.fn(),
   moduleAllowed: { value: true },
   superadmin: { value: false },
   poolQuery: vi.fn(),
@@ -853,8 +855,38 @@ describe("#159 — scan", () => {
     on(/UPDATE public\.operator_device_sessions\s*\n\s*SET last_activity_at/i, []);
   });
 
+  it("ouvre une étiquette industrielle d’OF avec l’identité de la station", async () => {
+    on(/FROM public\.ordres_fabrication o\s*\n\s*WHERE \(o\.numero/i, [
+      { id: 42, numero: "OF-2026-0042", operation_id: OPERATION_ID, phase: 10 },
+    ]);
+    const code = "CERP:1:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    mocks.resolveLabel.mockResolvedValueOnce({ ok: true, entity: { type: "WORK_ORDER", id: "42", code: "OF-2026-0042" } });
+    const res = await station(request(app).post(`${BASE}/scan`).send({ code, material_only: true }));
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({of_id:42,operation_id: OPERATION_ID,phase:10})
+    expect(mocks.resolveLabel).toHaveBeenCalledWith(
+      expect.objectContaining({ code, flow: "START_WORK_ORDER", expected_entity_types: ["WORK_ORDER"], device_id: DEVICE_ID }),
+      expect.objectContaining({user_id: 7, role: OPERATOR}),
+    )
+  });
+
+  it.each([
+    { ok: false, result_code: "INVALIDATED" },
+    { ok: false, result_code: "INSUFFICIENT_PERMISSION" },
+    { ok: true, entity: { type: "STOCK_LOT", id: "42", code: "OF-2026-0042" } },
+    { ok: true, entity: { type: "WORK_ORDER", id: "89", code: "OF-2026-0042" } },
+  ])("n'interprète pas une étiquette refusée ou incohérente comme un numéro d'OF %#", async invalid => {
+    on(/FROM public\.ordres_fabrication o\s*\n\s*WHERE \(o\.numero/i, [
+      {id: 42, numero: "OF-2026-0042", operation_id: OPERATION_ID, phase: 10},
+    ])
+    mocks.resolveLabel.mockResolvedValueOnce(invalid)
+    const result = await station(request(app).post(`${BASE}/scan`).send({ code: "CERP:1:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }))
+    expect(result.status).toBe(404)
+    expect(result.body).not.toHaveProperty("of_id")
+  })
+
   it("résout un numéro d'OF vers son opération ouverte", async () => {
-    on(/FROM public\.ordres_fabrication o\s*\n\s*WHERE o\.numero/i, [
+    on(/FROM public\.ordres_fabrication o\s*\n\s*WHERE \(o\.numero/i, [
       { id: 42, numero: "OF-2026-0042", operation_id: OPERATION_ID, phase: 10 },
     ]);
     const res = await station(request(app).post(`${BASE}/scan`).send({ code: "OF-2026-0042" }));
@@ -869,7 +901,7 @@ describe("#159 — scan", () => {
   });
 
   it("signale un OF sans opération ouverte plutôt que d'ouvrir un dossier vide", async () => {
-    on(/FROM public\.ordres_fabrication o\s*\n\s*WHERE o\.numero/i, [
+    on(/FROM public\.ordres_fabrication o\s*\n\s*WHERE \(o\.numero/i, [
       { id: 42, numero: "OF-2026-0042", operation_id: null, phase: null },
     ]);
     const res = await station(request(app).post(`${BASE}/scan`).send({ code: "OF-2026-0042" }));

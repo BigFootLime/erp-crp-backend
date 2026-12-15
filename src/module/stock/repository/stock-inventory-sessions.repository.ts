@@ -1016,6 +1016,8 @@ export async function repoUpsertInventoryLine(
       throw new HttpError(409, "SECOND_COUNT_NOT_REQUIRED", "This inventory does not allow a second count");
     }
 
+    // The session row above serializes counts and close. Its snapshot is
+    // immutable and the counting role only needs read access to these rows.
     const snapshot = await client.query<{
       id: string;
       line_no: number;
@@ -1046,7 +1048,6 @@ export async function repoUpsertInventoryLine(
           AND magasin_id = $3::uuid
           AND emplacement_id = $4::bigint
           AND lot_id IS NOT DISTINCT FROM $5::uuid
-        FOR SHARE
       `,
       [sessionId, body.article_id, body.magasin_id, body.emplacement_id, body.lot_id ?? null]
     );

@@ -2,6 +2,11 @@
 
 ## Non publié
 
+- Ventes et finance. Contrôle du statut du client lors de la création et du premier lancement. Calcul par ligne sur le HT arrondi. Les soldes tiennent compte des règlements alloués, des acomptes et des avoirs. De nouvelles lectures sécurisées accompagnent les proformas.
+- Atelier et logistique. Détail des bruts par matière, pointage commun facultatif, protection du montage et des compléments, traçabilité des traitements, réservations et prélèvements liés au départ. Les contrôles sont répétés au moment de la transaction.
+- Portail. Les demandes conservent leurs décisions après un dépôt identique. Les lectures des promesses et des variations de délai sont filtrées par destinataire et par droit.
+- Exploitation. Cinq patches PostgreSQL du 14 décembre 2026 complètent le socle Atelier. Consulter [la note de mise à jour](docs/recette/20261214-corrections.md) avant toute bascule.
+
 - Atelier. La reprise reste plafonnée aux pièces libérées et transférées après tri. Les écarts isolés sont distingués des pièces en attente de contrôle. Les retours identifient le départ et les réceptions en stock conservent leur répartition pour l'impression.
 
 - Atelier. Contrôle de couverture des bruts et complément, règles propres à la pièce et reprise des phases sélectionnées, traçabilité du tri des traitements, destinations et sachets de produits finis. Le [guide de déploiement](docs/atelier-20261214.md) décrit le correctif SQL préalable.

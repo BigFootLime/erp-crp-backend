@@ -83,7 +83,7 @@ export async function renderSelfInspectionWorkshop(snapshot: SelfInspectionSnaps
     ], { compact: true });
     renderWorkshopTable(ctx, {
       title: "Relevés pendant la fabrication",
-      padding: 5, bodySize: 8.5, minimumRowHeight: 56,
+      padding: 5, bodySize: 8.5, minimumRowHeight: !snapshot.header_only && snapshot.characteristics.length === 2 ? 51 : 56,
       columns: [
         { key: "requirement", label: "Cote / tolérances / exigence", flex: 3.7, firstLineBold: true },
         { key: "first", label: "Première pièce", flex: 1.2 },
@@ -110,8 +110,13 @@ export async function renderSelfInspectionWorkshop(snapshot: SelfInspectionSnaps
       ],
       rows: [{ cells: { operation: "", machine: "", good: "", scrap: "", date: "", visa: "" } }],
     });
-    renderWorkshopWritingArea(ctx, "Observations / modification de programme");
+    // Keep room for the entire instruction and handwriting area together.
+    // A compact two-control MD07-E still needs two usable writing lines.
+    const shortSheet = !snapshot.header_only && snapshot.characteristics.length <= 2;
+    const writingHeight = shortSheet && ctx.contentBottom - ctx.y < 180 ? 34 : 52;
+    ctx.ensureSpace(writingHeight + (snapshot.header_only ? 164 : 113));
+    renderWorkshopWritingArea(ctx, "Observations / modification de programme", writingHeight);
     if (snapshot.header_only) ctx.notes('En-tête prérempli. Renseigner les cotes, les tolérances, les moyens et la fréquence de contrôle avant utilisation en fabrication.');
-    ctx.notes("Un changement de programme impose un nouveau contrôle de première pièce. Mode papier : scan obligatoire de la fiche renseignée, rattaché à l’OF et à l’opération, sans ressaisie des mesures. La libération qualité reste distincte.");
+    ctx.notes("Après tout changement de programme, recontrôler la première pièce. Sur papier, scan obligatoire de la fiche remplie lié à l’OF et à l’opération, sans ressaisie des mesures. La libération qualité reste distincte.");
   });
 }

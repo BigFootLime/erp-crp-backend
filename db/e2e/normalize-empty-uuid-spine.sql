@@ -82,7 +82,9 @@ ALTER TABLE public.lots ALTER COLUMN id DROP DEFAULT;
 ALTER TABLE public.lots ALTER COLUMN id TYPE uuid USING gen_random_uuid();
 ALTER TABLE public.lots ALTER COLUMN id SET DEFAULT gen_random_uuid();
 ALTER TABLE public.lots ALTER COLUMN article_id TYPE uuid USING NULL::uuid;
-ALTER TABLE public.lots ADD COLUMN IF NOT EXISTS lot_status text NOT NULL DEFAULT 'AVAILABLE';
+-- Mirror the historical baseline and 20260226_receptions_incoming_quality.
+ALTER TABLE public.lots ADD COLUMN IF NOT EXISTS lot_status text NOT NULL DEFAULT 'LIBERE';
+ALTER TABLE public.lots ALTER COLUMN lot_status SET DEFAULT 'LIBERE';
 ALTER TABLE public.lots ADD COLUMN IF NOT EXISTS lot_status_note text;
 
 ALTER TABLE public.stock_movements ALTER COLUMN id DROP DEFAULT;

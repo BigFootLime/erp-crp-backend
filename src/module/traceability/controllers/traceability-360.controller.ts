@@ -86,6 +86,7 @@ export const searchTraceability: RequestHandler = async (req, res, next) => {
     const out = await svcSearchTraceability({
       term: query.q,
       role: user.role,
+      actorId: user.id,
       moduleGranted: requestHasGrantedAccountModuleAccess(req),
       types: query.types ?? null,
       limit: query.limit,
@@ -108,6 +109,7 @@ export const getChain: RequestHandler = async (req, res, next) => {
     const out = await svcGetTraceabilityChain({
       seed: { type: query.type, id: query.id },
       role: user.role,
+      actorId: user.id,
       moduleGranted: requestHasGrantedAccountModuleAccess(req),
       direction: query.direction,
       asOf: query.as_of ?? null,
@@ -139,6 +141,7 @@ export const expandNode: RequestHandler = async (req, res, next) => {
     const out = await svcExpandTraceabilityNode({
       node: { type: query.type, id: query.id },
       role: user.role,
+      actorId: user.id,
       moduleGranted: requestHasGrantedAccountModuleAccess(req),
       direction: query.direction,
       asOf: query.as_of ?? null,
@@ -162,6 +165,7 @@ export const previewImpact: RequestHandler = async (req, res, next) => {
     const out = await svcPreviewTraceabilityImpact({
       seed: { type: query.type, id: query.id },
       role: user.role,
+      actorId: user.id,
       moduleGranted: requestHasGrantedAccountModuleAccess(req),
       since: query.since ?? null,
       asOf: query.as_of ?? null,
@@ -212,6 +216,7 @@ export const getLegacyChain: RequestHandler = async (req, res, next) => {
     const out = await svcGetTraceabilityChain({
       seed: { type: query.type, id: query.id },
       role: user.role,
+      actorId: user.id,
       moduleGranted: requestHasGrantedAccountModuleAccess(req),
       direction: "both",
       maxDepth: query.maxDepth ?? 4,

@@ -238,6 +238,10 @@ export async function repoGetAvoir(id: number, includeValue: string): Promise<Av
       a.facture_id::text AS facture_id,
       a.date_emission::text AS date_emission,
       a.statut,
+      CASE WHEN a.statut IN ('DRAFT', 'PENDING_VALIDATION', 'APPROVED')
+        AND a.row_version > 0 AND a.preview_hash ~ '^[[:xdigit:]]{64}$'
+        THEN jsonb_build_object('row_version', a.row_version, 'preview_hash', a.preview_hash)
+        ELSE NULL END AS workflow,
       a.motif,
       a.total_ht::float8 AS total_ht,
       a.total_ttc::float8 AS total_ttc,

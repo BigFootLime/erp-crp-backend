@@ -104,8 +104,15 @@ export function createCommandeListReadRepository(deps: {
     const orderBy = sortColumn(filters.sortBy);
     const orderDir = sortDirection(filters.sortDir);
 
+    // The client dashboard needs all commercial orders, even outside the page.
+    // Delivered but unbilled orders remain open. Collection is tracked separately.
+    const open = `COALESCE(st.nouveau_statut::text, 'BROUILLON') NOT IN ('FACTURE','MIS_EN_STOCK','ARCHIVE','ANNULE')
+      AND lower(COALESCE(st.nouveau_statut::text, '')) NOT IN ('facturée','facturee','clôturée','cloturee','annulée','annulee','archivée','archivee')`;
+    const withSummary = Boolean(filters.client_id?.trim());
     const countSql = `
-      SELECT COUNT(*)::int AS total
+      SELECT COUNT(*)::int AS total${withSummary ? `,
+        COUNT(*) FILTER (WHERE ${open})::int AS open_count,
+        COALESCE(SUM(cc.total_ttc) FILTER (WHERE ${open}),0)::float8 AS open_ttc` : ""}
       FROM commande_client cc
       LEFT JOIN clients c ON c.client_id = cc.client_id
       LEFT JOIN LATERAL (
@@ -117,7 +124,7 @@ export function createCommandeListReadRepository(deps: {
       ) st ON TRUE
       ${whereSql}
     `;
-    const countRes = await pool.query<{ total: number }>(countSql, values);
+    const countRes = await pool.query<{ total: number; open_count?: number; open_ttc?: number }>(countSql, values);
     const total = countRes.rows[0]?.total ?? 0;
 
     const dataSql = `
@@ -176,6 +183,9 @@ export function createCommandeListReadRepository(deps: {
       id: toInt(row.id, "id"),
     }));
 
+    if (withSummary && typeof countRes.rows[0]?.open_count === "number") {
+      return { items, total, commercial_open: { count: countRes.rows[0].open_count, total_ttc: countRes.rows[0].open_ttc ?? 0 } };
+    }
     return { items, total };
   }
 

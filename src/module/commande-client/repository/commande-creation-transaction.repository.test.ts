@@ -15,10 +15,11 @@ vi.mock("../../entreprises/runtime/company-runtime.config", () => ({
 
 const input: CreateCommandeInput = { client_id: "client-1", code_client: "C1", lignes: [] };
 
-function fixture() {
+function fixture(customer={status:"client",blocked:false,archived:false}) {
   const calls: string[] = [];
   const query = vi.fn(async (sql: string, _params?: readonly unknown[]) => {
     calls.push(sql);
+    if (sql.includes("FROM public.clients WHERE client_id=$1 FOR NO KEY UPDATE")) return { rows:[customer] };
     if (sql.startsWith("SELECT nextval")) return { rows: [{ id: "41" }] };
     if (sql.includes("INSERT INTO commande_client")) return { rows: [{ id: "41" }] };
     return { rows: [] };
@@ -35,19 +36,41 @@ function fixture() {
 }
 
 describe("commande creation transaction owner", () => {
-  it("preserves native creation SQL parameters and side-effect order on one client", async () => {
+  it("ignores client totals until lines are stored and keeps the side-effect order on one client", async () => {
     const { calls, client, dependencies, owner, query } = fixture();
     await expect(owner.repoCreateCommandeNativeTx(client, { ...input, total_ht: 12, total_ttc: 14.4 }, 7)).resolves.toEqual({ id: 41, numero: "CMD-41" });
-    expect(calls[0]).toContain("nextval('public.commande_client_id_seq')");
-    expect(calls[1]).toContain("INSERT INTO commande_client");
-    expect(query.mock.calls[1]?.[1]).toEqual(expect.arrayContaining([41, "CMD-41", "client-1", 12, 14.4, "STANDARD"]));
+    expect(calls[0]).toContain("FROM public.clients WHERE client_id=$1 FOR NO KEY UPDATE");
+    expect(calls[1]).toContain("nextval('public.commande_client_id_seq')");
+    expect(calls[2]).toContain("INSERT INTO commande_client");
+    const params = query.mock.calls[2]?.[1];
+    expect(params).toEqual(expect.arrayContaining([41, "CMD-41", "client-1", "STANDARD"]));
+    expect(params?.slice(25, 27)).toEqual([0, 0]);
+    expect(vi.mocked(dependencies.insertCommandeLignes).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(dependencies.queueCommandeCreationPdf).mock.invocationCallOrder[0]);
     expect(vi.mocked(dependencies.insertCommandeLignes).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(dependencies.recordContractCall).mock.invocationCallOrder[0]);
   });
+  it.each([
+    {status:"inactif",blocked:false,archived:false},
+    {status:"client",blocked:true,archived:false},
+    {status:"client",blocked:false,archived:true},
+  ])("refuses a new order before allocating a number for %j",async customer=>{
+    const {client,owner,dependencies,query}=fixture(customer)
+    await expect(owner.repoCreateCommandeNativeTx(client,input,7)).rejects.toMatchObject({status:409,code:'ORDER_CLIENT_UNAVAILABLE'})
+    await expect(owner.repoCreateCommandeDraftTx(client,input,7,"client_demand")).rejects.toMatchObject({code:'ORDER_CLIENT_UNAVAILABLE'})
+    expect(query).toHaveBeenCalledTimes(2)
+    expect(dependencies.generateCommandeCode).not.toHaveBeenCalled()
+  })
+  it("allows an active prospect and does not look up a client for internal stock",async()=>{
+    const {owner,client,query}=fixture({status:'prospect',blocked:false,archived:false})
+    await owner.repoCreateCommandeNativeTx(client,input,7)
+    query.mockClear()
+    await owner.repoCreateCommandeNativeTx(client,{...input,client_id:null,order_type:"INTERNE"},7)
+    expect(query.mock.calls.some(([sql])=>sql.includes("FROM public.clients"))).toBe(false)
+  })
   it("does not persist native side effects when pre-commit freshness fails", async () => {
     const { client, dependencies, owner, query } = fixture();
     vi.mocked(dependencies.assertDevisDraftIsFresh).mockRejectedValueOnce(new Error("DEVIS_DRAFT_STALE"));
     await expect(owner.repoCreateCommandeNativeTx(client, input, 7)).rejects.toThrow("DEVIS_DRAFT_STALE");
-    expect(query).not.toHaveBeenCalled(); expect(dependencies.insertCommandeLignes).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledTimes(1); expect(query.mock.calls[0][0]).toContain("FROM public.clients"); expect(dependencies.insertCommandeLignes).not.toHaveBeenCalled();
   });
   it("retains draft transaction policy without notification, documents or creation PDF", async () => {
     const { client, dependencies, owner } = fixture();
@@ -78,19 +101,19 @@ describe("commande creation transaction owner", () => {
     await expect(before.owner.repoCreateCommandeNativeTx(before.client, input, 7)).rejects.toThrow("before-id"); expect(before.query).not.toHaveBeenCalled();
     const after = fixture(); vi.mocked(after.dependencies.insertCommandeLignes).mockRejectedValueOnce(new Error("after-id"));
     await expect(after.owner.repoCreateCommandeNativeTx(after.client, input, 7)).rejects.toThrow("after-id");
-    expect(after.query).toHaveBeenCalledTimes(2); expect(after.dependencies.recordContractCall).not.toHaveBeenCalled();
+    expect(after.query).toHaveBeenCalledTimes(3); expect(after.dependencies.recordContractCall).not.toHaveBeenCalled();
   });
   it("requires an actor for dropship only after the shared header and line writes", async () => {
     const { client, dependencies, owner, query } = fixture();
     await expect(owner.repoCreateCommandeNativeTx(client, { ...input, fulfilment_mode: "SUPPLIER_DROPSHIP" }, null)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-    expect(query).toHaveBeenCalledTimes(2); expect(dependencies.repoCreateDropshipPurchaseOrderTx).not.toHaveBeenCalled(); expect(dependencies.recordContractCall).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledTimes(3); expect(dependencies.repoCreateDropshipPurchaseOrderTx).not.toHaveBeenCalled(); expect(dependencies.recordContractCall).not.toHaveBeenCalled();
   });
   it("keeps CADRE on the regular stock workflow and rejects disabled dropship runtime after header writes", async () => {
     const cadre = fixture(); await cadre.owner.repoCreateCommandeNativeTx(cadre.client, { ...input, order_type: "CADRE" }, 7);
     expect(cadre.dependencies.repoEnsureCommandeWorkflowCheckpoints).toHaveBeenCalledWith(cadre.client, 41, "ATTENTE_STOCK");
     runtimeState.enabled = false; const dropship = fixture();
     await expect(dropship.owner.repoCreateCommandeNativeTx(dropship.client, { ...input, fulfilment_mode: "SUPPLIER_DROPSHIP" }, 7)).rejects.toMatchObject({ code: "INTERCOMPANY_RUNTIME_REQUIRED" });
-    expect(dropship.query).toHaveBeenCalledTimes(2); expect(dropship.dependencies.repoCreateDropshipPurchaseOrderTx).not.toHaveBeenCalled();
+    expect(dropship.query).toHaveBeenCalledTimes(3); expect(dropship.dependencies.repoCreateDropshipPurchaseOrderTx).not.toHaveBeenCalled();
     runtimeState.enabled = true;
   });
 });
@@ -131,11 +154,16 @@ describe("commande creation mechanical seam proof", () => {
   const facade = readFileSync(repositoryPath, "utf8");
   const owner = readFileSync(ownerPath, "utf8");
 
-  it("keeps both moved transaction bodies byte-identical after only nesting normalization", () => {
+  it("preserves the two transaction bodies apart from the amount policy and locked eligibility check", () => {
     for (const name of ["repoCreateCommandeDraftTx", "repoCreateCommandeNativeTx"]) {
       const oldBody = sourceFunction(base, "base.ts", name).body;
       const newBody = sourceFunction(owner, "owner.ts", name).body;
-      expect(normalizeNestedBody(newBody)).toBe(oldBody);
+      const expected = oldBody
+        .replace(/^( +)await assertDevisDraftIsFresh/m,"$1await assertNewOrderClientTx(client,input.client_id);\n$1await assertDevisDraftIsFresh")
+        .replace("input.remise_globale ?? 0, input.total_ht ?? 0, input.total_ttc ?? 0,", 'orderType === "INTERNE" ? 0 : input.remise_globale ?? 0, 0, 0,')
+        .replace("input.remise_globale ?? 0,\n      input.total_ht ?? 0,\n      input.total_ttc ?? 0,", 'orderType === "INTERNE" ? 0 : input.remise_globale ?? 0,\n      0, // insertCommandeLignes computes both totals before any snapshot\n      0,')
+        .replace("fulfilment_mode: input.fulfilment_mode,\n    });", 'fulfilment_mode: input.fulfilment_mode,\n      skip_sale_price_reference: orderType === "INTERNE",\n    });');
+      expect(normalizeNestedBody(newBody)).toBe(expected);
     }
   });
 
@@ -147,6 +175,10 @@ describe("commande creation mechanical seam proof", () => {
     // their own actual-base proofs, and every other historical statement stays here.
     const excluded = new Set([
       "repoCreateCommandeDraftTx", "repoCreateCommandeNativeTx", "commandeCreationRepository",
+      // These writers now reconcile persisted lines or omit commercial
+      // fields from internal production. Covered by the PostgreSQL tests.
+      "insertCommandeLignes", "repoUpdateCommande", "repoDuplicateCommande", "createInternalContractDraft",
+      "CommandeCreationPdfHeader", "queueCommandeCreationPdf",
       "repoListCommandes", "sortColumn", "sortDirection", "buildListWhere", "ListWhere",
       "IncludeFlags", "includeFlags", "repoGetCommande",
       "repoEnsureCommandeWorkflowStatus", "repoApplyCommandeWorkflowMilestone",
@@ -189,6 +221,7 @@ describe("commande creation mechanical seam proof", () => {
         if ((ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement)) && (excluded.has(statement.name.text) || ownerNames.has(statement.name.text))) return false;
         if (ts.isVariableStatement(statement) && statement.declarationList.declarations.some(d => bindingNames(d.name).some(name => excluded.has(name) || ownerNames.has(name)))) return false;
         if (ts.isImportDeclaration(statement) && [
+          "order-workshop-priority", "order-client-eligibility.repository", "commande-amounts.repository", "commande-public-comment",
           "commande-creation-transaction.repository", "commande-list-read.repository", "commande-detail-read.repository",
           "client-contract-calls.repository", "client-contract-legacy.repository",
           "commande-workflow.repository",
@@ -200,7 +233,23 @@ describe("commande creation mechanical seam proof", () => {
         return true;
       }).map(statement => statement.getText(ast).replace(/\r\n/g, "\n"));
     };
-    expect(statementTexts(facade)).toEqual(statementTexts(base));
+    // The internal stock milestone extends the projection of known statuses.
+    expect(statementTexts(facade)).toEqual(statementTexts(
+      base.replace("'PRET_LIVRAISON','LIVRE'", "'PRET_LIVRAISON','MIS_EN_STOCK','LIVRE'")
+        // Allow only the intentional launch guards and the new component
+        // reservation contract. Keep the rest of each writer under comparison.
+        .replace('    if (orderType !== "INTERNE" && principalAffaireId === null) {',
+          '    // A replay of a launched order, including a split into an additional\n'+
+          '    // delivery affair, creates no new stock commitment or manufacturing order.\n'+
+          '    if (!existingLivraisons.length || recoveredInvalidPlanningState) {\n'+
+          '      await assertNewOrderClientTx(client, clientId);\n    }\n$&')
+        .replace("  const refByLine = new Map(refs.map((ref) => [ref.commande_ligne_id, ref] as const));\n  const stockLines = plan.lines.filter", "  await assertNewOrderClientTx(db, header.client_id);\n$&")
+        .replace(/    const plan = await computeCommandeAllocationPlan\(client, commandeId\);\n    const requiresConfirmation = [^\n]*\n    const lines = plan.lines;/, "    await assertNewOrderClientTx(client,commande.client_id);\n$&")
+        .replace("    if (!livraisonAffaireId) {\n      livraisonAffaireId = await createAffaire(client, {", "    await assertNewOrderClientTx(client,commande.client_id);\n$&")
+        .replace("'OF_COMPONENT',$4,$5::bigint,'ACTIVE',$6::uuid,$7::uuid,$8::uuid,", "'OF_COMPONENT',$4::uuid::text,$5::bigint,'ACTIVE',$6::uuid,$7::uuid,$8::uuid,")
+        .replace(/ON CONFLICT \(of_component_requirement_id, stock_batch_id\)\s+WHERE status = 'ACTIVE' AND of_component_requirement_id IS NOT NULL AND stock_batch_id IS NOT NULL\s+DO UPDATE SET updated_at = now\(\), updated_by = EXCLUDED.updated_by/,"ON CONFLICT DO NOTHING")
+        .replace("if (reservationId) componentReservationIds.push(reservationId);","if (!reservationId) throw new HttpError(409, 'ASSEMBLY_COMPONENT_STOCK_CHANGED', 'Ce composant a déjà été réservé. Relancez l’analyse des besoins.');\n      componentReservationIds.push(reservationId);")
+    ));
     for (const comment of ["Cutover-only transaction primitive.", "The ordinary customer-order creation writes, joined to the caller's transaction.", "@deprecated compatibility name for data-cutover callers."]) expect(facade).toContain(comment);
     const { binding } = creationBinding(facade);
     const names = binding.properties.map(property => {

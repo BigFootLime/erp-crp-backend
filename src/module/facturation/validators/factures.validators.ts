@@ -24,6 +24,7 @@ export const listFacturesQuerySchema = z.object({
   client_id: z.string().optional(),
   commande_id: z.coerce.number().int().positive().optional(),
   statut: factureStatus.optional(),
+  purpose: z.enum(["PAYMENT", "CREDIT"]).optional(),
   from: isoDate.optional(),
   to: isoDate.optional(),
   page: z.coerce.number().int().min(1).optional().default(1),

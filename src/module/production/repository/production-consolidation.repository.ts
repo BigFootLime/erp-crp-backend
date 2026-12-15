@@ -1,3 +1,4 @@
+import { consolidationDueDate } from "./consolidation-date.sql";
 import { shortfallSchemaAvailable } from "./production-shortfall.repository";
 import { PLANNED_OPERATION_DURATION_MINUTES_SQL } from "../domain/planned-operation-duration";
 import { committedOperationSql } from '../../planning/repository/committed-operation.sql';
@@ -68,7 +69,8 @@ async function readSources(
     await tx.query<ConsolidationSource>(
       `SELECT o.id::bigint::int AS id,o.numero,o.priority::text,o.client_id,o.article_id::text,upper(btrim(article.unite)) AS unit,o.piece_technique_id::text,o.piece_technique_version_id::text,
     o.technical_snapshot_sha256,o.technical_snapshot,o.quantite_lancee::float8,o.quantite_bonne::float8,o.quantite_rebut::float8,o.statut::text,o.technical_readiness,
-    o.updated_at::text,o.planning_wait_started_at::text,o.date_fin_prevue::text,o.parent_of_id::bigint::int,o.root_of_id::bigint::int,
+    o.updated_at::text,o.planning_wait_started_at::text,o.date_fin_prevue::text,
+        ${consolidationDueDate("o")}::text AS delivery_due_date,o.parent_of_id::bigint::int,o.root_of_id::bigint::int,
     (SELECT execution.result->'industrial_proposal'
        FROM public.industrial_proposal_executions execution
       WHERE execution.target_type='OF' AND execution.target_id=o.id::text
@@ -431,7 +433,7 @@ export async function repoCreateConsolidation(
           group.id,
           s.id,
           preview.allocations.find((a) => a.source_of_id === s.id)!.quantity,
-          s.date_fin_prevue,
+          preview.allocations.find((a) => a.source_of_id === s.id)!.due_date,
           s.updated_at,
         ],
       );
@@ -538,8 +540,17 @@ export async function repoGetConsolidation(id: string) {
       `SELECT c.*,o.numero,o.quantite_lancee::float8 AS launched_quantity,
     COALESCE((SELECT sum(a.quantity)::float8 FROM public.production_consolidation_allocations a WHERE a.consolidation_id=c.id AND a.state='ACTIVE'),0)::float8 AS allocated_good_quantity,
     o.updated_at::text AS producer_updated_at,o.statut::text AS producer_status,
-    COALESCE((SELECT jsonb_agg(jsonb_build_object('id',a.id,'source_of_id',a.source_of_id,'numero',s.numero,'quantity',a.quantity,'launched_quantity',s.quantite_lancee,'received_quantity',a.received_quantity,'due_date',a.due_date,'state',a.state) ORDER BY a.due_date,a.source_of_id)
-      FROM public.production_consolidation_allocations a JOIN public.ordres_fabrication s ON s.id=a.source_of_id WHERE a.consolidation_id=c.id),'[]'::jsonb) AS allocations
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('id',a.id,'source_of_id',a.source_of_id,'numero',s.numero,'quantity',a.quantity,'launched_quantity',s.quantite_lancee,'received_quantity',a.received_quantity,
+      'replacement_received',least(greatest(0,a.quantity-a.received_quantity),COALESCE((
+        SELECT sum(credit.quantity)
+        FROM public.production_shortfall_assignments assignment
+        JOIN public.production_shortfall_receipt_credits credit ON credit.assignment_id=assignment.id
+        WHERE assignment.finished_of_id=c.producer_of_id AND assignment.demand_of_id=a.source_of_id
+      ),0)),
+      'due_date',priority.due_date,'state',a.state) ORDER BY priority.due_date NULLS LAST,a.source_of_id)
+      FROM public.production_consolidation_allocations a JOIN public.ordres_fabrication s ON s.id=a.source_of_id
+       CROSS JOIN LATERAL (SELECT ${consolidationDueDate("s","a")} AS due_date) priority
+       WHERE a.consolidation_id=c.id),'[]'::jsonb) AS allocations
     FROM public.production_consolidations c JOIN public.ordres_fabrication o ON o.id=c.producer_of_id WHERE c.id=$1::uuid`,
       [id],
     )

@@ -286,6 +286,31 @@ ALTER TABLE public.gestion_outils_outil
   ADD COLUMN IF NOT EXISTS reference_fabricant text,
   ADD COLUMN IF NOT EXISTS designation_outil_cnc text;
 
+-- The production tool form writes these physical attributes even when they
+-- are left blank. Keep the isolated historical contract aligned for both
+-- creation and editing, including the two restricted value lists.
+ALTER TABLE public.gestion_outils_outil
+  ADD COLUMN IF NOT EXISTS profondeur_utile varchar(10)
+    CHECK (profondeur_utile IN ('3xd', '4xd', '5xd', '6xd', '8xd', '10xd', '12xd', 'court', 'long')),
+  ADD COLUMN IF NOT EXISTS matiere_usiner varchar(255),
+  ADD COLUMN IF NOT EXISTS utilisation varchar(255),
+  ADD COLUMN IF NOT EXISTS longueur_coupe numeric(10,2),
+  ADD COLUMN IF NOT EXISTS longueur_detalonnee numeric(10,2),
+  ADD COLUMN IF NOT EXISTS longueur_totale numeric(10,2),
+  ADD COLUMN IF NOT EXISTS diametre_nominal numeric(10,2),
+  ADD COLUMN IF NOT EXISTS diametre_queue numeric(10,2),
+  ADD COLUMN IF NOT EXISTS diametre_trou numeric(10,2),
+  ADD COLUMN IF NOT EXISTS diametre_detalonnee numeric(10,2),
+  ADD COLUMN IF NOT EXISTS angle_helice numeric(5,2),
+  ADD COLUMN IF NOT EXISTS angle_pointe numeric(5,2),
+  ADD COLUMN IF NOT EXISTS angle_filetage numeric(5,2),
+  ADD COLUMN IF NOT EXISTS norme_filetage varchar(50),
+  ADD COLUMN IF NOT EXISTS pas_filetage numeric(5,2),
+  ADD COLUMN IF NOT EXISTS type_arrosage varchar(20)
+    CHECK (type_arrosage IN ('Arr-bc', 'Arr-externe')),
+  ADD COLUMN IF NOT EXISTS type_entree varchar(50),
+  ADD COLUMN IF NOT EXISTS nombre_dents integer;
+
 DO $verify$
 DECLARE
   event_default text;

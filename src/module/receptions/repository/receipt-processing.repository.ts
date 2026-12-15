@@ -1,3 +1,4 @@
+import { treatmentExitProvenSql } from "./receipt-treatment-exit.sql";
 import { assertDeliveryNoteTx } from "./receipt-delivery-note.repository";
 import { readMissingReceiptDocuments } from "./receipt-subcontract-documents";
 import { acceptedSubcontractQuarantineSql, disposedSubcontractQuarantineSql, finishedSubcontractQuantitySql } from "./receipt-subcontract-stock-evidence";
@@ -80,6 +81,7 @@ export type ProcessingLine = {
   stocked: number;
   disposed: number;
   openNc: number;
+  treatmentExitProven?: boolean;
   isolatedForSupplierNc?: number;
   controlId: string | null;
   blocking: string[];
@@ -239,7 +241,13 @@ export async function readProcessingLine(
       : "Rattachez le retour aux lots expédiés du dossier de sous-traitance.";
     blocking.push(message);
   }
-  if (subcontract && row.openNc > 0) blocking.unshift("La non-conformité du retour doit être traitée par Qualité.");
+  if (subcontract?.linked && row.openNc>0 && await receiptTransferInstalled(tx)) {
+    row.treatmentExitProven = !!(await tx.query(
+      `SELECT ${treatmentExitProvenSql("l.id")} AS complete FROM public.reception_fournisseur_lignes l
+       JOIN public.receipt_processing_dispositions_1069 d ON d.receipt_line_id=l.id WHERE l.id=$1::uuid`,[lineId]
+    )).rows[0]?.complete;
+  }
+  if (subcontract && row.openNc > 0 && !row.treatmentExitProven) blocking.unshift("La non-conformité du retour doit être traitée par Qualité.");
   if (row.receiptStatus === "CANCELLED") blocking.push("Réception annulée.");
   if (row.packed > accepted + 0.000001)
     blocking.push(
@@ -292,12 +300,12 @@ export async function readProcessingLine(
     if (
       !row.reconciliationRequired &&
       row.receiptStatus !== "CANCELLED" &&
-      row.openNc === 0 &&
+      (row.openNc === 0 || (row.treatmentExitProven && !blocking.length)) &&
       Math.abs(row.stocked + transferred + row.disposed + finished - row.received) < 0.000001
     )
       progress.stage = "DONE";
     if (subcontract) {
-      // Keep the open NC in the blocked queue. Already sorted quantities
+      // While a physical disposition is pending, sorted quantities
       // physically in quarantine are not waiting for another inspection.
       progress.queues.TO_CONTROL = Math.max(0, progress.queues.TO_CONTROL - (row.isolatedForSupplierNc ?? 0));
       progress.queues.TO_PACK = 0;
@@ -664,6 +672,8 @@ export async function listProcessingLines(filters: ProcessingQuery, treatmentsOn
     const treatment = `EXISTS(SELECT 1 FROM public.reception_fournisseur_lignes l
       JOIN public.commande_fournisseur_ligne cl ON cl.id=l.commande_fournisseur_ligne_id
       WHERE l.id=v.id AND ${subcontractReturnOrderLineSql("cl")})`;
+    const awaitingNc = wip==='0' ? 'COALESCE(d.open_nc,0)>0'
+      : `(COALESCE(d.open_nc,0)>0 AND NOT ${treatmentExitProvenSql("v.id")})`;
     const stagePredicate: Record<string, string> = {
       TO_CONTROL: `CASE WHEN ${treatment} THEN NOT v.reconciliation_required AND COALESCE(d.open_nc,0)=0
         AND v.lot_status IS DISTINCT FROM 'BLOQUE' AND v.received>v.stocked+${accounted}+${disposed}
@@ -672,8 +682,8 @@ export async function listProcessingLines(filters: ProcessingQuery, treatmentsOn
       TO_PACK: `NOT ${treatment} AND v.policy='PIECES_CONTROLE_EMBALLAGE' AND v.accepted > v.packed+${accounted}`,
       TO_STOCK:
         `NOT ${treatment} AND LEAST(v.accepted,CASE WHEN v.policy='PIECES_CONTROLE_EMBALLAGE' THEN v.packed+${accounted} ELSE v.accepted END) > v.stocked+${accounted} AND (v.stock_managed OR v.receipt_tool_id IS NOT NULL)`,
-      DONE: `NOT v.reconciliation_required AND ((v.stocked+${accounted}+${disposed} >= v.received AND COALESCE(d.open_nc,0)=0) OR (NOT v.stock_managed AND v.receipt_tool_id IS NULL AND v.accepted>=v.received))`,
-      BLOCKED: `v.reconciliation_required OR COALESCE(d.open_nc,0)>0 OR v.lot_status='BLOQUE' OR v.packed>v.accepted
+      DONE: `NOT v.reconciliation_required AND ((v.stocked+${accounted}+${disposed} >= v.received AND NOT (${awaitingNc})) OR (NOT v.stock_managed AND v.receipt_tool_id IS NULL AND v.accepted>=v.received))`,
+      BLOCKED: `v.reconciliation_required OR ${awaitingNc} OR v.lot_status='BLOQUE' OR v.packed>v.accepted
         OR CASE WHEN ${treatment} THEN NOT EXISTS(SELECT 1 FROM public.reception_subcontract_origins b WHERE b.receipt_line_id=v.id)
           ELSE EXISTS(SELECT 1 FROM public.reception_fournisseur_lignes r WHERE r.id=v.id AND r.receipt_quality_required
             AND (r.lot_id IS NULL OR v.lot_status IN('EN_ATTENTE','QUARANTAINE') OR NOT EXISTS(SELECT 1 FROM public.quality_control q WHERE q.lot_id=r.lot_id AND q.reception_ligne_id=r.id AND q.trigger_type='RECEPTION'))) END`,

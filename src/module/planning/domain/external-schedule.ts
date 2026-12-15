@@ -4,8 +4,8 @@ import type { ExternalServicePreparation, SubcontractFlow } from "../../subcontr
 type ProjectionOrder = Pick<SubcontractFlow,"orderLineId"|"supplierId"|"supplierName"|"planned"|"returned"|"released"|"lastReturnAt"|"promisedDate"|"departedAt">
   & { availabilityStartAt?: string; leadDays?: number | null };
 
-export function projectableExternalOrders(external: Pick<NonNullable<CentralTask["external"]>,"packages"|"supplierMaterialOrders">): ProjectionOrder[] {
-  return [...external.packages,...(external.supplierMaterialOrders??[]).map(order=>({
+export function projectableExternalOrders(external: Pick<NonNullable<CentralTask["external"]>,"packages"|"supplierMaterialOrders"|"acknowledgedServices">): ProjectionOrder[] {
+  return [...external.packages,...[...(external.supplierMaterialOrders??[]),...(external.acknowledgedServices??[])].map(order=>({
     ...order,departedAt:null,availabilityStartAt:order.sentAt,
   }))];
 }
@@ -143,7 +143,7 @@ function preparedCompletion(packages:ProjectionOrder[],quantity:number,earliest:
     }
     if(packaged>=quantity)continue;
     const calendar=resources.find(r=>r.id==='supplier:'+preparation.supplierId);
-    if(!calendar||!calendar.availability.length) {issues.push(`${preparation.supplierName} : calendrier à définir.`);continue;}
+    if(!calendar||(!preparation.due&&!calendar.availability.length)) {issues.push(`${preparation.supplierName} : calendrier à définir.`);continue;}
     const start=new Date(Math.max(Date.parse(earliest),Date.parse(now))).toISOString();
     let end:string|null=null;
     if(preparation.due)end=promiseEnd(preparation.due,calendar.timezone);

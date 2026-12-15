@@ -28,6 +28,8 @@ export type ListProductionGroupsQueryDTO = z.infer<typeof listProductionGroupsQu
 
 export const createProductionGroupBodySchema = z
   .object({
+    affaire_ids: z.array(z.coerce.number().int().positive()).optional(),
+    of_ids: z.array(z.coerce.number().int().positive()).optional(),
     code: z.preprocess(emptyStringToUndefined, z.string().trim().min(1).max(120)).optional(),
     client_id: z.preprocess(emptyStringToNull, z.string().trim().min(1).max(120)).optional().nullable(),
     piece_technique_id: z.preprocess(emptyStringToNull, z.string().guid()).optional().nullable(),

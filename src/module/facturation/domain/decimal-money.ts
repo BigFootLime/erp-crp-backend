@@ -69,12 +69,6 @@ function assertPercent(value: bigint, label: string): void {
   }
 }
 
-function roundScale(value: bigint, fromScale: number, toScale: number): bigint {
-  if (fromScale === toScale) return value;
-  if (fromScale < toScale) return value * pow10(toScale - fromScale);
-  return divideHalfUp(value, pow10(fromScale - toScale));
-}
-
 export function computeExactLineTotals(line: ExactLineInput): ExactLineTotals {
   const quantity = parseDecimal(line.quantity, QUANTITY_SCALE, "Quantité");
   const price = parseDecimal(line.unitPriceExTax, PRICE_SCALE, "Prix unitaire HT");
@@ -85,11 +79,12 @@ export function computeExactLineTotals(line: ExactLineInput): ExactLineTotals {
   assertPercent(discount, "Remise");
   assertPercent(taxRate, "Taux de taxe");
 
-  const rawExTax = divideHalfUp(
+  // Divide once at cent precision. Rounding the intermediate amount to
+  // quantity+price scale first can lift 0.004999995 to a whole cent.
+  const totalExTaxCents = divideHalfUp(
     quantity * price * (PERCENT_DENOMINATOR - discount),
-    PERCENT_DENOMINATOR
+    PERCENT_DENOMINATOR * pow10(QUANTITY_SCALE + PRICE_SCALE - MONEY_SCALE)
   );
-  const totalExTaxCents = roundScale(rawExTax, QUANTITY_SCALE + PRICE_SCALE, MONEY_SCALE);
   const taxCents = divideHalfUp(totalExTaxCents * taxRate, PERCENT_DENOMINATOR);
   return {
     totalExTax: formatDecimal(totalExTaxCents, MONEY_SCALE),

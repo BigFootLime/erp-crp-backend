@@ -1,3 +1,5 @@
+import { HttpError } from "../../../utils/httpError";
+import { validTariffPeriod } from "../validators/tarification.validators";
 import pool from "../../../config/database";
 import type { ClientLite } from "../types/shared.types";
 import type { Paginated, TarificationClient, TarificationClientListItem } from "../types/tarification.types";
@@ -231,18 +233,44 @@ export async function repoUpdateTarificationClient(id: number, input: UpdateTari
   if (input.valid_to !== undefined) sets.push(`valid_to = ${push(input.valid_to)}::date`);
 
   if (sets.length === 0) return null;
-  sets.push(`updated_at = now()`);
+  sets.push(`updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')`);
 
-  const sql = `
-    UPDATE tarification_client
-    SET ${sets.join(", ")}
-    WHERE id = $1
-    RETURNING id::text AS id
-  `;
-  const res = await pool.query<{ id: string }>(sql, values);
-  const row = res.rows[0] ?? null;
-  if (!row) return null;
-  return { id: toInt(row.id, "tarification_client.id") };
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const current = (await client.query<{ updated_at: string; valid_from: string | null; valid_to: string | null }>(
+      `SELECT updated_at::text AS updated_at, valid_from::text AS valid_from, valid_to::text AS valid_to
+       FROM tarification_client WHERE id=$1 FOR UPDATE`, [id],
+    )).rows[0];
+    if (!current) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+    // Compare the exact server value (including the PostgreSQL microseconds)
+    // which was loaded with the fields, before merging a partial update.
+    if (input.expected_updated_at !== current.updated_at) {
+      throw new HttpError(409, "TARIFF_VERSION_CONFLICT", "Ce tarif a été modifié dans un autre onglet ou par un autre utilisateur. Votre saisie est conservée.");
+    }
+    if (!validTariffPeriod({
+      valid_from: input.valid_from === undefined ? current.valid_from : input.valid_from,
+      valid_to: input.valid_to === undefined ? current.valid_to : input.valid_to,
+    })) {
+      throw new HttpError(422, "TARIFF_PERIOD_INVALID", "La fin de validité doit être égale ou postérieure à la date de début.", { field: "valid_to" });
+    }
+    const result = await client.query<{ id: string }>(
+      `UPDATE tarification_client SET ${sets.join(", ")} WHERE id=$1 RETURNING id::text AS id`,
+      values,
+    );
+    if (!result.rows[0]) throw new Error("TARIFF_UPDATE_FAILED");
+    const updatedId = toInt(result.rows[0].id, "tarification_client.id");
+    await client.query("COMMIT");
+    return { id: updatedId };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function repoDeleteTarificationClient(id: number) {

@@ -17,6 +17,8 @@ export function prepareContractReplenishmentWithIntents(input: {
   allAllocations: readonly ContractCoverageAllocation[]; intents: readonly ContractReplenishmentOpenIntent[];
 }) {
   const { report } = input;
+  const mismatch = report.issues.find(issue => issue.code === 'FIRM_RESERVATION_REVIEW_REQUIRED');
+  if (mismatch) throw new HttpError(409, 'CONTRACT_REPLENISHMENT_RESERVATION_REVIEW_REQUIRED', mismatch.message);
   const selected = input.allDemands.filter(demand => demand.contract_id === report.contract_id);
   const selectedById = new Map(selected.map(demand => [demand.id, demand]));
   const selectedIds = new Set(selectedById.keys());

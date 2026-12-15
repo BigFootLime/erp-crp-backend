@@ -53,6 +53,7 @@ export async function readFinanceDraftInput(tx:Pick<PoolClient,"query">,kind:"FA
     ${invoice?`COALESCE((SELECT jsonb_agg(jsonb_build_object('dueDate',due.due_date::text,'label',due.label,'amount',due.amount_due::numeric(18,2)::text)
       ORDER BY due.due_date,due.id) FROM public.facture_echeance due WHERE due.facture_id=record.id),'[]'::jsonb)`:"'[]'::jsonb"} AS due_dates,
     COALESCE((SELECT jsonb_agg(jsonb_build_object('designation',line.designation,'codePiece',line.code_piece,
+      ${invoice?"'deliveryReference',line.snapshot_json->'delivery_reference',":""}
       'quantity',line.quantite::numeric(18,3)::text,'unit',line.unite,'unitPriceExTax',line.prix_unitaire_ht::numeric(18,4)::text,
       'discountPercent',COALESCE(line.remise_ligne,0)::numeric(9,4)::text,'taxRatePercent',COALESCE(line.taux_tva,0)::numeric(9,4)::text,
       'totalExTax',line.total_ht::numeric(18,2)::text,'taxAmount',COALESCE(line.tax_amount,line.total_ttc-line.total_ht)::numeric(18,2)::text,

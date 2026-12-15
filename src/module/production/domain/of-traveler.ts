@@ -70,7 +70,7 @@ export function buildOfTraveler(source: unknown) {
         ],
         notes: of.technical_hash
           ? "Les références techniques proviennent du dossier figé de cet OF. Les quantités et les visas représentent l’exécution enregistrée au moment de cette édition."
-          : "OF historique : aucun dossier technique gelé n’est disponible. Les références historiques ne constituent pas une preuve d’indice applicable.",
+          : "Aucun dossier technique figé. Vérifiez la préparation et l’indice applicable avant de lancer la fabrication.",
       },
       {
         title: "Opérations et quantités nettes — corrections incluses",

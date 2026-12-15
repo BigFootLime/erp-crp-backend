@@ -39,7 +39,7 @@ export async function readPlanningProcurementTx(tx:Pick<PoolClient,'query'>,ofId
   LEFT JOIN public.subcontract_purchase_origins origin ON origin.line_id=l.id
   LEFT JOIN public.commande_fournisseur_ligne_besoin b ON b.ligne_id=l.id AND NOT b.annule
   WHERE (l.of_id=$1 OR b.besoin_of_id=$1 OR origin.of_id=$1) AND l.statut_ligne='ACTIVE' AND c.statut<>'ANNULEE' ORDER BY l.id`,[ofId]);
- const offers=(await tx.query<{id:string;article_id:string;supplier_id:string;label:string;unit:string;stock_unit:string|null;coefficient:number|null;currency:string;price:number|null;moq:number|null;pack:number|null}>(`SELECT c.id::text,c.article_id::text,c.fournisseur_id::text AS supplier_id,COALESCE(f.nom,f.raison_sociale)||' · '||c.unite AS label,c.unite AS unit,c.unite_stock AS stock_unit,c.coef_conversion::float8 AS coefficient,c.devise AS currency,c.prix_unitaire::float8 AS price,c.moq::float8 AS moq,c.lot_achat::float8 AS pack
+ const offers=(await tx.query<{id:string;article_id:string;supplier_id:string;label:string;unit:string;stock_unit:string|null;coefficient:number|null;currency:string;price:number|null;moq:number|null;pack:number|null;reference:string|null;delay:number|null;version:string}>(`SELECT c.id::text,c.reference_fournisseur AS reference,c.delai_jours AS delay,c.updated_at::text AS version,c.article_id::text,c.fournisseur_id::text AS supplier_id,COALESCE(f.nom,f.raison_sociale)||' · '||c.unite AS label,c.unite AS unit,c.unite_stock AS stock_unit,c.coef_conversion::float8 AS coefficient,c.devise AS currency,c.prix_unitaire::float8 AS price,c.moq::float8 AS moq,c.lot_achat::float8 AS pack
   FROM public.fournisseur_catalogue c JOIN public.fournisseurs f ON f.id=c.fournisseur_id WHERE c.actif AND f.actif IS NOT FALSE AND COALESCE(f.status,'') NOT IN ('archive','inactif')
   AND (c.valid_from IS NULL OR c.valid_from<=current_date) AND(c.valid_to IS NULL OR c.valid_to>=current_date)
   AND c.article_id=ANY($1::uuid[]) ORDER BY c.updated_at DESC,c.id`,[[...new Set([...material.needs.flatMap(n=>n.articleId?[n.articleId]:[]),...service.purchases.flatMap(p=>p.article_id?[p.article_id]:[])])]])).rows;
@@ -63,7 +63,7 @@ export async function readPlanningProcurementTx(tx:Pick<PoolClient,'query'>,ofId
     dimensions:need.requirements.dimensions,unitsPerBlank:need.debitRule.unitsPerBlank,kerfPerBlank:need.debitRule.kerfPerBlank,piecesPerBlank:need.debitRule.piecesPerBlank??1,
     newDefinition:canReviewMaterial(need),needsDefinition:!need.reviewed&&!canReviewMaterial(need),barReview:need.purchaseRequiresBarReview,
     customer:need.supplyMode==='CUSTOMER',futurePurchase:need.futureSupplies.some(s=>!s.reasons.length&&s.available>0)}}:{}),
-   missing:Math.max(0,need.purchaseMissing),supplierId:need.supplierId,catalogueId:saved?saved.catalogueId:need.catalog?.id??offers.find(o=>o.article_id===need.articleId&&o.supplier_id===need.supplierId&&matchesMaterialUnit(o,need.unit))?.id??null,due:saved?.due??(need.purchaseMissing>0?defaultProcurementDay(lines.filter(l=>l.source_ref===need.key).map(l=>l.created_at).sort()[0]??new Date().toISOString()):null),
+   missing:Math.max(0,need.purchaseMissing),supplierId:need.supplierId,catalogueId:saved?saved.catalogueId:need.catalog?.id??offers.find(o=>o.article_id===need.articleId&&o.supplier_id===need.supplierId&&matchesMaterialUnit(o,need.unit))?.id??null,due:saved?.due??(need.purchaseMissing>0?defaultProcurementDay(lines.filter(l=>l.source_ref===need.key).map(l=>l.created_at).sort()[0]??new Date().toISOString(),pending?.snapshot.delay??need.catalog?.delai_jours??undefined):null),
    ...(pending?{materialNeed:{id:pending.id,status:pending.status==='RFQ'?'RFQ':'OPEN',
     quantity:pending.snapshot.quantity,unit:pending.snapshot.unit,rfqId:pending.rfqId}}:{}),
    actions:need.blockers,articleId:need.articleId,needId:need.id,destinationId:need.destinationId,currency:need.currency,price:need.price,orders:linked(need.key),
@@ -141,7 +141,7 @@ export async function savePlanningProcurementTx(tx:PoolClient,ofId:number,body:z
    const anchor=current.lines.filter(l=>l.source_ref===entry.sourceRef).map(l=>l.created_at).sort()[0]??new Date().toISOString();
    const physicalNeed=current.material.needs.find(n=>n.key===entry.sourceRef);
    const awaitingMaterial=entry.kind==='MATIERE'&&physicalNeed&&physicalNeed.required>physicalNeed.consumed+physicalNeed.reserved;
-   if(awaitingMaterial&&!input.due)input={...input,due:defaultProcurementDay(anchor)};
+   if(awaitingMaterial&&!input.due)input={...input,due:defaultProcurementDay(anchor,offer?.delay??undefined)};
    if(awaitingMaterial&&input.due&&input.due!==entry.due&&input.due<parisDay(new Date(Date.parse(anchor)+86400000).toISOString()))throw new HttpError(422,'MATERIAL_FORECAST_TOO_EARLY','Prévoir au minimum 24 h après l’enregistrement du besoin matière.');
    if(entry.missing>0&&current.material.technicalHash&&!(body.deferMaterialPurchase&&entry.kind==='MATIERE')){
     const materialNeed=entry.kind==='MATIERE'?current.material.needs.find(n=>n.key===entry.sourceRef):undefined;
@@ -166,7 +166,8 @@ export async function savePlanningProcurementTx(tx:PoolClient,ofId:number,body:z
      const quantity=purchase?.ordered??entry.missing;
      const line={ofId,sourceRef:entry.sourceRef,needId:entry.needId,articleId:entry.articleId!,designation:entry.label,
       supplierId:input.supplierId,...(need&&entry.unit?{stockUnit:entry.unit,coefficient}:{}),currency:lastPrice?.currency??offer?.currency??(input.supplierId===entry.supplierId?entry.currency:'EUR'),destinationId:entry.destinationId,unit:unit!,quantity,assigned:entry.kind==='MATIERE'?entry.missing:0,price:lastPrice?.price??offer?.price??(input.supplierId===entry.supplierId?entry.price:null),due:input.due,
-      catalogueId:offer?.id,operation:entry.operationId?current.material.operations.find(o=>o.id===entry.operationId)?.label??entry.label:entry.label,requirements:need?[need.requirements.grade,need.requirements.condition,...need.requirements.certificates,...need.requirements.manualChecks,...Object.entries(need.requirements.dimensions).map(([key,value])=>`${key}: ${value} mm minimum`)].filter((v):v is string=>!!v):[],
+      catalogueId:offer?.id,catalogueVersion:offer?.version,supplierReference:offer?.reference,delay:offer?.delay,
+      operation:entry.operationId?current.material.operations.find(o=>o.id===entry.operationId)?.label??entry.label:entry.label,requirements:need?[need.requirements.grade,need.requirements.condition,...need.requirements.certificates,...need.requirements.manualChecks,...Object.entries(need.requirements.dimensions).map(([key,value])=>`${key}: ${value} mm minimum`)].filter((v):v is string=>!!v):[],
      };
      if(need){
       const id=await saveMaterialPurchaseNeedTx(tx,{...line,technicalVersion:current.material.technicalVersion,

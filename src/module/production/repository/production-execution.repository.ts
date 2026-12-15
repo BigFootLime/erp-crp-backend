@@ -1,4 +1,7 @@
+import { readSeriesPhases, individualOperationConflict, type SeriesPhase } from "./machining-series.repository"
 import { previewCutClosure } from "../domain/blank-coverage";
+import {assertAssemblyFinish} from "../domain/assembly-output"
+import { resumablePauseSql } from "./execution-pause.sql";
 import { INDEPENDENT_OF_SQL } from "./independent-of.sql";
 import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
 import {syncProvisionalSubcontractDraftsTx} from '../../subcontract/subcontract-draft-sync.repository';
@@ -396,6 +399,7 @@ const EXECUTION_SELECT = `
     o.statut::text                    AS of_statut,
     p.operation_id::text              AS operation_id,
     op.phase                          AS operation_phase,
+    to_jsonb(op)->>'machining_series_leader_id' AS series_owner,
     op.designation                    AS operation_designation,
     op.status::text                   AS operation_status,
     op.temps_total_planned::float8    AS operation_temps_planned,
@@ -441,6 +445,7 @@ function operatorLabel(row: {
 function mapExecutionRow(row: Record<string, any>) {
   return {
     id: row.id as string,
+    ...(row.series_owner ? {series_owner:String(row.series_owner)} : {}),
     status: row.status as string,
     time_type: row.time_type as string,
     activity: {
@@ -869,12 +874,8 @@ export async function repoOperatorBoard(params: {
   const active = await pool.query(`${EXECUTION_SELECT} WHERE p.operator_user_id = $1::int AND p.status = 'RUNNING'`, [
     params.operatorUserId,
   ]);
-  const paused=await pool.query(`${EXECUTION_SELECT} WHERE p.operator_user_id=$1::int AND p.status='DONE' AND p.validated_at IS NULL
-    AND o.statut IN ('EN_COURS','EN_PAUSE') AND op.status<>'DONE'
-    AND NOT ${subcontractOperationSql("op", "o")}
-    AND($2::bigint IS NULL OR p.of_id=$2::bigint) AND($3::uuid IS NULL OR p.operation_id=$3::uuid)
-    AND(SELECT e.event_type FROM public.production_pointage_events e WHERE e.pointage_id=p.id ORDER BY e.created_at DESC,e.id DESC LIMIT 1)='PAUSE'
-    AND NOT EXISTS(SELECT 1 FROM public.production_pointages successor WHERE successor.previous_segment_id=p.id)
+  const paused=await pool.query(`${EXECUTION_SELECT} WHERE p.operator_user_id=$1::int AND ${resumablePauseSql}
+    AND ($2::bigint IS NULL OR p.of_id=$2::bigint) AND ($3::uuid IS NULL OR p.operation_id=$3::uuid)
     ORDER BY p.end_ts DESC,p.id LIMIT 25`,[params.operatorUserId,params.query.of_id??null,params.query.operation_id??null]);
 
   // Opérations réellement pointables : OF exécutable, opération non terminée
@@ -896,6 +897,7 @@ export async function repoOperatorBoard(params: {
     `
       SELECT
         op.id::text                     AS operation_id,
+        to_jsonb(op)->>'machining_series_leader_id' AS series_owner,
         op.phase,
         op.designation,
         op.status::text                 AS status,
@@ -919,7 +921,7 @@ export async function repoOperatorBoard(params: {
         )                               AS has_pending_predecessor,
         EXISTS (
           SELECT 1 FROM public.production_pointages act
-          WHERE act.operation_id = op.id AND act.status = 'RUNNING'
+          WHERE act.operation_id = COALESCE((to_jsonb(op)->>'machining_series_leader_id')::uuid,op.id) AND act.status = 'RUNNING'
         )                               AS has_active_execution
       FROM public.of_operations op
       JOIN public.ordres_fabrication o ON o.id = op.of_id
@@ -943,6 +945,7 @@ export async function repoOperatorBoard(params: {
     paused:paused.rows.map(mapExecutionRow),
     candidates: candidates.rows.map((r) => ({
       operation_id: r.operation_id as string,
+      ...(r.series_owner ? {series_owner:String(r.series_owner)} : {}),
       phase: Number(r.phase),
       designation: r.designation as string,
       status: r.status as string,
@@ -977,7 +980,7 @@ export async function repoOperatorBoard(params: {
  */
 async function lockExecutionContext(
   tx: DbQueryer,
-  params: { of_id: number; operation_id?: string | null; operator_user_id: number; machine_id?: string | null }
+  params: { of_id: number; operation_id?: string | null; operator_user_id: number; machine_id?: string | null; expectedSeriesOwner?:string }
 ) {
   const ofRes = await tx.query<{ id: string; statut: string; quantite_lancee: number }>(
     `SELECT id::text AS id, statut::text AS statut, quantite_lancee::float8 AS quantite_lancee
@@ -991,9 +994,10 @@ async function lockExecutionContext(
 
   let operation: { id: string; status: string; phase: number; of_id: string; poste_id:string|null; machine_id:string|null } | null = null;
   if (params.operation_id) {
-    const opRes = await tx.query<{ id: string; status: string; phase: number; of_id: string; poste_id:string|null; machine_id:string|null; external: boolean }>(
+    const opRes = await tx.query<{ id: string; status: string; phase: number; of_id: string; poste_id:string|null; machine_id:string|null; external: boolean; series_owner:string|null }>(
       `
         SELECT op.id::text AS id, op.status::text AS status, op.phase, op.of_id::text AS of_id, op.machine_id::text AS machine_id, op.poste_id::text AS poste_id,
+        to_jsonb(op)->>'machining_series_leader_id' AS series_owner,
                ${subcontractOperationSql("op", "o")} AS external
         FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id
         WHERE op.id = $1::uuid
@@ -1015,6 +1019,7 @@ async function lockExecutionContext(
         "Cette opération n'appartient pas à l'ordre de fabrication indiqué."
       );
     }
+    if((opRes.rows[0].series_owner ?? null)!==(params.expectedSeriesOwner ?? null)) individualOperationConflict();
     if (opRes.rows[0].external) {
       throw new HttpError(409, "SUBCONTRACT_ORDER_MANAGED",
         "Les quantités et la fin de cette opération sont enregistrées par la commande de traitement.");
@@ -1126,6 +1131,45 @@ async function assertMachineAvailable(tx: DbQueryer, machineId: string | null | 
   }
 }
 
+async function resolveSeries(tx: DbQueryer, ofId:number, operationId:string | null | undefined, groupId:string) {
+  const phase = (await readSeriesPhases(tx,[ofId])).find(row => row.groupId===groupId &&
+    row.baseOfId===ofId && row.leader===operationId)
+  if(!phase) throw new HttpError(409,"MACHINING_SERIES_CHANGED","La série a changé. Actualisez les deux OF.")
+  return phase
+}
+
+async function checkSeriesClock(tx:DbQueryer, phase:SeriesPhase, machineId:string|null, starting:boolean) {
+  const current = (await tx.query<{available:boolean; open_clock:boolean}>(`
+    SELECT EXISTS (
+      SELECT 1 FROM public.planning_events e JOIN public.of_operations a ON a.id=e.of_operation_id
+      JOIN public.of_operations b ON b.id=$2::uuid
+      WHERE e.of_operation_id=$1::uuid AND e.archived_at IS NULL AND e.status NOT IN ('DONE','CANCELLED')
+        AND e.machine_id=$3::uuid AND a.machine_id=e.machine_id AND b.machine_id=e.machine_id
+        AND (to_jsonb(a)->>'machining_series_leader_id')::uuid=a.id
+        AND (to_jsonb(b)->>'machining_series_leader_id')::uuid=a.id
+        AND a.status IN ('TODO','RUNNING') AND b.status IN ('TODO','RUNNING')
+    ) AS available, EXISTS (
+      SELECT 1 FROM public.production_pointages p
+      WHERE p.operation_id IN ($1::uuid,$2::uuid) AND (p.status='RUNNING' OR (${resumablePauseSql}))
+    ) AS open_clock`,[phase.leader,phase.follower,machineId])).rows[0]
+  if (!current?.available) throw new HttpError(409,"MACHINING_SERIES_NOT_PLANNED","Planifiez les deux OF sur le même créneau et la même machine.")
+  if(starting && current.open_clock) throw new HttpError(409,"MACHINING_SERIES_CLOCK_EXISTS","La série a déjà un pointage en cours ou en pause.")
+}
+
+async function authorizeSecondOperation(
+  tx:PoolClient, phase:SeriesPhase, operatorId:number, machineId:string|null, warnings:string[]|undefined, starting:boolean
+) {
+  const authorization=await assertMaterialOperationStartTx(tx,phase.additionalOfId,phase.follower,undefined,machineId,warnings)
+  const {of,operation}=await lockExecutionContext(tx,{
+    of_id:phase.additionalOfId,operation_id:phase.follower,operator_user_id:operatorId,machine_id:machineId,
+    expectedSeriesOwner:phase.leader,
+  })
+  if(!authorization) assertOfExecutable(of.statut)
+  assertOperationExecutable(operation)
+  await checkSeriesClock(tx,phase,machineId,starting)
+  return {ofId:phase.additionalOfId,operation,authorization}
+}
+
 /* -------------------------------------------------------------------------- */
 /* Démarrage d'un segment                                                     */
 /* -------------------------------------------------------------------------- */
@@ -1160,6 +1204,11 @@ export async function repoStartExecution(params: {
       return existing;
     }
 
+    if(params.body.machining_group_id) await client.query("SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE")
+    const phase=params.body.machining_group_id
+      ? await resolveSeries(client,params.body.of_id,params.body.operation_id,params.body.machining_group_id)
+      : null
+    if(phase && (params.body.start_ts||params.body.reopen_empty_operation||!["SETUP","PRODUCTION"].includes(params.body.activity_code))) individualOperationConflict()
     const reopen = params.body.reopen_empty_operation === true;
     if (reopen && (params.body.activity_code !== "PRODUCTION" || params.body.start_ts))
       throw new HttpError(409, "OPERATION_REOPEN_UNAVAILABLE", "Reprenez cette découpe en production à l’heure actuelle.");
@@ -1173,6 +1222,7 @@ export async function repoStartExecution(params: {
       operation_id: params.body.operation_id ?? null,
       operator_user_id: params.operatorUserId,
       machine_id: assignedMachine,
+      expectedSeriesOwner:phase?.leader,
     });
 
     const assignedPoste = await resolveExecutionWorkstation(client, operation, assignedMachine, params.body.poste_id);
@@ -1181,6 +1231,8 @@ export async function repoStartExecution(params: {
       throw new HttpError(409, "OPERATION_REOPEN_UNAVAILABLE", "Cette découpe a déjà changé d’état.");
     if (!reopen) assertOperationExecutable(operation);
     await assertMachineAvailable(client, params.body.machine_id??operation?.machine_id);
+    const second=phase ? await authorizeSecondOperation(client,phase,params.operatorUserId,assignedMachine,
+      params.body.acknowledged_warning_codes??[],true) : null;
 
     const activity = await loadActivity(client, params.body.activity_code);
     assertReasonProvided(activity, params.body.comment ?? params.body.retroactive_reason ?? null);
@@ -1216,6 +1268,7 @@ export async function repoStartExecution(params: {
       activity_code: activity.code,
       activity_label: activity.label,
       material_authorization: materialAuthorization,
+      ...(phase ? {machining_series:phase,additional_authorization:second?.authorization} : {}),
     };
 
     const sessionId = params.sessionId ?? null;
@@ -1282,6 +1335,7 @@ export async function repoStartExecution(params: {
       new_values: {
         of_id: params.body.of_id,
         operation_id: params.body.operation_id ?? null,
+        ...(phase ? {machining_series:phase} : {}),
         machine_id: assignedMachine,
         activity_code: activity.code,
         operator_user_id: params.operatorUserId,
@@ -1290,36 +1344,39 @@ export async function repoStartExecution(params: {
       note: params.body.retroactive_reason ?? params.body.for_other_reason ?? null,
     });
 
+    for(const entry of [{ofId:params.body.of_id,operation,authorization:materialAuthorization},...(second?[second]:[])]) {
+      const {ofId,operation:target,authorization}=entry;
     // With the material workflow, Complet prepares the dossier and this real,
-    // guarded operation start enters fabrication. Legacy dossiers keep their
-    // previous explicit-release policy.
-    if (materialAuthorization) {
-      // Keep the existing immutable manufacturing-entry ledger. This decision
-      // records the operator's first real start and its operation/quantity scope;
-      // it does not authorize every later operation of the OF.
-      await client.query(`INSERT INTO public.of_release_decisions(of_id,decision,override,evidence,decided_by)
-        SELECT o.id,'RELEASED',false,jsonb_build_object('scope','OPERATION_START','pointage_id',$2::text,
-          'operation_authorization',$3::jsonb,'dossier_validation_id',v.id::text),$4
-        FROM public.ordres_fabrication o JOIN public.of_dossier_validations v ON v.of_id=o.id AND v.invalidated_at IS NULL
-        WHERE o.id=$1 AND o.statut IN ('BROUILLON','PLANIFIE')
-        ON CONFLICT(of_id) DO NOTHING`,[params.body.of_id,id,JSON.stringify(materialAuthorization),params.audit.user_id]);
-      await client.query(`UPDATE public.ordres_fabrication
-      SET statut='EN_COURS'::public.of_status,date_lancement_reelle=COALESCE(date_lancement_reelle,CURRENT_DATE),updated_at=now(),updated_by=$2
-      WHERE id=$1 AND statut IN ('BROUILLON','PLANIFIE','EN_PAUSE')`,[params.body.of_id,params.audit.user_id]);
-    }
+      // guarded operation start enters fabrication. Legacy dossiers keep their
+      // previous explicit-release policy.
+      if (authorization) {
+        // Keep the existing immutable manufacturing-entry ledger. This decision
+        // records the operator's first real start and its operation/quantity scope;
+        // it does not authorize every later operation of the OF.
+        await client.query(`INSERT INTO public.of_release_decisions(of_id,decision,override,evidence,decided_by)
+          SELECT o.id,'RELEASED',false,jsonb_build_object('scope','OPERATION_START','pointage_id',$2::text,
+            'operation_authorization',$3::jsonb,'dossier_validation_id',v.id::text),$4
+          FROM public.ordres_fabrication o JOIN public.of_dossier_validations v ON v.of_id=o.id AND v.invalidated_at IS NULL
+          WHERE o.id=$1 AND o.statut IN ('BROUILLON','PLANIFIE')
+          ON CONFLICT(of_id) DO NOTHING`,[ofId,id,JSON.stringify(authorization),params.audit.user_id]);
+        await client.query(`UPDATE public.ordres_fabrication
+        SET statut='EN_COURS'::public.of_status,date_lancement_reelle=COALESCE(date_lancement_reelle,CURRENT_DATE),updated_at=now(),updated_by=$2
+        WHERE id=$1 AND statut IN ('BROUILLON','PLANIFIE','EN_PAUSE')`,[ofId,params.audit.user_id]);
+      }
 
-    if (operation && operation.status !== "RUNNING") {
-      await client.query(
-        `
-          UPDATE public.of_operations
-          SET status = 'RUNNING'::of_operation_status,
-              started_at = COALESCE(started_at, now()),
-              ended_at = NULL,
-              updated_at = now()
-          WHERE id = $1::uuid
-        `,
-        [operation.id]
-      );
+      if (target && target.status !== "RUNNING") {
+        await client.query(
+          `
+            UPDATE public.of_operations
+            SET status = 'RUNNING'::of_operation_status,
+                started_at = COALESCE(started_at, now()),
+                ended_at = NULL,
+                updated_at = now()
+            WHERE id = $1::uuid
+          `,
+          [target.id]
+        );
+      }
     }
 
     await insertAuditLog(client, params.audit, {
@@ -1333,6 +1390,7 @@ export async function repoStartExecution(params: {
         activity_code: activity.code,
         operator_user_id: params.operatorUserId,
         on_behalf: params.operatorUserId !== params.audit.user_id,
+        ...(phase ? {machining_series:phase} : {}),
         ...(reopen ? { reopened_empty_cut: true, previous_status: "DONE" } : {}),
       },
     });
@@ -1340,6 +1398,7 @@ export async function repoStartExecution(params: {
     await storeIdempotentResponse(client, params.idempotencyKey, { id });
     await params.transactionHooks?.beforeCommit(client, { id });
     if (materialAuthorization) await reconcileCommandeForOf(client, params.body.of_id, params.audit.user_id);
+    if (second?.authorization) await reconcileCommandeForOf(client, second.ofId, params.audit.user_id);
     await client.query("COMMIT");
 
     const created = await repoGetExecution({ id });
@@ -1564,8 +1623,20 @@ export async function repoTransitionSegment(params: {
     }
 
     if(params.kind==='RESUME'||params.kind==='CHANGE'){
-      const hint=(await client.query<{of_id:number;operation_id:string|null;machine_id:string|null}>('SELECT of_id::int,operation_id::text,machine_id::text FROM public.production_pointages WHERE id=$1::uuid',[params.id])).rows[0];
-      if(hint)await assertMaterialOperationStartTx(client,hint.of_id,hint.operation_id,undefined,'machine_id' in params.body?params.body.machine_id:hint.machine_id);
+      const hint=(await client.query<{of_id:number;operation_id:string|null;machine_id:string|null;series_owner:string|null}>(
+        "SELECT p.of_id::int,p.operation_id::text,p.machine_id::text,to_jsonb(op)->>'machining_series_leader_id' AS series_owner FROM public.production_pointages p LEFT JOIN public.of_operations op ON op.id=p.operation_id WHERE p.id=$1::uuid",[params.id])).rows[0];
+      if(hint){
+        const assigned='machine_id' in params.body && params.body.machine_id !== undefined ? params.body.machine_id : hint.machine_id;
+        await assertMaterialOperationStartTx(client,hint.of_id,hint.operation_id,undefined,assigned);
+        if(hint.series_owner) {
+          const phase=(await readSeriesPhases(client,[hint.of_id])).find(p=>p.leader===hint.operation_id);
+          if(!phase || assigned!==hint.machine_id) individualOperationConflict();
+          await authorizeSecondOperation(client,phase,params.audit.user_id,assigned,undefined,false);
+          if(params.kind==='RESUME' && (await client.query(
+            "SELECT id FROM public.production_pointages WHERE operation_id=$1::uuid AND status='RUNNING' AND id<>$2::uuid",
+            [phase.leader,params.id])).rowCount) individualOperationConflict();
+        }
+      }
     }
     const current = await lockPointage(client, params.id);
     assertOwnershipOrSupervision({
@@ -1578,9 +1649,14 @@ export async function repoTransitionSegment(params: {
 
     const resumingPause=params.kind==='RESUME'&&current.status==='DONE';
     if(resumingPause){
-      const last=(await client.query<{event_type:string}>(`SELECT event_type FROM public.production_pointage_events WHERE pointage_id=$1::uuid ORDER BY created_at DESC,id DESC LIMIT 1`,[params.id])).rows[0];
-      const successor=(await client.query('SELECT id FROM public.production_pointages WHERE previous_segment_id=$1::uuid LIMIT 1',[params.id])).rows[0];
-      if(last?.event_type!=='PAUSE'||successor)throw new HttpError(409,'PRODUCTION_EXECUTION_PAUSE_CHANGED','Cette pause a déjà été reprise ou ne peut plus être reprise. Actualisez l’opération.');
+      const paused = await client.query(
+        `SELECT p.id FROM public.production_pointages p WHERE p.id=$1::uuid AND ${resumablePauseSql}`,
+        [params.id]
+      )
+      if (!paused.rows.length) throw new HttpError(
+        409, "PRODUCTION_EXECUTION_PAUSE_CHANGED",
+        "Cette pause a déjà été reprise ou ne peut plus être reprise. Actualisez l’opération."
+      )
     }
     if (current.status !== "RUNNING"&&!resumingPause) {
       throw new HttpError(
@@ -1781,6 +1857,7 @@ export async function repoTransitionSegment(params: {
 /* -------------------------------------------------------------------------- */
 
 export type FinishOperationPreview = {
+  series_preview?: { group_id: string; additional: FinishOperationPreview };
   of: { id: number; numero: string; quantite_lancee: number; quantite_bonne: number; quantite_rebut: number };
   operation: { id: string; phase: number; designation: string; status: string; temps_total_real: number; target_quantity: number };
   active_segment: { id: string; elapsed_minutes: number } | null;
@@ -1836,6 +1913,7 @@ function assertOperationQuantityTotal(
 async function buildFinishPreview(
   tx: DbQueryer,
   params: { body: FinishOperationPreviewBodyDTO; operatorUserId: number }
+  ,expectedSeriesOwner?:string
 ): Promise<FinishOperationPreview> {
   const ofRes = await tx.query(
     `
@@ -1851,6 +1929,7 @@ async function buildFinishPreview(
   const opRes = await tx.query(
     `
       SELECT op.id::text AS id, op.phase, op.designation, op.status::text AS status,
+        to_jsonb(op)->>'machining_series_leader_id' AS series_owner,
              op.temps_total_real::float8 AS temps_total_real, op.of_id::int AS of_id,
              NOT EXISTS (
                SELECT 1 FROM public.of_operations other
@@ -1866,6 +1945,7 @@ async function buildFinishPreview(
   );
   const operation = opRes.rows[0];
   if (!operation) throw new HttpError(404, "OF_OPERATION_NOT_FOUND", "Opération introuvable.");
+  if((operation.series_owner ?? null)!==(expectedSeriesOwner ?? null)) individualOperationConflict();
   if (Number(operation.of_id) !== Number(params.body.of_id)) {
     throw new HttpError(
       422,
@@ -1917,6 +1997,8 @@ async function buildFinishPreview(
   }
   const authorization=guarded?await assertMaterialQuantityTx(tx,params.body.of_id,params.body.operation_id,declared):null;
   assertOperationQuantityTotal(params.body, authorization?.operation, Object.values(declared).some(quantity => quantity > 0));
+  if (params.body.complete_operation && authorization?.operation)
+    assertAssemblyFinish(authorization.operation, Object.values(declared).reduce((sum,q)=>sum+q,0));
   if (params.body.complete_operation && authorization?.operation?.cuttingOperation
       && authorization.operation.processedQuantity === 0 && !Object.values(declared).some(qty => qty > 0)) {
     throw new HttpError(409, "CUTTING_QUANTITY_REQUIRED",
@@ -2015,12 +2097,48 @@ async function buildFinishPreview(
   return { ...preview, preview_hash };
 }
 
+function secondaryFinishBody(body: FinishOperationPreviewBodyDTO, phase: SeriesPhase): FinishOperationPreviewBodyDTO {
+  const split = body.series
+  if (!split) individualOperationConflict()
+  return {
+    of_id: phase.additionalOfId, operation_id: phase.follower,
+    qty_good_total:split.additional_qty_good_total, qty_good:0, qty_scrap:split.additional_qty_scrap,
+    qty_rework:0, qty_pending_control:0, scrap_reason_code:split.additional_scrap_reason_code,
+    unite:body.unite, note:body.note, complete_operation:body.complete_operation, stop_active_segment:false,
+  }
+}
+
+async function pairedFinishPreview(tx:DbQueryer, params:{body:FinishOperationPreviewBodyDTO;operatorUserId:number}) {
+  const {body, operatorUserId}=params
+  if (!body.series || body.qty_good_total===undefined || body.qty_rework || body.qty_pending_control ||
+    (body.complete_operation && !body.stop_active_segment))
+    throw new HttpError(422,"MACHINING_SERIES_SPLIT_REQUIRED","Saisissez les bonnes et les rebuts de chaque OF avant de valider la série.")
+  const phase=await resolveSeries(tx,body.of_id,body.operation_id,body.series.group_id)
+  const additionalBody=secondaryFinishBody(body,phase)
+  const base=await buildFinishPreview(tx,{body,operatorUserId},phase.leader)
+  const additional=await buildFinishPreview(tx,{body:additionalBody,operatorUserId},phase.leader)
+  if(!base.active_segment||additional.active_segment||base.operation.status!=="RUNNING"||additional.operation.status!=="RUNNING")
+    throw new HttpError(409,"MACHINING_SERIES_NOT_RUNNING","Démarrez ou reprenez le pointage commun avant de répartir les quantités.")
+  for(const item of [base,additional]){
+    if(item.remaining_after < -0.00001)
+      throw new HttpError(409,"MACHINING_SERIES_OVERFLOW","Le total dépasse la quantité de l’OF "+item.of.numero+".")
+    if(item.declared.qty_scrap>0 && !(item===base?body.scrap_reason_code:additionalBody.scrap_reason_code))
+      throw new HttpError(422,"PRODUCTION_QUANTITY_SCRAP_REASON_REQUIRED","Précisez le motif de rebut de l’OF "+item.of.numero+".")
+  }
+  const preview_hash=fingerprintPayload("production.execution.series.finish",{
+    phase,base:base.preview_hash,additional:additional.preview_hash,stop:body.stop_active_segment,
+    reason:body.scrap_reason_code??null,additional_reason:additionalBody.scrap_reason_code??null,
+  })
+  const preview:FinishOperationPreview={...base,preview_hash,series_preview:{group_id:phase.groupId,additional}}
+  return {preview,phase,base,additional,additionalBody}
+}
+
 export async function repoPreviewFinishOperation(params: {
   body: FinishOperationPreviewBodyDTO;
   operatorUserId: number;
 }): Promise<FinishOperationPreview> {
   const tx=await pool.connect();
-  try{await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const result=await buildFinishPreview(tx,params);await tx.query('COMMIT');return result;}
+  try{await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const result=params.body.series ? (await pairedFinishPreview(tx,params)).preview : await buildFinishPreview(tx,params);await tx.query('COMMIT');return result;}
   catch(error){await tx.query('ROLLBACK');throw error;}finally{tx.release();}
 }
 
@@ -2029,14 +2147,19 @@ export async function repoPreviewFinishOperation(params: {
  * des quantités, déclaration immuable, progression, transition d'état, recalcul
  * du temps, audit. L'échec d'une étape n'en laisse aucune appliquée.
  */
-export async function repoFinishOperation(params: {
+type FinishResult = {
+  preview:FinishOperationPreview;declaration_id:string|null;operation_status:string;
+  additional_declaration_id?:string|null;additional_operation_status?:string;
+}
+type FinishParams = {
   body: FinishOperationBodyDTO;
   operatorUserId: number;
   idempotencyKey: string;
   actorRole: string | null | undefined;
   audit: AuditContext;
   transactionHooks?: Pick<ProductionExecutionTransactionHooks<{id: string}>, 'beforeEffect'>;
-}): Promise<{ preview: FinishOperationPreview; declaration_id: string | null; operation_status: string }> {
+}
+export async function repoFinishOperation(params:FinishParams):Promise<FinishResult> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -2057,18 +2180,56 @@ export async function repoFinishOperation(params: {
       return replay.body;
     }
 
+    let result: FinishResult
+    if (params.body.series) {
+      // Same lock order as planning and release. No effect survives a failed second declaration.
+      await client.query("SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE")
+      const phase=await resolveSeries(client,params.body.of_id,params.body.operation_id,params.body.series.group_id)
+      const locked=await client.query(`SELECT op.id FROM public.ordres_fabrication o JOIN public.of_operations op ON op.of_id=o.id
+        WHERE op.id=ANY($1::uuid[]) AND (to_jsonb(op)->>'machining_series_leader_id')::uuid=$2::uuid
+        ORDER BY o.id,op.id FOR UPDATE OF o,op`,[[phase.leader,phase.follower],phase.leader])
+      if (locked.rowCount!==2) individualOperationConflict()
+      const split=await pairedFinishPreview(client,params)
+      if (split.preview.preview_hash!==params.body.preview_hash)
+        throw new HttpError(409,"PRODUCTION_EXECUTION_PREVIEW_STALE","Les quantités de la série ont changé. Vérifiez à nouveau les deux OF.")
+      const primary=await finishOperationTx(client,{...params,body:{...params.body,preview_hash:split.base.preview_hash}},phase)
+      const secondary=await finishOperationTx(client,{...params,
+        idempotencyKey:params.idempotencyKey+":second",
+        body:{...split.additionalBody,preview_hash:split.additional.preview_hash}},phase)
+      const clock=split.base.active_segment!
+      if(secondary.declaration_id) await insertExecutionEvent(client,{
+        pointage_id:clock.id,event_type:"DECLARE_QUANTITY",user_id:params.audit.user_id,
+        new_values:{declaration_id:secondary.declaration_id,of_id:phase.additionalOfId,operation_id:phase.follower,
+          machining_group_id:phase.groupId,...split.additional.declared},note:params.body.note??null,
+      })
+      result={...primary,preview:split.preview,additional_declaration_id:secondary.declaration_id,
+        additional_operation_status:secondary.operation_status}
+    } else result=await finishOperationTx(client,params)
+    await storeIdempotentResponse(client, params.idempotencyKey, result)
+    await client.query("COMMIT")
+    return result
+  } catch (err) {
+    await client.query("ROLLBACK")
+    return translateConcurrencyError(err)
+  } finally {
+    client.release()
+  }
+}
+
+async function finishOperationTx(client:PoolClient,params:FinishParams,phase?:SeriesPhase):Promise<FinishResult> {
     const materialExecution=await lockMaterialExecutionTx(client,params.body.of_id);
     await lockExecutionContext(client, {
       of_id: params.body.of_id,
       operation_id: params.body.operation_id,
       operator_user_id: params.operatorUserId,
+      expectedSeriesOwner:phase?.leader,
     });
 
     // Aperçu recalculé SOUS VERROU : c'est lui qui fait foi, pas celui affiché.
     const preview = await buildFinishPreview(client, {
       body: params.body,
       operatorUserId: params.operatorUserId,
-    });
+    },phase?.leader);
 
     if (preview.preview_hash !== params.body.preview_hash) {
       throw new HttpError(
@@ -2160,8 +2321,8 @@ export async function repoFinishOperation(params: {
     if (params.body.qty_good_total !== undefined && !hasQuantities
         && !preview.will_stop_segment && !preview.will_complete_operation) {
       const result = { preview, declaration_id: null, operation_status: preview.operation.status };
-      await storeIdempotentResponse(client, params.idempotencyKey, result);
-      await client.query("COMMIT");
+
+
       return result;
     }
 
@@ -2259,6 +2420,7 @@ export async function repoFinishOperation(params: {
       details: {
         of_id: params.body.of_id,
         declaration_id: declarationId,
+        ...(phase ? {machining_group_id:phase.groupId,common_operation_id:phase.leader} : {}),
         ...delta,
         ...(preview.qty_good_total === undefined ? {} : { qty_good_total: preview.qty_good_total }),
         completed: params.body.complete_operation ?? false,
@@ -2275,15 +2437,15 @@ export async function repoFinishOperation(params: {
 
     await syncProvisionalSubcontractDraftsTx(client,params.body.of_id,params.audit);
     const result = { preview, declaration_id: declarationId, operation_status: operationStatus };
-    await storeIdempotentResponse(client, params.idempotencyKey, result);
-    await client.query("COMMIT");
+
+
     return result;
-  } catch (err) {
-    await client.query("ROLLBACK");
-    return translateConcurrencyError(err);
-  } finally {
-    client.release();
-  }
+
+
+
+
+
+
 }
 
 /* -------------------------------------------------------------------------- */

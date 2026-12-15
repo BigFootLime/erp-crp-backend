@@ -1,3 +1,4 @@
+import { scheduleMachiningSeries } from "./machining-series-schedule";
 import type { CapacityBooking, CentralTask, Dependency, Interval, Resource, ScheduleResult } from "../types/planning-central.types";
 import {externalCompletion,projectableExternalOrders} from './external-schedule';
 import { dependencyClosure, dependencyIndex } from './central-dependencies';
@@ -132,7 +133,7 @@ function* operationsByCustomer(ready: CentralTask[], pressure: (task: CentralTas
   }
 }
 
-type ScheduleInput = {
+export type ScheduleInput = {
   tasks: CentralTask[]; resources: Resource[]; dependencies: Dependency[]; from: string;
   requested: Array<{ taskId: string; earliestStart: string; resourceIds?: string[]; autoAssign?: boolean }>;
   signal?: AbortSignal;
@@ -143,6 +144,10 @@ type ScheduleInput = {
 };
 
 export function schedule(input: ScheduleInput): ScheduleResult {
+  return scheduleMachiningSeries(input, scheduleIndependent);
+}
+
+function scheduleIndependent(input: ScheduleInput): ScheduleResult {
   const baseline = scheduleByPriority(input, false);
   if (!baseline.feasible) return baseline;
   const affected = new Set(baseline.affected);
@@ -294,6 +299,7 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
         let projection=externalCompletion(projectableExternalOrders(t.external),t.quantity,iso(earliest),input.resources,input.from,t.external.preparations,t.external.preparationIssues);
         const assumption=t.external.plannedReturnAt??(t.external.forecastLeadDays!==undefined?iso(earliest+t.external.forecastLeadDays*86400000):undefined);
         if(!projection.fullReadyAt&&assumption&&!t.external.supplierMaterialOrders?.length
+          &&!t.external.acknowledgedServices?.length&&!t.external.packages.some(p=>p.promisedDate)
           &&!t.external.packages.some(p=>p.departedAt||p.issued>0||p.returned>0||p.released>0)){
           if(ms(assumption)<=earliest){conflict(t.id,'SUPPLIER_FORECAST_TOO_EARLY','Le retour prévu doit être postérieur à la fin des opérations précédentes.');continue;}
           projection={...projection,fullReadyAt:assumption,issues:[]};
@@ -337,7 +343,11 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
         if (d.transferQuantity !== null && d.releasedQuantity >= d.transferQuantity &&
           (!parent?.external || d.releasedQuantity>=t.quantity)) continue;
         const manualRoute = isManualRoute(d);
-        const boundary = manualRoute ? parent?.actual?.start ?? result.forecasts[d.predecessorId]?.start ?? parent?.actual?.end : predecessorDate(parent)?.end;
+        // A stored forecast can guide the inspector, but cannot supply an
+        // assembly when only its parent is selected for commitment.
+        const missingInput = d.componentSupply && !affected.has(d.predecessorId) &&
+          !parent?.committed && !(parent?.commitment === "DONE" && parent.actual?.end);
+        const boundary = missingInput ? null : manualRoute ? parent?.actual?.start ?? result.forecasts[d.predecessorId]?.start ?? parent?.actual?.end : predecessorDate(parent)?.end;
         if (!boundary || conflicted.has(d.predecessorId)) {
           const cause=parent?.resourceIssues?.[0]?.message;
           conflict(t.id, "PREDECESSOR_UNAVAILABLE", `${parent?.label ?? 'L’étape précédente'} doit pouvoir être planifiée avant cette opération.${cause ? ' '+cause : ''}`, d.predecessorId); blocked = true; break;
@@ -366,13 +376,14 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
   // A fixed downstream commitment that has become impossible is surfaced; never silently moved.
   for (const d of dependencies) {
     if (input.manualPlacement && !affected.has(d.predecessorId)) continue;
+    if (d.componentSupply && !affected.has(d.predecessorId) && !affected.has(d.successorId)) continue;
     const child = byId.get(d.successorId);
     const manualRoute = isManualRoute(d);
     const parent = byId.get(d.predecessorId);
     const before = result.forecasts[d.predecessorId], after = result.forecasts[d.successorId];
     const predecessorBoundary = manualRoute ? parent?.actual?.start ?? before?.start ?? parent?.actual?.end : before?.end;
     const successorStart = manualRoute ? child?.actual?.start ?? after?.start : after?.start;
-    if ((child?.locked||child?.commitment==='STARTED') && predecessorBoundary && successorStart && ms(predecessorBoundary) + d.lagMinutes * 60000 > ms(successorStart) &&
+    if ((child?.locked||child?.commitment==='STARTED'||(d.componentSupply && child?.committed && !affected.has(child.id))) && predecessorBoundary && successorStart && ms(predecessorBoundary) + d.lagMinutes * 60000 > ms(successorStart) &&
       !(d.transferQuantity !== null && d.releasedQuantity >= d.transferQuantity && (!byId.get(d.predecessorId)?.external||d.releasedQuantity>=child.quantity)))
       conflict(child.id, "LOCKED_DEPENDENCY", "Le créneau verrouillé précède la disponibilité du prérequis.", d.predecessorId);
   }

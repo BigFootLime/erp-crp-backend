@@ -41,6 +41,21 @@ describe("Workshop self-inspection paper evidence", () => {
     expect(fixture).toEqual(before);
     expect(bytes.toString('latin1')).toContain('Inter-Bold');
   });
+  it("keeps an MD07-E visual check, dimensional check, signatures and instructions on one page", async () => {
+    const sheet = fixtureInspection(2);
+    sheet.layout_version = "MD07-E";
+    sheet.characteristics[0] = {
+      characteristic_key:"VIS", label:"Aspect", method:"Examen visuel",
+      value_kind:"BOOLEAN", expected_boolean:true, sampling_rule:"FIRST_ARTICLE",
+    };
+    sheet.characteristics[1].method = "Pied à coulisse";
+    const bytes = await renderSelfInspectionPdf(sheet);
+    const pages = pdfPageTexts(bytes);
+    expect(pages).toHaveLength(1);
+    expect(pdfText(bytes)).toContain("Piedàcoulisse");
+    expect(pdfText(bytes)).toContain("scanobligatoire");
+    expect(pdfText(bytes)).toContain("libérationqualitérestedistincte");
+  });
   it("keeps all requirements and repeats headings across a dense multi-page sheet", async () => {
     const bytes = await renderSelfInspectionPdf(fixtureInspection(32));
     const text = pdfText(bytes);

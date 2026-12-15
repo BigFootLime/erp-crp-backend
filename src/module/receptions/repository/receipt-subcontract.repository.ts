@@ -8,6 +8,11 @@ import { assertTreatmentReceiptDocuments } from "./receipt-subcontract-documents
 import { subcontractReturnOrderLineSql } from "./treatment-receipt-access";
 import { assertSubcontractReturnVerified } from "../../subcontract/subcontract-return-proof.repository";
 type Queryable = Pick<PoolClient, "query">;
+// Same stable ordering as the operator controls and the return transfer.
+const issueSequence = `(SELECT count(*)::int FROM public.subcontract_work_package_ledger prior
+  WHERE prior.package_id=i.package_id AND prior.event_type='ISSUE'
+    AND (prior.created_at,prior.id)<=(i.created_at,i.id)) AS issue_sequence`;
+
 export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
   const context = (
     await tx.query<{
@@ -45,16 +50,16 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
   const links = (
     await tx.query(
       `SELECT b.id::text,b.package_id::text,b.return_event_id::text,b.issue_event_id::text,b.quantity::float8,
-    i.lot_id::text AS source_lot_id,lot.lot_code AS source_lot_code,p.of_operation_id::text,o.of_id
+    i.lot_id::text AS source_lot_id,lot.lot_code AS source_lot_code,p.of_operation_id::text,o.of_id,${issueSequence}
     FROM public.reception_subcontract_origins b JOIN public.subcontract_work_package_ledger i ON i.id=b.issue_event_id
     JOIN public.lots lot ON lot.id=i.lot_id JOIN public.subcontract_work_packages p ON p.id=b.package_id
-    JOIN public.of_operations o ON o.id=p.of_operation_id WHERE b.receipt_line_id=$1::uuid`,
+    JOIN public.of_operations o ON o.id=p.of_operation_id WHERE b.receipt_line_id=$1::uuid ORDER BY i.created_at,i.id`,
       [lineId],
     )
   ).rows;
   const options = (
     await tx.query(
-      `SELECT p.id::text AS package_id,p.of_operation_id::text,o.of_id,p.unit,i.id::text AS issue_event_id,i.lot_id::text,lot.lot_code,
+      `SELECT p.id::text AS package_id,p.of_operation_id::text,o.of_id,p.unit,i.id::text AS issue_event_id,i.lot_id::text,lot.lot_code,${issueSequence},
     (i.qty-COALESCE((SELECT sum(b.quantity) FROM public.reception_subcontract_origins b WHERE b.issue_event_id=i.id),0))::float8 AS available,
     (SELECT COALESCE(sum(e.qty) FILTER(WHERE e.event_type='ISSUE'),0)-COALESCE(sum(e.qty) FILTER(WHERE e.event_type='RETURN'),0) FROM public.subcontract_work_package_ledger e WHERE e.package_id=p.id)::float8 AS outstanding
     FROM public.subcontract_work_packages p JOIN public.of_operations o ON o.id=p.of_operation_id

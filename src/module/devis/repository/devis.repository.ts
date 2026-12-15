@@ -80,12 +80,18 @@ async function buildDevisOfficialSnapshot(client: Pick<PoolClient, "query">, dev
   );
   const h = header.rows[0];
   if (!h) throw new HttpError(404, "DEVIS_NOT_FOUND", "Devis introuvable.");
+  const reference = await devisLineCodePieceSelect(client, "reference");
   const lines = await client.query<Record<string, unknown>>(
-    `SELECT COALESCE(position, id)::int AS position, NULL::text AS reference, description AS designation,
-            quantite::text AS quantity, unite AS unit, prix_unitaire_ht::text AS unit_price_ht,
-            remise_ligne::text AS discount_pct, taux_tva::text AS vat_pct,
-            total_ht::text, total_ttc::text
-       FROM public.devis_ligne WHERE devis_id = $1 ORDER BY COALESCE(position, id), id`, [devisId]
+    `SELECT COALESCE(dl.position, dl.id)::int AS position, ${reference}, dl.description AS designation,
+            dl.quantite::text AS quantity, dl.unite AS unit, dl.prix_unitaire_ht::text AS unit_price_ht,
+            dl.remise_ligne::text AS discount_pct, dl.taux_tva::text AS vat_pct,
+            dl.total_ht::text, dl.total_ttc::text
+       FROM public.devis_ligne dl
+       LEFT JOIN public.article_devis ad ON ad.devis_ligne_id = dl.id
+       LEFT JOIN public.dossier_technique_piece_devis dd ON dd.article_devis_id = ad.id
+       LEFT JOIN public.articles a ON a.id = dl.article_id
+       LEFT JOIN public.pieces_techniques pt ON pt.id = COALESCE(dl.piece_technique_id, a.piece_technique_id, dd.source_official_piece_technique_id)
+       WHERE dl.devis_id = $1 ORDER BY COALESCE(dl.position, dl.id), dl.id`, [devisId]
   );
   const issuer = await readIssuerParty({ billerId: h.biller_id == null ? null : String(h.biller_id), at: String(h.issued_at).slice(0, 10) });
   return {
@@ -578,12 +584,12 @@ function isAcceptedStatus(value: unknown) {
   return s === "accepte" || s === "acceptee";
 }
 
-async function devisLineCodePieceSelect(client: Pick<PoolClient, "query">) {
+async function devisLineCodePieceSelect(client: Pick<PoolClient, "query">, alias: "code_piece" | "reference" = "code_piece") {
   const legacyColumnExpr = (await hasPublicColumn(client, "devis_ligne", "code_piece"))
     ? "NULLIF(dl.code_piece, '')"
     : "NULL::text";
 
-  return `COALESCE(${legacyColumnExpr}, dd.code_piece, ad.code, a.code, pt.code_piece) AS code_piece`;
+  return `COALESCE(${legacyColumnExpr}, dd.code_piece, ad.code, a.code, pt.code_piece) AS ${alias}`;
 }
 
 async function loadDevisCommandeHeader(
@@ -1176,7 +1182,7 @@ async function deleteDevisPreparatoryEntities(client: PoolClient, devisId: numbe
   await client.query(`DELETE FROM public.article_devis WHERE devis_id = $1::bigint`, [devisId]);
 }
 
-async function hasPublicColumn(client: Pick<PoolClient, "query">, tableName: string, columnName: string) {
+async function hasPublicColumn(client: Pick<PoolClient, "query">, tableName: string, columnName: string, writable = false) {
   const res = await client.query<{ exists: boolean }>(
     `
       SELECT EXISTS (
@@ -1185,11 +1191,22 @@ async function hasPublicColumn(client: Pick<PoolClient, "query">, tableName: str
         WHERE table_schema = 'public'
           AND table_name = $1
           AND column_name = $2
+          ${writable ? "AND is_generated = 'NEVER'" : ""}
       ) AS exists
     `,
     [tableName, columnName]
   );
   return res.rows[0]?.exists === true;
+}
+
+// A legacy quote can have stored generated columns, ordinary columns, or
+// one of each. PostgreSQL rejects even a correct value for a generated column.
+async function writableDevisAmounts(client: Pick<PoolClient, "query">) {
+  const columns: ("total_ht" | "total_ttc")[] = [];
+  for (const column of ["total_ht", "total_ttc"] as const) {
+    if (await hasPublicColumn(client, "devis_ligne", column, true)) columns.push(column);
+  }
+  return columns;
 }
 
 async function insertDevisLines(
@@ -1204,9 +1221,7 @@ async function insertDevisLines(
   // #167 : la position est persistée (ordre du payload = ordre métier) et les totaux de
   // ligne sont recalculés serveur. Colonnes gardées (patch 20260722 / schéma legacy).
   const hasPositionColumn = await hasPublicColumn(client, "devis_ligne", "position");
-  const hasLineTotalsColumns =
-    (await hasPublicColumn(client, "devis_ligne", "total_ht")) &&
-    (await hasPublicColumn(client, "devis_ligne", "total_ttc"));
+  const amountColumns = await writableDevisAmounts(client);
   const inserted: InsertedDevisLine[] = [];
   let position = 0;
   for (const line of lignes as DevisLineWithPreparatoryInput[]) {
@@ -1224,7 +1239,7 @@ async function insertDevisLines(
       "remise_ligne",
       "taux_tva",
       ...(hasPositionColumn ? ["position"] : []),
-      ...(hasLineTotalsColumns ? ["total_ht", "total_ttc"] : []),
+      ...amountColumns,
     ];
     const values = [
       devisId,
@@ -1238,7 +1253,7 @@ async function insertDevisLines(
       line.remise_ligne ?? 0,
       line.taux_tva ?? 20,
       ...(hasPositionColumn ? [position] : []),
-      ...(hasLineTotalsColumns ? [lineTotals.total_ht, lineTotals.total_ttc] : []),
+      ...amountColumns.map(column => lineTotals[column]),
     ];
     const placeholders = values.map((_, idx) => {
       const index = idx + 1;
@@ -2605,19 +2620,20 @@ export async function repoReviseDevis(
     if (input.lignes) {
       await insertDevisLines(client, newDevisId, input.lignes, { revision: true });
     } else {
-      // Clone : la position et les totaux de ligne suivent la source (colonnes gardées —
-      // patch 20260722 / schéma legacy).
+      // The new revision uses the same cent rounding as newly entered lines.
       const hasPositionColumn = await hasPublicColumn(client, "devis_ligne", "position");
-      const hasLineTotalsColumns =
-        (await hasPublicColumn(client, "devis_ligne", "total_ht")) &&
-        (await hasPublicColumn(client, "devis_ligne", "total_ttc"));
+      const hasCodePiece = await hasPublicColumn(client, "devis_ligne", "code_piece");
+      const amounts = await writableDevisAmounts(client);
+      const ht = "round(dl.quantite * dl.prix_unitaire_ht * (1 - COALESCE(dl.remise_ligne, 0) / 100.0), 2)";
       const extraColumns = [
+        ...(hasCodePiece ? ["code_piece"] : []),
         ...(hasPositionColumn ? ["position"] : []),
-        ...(hasLineTotalsColumns ? ["total_ht", "total_ttc"] : []),
+        ...amounts,
       ];
       const extraSelects = [
+        ...(hasCodePiece ? ["dl.code_piece"] : []),
         ...(hasPositionColumn ? ["dl.position"] : []),
-        ...(hasLineTotalsColumns ? ["dl.total_ht", "dl.total_ttc"] : []),
+        ...amounts.map(column => column === "total_ht" ? ht : `round(${ht} * (1 + COALESCE(dl.taux_tva, 20) / 100.0), 2)`),
       ];
       const orderClause = hasPositionColumn ? "dl.position ASC NULLS LAST, dl.id ASC" : "dl.id ASC";
       await client.query(
@@ -2627,7 +2643,6 @@ export async function repoReviseDevis(
             description,
             article_id,
             piece_technique_id,
-            code_piece,
             quantite,
             unite,
             prix_unitaire_ht,
@@ -2639,7 +2654,6 @@ export async function repoReviseDevis(
             dl.description,
             dl.article_id,
             dl.piece_technique_id,
-            dl.code_piece,
             dl.quantite,
             dl.unite,
             dl.prix_unitaire_ht,

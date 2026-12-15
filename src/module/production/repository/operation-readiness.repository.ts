@@ -1,5 +1,8 @@
+import {assertMixedCutBatch, mixedBarStep, mixedCutCapacity, type MixedCut} from "../domain/mixed-bar-cut";
 import { allowedAfterSortingTx, EXPLICIT_OPERATION_HOLD } from "./operation-nc-scope";
 import { blankCoverage, blankShortfallMessage } from "../domain/blank-coverage";
+import {physicalKits} from "../domain/assembly-output"
+import {assemblySnapshotSql} from "./assembly-output.repository"
 import { programmingPreparationCurrent, type ProgrammingPreparation } from "../domain/operation-programming";
 import type {PoolClient} from "pg";
 import { EMPTY_CUT_CANDIDATE_SQL } from "./empty-cut.sql";
@@ -32,6 +35,7 @@ export async function usesOperationReadiness(tx:DossierDb,ofId:number){
   if(await materialWorkflowEnabled(tx))return true;
   const guarded=(await tx.query<{guarded:boolean}>(`SELECT EXISTS(SELECT 1 FROM public.of_dossier_validations WHERE of_id=$1)
     OR EXISTS(SELECT 1 FROM public.of_material_needs WHERE of_id=$1)
+    OR EXISTS(SELECT 1 FROM public.ordres_fabrication o WHERE o.id=$1 AND ${assemblySnapshotSql("o")})
     OR EXISTS(SELECT 1 FROM public.of_operations op WHERE op.of_id=$1 AND op.status::text<>'CANCELLED'
       AND to_jsonb(op)->>'conversion_input_qty' IS NOT NULL AND (op.revision_id IS NULL OR EXISTS(
         SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'
@@ -125,9 +129,19 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
   const openNcIds = operations[0]?.open_nc_ids ?? [];
   const sorted = await allowedAfterSortingTx(tx, ofId, openNcIds, externalTransfers, dependencies);
   const supplier=await readSupplierSubcontractAvailabilityTx(tx,predecessorIds);
+  const mixedCuts=new Map<string,MixedCut>();
+  // Explicit conversions already define the unit of the operation.
+  if (!physicalRoute.some(op=>op.conversion)) {
+    for (const cut of physicalRoute.filter(op=>op.kind==='DECOUPE')) {
+      const step=mixedBarStep(coverage.needs.filter(n=>n.operationId===cut.id).map(n=>n.debitRule));
+      if(step) mixedCuts.set(cut.id,{step,materials:[]});
+    }
+  }
   const materialFacts=new Map<string,OperationReadinessFacts['materials']>();
   const componentCoverage=operations.some(op=>op.kind==='ASSEMBLAGE')?await readOfComponentCoverageTx(tx,ofId,true):null;
   const componentMissing=componentCoverage!==null&&!componentCoverage.ready;
+  const kits=componentCoverage ? physicalKits(componentCoverage) : null;
+  const assemblyIndex=physicalRoute.findIndex(op=>rowsById.get(op.id)?.kind==='ASSEMBLAGE');
   const availableReservations=reservationAvailability??await readMaterialReservationAvailabilityTx(tx,coverage);
   const missingMaterial=missingPhysicalMaterial(coverage.needs.map(need=>({key:need.key,designation:need.designation,
     unit:need.unit,required:need.required,consumed:need.consumed,usableReserved:availableReservations.get(need.key)?.usable??0,
@@ -139,7 +153,18 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     const available=availableReservations.get(need.key)!;
     const reasons=[...need.blockers,...available.blockers],usable=available.usable;
     const perBlank=need.debitRule ? need.debitRule.unitsPerBlank+need.debitRule.kerfPerBlank : 0;
-    const entry={label:need.designation,availableBlanks:perBlank>0?Math.floor((usable+need.consumed-(need.consumptionAdjustment??0))/perBlank+1e-9):0,allowPartial:need.allowPartial,shortfallAccepted:need.shortfallAccepted,blockers:[...new Set(reasons)]};
+    const mixedCut=mixedCuts.get(need.operationId);
+    const rate=need.debitRule?.piecesPerBlank??1;
+    const consumed=need.consumed-(need.consumptionAdjustment??0);
+    const blanks=(amount:number)=>perBlank>0?Math.max(0,Math.floor(amount/perBlank+1e-9)):0;
+    const capacity=mixedCut
+      ? mixedCutCapacity(blanks(consumed)+blanks(usable),rate,mixedCut.step,finishingQuantity)
+      : blanks(usable+consumed);
+    mixedCut?.materials.push({key:need.key,label:need.designation,piecesPerBlank:rate,
+      targetBlanks:Math.ceil(finishingQuantity/rate),consumedBlanks:blanks(consumed),availableBlanks:reasons.length?0:blanks(usable)});
+    const entry={label:need.designation,availableBlanks:capacity,
+      quantityUnit:!need.debitRule && !need.reviewed ? 'PENDING' as const : mixedCut ? 'PIECES' as const : undefined,
+      allowPartial:need.allowPartial,shortfallAccepted:need.shortfallAccepted,blockers:[...new Set(reasons)]};
     materialFacts.set(need.operationId,[...(materialFacts.get(need.operationId)??[]),entry]);
   }
   // A shortage alone must not immobilise the pieces that the workshop
@@ -177,9 +202,8 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       planned:op.planned||['RUNNING','DONE'].includes(op.status),machineBlocked:row?.machine_unavailable===true||statuses.includes(row?.machine_status??''),
       preparationMissing:coverage.needs.some(n=>!n.id||!n.operationId||!n.reviewed)||coverage.previousNeeds.length>0,
        programRequired:!noProgramming&&row?.program_required===true,programReady:noProgramming||row?.program_ready===true,qualityBlocked:!row||row.quality_blocked||(openNcIds.length>0&&!sorted.has(op.id)),inspectionMissing:row?.inspection_missing===true,
-      componentCeiling:row?.kind==='ASSEMBLAGE' && componentCoverage?.items.length
-        ? Math.min(...componentCoverage.items.map(item => Number(item.quantityPerParent)>0
-          ? Math.floor((item.consumedQuantity+item.usable)/Number(item.quantityPerParent)+1e-9) : 0)) : undefined,
+      componentCeiling:kits && assemblyIndex>=0 && routeIndex>=assemblyIndex ? kits.issued : undefined,
+      componentIssue:row?.kind==='ASSEMBLAGE' && kits ? kits : undefined,
       componentsMissing:row?.kind==='ASSEMBLAGE'&&componentMissing,materials:materialFacts.get(op.id)??[],
        permitCoveredBlanks: cutsWithStock.has(op.id),
       wholeOfMaterialBlockers:[...strictMaterial.map(n=>n.missing===0
@@ -218,18 +242,30 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       })};
     const firstMachining=operations.find(o=>['TOURNAGE','FRAISAGE','REPRISE'].includes(o.kind??''));
     const operationNeeds=coverage.needs.filter(n=>n.operationId===op.id);
-    const potential = barYield?.cutId === op.id || (row?.kind === 'DECOUPE' && firstMachining?.kind === 'TOURNAGE'
+    const mixedCut=mixedCuts.get(op.id);
+    const potential = barYield?.cutId === op.id || (!mixedCut && row?.kind === 'DECOUPE' && firstMachining?.kind === 'TOURNAGE'
       && !physicalRoute.some(stage => stage.conversion !== null) && operationNeeds.some(n => n.debitRule?.form === 'BAR'));
     const quantityKind = potential ? 'POTENTIAL' as const : 'ACTUAL' as const;
-    const barSurplusAllowed=row?.kind==='DECOUPE'&&operationNeeds.length>0
+    const barSurplusAllowed=!mixedCut&&row?.kind==='DECOUPE'&&operationNeeds.length>0
       &&operationNeeds.every(n=>n.debitRule?.form==='BAR'&&n.unit?.trim().toLowerCase()==='mm')
       &&dependencies.some(edge=>edge.predecessor===op.id&&dossier.operations.some(next=>next.id===edge.successor&&next.phase>op.phase&&next.status!=='CANCELLED'));
+    // Until the operator confirms the rule, the order quantity still denotes
+    // finished pieces. The PT estimate is display-only, never usable stock.
+    const pendingRule = row?.kind === "DECOUPE" && op.status === "TODO" && facts.processedQuantity === 0
+      && !physicalRoute.some(stage=>stage.conversion) && operationNeeds.some(n=>!n.debitRule && !n.reviewed);
+    const proposedYield = pendingRule ? barMachiningYield(physicalRoute, operationNeeds.map(n => ({
+      operationId: n.operationId, debitRule: n.debitRule ??
+        (n.configurationProposal?.operationId === n.operationId ? n.configurationProposal.debitRule : null)
+    })), dependencies) : null;
+    const estimate = proposedYield && proposedYield.cutId === op.id
+      ? { piecesPerBlank: proposedYield.conversion.output, blanks: Math.ceil(finishingQuantity / proposedYield.conversion.output) }
+      : null;
     const readiness = evaluateOperationReadiness(facts);
     const blanks=row?.kind==="DECOUPE" ? blankCoverage({
       route:physicalRoute,cutId:op.id,targetBlanks:targetQuantity,finishedQuantity:finishingQuantity,
       good:Number(row.good??0)+(opening?.quantityGood??0),processed:facts.processedQuantity,
       reservedAndConsumedBlanks:facts.materials.map(m=>m.blockers.length?0:m.availableBlanks),
-      cutClosed:op.status==="DONE",barYield
+      cutClosed:op.status==="DONE",barYield,mixedCut
     }) : null
     if(blanks?.missingPieces && !blanks.cutClosed && readiness.canStart)
       readiness.warnings.push({code:"BLANK_SHORTFALL",message:blankShortfallMessage(blanks),
@@ -237,9 +273,9 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     const canReopenEmpty = Boolean(row?.unused_cut && !opening && op.status === 'DONE' && !facts.processedQuantity
       && ['EN_COURS','EN_PAUSE'].includes(dossier.executionStatus)
       && readiness.blockers.every(b => b.code === 'OPERATION_UNAVAILABLE'));
-    return {...readiness,...(blanks?{blanks}:{}),canReopenEmpty,cuttingOperation:row?.kind==='DECOUPE',machineId:row?.machine_id??null,materialOperation:operationNeeds.some(n=>n.debitRule?.form!=='UNIT'||n.consumed<n.required),
+    return {...readiness,...(blanks?{blanks:pendingRule ? {...blanks,pendingRule:true,estimate} : blanks}:{}),canReopenEmpty,cuttingOperation:row?.kind==='DECOUPE',machineId:row?.machine_id??null,materialOperation:operationNeeds.some(n=>n.debitRule?.form!=='UNIT'||n.consumed<n.required),
       ...(barYield?.cutId === op.id ? {piecesPerBlank: barYield.conversion.output} : {}),
-      assemblyOperation:row?.kind==='ASSEMBLAGE',quantityKind,barSurplusAllowed,
+      assemblyOperation:row?.kind==='ASSEMBLAGE',...(kits?{assemblyIssued:kits.issued}:{}),quantityKind,barSurplusAllowed,
       ...(opening?{openingCheckpoint:{...opening}}:{}),
       successors:dependencies.filter(d=>d.predecessor===op.id).flatMap(d=>{const next=dossier.operations.find(o=>o.id===d.successor);return next?[{id:next.id,label:next.label,minimum:d.minimum??1}]:[]})};
   });
@@ -324,9 +360,12 @@ export async function assertMaterialQuantityTx(tx:DossierDb,ofId:number,operatio
     throw new HttpError(409,'MATERIAL_BAR_SURPLUS_NOT_ALLOWED','Le surplus est réservé au débit physique de barres sur une découpe intermédiaire en cours.');
   const coverage=await readMaterialTx(tx,ofId);
   const needs=coverage.needs.filter(n=>n.operationId===operationId);
+  const mixedCut=operation.blanks?.mixedCut;
+  if (mixedCut) assertMixedCutBatch(mixedCut.step,delta.qty_good+delta.qty_scrap+delta.qty_pending_control+delta.qty_rework,operation.remainingQuantity);
   const consumedAvailable=needs.length?Math.max(0,Math.min(...needs.map(n=>{
     const perBlank=n.debitRule?n.debitRule.unitsPerBlank+n.debitRule.kerfPerBlank:0;
-    return perBlank>0?Math.floor((n.consumed-(n.consumptionAdjustment??0))/perBlank+1e-9)-operation.processedQuantity:0;
+    const used=perBlank>0?Math.floor((n.consumed-(n.consumptionAdjustment??0))/perBlank+1e-9):0;
+    return (mixedCut?mixedCutCapacity(used,n.debitRule?.piecesPerBlank??1,mixedCut.step,operation.targetQuantity):used)-operation.processedQuantity;
   }))):null;
   const state=(await tx.query<{status:string}>('SELECT statut::text AS status FROM public.ordres_fabrication WHERE id=$1',[ofId])).rows[0];
   assertOperationQuantityCeiling({executionStatus:state?.status??'',operationStatus:operation.status,

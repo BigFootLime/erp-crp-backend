@@ -34,10 +34,11 @@ describe('physical and future material confirmation',()=>{
   });
   it('records the full-bar terms and keeps the required length on the need',async()=>{
     Object.assign(current.needs[0],{required:500,unit:'mm',sourceBarLengthMm:3000,price:35,
-      catalog:{unite:'barre',unite_stock:'mm',coef_conversion:3000,moq:null,lot_achat:null}});
+      catalog:{id:'condition',reference_fournisseur:'R40-3M',delai_jours:6,updated_at:'version',
+        unite:'barre',unite_stock:'mm',coef_conversion:3000,moq:null,lot_achat:null}});
     await confirmOfMaterial(19,{...body,selections:[],futureSelections:[],existingPurchasesReviewed:true},audit,true);
     expect(m.purchaseNeeds).toHaveBeenCalledWith(tx,[expect.objectContaining({quantity:1,assigned:500,price:35,
-      unit:'barre',stockUnit:'mm',coefficient:3000})],audit);
+      unit:'barre',stockUnit:'mm',coefficient:3000,catalogueId:'condition',supplierReference:'R40-3M',delay:6})],audit);
   });
   it('passes the physical top-up to the canonical reservation without another material need',async()=>{
     Object.assign(current.needs[0],{required:221,reserved:210,unit:'mm',futureSupplies:[],

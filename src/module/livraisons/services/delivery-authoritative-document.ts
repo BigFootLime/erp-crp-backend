@@ -210,7 +210,7 @@ export async function buildShippedDeliveryArtifactInput(tx: Queryable, input: { 
   if (snapshot.statut !== "SHIPPED") throw new Error("DELIVERY_SHIPPED_ARTIFACT_INVALID_STATE");
   return {
     entityType: "bon-livraison", entityId: input.deliveryId, documentKind: "DELIVERY_NOTE_SHIPPED", documentVersion: 1,
-    renderVersion: "delivery-note-shipped-v2", idempotencyKey: `delivery:${input.deliveryId}:shipped:v1`,
+    renderVersion: "delivery-note-shipped-v3", idempotencyKey: `delivery:${input.deliveryId}:shipped:v1`,
     title: `Bon de livraison expédié — ${snapshot.numero}`,
     originalName: authoritativePdfFilename(["bon-livraison", snapshot.numero, "expedie"]), sourceRevision: input.sourceRevision,
     sourceSnapshot: { type: "DELIVERY_NOTE_SHIPPED_SNAPSHOT", ...snapshot }, actorUserId: input.actorUserId,
@@ -225,11 +225,12 @@ export async function renderShippedDeliveryOfficialPdf({ archive }: { archive: A
   }
   return renderBonLivraisonDocument({
     legacyAppearance: !hasModuleAppearance(archive.renderVersion),
+    legacyReceiptPlacement: archive.renderVersion !== "delivery-note-shipped-v3",
     version: archive.documentVersion, company: source.issuer && typeof source.issuer === "object" ? pickMention(source.issuer, "company_name") : null,
     issuer: source.issuer && typeof source.issuer === "object" ? source.issuer : {},
-    // v1 archives deliberately retain their exact historical CRP presentation. New v2
+    // v1 archives deliberately retain their exact historical CRP presentation. Subsequent
     // intercompany snapshots are the only path that uses the buyer's frozen brand.
-    branding: archive.renderVersion === "delivery-note-shipped-v2" && source.is_intercompany_dropship === true && source.issuer && typeof source.issuer === "object"
+    branding: ["delivery-note-shipped-v2", "delivery-note-shipped-v3"].includes(archive.renderVersion) && source.is_intercompany_dropship === true && source.issuer && typeof source.issuer === "object"
       ? (() => { const name = pickMention(source.issuer, "company_name"); return name ? { name } : null })()
       : null,
     header: {

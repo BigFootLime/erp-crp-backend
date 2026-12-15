@@ -94,3 +94,11 @@ test("oversized technical records fail explicitly rather than silently dropping 
     /format d’édition/,
   );
 });
+
+test("la fiche omet la rubrique GED vide et garde les documents de la version", () => {
+  const title = "Documents GED liés à cette version";
+  const empty = buildTechnicalSheet({ ...definition, documents: [] });
+  assert.equal(empty.sections.some(section => section.title === title), false);
+  const filled = buildTechnicalSheet({ ...definition, documents: [{ title: "Plan 0123", role: "PLAN", version: "2", status: "ACTIVE" }] });
+  assert.equal(filled.sections.find(section => section.title === title)?.table?.rows[0].title, "Plan 0123");
+});

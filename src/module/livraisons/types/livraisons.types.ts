@@ -230,6 +230,7 @@ export type LivraisonPdfGenerationResult = {
 }
 
 export type ShipmentPreviewBlocker = {
+  of_id?: number
   code: string
   message: string
   line_id?: string
@@ -352,7 +353,7 @@ export type LivraisonPreparationTask = {
 
 export type BonLivraisonPreparation = {
   prepayment: import("../repository/delivery-prepayment-boundary.repository").DeliveryPrepaymentControl
-  blockers: Array<{ code: string; message: string; allocationId?: number }>
+  blockers: Array<{ code: string; message: string; allocationId?: number; of_id?: number }>
   bon_livraison_id: string
   numero: string
   status: BonLivraisonStatut

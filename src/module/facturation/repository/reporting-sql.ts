@@ -264,6 +264,33 @@ export function settledCte(p: Params, asOf: string): string {
           AND NOT EXISTS (SELECT 1 FROM paiement_allocations pa2 WHERE pa2.paiement_id = p.id)
           AND p.date_paiement <= ${asOfParam}::date
           AND ${netLegacy}
+
+        UNION ALL
+
+        -- Applied deposits clear the final invoice but never post a new payment.
+        SELECT final.facture_id, applied.amount_ttc
+        FROM public.proforma_final_prepayments applied
+        JOIN public.facture_source_allocations final ON final.id=applied.final_source_allocation_id
+        JOIN public.proforma_receipt_assignments evidence ON evidence.id=applied.receipt_assignment_id
+        JOIN public.paiement_allocations allocation ON allocation.id=evidence.payment_allocation_id
+        JOIN public.paiement payment ON payment.id=allocation.paiement_id
+        JOIN public.facture_source_allocations deposit ON deposit.id=applied.deposit_source_id
+        JOIN public.facture advance_invoice ON advance_invoice.id=deposit.facture_id
+        WHERE final.allocation_status='CONSUMED' AND deposit.allocation_status='CONSUMED'
+          AND advance_invoice.document_status='ISSUED' AND payment.reversal_of_id IS NULL
+          AND payment.status IN ('UNALLOCATED','PARTIALLY_ALLOCATED','ALLOCATED')
+          AND payment.workflow_status IN ('RECORDED','ALLOCATED')
+          AND payment.date_paiement <= ${asOfParam}::date
+          AND ${parisDate("allocation.created_at")} <= ${asOfParam}::date
+          AND ${parisDate("applied.created_at")} <= ${asOfParam}::date
+          AND ${parisDate("final.consumed_at")} <= ${asOfParam}::date
+
+        UNION ALL
+
+        SELECT refund.facture_id, -refund.amount_ttc
+        FROM public.customer_refunds_effective_1268 refund
+        WHERE refund.value_date <= ${asOfParam}::date
+          AND ${parisDate("refund.created_at")} <= ${asOfParam}::date
       ) s
       GROUP BY facture_id
     )`;

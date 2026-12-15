@@ -57,3 +57,42 @@ describe('canonical external completion proof',()=>{
     expect(completedSubcontractEvidence(target,[flow(2,'b')])).toBeNull();
   });
 });
+
+describe('retour trié et isolement au contrôle',()=>{
+  function sorted(good = 3) {
+    const a=flow(4,'a');
+    a.released=good;
+    a.transferred=good;
+    a.returns[0]={...a.returns[0], isolated:4-good, released:good, transferred:good};
+    return a;
+  }
+  it('ne crédite que le libéré et conserve les deux provenances',()=>{
+    expect(completedSubcontractEvidence(9,[sorted(),flow(5,'b')])).toMatchObject({
+      quantity:8,receivedQuantity:9,isolatedQuantity:1,completionKind:'SORTED_RETURN_V1',
+      returns:[{quantity:4,released:3,isolated:1},{quantity:5,released:5}],
+    });
+  });
+  it('peut justifier une sortie nulle sans convertir les isolées en rebuts',()=>{
+    expect(completedSubcontractEvidence(4,[sorted(0)])).toMatchObject({quantity:0,isolatedQuantity:4});
+  });
+  it('vérifie la quantité réellement stockée si le traitement est terminal',()=>{
+    const a=sorted();
+    a.transferred=0; a.returns[0]={...a.returns[0],transferred:0,stockedAsOutput:3};
+    expect(completedSubcontractEvidence(4,[a])).toMatchObject({quantity:3,isolatedQuantity:1});
+    a.returns[0].stockedAsOutput=4;
+    expect(completedSubcontractEvidence(4,[a])).toBeNull();
+  });
+  it.each([0,2,-1])('refuse un solde expliqué par %s pièce(s) isolée(s) au lieu d’une',isolated=>{
+    const a=sorted();
+    a.returns[0].isolated=isolated;
+    expect(completedSubcontractEvidence(4,[a])).toBeNull();
+  });
+  it('refuse un transfert incomplet et une réserve qualité',()=>{
+    const a=sorted();
+    a.transferred=2; a.returns[0].transferred=2;
+    expect(completedSubcontractEvidence(4,[a])).toBeNull();
+    a.transferred=3; a.returns[0].transferred=3;
+    a.returns[0].blockers.push('QUALITY_BLOCKED');
+    expect(completedSubcontractEvidence(4,[a])).toBeNull();
+  });
+});

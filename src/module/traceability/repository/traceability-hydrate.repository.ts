@@ -441,6 +441,14 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
             JOIN public.commande_client cc ON cc.id = cl.commande_id
            WHERE cl.id = ANY($1::bigint[])`,
   },
+  facture: {
+    cast: "bigint",
+    sql: `SELECT f.id::text AS id, f.legal_number AS code, ('Facture ' || f.legal_number) AS label,
+                 f.document_status AS status, f.date_emission::text AS date,
+                 NULL::float8 AS qty, NULL::text AS unit
+            FROM public.facture f
+           WHERE f.id = ANY($1::bigint[]) AND f.document_status = 'ISSUED' AND f.legal_number IS NOT NULL`,
+  },
   devis: {
     cast: "bigint",
     sql: `SELECT d.id::text AS id, d.numero AS code, ('Devis ' || d.numero) AS label,
@@ -484,7 +492,8 @@ function collectMeta(row: Row): Record<string, unknown> | null {
  */
 export async function repoHydrateNodesBatched(
   refs: TraceabilityNodeRef[],
-  caps: TraceabilityCapabilitySet
+  caps: TraceabilityCapabilitySet,
+  documents?: ReadonlyMap<string, TraceabilityNodeDTO>
 ): Promise<Map<string, TraceabilityNodeDTO>> {
   const byType = new Map<TraceabilityNodeType, string[]>();
   for (const ref of refs) {
@@ -498,6 +507,15 @@ export async function repoHydrateNodesBatched(
   const jobs: Array<Promise<void>> = [];
   for (const [type, ids] of byType) {
     if (!nodeTypeIsVisible(caps, type)) continue;
+    if (type === "document") {
+      // Only accept records projected by the parent-scoped query in this
+      // request, never an unrestricted document lookup by a caller-provided id.
+      for (const id of ids) {
+        const document = documents?.get(id);
+        if (document) out.set(document.node_id, document);
+      }
+      continue;
+    }
     const query = QUERIES[type];
     if (!query) continue;
     const castedIds = castIds(type, ids, query.cast);

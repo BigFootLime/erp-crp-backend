@@ -19,3 +19,15 @@ export function customerCommandeComment(commentaire: string | null | undefined):
   const parts = [publicText, ...[...constraints].map(text => `Exigences client :\n${text}`)].filter(Boolean);
   return parts.length ? parts.join("\n\n") : null;
 }
+
+/** Internal exports may show the priority, but never the form storage markers. */
+export function internalCommandeComment(value: string | null | undefined): string | null {
+  const clean = (value ?? "")
+    .replace(/\[\/?Commande operations\]/gi, "")
+    .replace(/^Priorite:\s*NORMALE\s*$/gim, "")
+    .replace(/^Priorite:\s*HAUTE\s*$/gim, "Priorité haute")
+    .replace(/^Priorite:\s*CRITIQUE\s*$/gim, "Priorité critique")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+  return clean || null
+}

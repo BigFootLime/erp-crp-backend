@@ -229,6 +229,7 @@ export const preparationCartQuerySchema = z.object({
   q: z.string().trim().min(1).max(160).optional(),
   client_id: z.string().trim().min(1).max(120).optional(),
   commande_id: z.coerce.number().int().positive().optional(),
+  manual_commande_ligne_id: z.coerce.number().int().positive().safe().optional(),
   affaire_id: z.coerce.number().int().positive().optional(),
   bon_livraison_id: z.string().guid().optional(),
   source_scope: z.enum(["OLD", "NEW"]).optional(),
@@ -242,6 +243,9 @@ export const verifyPreparationLotBodySchema = z
     reservation_id: z.string().guid(),
     qty: z.coerce.number().positive(),
     scanned_lot_code: z.string().trim().min(1).max(160),
+    also_verify: z.array(z.object({
+      reservation_id: z.string().guid(), qty: z.coerce.number().positive(),
+    }).strict()).max(499).optional(),
     of_number: z.string().trim().min(1).max(80).optional().nullable(),
     mp_reference: z.string().trim().min(1).max(300).optional().nullable(),
     tr_reference: z.string().trim().min(1).max(300).optional().nullable(),

@@ -1,4 +1,5 @@
 import { packagingForOfSql, planReceiptLabels } from "./receipt-packaging.repository"
+import {assemblySnapshotSql, readAssemblyOutputBlock} from "./assembly-output.repository"
 import { internalReceiptLocation, receiptPieceIdentitySql } from "./internal-receipt-location";
 import { readOfDeliveryAffairs } from "./of-document-commercial.repository";
 import type { PoolClient } from "pg";
@@ -423,6 +424,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       packaging_policy: unknown;
       client_code: string | null;
       own_product: boolean | null;
+      has_assembly: boolean;
       quantite_bonne: number;
       statut: string;
       updated_at: string;
@@ -440,6 +442,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
           commande.order_type::text AS order_type,
           commande.internal_order_purpose::text AS internal_order_purpose,
           ${receiptPieceIdentitySql},
+        ${assemblySnapshotSql("fabrication")} AS has_assembly,
           fabrication.quantite_bonne::float8 AS quantite_bonne,
           fabrication.statut::text AS statut,
           fabrication.updated_at::text AS updated_at
@@ -478,6 +481,11 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
         `Impossible d'enregistrer une réception sur un OF au statut ${ofStatut}.`,
         { statut: ofStatut }
       );
+    }
+
+    if (ofRow.has_assembly) {
+      const problem=await readAssemblyOutputBlock(client,params.of_id,Number(ofRow.quantite_bonne));
+      if(problem)throw new HttpError(409,"ASSEMBLY_OUTPUT_NOT_JUSTIFIED",problem);
     }
 
     // #170 : la réception est bornée par la quantité restante, recalculée DANS

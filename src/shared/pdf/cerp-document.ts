@@ -661,7 +661,7 @@ export class CerpDocumentContext {
    * Table de lignes. L'en-tete de colonnes est reemis sur chaque page traversee, et une ligne
    * n'est jamais coupee en deux.
    */
-  linesTable(args: { columns: CerpLineColumn[]; rows: CerpLineRow[]; emptyLabel: string }): void {
+  linesTable(args: { columns: CerpLineColumn[]; rows: CerpLineRow[]; emptyLabel: string; keepAfterLastRow?: number }): void {
     const { columns, rows, emptyLabel } = args
 
     if (!rows.length) {
@@ -782,7 +782,8 @@ export class CerpDocumentContext {
       // PDFKit decides automatic text page-breaks with floating-point line metrics.
       // Keep an explicit guard beyond the measured row so it can never add a page
       // halfway through a metadata-bearing row and bypass our repeated table header.
-      const pageBreakGuard = 8
+      const keepAfter = rowIndex === rows.length - 1 ? args.keepAfterLastRow ?? 0 : 0
+      const pageBreakGuard = rowHeight + keepAfter <= maxRowHeight ? Math.max(8, keepAfter) : 8
       if (this.cursor + rowHeight + 12 + pageBreakGuard > this.bottomLimit) {
         this.doc.addPage()
         this.cursor = this.pageTop
@@ -932,9 +933,12 @@ export class CerpDocumentContext {
   }
 
   /** Cadre de reception : nom, signature, date. Reste solidaire, jamais coupe. */
-  signatureBox(title: string, fields: string[]): void {
-    const height = 26 + fields.length * 26
-    this.cursor += this.moduleTint ? 8 : 14
+  signatureBox(title: string, fields: string[], options: { fit?: boolean } = {}): void {
+    const gap = this.moduleTint ? 8 : 14
+    const room = this.bottomLimit - this.cursor - gap - 26
+    const spacing = options.fit && room >= fields.length * 22 && room < fields.length * 26 ? 22 : 26
+    const height = 26 + fields.length * spacing
+    this.cursor += gap
     this.ensureSpace(height)
 
     this.doc.save()
@@ -947,7 +951,7 @@ export class CerpDocumentContext {
     this.text(title.toUpperCase(), MARGIN_X + 11, this.cursor + 10, { width: CONTENT_WIDTH - 22, characterSpacing: 0.9 })
 
     fields.forEach((label, index) => {
-      const y = this.cursor + 30 + index * 26
+      const y = this.cursor + 30 + index * spacing
       this.doc.font(documentFont(this.doc)).fontSize(this.design.body).fillColor(this.colors.graphite)
       this.text(label, MARGIN_X + 11, y, { width: 140 })
       this.doc.save()

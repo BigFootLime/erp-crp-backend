@@ -1,3 +1,4 @@
+import { readProformaDeposits } from "./proforma-guidance.repository";
 import pool from "../../../config/database";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
@@ -68,8 +69,9 @@ export async function repoGetProforma(id: string) {
       "SELECT id::text,reference,status,row_version,preview_payload,issued_snapshot,created_at::text,issued_at::text FROM public.proforma_client WHERE id=$1::uuid", [id])).rows[0];
     if (!header) throw new HttpError(404, "PROFORMA_NOT_FOUND", "Proforma introuvable.");
     const funding = await readProformaFunding(tx, [id]);
+    const deposits = header.status === "ISSUED" ? await readProformaDeposits(tx, id) : [];
     await tx.query("COMMIT");
-    return { ...header, funding };
+    return { ...header, funding, deposits };
   } catch (error) { await tx.query("ROLLBACK"); throw error; } finally { tx.release(); }
 }
 

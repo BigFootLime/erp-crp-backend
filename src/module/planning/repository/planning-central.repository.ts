@@ -1,3 +1,7 @@
+import { executionSources } from "../../commande-client/repository/commande-client-execution.sql";
+import { assemblyEdgesSql } from "./assembly-schedule-inputs";
+import { readSeriesPhases } from "../../production/repository/machining-series.repository";
+import { planningOwner } from "../../production/repository/machining-series.sql";
 import { attachCuttingSurplus, readCuttingSurplusProofs } from './cutting-surplus.repository';
 import { resolvePlanningClientColor } from "../domain/planning-client-color";
 import { readOperationQualifications } from "./planning-operation-resources.repository";
@@ -46,7 +50,7 @@ const TASK_PIECE_IDENTITY = `
 `;
 
 const PRIMARY_OPERATION_EVENT = `
-  FROM public.planning_events WHERE of_operation_id=op.id AND archived_at IS NULL
+  FROM public.planning_events WHERE of_operation_id=${planningOwner("op")} AND archived_at IS NULL
     AND status<>'CANCELLED' ORDER BY start_ts,id LIMIT 1
 `;
 
@@ -138,12 +142,14 @@ SELECT tasks.*,owner.client_id,customer.company_name AS client_name,
       @> jsonb_build_array(jsonb_build_object('operation_id',tasks.operation_id))) AS cycle_started_at,
   CASE WHEN to_jsonb(customer) ? 'planning_color_hex' THEN to_jsonb(customer)->>'planning_color_hex'
        ELSE COALESCE(to_jsonb(customer)->>'color_hex',to_jsonb(customer)->>'color') END AS client_color,
-  COALESCE(promise.due::text,tasks.due) AS commercial_due
+  LEAST(COALESCE(promise.due::text,tasks.due),sources.due::text) AS commercial_due
   FROM tasks LEFT JOIN public.ordres_fabrication owner ON owner.id=tasks.of_id
   LEFT JOIN public.clients customer ON customer.client_id=owner.client_id
   LEFT JOIN LATERAL (SELECT min(p.due_date) AS due FROM public.delivery_promise_roots r
     JOIN public.delivery_promise_parts p ON p.root_id=r.id AND p.retired_at IS NULL
     WHERE r.line_id=owner.commande_ligne_id AND p.quantity>COALESCE((SELECT sum(s.quantity) FROM public.delivery_promise_shipments s WHERE s.part_id=p.id),0)) promise ON true
+  LEFT JOIN (SELECT producer_id,min(due) AS due FROM (${executionSources}) src GROUP BY producer_id) sources
+    ON sources.producer_id=tasks.of_id
  WHERE (tasks.of_id IS NULL OR tasks.of_id=ANY($13::bigint[]))
  AND ($3::bigint IS NULL OR of_id=$3)
  AND ($4::text IS NULL OR reference ILIKE '%'||$4||'%' OR of_number ILIKE '%'||$4||'%' OR label ILIKE '%'||$4||'%')
@@ -206,7 +212,7 @@ export async function readAdditionalCapacityBookings(
   if (!machines.length && !postes.length) return [];
   // The scheduler already reserves the displayed event, or frees it when moving its operation.
   const representedOperations = tasks.flatMap(task =>
-    task.operationId && task.committed && !task.external ? [task.operationId] : []);
+    task.operationId && task.committed && !task.external ? [task.machiningSeries?.leader ?? task.operationId] : []);
   const { rows } = await tx.query<{ resource_id: string; start_ts: Date; end_ts: Date }>(`
     WITH represented_events AS (
       SELECT event.id FROM unnest($5::uuid[]) op(id)
@@ -336,17 +342,21 @@ export async function readCentralDependencies(tx: CentralQuery): Promise<Depende
     SELECT predecessor_id,successor_id,transfer_quantity,lag_minutes,
       COALESCE((SELECT sum(b.released_quantity) FROM public.production_transfer_batches b
         WHERE 'op:'||b.operation_id::text=d.predecessor_id AND 'op:'||b.successor_operation_id::text=d.successor_id),0) AS released_quantity,
-      false AS route_sequence
+      false AS route_sequence,false AS component_supply
     FROM public.planning_operation_dependencies d
     UNION ALL
-    SELECT predecessor_id,successor_id,NULL::numeric,0::numeric,0::numeric,true FROM route r
+    SELECT predecessor_id,successor_id,NULL::numeric,0::numeric,0::numeric,true,false FROM route r
     WHERE predecessor_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.planning_operation_dependencies d
       WHERE d.successor_id=r.successor_id AND d.predecessor_id LIKE 'op:%')
     UNION ALL
-    SELECT 'program:'||pr.id::text,'op:'||pr.of_operation_id::text,NULL::numeric,0::numeric,0::numeric,false
+    SELECT COALESCE('op:'||inputs.required_step::text,'component-of:'||inputs.supplier_id::text),
+      'op:'||inputs.mounting::text,NULL::numeric,0::numeric,0::numeric,false,true
+    FROM (${assemblyEdgesSql("all")}) inputs
+    UNION ALL
+    SELECT 'program:'||pr.id::text,'op:'||pr.of_operation_id::text,NULL::numeric,0::numeric,0::numeric,false,false
     FROM public.programmations pr WHERE pr.of_operation_id IS NOT NULL AND pr.archived_at IS NULL
     UNION ALL
-    SELECT DISTINCT 'version-program:'||pr.id::text,'op:'||op.id::text,NULL::numeric,0::numeric,0::numeric,false
+    SELECT DISTINCT 'version-program:'||pr.id::text,'op:'||op.id::text,NULL::numeric,0::numeric,0::numeric,false,false
     FROM public.piece_version_programming_tasks pr
     JOIN public.ordres_fabrication o ON o.piece_technique_version_id=pr.piece_technique_version_id
     JOIN public.of_operations op ON op.of_id=o.id
@@ -358,7 +368,8 @@ export async function readCentralDependencies(tx: CentralQuery): Promise<Depende
       WHERE value->>'phase'=op.phase::text AND value->>'type_operation' IN ('FRAISAGE','TOURNAGE','REPRISE'))`);
   const dependencies = rows.map(r => ({ predecessorId:String(r.predecessor_id),successorId:String(r.successor_id),
     transferQuantity:r.transfer_quantity == null ? null : num(r.transfer_quantity),
-    releasedQuantity:num(r.released_quantity),lagMinutes:num(r.lag_minutes), ...(r.route_sequence === true ? { routeSequence: true } : {}) }));
+    releasedQuantity:num(r.released_quantity),lagMinutes:num(r.lag_minutes), ...(r.route_sequence === true ? { routeSequence: true } : {}),
+    ...(r.component_supply === true ? { componentSupply: true } : {}) }));
   const symmetric = await readSymmetricPlanningLinksTx(tx);
   if (!symmetric.length) return dependencies;
   const indexByPair = new Map(dependencies.map((link,index)=>[`${link.predecessorId}/${link.successorId}`,index]));
@@ -442,10 +453,24 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
   const dependencies = (await readCentralDependencies(tx)).filter(d=>taskIds.has(d.predecessorId)||taskIds.has(d.successorId));
   await hydrateExternalPlanning(tx,tasks,resources,dependencies,query.from,query.to);
   const ofIds = [...new Set(tasks.flatMap(task => task.ofId !== null && task.source === 'OPERATION' ? [task.ofId] : []))];
+  const paired = new Map((await readSeriesPhases(tx, ofIds)).flatMap(phase =>
+    [phase.leader, phase.follower].map(id => [id, phase] as const)))
+  for (const task of tasks) {
+    const phase = task.operationId ? paired.get(task.operationId) : undefined
+    if (!phase) continue
+    task.machiningSeries = phase
+    task.version = createHash("sha256").update(task.version + JSON.stringify(phase)).digest("hex")
+  }
   if (query.placement === "placed") {
     const placed = tasks.filter(task => task.source === "OPERATION" && task.committed && task.ofId !== null);
     const confirmations = await readScheduleConfirmationStates(tx, [...new Set(placed.map(task => task.ofId!))]);
-    for (const task of placed) task.requiresPlanningConfirmation = confirmations.get(task.ofId!)?.required ?? false;
+    const pending = new Set((await tx.query<{ id:number }>(`
+      SELECT DISTINCT src.producer_id::int AS id FROM (${executionSources}) src
+      JOIN public.commande_client c ON c.id=src.order_id
+      JOIN public.commande_client_workflow_checkpoint cp ON cp.commande_id=c.id AND cp.checkpoint_code='planning_validation'
+      WHERE src.producer_id=ANY($1::bigint[]) AND c.planning_validated_at IS NULL AND cp.status='active'
+    `, [ofIds])).rows.map(row=>row.id));
+    for (const task of placed) task.requiresPlanningConfirmation = pending.has(task.ofId!) || (confirmations.get(task.ofId!)?.required ?? false);
   }
   attachCuttingSurplus(tasks, await readCuttingSurplusProofs(tx, ofIds));
   await hydratePlanningSupply(tx,tasks);

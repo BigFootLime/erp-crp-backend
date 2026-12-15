@@ -8,7 +8,7 @@ export type GeneratedRouteContract = {
   rbac: readonly string[];
 };
 
-export const GENERATED_ROUTE_SOURCE_SHA256 = "f6c18b0a100799207675801176f9154e9a19c50f0960af0c56e2ce600c89c5e6";
+export const GENERATED_ROUTE_SOURCE_SHA256 = "08279f61d203510cefcbfba0c86276522c75e255032c1a13a8af192d7439c40f";
 export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
@@ -2429,7 +2429,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/auth/access-profile",
-    "source": "src/module/auth/routes/auth.routes.ts:64",
+    "source": "src/module/auth/routes/auth.routes.ts:65",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2465,7 +2465,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/activate",
-    "source": "src/module/auth/routes/auth.routes.ts:54",
+    "source": "src/module/auth/routes/auth.routes.ts:55",
     "middleware": [
       "anonymous",
       "resetPasswordRateLimit",
@@ -2477,7 +2477,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/forgot-password",
-    "source": "src/module/auth/routes/auth.routes.ts:52",
+    "source": "src/module/auth/routes/auth.routes.ts:53",
     "middleware": [
       "anonymous",
       "forgotPasswordRateLimit",
@@ -2489,7 +2489,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/login",
-    "source": "src/module/auth/routes/auth.routes.ts:45",
+    "source": "src/module/auth/routes/auth.routes.ts:46",
     "middleware": [
       "anonymous",
       "loginRateLimit",
@@ -2502,7 +2502,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/auth/me",
-    "source": "src/module/auth/routes/auth.routes.ts:56",
+    "source": "src/module/auth/routes/auth.routes.ts:57",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2514,7 +2514,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "put",
     "path": "/auth/me/avatar",
-    "source": "src/module/auth/routes/auth.routes.ts:67",
+    "source": "src/module/auth/routes/auth.routes.ts:68",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2527,7 +2527,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/auth/me/navigation-preferences",
-    "source": "src/module/auth/routes/auth.routes.ts:68",
+    "source": "src/module/auth/routes/auth.routes.ts:69",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2539,7 +2539,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "put",
     "path": "/auth/me/navigation-preferences",
-    "source": "src/module/auth/routes/auth.routes.ts:77",
+    "source": "src/module/auth/routes/auth.routes.ts:79",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2551,7 +2551,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/auth/me/profile",
-    "source": "src/module/auth/routes/auth.routes.ts:65",
+    "source": "src/module/auth/routes/auth.routes.ts:66",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2563,7 +2563,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/auth/me/profile",
-    "source": "src/module/auth/routes/auth.routes.ts:66",
+    "source": "src/module/auth/routes/auth.routes.ts:67",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2575,7 +2575,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "delete",
     "path": "/auth/me/tablet-pin",
-    "source": "src/module/auth/routes/auth.routes.ts:71",
+    "source": "src/module/auth/routes/auth.routes.ts:72",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2587,7 +2587,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/auth/me/tablet-pin",
-    "source": "src/module/auth/routes/auth.routes.ts:69",
+    "source": "src/module/auth/routes/auth.routes.ts:70",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2599,7 +2599,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "put",
     "path": "/auth/me/tablet-pin",
-    "source": "src/module/auth/routes/auth.routes.ts:70",
+    "source": "src/module/auth/routes/auth.routes.ts:71",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2611,7 +2611,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/mfa/enrollment",
-    "source": "src/module/auth/routes/auth.routes.ts:80",
+    "source": "src/module/auth/routes/auth.routes.ts:82",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2624,7 +2624,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/auth/mfa/policy",
-    "source": "src/module/auth/routes/auth.routes.ts:84",
+    "source": "src/module/auth/routes/auth.routes.ts:86",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2639,7 +2639,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "put",
     "path": "/auth/mfa/policy",
-    "source": "src/module/auth/routes/auth.routes.ts:85",
+    "source": "src/module/auth/routes/auth.routes.ts:87",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2655,7 +2655,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/mfa/recovery-codes",
-    "source": "src/module/auth/routes/auth.routes.ts:82",
+    "source": "src/module/auth/routes/auth.routes.ts:84",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2668,7 +2668,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/mfa/replacement",
-    "source": "src/module/auth/routes/auth.routes.ts:81",
+    "source": "src/module/auth/routes/auth.routes.ts:83",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2681,7 +2681,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/mfa/revoke",
-    "source": "src/module/auth/routes/auth.routes.ts:83",
+    "source": "src/module/auth/routes/auth.routes.ts:85",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2694,7 +2694,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/auth/mfa/status",
-    "source": "src/module/auth/routes/auth.routes.ts:78",
+    "source": "src/module/auth/routes/auth.routes.ts:80",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2706,7 +2706,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/mfa/step-up",
-    "source": "src/module/auth/routes/auth.routes.ts:79",
+    "source": "src/module/auth/routes/auth.routes.ts:81",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2719,7 +2719,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/mfa/verify",
-    "source": "src/module/auth/routes/auth.routes.ts:51",
+    "source": "src/module/auth/routes/auth.routes.ts:52",
     "middleware": [
       "anonymous",
       "mfaRateLimit",
@@ -2732,7 +2732,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/reset-password",
-    "source": "src/module/auth/routes/auth.routes.ts:53",
+    "source": "src/module/auth/routes/auth.routes.ts:54",
     "middleware": [
       "anonymous",
       "resetPasswordRateLimit",
@@ -2744,7 +2744,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/auth/tablet-pin/devices",
-    "source": "src/module/auth/routes/auth.routes.ts:72",
+    "source": "src/module/auth/routes/auth.routes.ts:74",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2759,7 +2759,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/tablet-pin/devices",
-    "source": "src/module/auth/routes/auth.routes.ts:73",
+    "source": "src/module/auth/routes/auth.routes.ts:75",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2774,7 +2774,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "delete",
     "path": "/auth/tablet-pin/devices/{deviceId}",
-    "source": "src/module/auth/routes/auth.routes.ts:76",
+    "source": "src/module/auth/routes/auth.routes.ts:78",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2789,7 +2789,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/auth/tablet-pin/devices/{deviceId}",
-    "source": "src/module/auth/routes/auth.routes.ts:75",
+    "source": "src/module/auth/routes/auth.routes.ts:77",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2804,7 +2804,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/tablet-pin/devices/{deviceId}/pairing",
-    "source": "src/module/auth/routes/auth.routes.ts:74",
+    "source": "src/module/auth/routes/auth.routes.ts:76",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2819,7 +2819,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/tablet-pin/login",
-    "source": "src/module/auth/routes/auth.routes.ts:46",
+    "source": "src/module/auth/routes/auth.routes.ts:47",
     "middleware": [
       "anonymous",
       "tabletPinLoginRateLimit",
@@ -2832,7 +2832,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/tablet-pin/pair",
-    "source": "src/module/auth/routes/auth.routes.ts:47",
+    "source": "src/module/auth/routes/auth.routes.ts:48",
     "middleware": [
       "anonymous",
       "tabletPinPairRateLimit",
@@ -2845,7 +2845,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/tablet-pin/qr/approve",
-    "source": "src/module/auth/routes/auth.routes.ts:50",
+    "source": "src/module/auth/routes/auth.routes.ts:51",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -2860,7 +2860,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/tablet-pin/qr/start",
-    "source": "src/module/auth/routes/auth.routes.ts:48",
+    "source": "src/module/auth/routes/auth.routes.ts:49",
     "middleware": [
       "anonymous",
       "tabletPinPairRateLimit",
@@ -2873,7 +2873,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/tablet-pin/qr/status",
-    "source": "src/module/auth/routes/auth.routes.ts:49",
+    "source": "src/module/auth/routes/auth.routes.ts:50",
     "middleware": [
       "anonymous",
       "tabletQrStatusRateLimit",
@@ -2885,8 +2885,23 @@ export const GENERATED_ROUTE_INVENTORY = [
   },
   {
     "method": "get",
+    "path": "/auth/tablet-pin/release",
+    "source": "src/module/auth/routes/auth.routes.ts:73",
+    "middleware": [
+      "anonymous",
+      "authenticateToken",
+      "requireSuperadmin",
+      "getTabletRelease"
+    ],
+    "authenticated": true,
+    "rbac": [
+      "requireSuperadmin"
+    ]
+  },
+  {
+    "method": "get",
     "path": "/auth/test-registration",
-    "source": "src/module/auth/routes/auth.routes.ts:42",
+    "source": "src/module/auth/routes/auth.routes.ts:43",
     "middleware": [
       "anonymous",
       "testRegistrationOptions"
@@ -2897,7 +2912,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/auth/test-registration",
-    "source": "src/module/auth/routes/auth.routes.ts:43",
+    "source": "src/module/auth/routes/auth.routes.ts:44",
     "middleware": [
       "anonymous",
       "registerRateLimit",
@@ -7280,7 +7295,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/demand-pilot/{id}/bind-firm",
-    "source": "src/module/demand-pilot/routes/demand-pilot.routes.ts:21",
+    "source": "src/module/demand-pilot/routes/demand-pilot.routes.ts:22",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -7295,7 +7310,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/demand-pilot/{id}/decision",
-    "source": "src/module/demand-pilot/routes/demand-pilot.routes.ts:22",
+    "source": "src/module/demand-pilot/routes/demand-pilot.routes.ts:23",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -7308,9 +7323,24 @@ export const GENERATED_ROUTE_INVENTORY = [
     ]
   },
   {
+    "method": "get",
+    "path": "/demand-pilot/{id}/firm-promises",
+    "source": "src/module/demand-pilot/routes/demand-pilot.routes.ts:21",
+    "middleware": [
+      "anonymous",
+      "authenticateToken",
+      "moduleAccessGate",
+      "controller.listFirmPromisesForDemand"
+    ],
+    "authenticated": true,
+    "rbac": [
+      "moduleAccessGate"
+    ]
+  },
+  {
     "method": "post",
     "path": "/demand-pilot/{id}/simulation",
-    "source": "src/module/demand-pilot/routes/demand-pilot.routes.ts:36",
+    "source": "src/module/demand-pilot/routes/demand-pilot.routes.ts:37",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -7325,7 +7355,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/demand-pilot/batch-decisions",
-    "source": "src/module/demand-pilot/routes/demand-pilot.routes.ts:23",
+    "source": "src/module/demand-pilot/routes/demand-pilot.routes.ts:24",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -7461,7 +7491,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/demand-pilot/firm-drafts",
-    "source": "src/module/demand-pilot/routes/demand-pilot.routes.ts:35",
+    "source": "src/module/demand-pilot/routes/demand-pilot.routes.ts:36",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22133,7 +22163,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/proformas/{id}",
-    "source": "src/module/facturation/routes/proforma.routes.ts:12",
+    "source": "src/module/facturation/routes/proforma.routes.ts:14",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22150,7 +22180,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/proformas/{id}/cancel",
-    "source": "src/module/facturation/routes/proforma.routes.ts:21",
+    "source": "src/module/facturation/routes/proforma.routes.ts:23",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22167,7 +22197,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/proformas/{id}/documents",
-    "source": "src/module/facturation/routes/proforma.routes.ts:14",
+    "source": "src/module/facturation/routes/proforma.routes.ts:16",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22184,7 +22214,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/proformas/{id}/documents/{documentId}/download",
-    "source": "src/module/facturation/routes/proforma.routes.ts:16",
+    "source": "src/module/facturation/routes/proforma.routes.ts:18",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22201,7 +22231,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/proformas/{id}/documents/{documentId}/preview",
-    "source": "src/module/facturation/routes/proforma.routes.ts:15",
+    "source": "src/module/facturation/routes/proforma.routes.ts:17",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22218,7 +22248,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/proformas/{id}/documents/{documentId}/print-intent",
-    "source": "src/module/facturation/routes/proforma.routes.ts:17",
+    "source": "src/module/facturation/routes/proforma.routes.ts:19",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22235,7 +22265,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/proformas/{id}/issue",
-    "source": "src/module/facturation/routes/proforma.routes.ts:20",
+    "source": "src/module/facturation/routes/proforma.routes.ts:22",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22252,7 +22282,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/proformas/{id}/preview",
-    "source": "src/module/facturation/routes/proforma.routes.ts:13",
+    "source": "src/module/facturation/routes/proforma.routes.ts:15",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22269,7 +22299,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/proformas/{id}/preview",
-    "source": "src/module/facturation/routes/proforma.routes.ts:18",
+    "source": "src/module/facturation/routes/proforma.routes.ts:20",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22284,9 +22314,26 @@ export const GENERATED_ROUTE_INVENTORY = [
     ]
   },
   {
+    "method": "get",
+    "path": "/proformas/{id}/receipt-options",
+    "source": "src/module/facturation/routes/proforma.routes.ts:13",
+    "middleware": [
+      "anonymous",
+      "authenticateToken",
+      "moduleAccessGate",
+      "requireFinanceCapability(payment_allocate)",
+      "listProformaReceipts"
+    ],
+    "authenticated": true,
+    "rbac": [
+      "moduleAccessGate",
+      "requireFinanceCapability(payment_allocate)"
+    ]
+  },
+  {
     "method": "post",
     "path": "/proformas/{id}/receipts",
-    "source": "src/module/facturation/routes/proforma.routes.ts:22",
+    "source": "src/module/facturation/routes/proforma.routes.ts:24",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22303,7 +22350,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/proformas/{id}/receipts/{assignmentId}/release",
-    "source": "src/module/facturation/routes/proforma.routes.ts:23",
+    "source": "src/module/facturation/routes/proforma.routes.ts:25",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22320,7 +22367,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/proformas/{id}/refresh",
-    "source": "src/module/facturation/routes/proforma.routes.ts:19",
+    "source": "src/module/facturation/routes/proforma.routes.ts:21",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -22366,6 +22413,23 @@ export const GENERATED_ROUTE_INVENTORY = [
     "rbac": [
       "moduleAccessGate",
       "requireFinanceCapability(draft_write)"
+    ]
+  },
+  {
+    "method": "get",
+    "path": "/proformas/sources",
+    "source": "src/module/facturation/routes/proforma.routes.ts:12",
+    "middleware": [
+      "anonymous",
+      "authenticateToken",
+      "moduleAccessGate",
+      "requireFinanceCapability(read)",
+      "suggestProformaSources"
+    ],
+    "authenticated": true,
+    "rbac": [
+      "moduleAccessGate",
+      "requireFinanceCapability(read)"
     ]
   },
   {

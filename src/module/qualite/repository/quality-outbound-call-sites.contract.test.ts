@@ -43,7 +43,10 @@ describe("Quality 360 direct OUT writer contract (#616)", () => {
     // Preparation spends the entitlement. Final shipment revalidates the
     // already-reserved lot with zero incremental quantity.
     expect(gateCalls).toHaveLength(2);
-    const shipmentGate = shipment.slice(shipment.indexOf("export async function repoShipLivraison"));
+    const shipmentGate = readSourceFunction("src/module/livraisons/repository/livraisons-shipment.repository.ts", "assertShipmentLots");
+    expect(cartBeforePosting).toContain("await assertShipmentLots(db, policy)");
+    const classic = readSourceFunction("src/module/livraisons/repository/livraisons-shipment.repository.ts", "repoShipLivraison");
+    expect(classic).toContain("await assertShipmentLots(client, policy)");
     expect(shipmentGate).toMatch(/assertOperationalLotQualityEligibility\([\s\S]*?qty: 0,[\s\S]*?purpose: "RESERVE"/);
   });
 

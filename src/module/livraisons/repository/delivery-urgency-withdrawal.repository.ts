@@ -120,6 +120,11 @@ export async function repoWithdrawDeliveryUrgency(args: {
         WHERE id=$1::uuid AND version=$3 AND status='APPROVED' RETURNING id`, [args.requestId, withdrawalId, args.expectedVersion]);
             if (updated.rowCount !== 1)
                 throw new HttpError(409, 'URGENCY_WITHDRAWAL_CHANGED', 'La demande a changé. Actualisez le contrôle.');
+            if (cancelled.length) {
+                // Both the transfer proof and the cancellation must be visible in this transaction.
+                const { advanceUrgentStockOrder } = await import('../../commande-client/repository/commande-client.repository');
+                await advanceUrgentStockOrder(tx, checked.current.donorPlan.context.commande_id, args.audit.user_id, withdrawalId);
+            }
             for (const recovery of checked.current.recoveries)
                 await preparationAudit(tx, args.audit, recovery.recovery_of_id, 'production.of.urgency-recovery.withdraw', { request_id: args.requestId, withdrawal_id: withdrawalId,
                     donor_allocation_id: recovery.donor_allocation_id, quantity: recovery.quantity, finish_before: recovery.protected_due_date });

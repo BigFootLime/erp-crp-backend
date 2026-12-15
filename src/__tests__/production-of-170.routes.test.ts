@@ -388,6 +388,31 @@ describe("#170 operation transitions + time logs", () => {
     expect(res.body).toMatchObject({ code: "OF_EXECUTION_NOT_ALLOWED" });
   });
 
+  it.each([
+    ["SETUP", "production_pointages_operator_no_overlap"],
+    ["PRODUCTION", "production_pointages_machine_no_overlap"],
+    ["PRODUCTION", "production_pointages_machine_operator_no_overlap"],
+  ])("returns a conflict if %s overlaps an existing time log (%s)", async (type, constraint) => {
+    mocks.clientQuery.mockImplementation(async (sql: unknown) => {
+      const q = String(sql);
+      if (q.includes("FROM ordres_fabrication") && q.includes("FOR UPDATE")) {
+        return { rows: [{ id: "5", statut: "EN_COURS" }] };
+      }
+      if (q.includes("FROM of_operations") && q.includes("FOR UPDATE")) {
+        return { rows: [{ id: OP_1, machine_id: null, status: "RUNNING" }] };
+      }
+      if (q.includes("INSERT INTO of_time_logs")) throw Object.assign(new Error("overlap"), { code: "23P01", constraint });
+      return { rows: [] };
+    });
+    const res = await request(app)
+      .post(`/api/v1/production/ofs/5/operations/${OP_1}/time-logs/start`)
+      .send({ type });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: "OF_TIME_LOG_ALREADY_RUNNING" });
+    expect(res.body.message).toMatch(/pointage/i);
+    expect(mocks.clientQuery.mock.calls.some(([sql]) => String(sql).trim() === "ROLLBACK")).toBe(true);
+  });
+
   it("refuses starting a time log on a DONE operation (409 OF_OPERATION_ALREADY_DONE)", async () => {
     mocks.clientQuery.mockImplementation(async (sql: unknown) => {
       const q = String(sql);
@@ -920,7 +945,12 @@ describe("#170 bounded production receipt", () => {
           }],
         };
       }
-      if (q.includes("SELECT unite FROM public.articles")) return { rows: [{ unite: "u" }] };
+      if (q.includes("FROM public.articles") && q.includes("AS manufactured_piece")) {
+        return { rows: [{ id: "11111111-1111-1111-1111-111111111111", unite: "u", manufactured_piece: true }] };
+      }
+      if (q.includes("FROM public.units WHERE lower(code::text)")) {
+        return { rows: [{ id: "22222222-2222-2222-2222-222222222222" }] };
+      }
       if (q.includes("FROM public.erp_settings")) return { rows: [] };
       if (q.includes("FROM public.magasins m") && q.includes("WHERE m.is_active = true")) {
         expect(q).toContain("m.code");

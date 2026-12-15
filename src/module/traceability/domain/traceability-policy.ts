@@ -244,6 +244,7 @@ const NODE_VISIBILITY: Partial<Record<TraceabilityNodeType, TraceabilityCapabili
   commande_fournisseur_ligne: "supplier_data_read",
   client: "customer_data_read",
   devis: "financial_read",
+  facture: "financial_read",
   commande: "customer_data_read",
   commande_ligne: "customer_data_read",
   document: "documents_read",

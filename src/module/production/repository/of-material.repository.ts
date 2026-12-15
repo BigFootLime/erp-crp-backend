@@ -1,3 +1,4 @@
+import {mixedBarStep} from '../domain/mixed-bar-cut';
 import {cutShortfallWithinTolerance} from '../domain/operation-readiness';
 import {lotProperties} from '../../stock/repository/heat-lot'
 import { readActiveMaterialPurchaseNeedsTx, readMaterialPurchaseOrderIdsTx } from '../../commande-fournisseur/repository/material-purchasing.repository';
@@ -108,6 +109,7 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
       sum(CASE WHEN b.besoin_type='OF_MATERIAL' THEN b.quantite_couverte ELSE b.quantite_couverte*COALESCE(pl.coef_conversion,1) END) OVER(PARTITION BY b.ligne_id ORDER BY b.created_at,b.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier
     FROM public.commande_fournisseur_ligne_besoin b JOIN public.commande_fournisseur_ligne pl ON pl.id=b.ligne_id WHERE NOT b.annule)
     SELECT b.id::text,b.ligne_id::text AS line_id,b.material_need_id::text,b.besoin_ref,b.stock_assigned::float8 AS assigned,c.id::text AS command_id,c.code,c.statut,
+      c.created_at::text AS ordered_at,l.delai_jours AS lead_days,
       COALESCE(l.date_promesse,c.date_promesse)::text AS due,l.article_id::text,COALESCE(l.unite_stock,l.unite) AS unite,l.updated_at::text,
       l.unite AS purchase_unit,COALESCE(l.coef_conversion,1)::float8 AS coefficient,m.client_proprietaire_id AS owner_client_id,
       COALESCE(l.magasin_id,c.magasin_livraison_id)::text AS destination_id,
@@ -172,7 +174,7 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     lot.certificates=Array.isArray(evidence)?evidence.filter(e=>lot.documents.some(d=>d.id===e.documentId)).map(e=>e.label):[];
   }
   const checks=(await tx.query(`SELECT need_id::text,lot_id::text,requirements_hash,lot_properties_hash,manual_checks_confirmed FROM public.of_material_lot_checks WHERE need_id=ANY($1::uuid[])`,[saved.map(n=>n.id)])).rows;
-  const catalogs=(await tx.query(`SELECT id::text,article_id::text,fournisseur_id::text,unite,unite_stock,coef_conversion::float8,prix_unitaire::float8,devise,moq::float8,lot_achat::float8,updated_at::text
+  const catalogs=(await tx.query(`SELECT id::text,article_id::text,fournisseur_id::text,reference_fournisseur,delai_jours,unite,unite_stock,coef_conversion::float8,prix_unitaire::float8,devise,moq::float8,lot_achat::float8,updated_at::text
     FROM public.fournisseur_catalogue WHERE article_id=ANY($1::uuid[]) AND actif AND(valid_from IS NULL OR valid_from<=current_date) AND(valid_to IS NULL OR valid_to>=current_date) ORDER BY updated_at DESC,id`,[articleIds])).rows;
   const usedLegacy=new Set<string>();
   const groups=purchases.map(primary=>{
@@ -221,7 +223,8 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     const physical=attached.filter(r=>r.status==="ACTIVE"&&r.unexpired).reduce((sum,r)=>sum+Math.max(0,r.qty_reserved-r.qty_consumed),0);
     const openingConsumed=openingConsumedBySource.get(p.id)??0;
     const consumed=attached.reduce((sum,r)=>sum+(r.status==="CONSUMED"?r.qty_reserved:r.qty_consumed),0)+openingConsumed;
-    const targetBlanks=debitRule?.form==='BAR' ? wholeBlankCountForPieces(dossier.quantity,debitRule.piecesPerBlank??1) : null;
+    const mixed=row && mixedBarStep(saved.filter(n=>!n.superseded_at&&n.technical_version_id===of.revision&&n.operation_id===row.operation_id).map(n=>n.debit_rule));
+    const targetBlanks=mixed ? dossier.quantity : debitRule?.form==='BAR' ? wholeBlankCountForPieces(dossier.quantity,debitRule.piecesPerBlank??1) : null;
     const shortfallAccepted=!!row && consumed>0 && targetBlanks!==null &&
       cutShortfallWithinTolerance(targetBlanks,goodByNeed.get(row.id)??0);
     const need:MaterialNeed={key:p.id,articleId:p.article_id,unit:row?.unit??proposed?.debitRule?.stockUnit??p.unite_prix??article?.unite??null,required,requirements,

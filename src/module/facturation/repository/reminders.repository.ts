@@ -1,3 +1,4 @@
+import { invoiceBalanceJoins } from "./invoice-balance-read.sql";
 import crypto from "node:crypto";
 import type { PoolClient } from "pg";
 
@@ -559,7 +560,7 @@ async function loadCandidates(queryer: Queryer, asOfDate: string, limit: number)
         f.client_id::text AS client_id,
         c.company_name AS client_name,
         COALESCE(open_due.due_date,f.date_echeance)::text AS due_date,
-        GREATEST(f.total_ttc::numeric(18,2)-settlement.settled_ttc,0)::numeric(18,2)::text AS outstanding_amount,
+        GREATEST(f.total_ttc::numeric(18,2)-(pay.total_paye_ttc + av.total_avoirs_ttc),0)::numeric(18,2)::text AS outstanding_amount,
         COALESCE(f.currency,'EUR') AS currency,
         pref.recipient_contact_id::text AS recipient_contact_id,
         COALESCE(selected_contact.email,primary_contact.email,c.email) AS recipient_email,
@@ -585,35 +586,7 @@ async function loadCandidates(queryer: Queryer, asOfDate: string, limit: number)
         FROM public.facture_echeance fe
         WHERE fe.facture_id=f.id AND fe.status IN ('OPEN','PARTIALLY_PAID','OVERDUE')
       ) open_due ON TRUE
-      CROSS JOIN LATERAL (
-        SELECT (
-          COALESCE((
-            SELECT SUM(pa.amount_ttc)
-            FROM public.paiement_allocations pa
-            JOIN public.paiement p ON p.id=pa.paiement_id
-            WHERE pa.facture_id=f.id AND p.status NOT IN ('REJECTED','REVERSED')
-              AND p.workflow_status<>'REVERSED' AND p.reversal_of_id IS NULL
-          ),0)
-          + COALESCE((
-            SELECT SUM(p.montant)
-            FROM public.paiement p
-            WHERE p.facture_id=f.id AND p.status NOT IN ('REJECTED','REVERSED')
-              AND p.workflow_status<>'REVERSED' AND p.reversal_of_id IS NULL
-              AND NOT EXISTS (SELECT 1 FROM public.paiement_allocations pa WHERE pa.paiement_id=p.id)
-          ),0)
-          + COALESCE((
-            SELECT SUM(asa.amount_ttc)
-            FROM public.avoir_source_allocations asa
-            WHERE asa.facture_id=f.id AND asa.allocation_status='CONSUMED'
-          ),0)
-          + COALESCE((
-            SELECT SUM(a.total_ttc)
-            FROM public.avoir a
-            WHERE a.facture_id=f.id AND a.statut IN ('ISSUED','emis','emise','envoyee')
-              AND NOT EXISTS (SELECT 1 FROM public.avoir_source_allocations asa WHERE asa.avoir_id=a.id)
-          ),0)
-        )::numeric(18,2) AS settled_ttc
-      ) settlement
+      ${invoiceBalanceJoins}
       LEFT JOIN LATERAL (
         SELECT fd.document_id::text AS document_id
         FROM public.facture_documents fd
@@ -624,7 +597,7 @@ async function loadCandidates(queryer: Queryer, asOfDate: string, limit: number)
       WHERE (f.document_status='ISSUED' OR f.statut IN ('ISSUED','PARTIALLY_PAID','emis','emise','envoyee','partielle'))
         AND COALESCE(open_due.due_date,f.date_echeance) IS NOT NULL
         AND COALESCE(open_due.due_date,f.date_echeance)<=$1::date
-        AND f.total_ttc::numeric(18,2)>settlement.settled_ttc
+        AND f.total_ttc::numeric(18,2)>(pay.total_paye_ttc + av.total_avoirs_ttc)
       ORDER BY COALESCE(open_due.due_date,f.date_echeance),f.id
       LIMIT $2
     `,

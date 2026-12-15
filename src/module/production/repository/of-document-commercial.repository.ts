@@ -1,3 +1,4 @@
+import { consolidationDueDate } from "./consolidation-date.sql";
 import type { DbQueryer } from "./of-versioning.repository";
 import type { OfDocumentAffaire, OfQuantityInput } from "../domain/of-document";
 import type { OfDeliveryAffair } from '../types/production.types';
@@ -78,10 +79,11 @@ lines AS (
 ), grouped_shares AS (
   SELECT allocation.source_of_id,g.producer_of_id,
     greatest(allocation.quantity-allocation.received_quantity,0) AS outstanding,
-    COALESCE(sum(greatest(allocation.quantity-allocation.received_quantity,0)) OVER(PARTITION BY g.id ORDER BY allocation.due_date,allocation.id
+    COALESCE(sum(greatest(allocation.quantity-allocation.received_quantity,0)) OVER(PARTITION BY g.id ORDER BY ${consolidationDueDate("source_order","allocation")} NULLS LAST,allocation.source_of_id,allocation.id
       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS earlier
   FROM public.production_consolidations g JOIN public.production_consolidation_allocations allocation
     ON allocation.consolidation_id=g.id AND allocation.state='ACTIVE'
+  JOIN public.ordres_fabrication source_order ON source_order.id=allocation.source_of_id
   WHERE g.state='ACTIVE' AND g.producer_of_id IN(SELECT id FROM relevant_ids)
 ), commitments AS (
   SELECT candidate.id,CASE WHEN share.source_of_id IS NULL THEN COALESCE(own.remaining,0)
@@ -132,11 +134,20 @@ export async function readOfDocumentCommercial(tx: DbQueryer, ofId: number): Pro
 /** The OF sheet shows each live delivery commitment, including revised AR parts. */
 export async function readOfDeliveryAffairs(tx: DbQueryer, ofId: number): Promise<OfDeliveryAffair[]> {
   return (await tx.query<OfDeliveryAffair>(`WITH group_sources AS (
-    SELECT a.source_of_id AS id FROM public.production_consolidations g JOIN public.production_consolidation_allocations a
+    SELECT a.source_of_id AS id, greatest(0,a.quantity-a.received_quantity) AS share, a.due_date AS frozen_due
+    FROM public.production_consolidations g JOIN public.production_consolidation_allocations a
       ON a.consolidation_id=g.id AND a.state='ACTIVE' WHERE g.producer_of_id=$1 AND g.state='ACTIVE'
-    UNION SELECT $1::bigint
+    UNION SELECT $1::bigint, NULL::numeric, NULL::date
   ), deliveries AS (
-    SELECT DISTINCT ON (a.id) a.id,a.qty_ordered,c.ar_sent_at,l.delai_client,
+    SELECT DISTINCT ON (a.id) a.id,a.qty_ordered,c.ar_sent_at,
+      COALESCE(l.delai_client,c.date_livraison_prevue,s.frozen_due,o.date_fin_prevue)::date AS delai_client,
+      s.share, COALESCE((SELECT sum(res.qty_reserved-res.qty_consumed) FROM public.stock_reservations res
+        WHERE res.commande_ligne_affaire_allocation_id=a.id AND res.status='ACTIVE'),0)
+      + COALESCE((SELECT sum(b.quantite-b.qty_consumed) FROM public.bon_livraison_ligne_allocations b
+          JOIN public.bon_livraison_ligne bl ON bl.id=b.bon_livraison_ligne_id
+          JOIN public.bon_livraison h ON h.id=bl.bon_livraison_id
+          WHERE b.commande_ligne_affaire_allocation_id=a.id AND b.reservation_id IS NULL
+            AND h.statut NOT IN ('CANCELLED','SHIPPED','DELIVERED')),0) AS held,
       f.id::int AS affaire_id,f.reference,o.id::int AS source_of_id
     FROM group_sources s JOIN public.ordres_fabrication o ON o.id=s.id AND o.parent_of_id IS NULL
     JOIN public.commande_ligne l ON l.id=o.commande_ligne_id AND l.article_id=o.article_id
@@ -146,7 +157,7 @@ export async function readOfDeliveryAffairs(tx: DbQueryer, ofId: number): Promis
     JOIN public.affaire f ON f.id=a.livraison_affaire_id AND f.statut::text NOT IN ('ANNULE','ANNULEE','CANCELLED')
     ORDER BY a.id,o.id
   ), cadences AS (
-    SELECT d.id,d.affaire_id,d.reference,d.source_of_id,p.id AS part_id,
+    SELECT d.id,d.affaire_id,d.reference,d.source_of_id,d.share,d.held,p.id AS part_id,
       COALESCE(p.quantity,d.qty_ordered) AS quantity,
       COALESCE(p.due_date,r.initial_due_date,d.delai_client) AS due_date,
       (r.id IS NOT NULL) AS confirmed,
@@ -171,8 +182,14 @@ export async function readOfDeliveryAffairs(tx: DbQueryer, ofId: number): Promis
       -COALESCE(sum(quantity-cadence_shipped) OVER(
         PARTITION BY id ORDER BY due_date,part_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0))) AS delivered
     FROM cadences
+  ), coverage AS (
+    SELECT *, greatest(0,quantity-delivered) AS balance,
+      COALESCE(sum(greatest(0,quantity-delivered)) OVER(PARTITION BY id ORDER BY due_date,part_id
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS previous
+    FROM progress
   )
   SELECT affaire_id,reference,source_of_id,quantity::float8,due_date::text,confirmed,
-    delivered::float8 AS delivered_quantity,(quantity-delivered)::float8 AS remaining_quantity
-  FROM progress ORDER BY due_date,affaire_id,part_id`, [ofId])).rows;
+    delivered::float8 AS delivered_quantity, balance::float8 AS remaining_quantity,
+    greatest(0,least(previous+balance,held+COALESCE(share,previous+balance))-greatest(previous,held))::float8 AS quantity_to_allocate
+  FROM coverage ORDER BY (source_of_id=$1) DESC,due_date NULLS LAST,source_of_id,affaire_id,part_id`, [ofId])).rows;
 }

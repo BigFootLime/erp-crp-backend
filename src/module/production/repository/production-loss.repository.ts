@@ -1,3 +1,4 @@
+import {readSortedTreatmentBalances, syncClosedSubcontractOperationTx} from "../../subcontract/subcontract-operation-completion.repository";
 import {readOperationReadinessTx} from './operation-readiness.repository';
 import type { PoolClient } from 'pg';
 import pool from '../../../config/database';
@@ -25,8 +26,15 @@ export async function readLossesTx(tx: Db, ofId: number) {
         affaire_id: number | null;
         commande_id: number | null;
         commande_ligne_id: number | null;
-    }>(`SELECT id::int,numero,statut::text AS status,quantite_lancee::float8 AS launched,quantite_bonne::float8 AS produced,piece_technique_id::text,piece_technique_version_id::text,article_id::text,client_id,affaire_id::int,commande_id::int,commande_ligne_id::int
-     FROM public.ordres_fabrication WHERE id=$1`, [ofId])).rows[0];
+        groupedCustomerDemand: boolean;
+    }>(`SELECT id::int,numero,statut::text AS status,quantite_lancee::float8 AS launched,quantite_bonne::float8 AS produced,piece_technique_id::text,piece_technique_version_id::text,article_id::text,client_id,affaire_id::int,commande_id::int,commande_ligne_id::int,
+      EXISTS(SELECT 1 FROM public.production_consolidations g
+        JOIN public.production_consolidation_allocations a ON a.consolidation_id=g.id AND a.state='ACTIVE'
+        JOIN public.ordres_fabrication source ON source.id=a.source_of_id
+        JOIN public.commande_ligne l ON l.id=source.commande_ligne_id
+        JOIN public.commande_client customer ON customer.id=l.commande_id AND customer.order_type<>'INTERNE'
+        WHERE g.producer_of_id=$1 AND g.state='ACTIVE') AS "groupedCustomerDemand"
+    FROM public.ordres_fabrication WHERE id=$1`, [ofId])).rows[0];
     if (!of)
         throw new HttpError(404, 'OF_NOT_FOUND', 'OF introuvable.');
     const operations = (await tx.query<{
@@ -46,7 +54,7 @@ export async function readLossesTx(tx: Db, ofId: number) {
         WHERE c.source_operation_id=o.id AND f.statut::text<>'ANNULE'),0)::float8 AS covered,
       EXISTS(SELECT 1 FROM public.production_material_debits d WHERE d.operation_id=o.id AND d.quantity_kind='POTENTIAL' AND d.compensates_id IS NULL
         AND NOT EXISTS(SELECT 1 FROM public.production_material_debits correction WHERE correction.compensates_id=d.id)) AS potential
-    FROM public.of_operations o WHERE o.of_id=$1 AND (o.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=o.revision_id AND r.statut='ACTIVE')) ORDER BY o.phase,o.id`, [ofId])).rows;
+    FROM public.of_operations o WHERE o.of_id=$1 AND o.status::text<>'CANCELLED' AND (o.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=o.revision_id AND r.statut='ACTIVE')) ORDER BY o.phase,o.id`, [ofId])).rows;
     const complements = (await tx.query(`SELECT c.id::text,c.source_operation_id::text AS "operationId",c.complement_of_id::int AS "ofId",f.numero,
     c.quantity::float8,c.reason,c.created_at AS "createdAt",f.statut::text AS status,u.username AS actor,
       CASE WHEN f.statut='BROUILLON' AND f.commande_ligne_id=source.commande_ligne_id AND f.article_id=source.article_id
@@ -57,8 +65,15 @@ export async function readLossesTx(tx: Db, ofId: number) {
     JOIN public.ordres_fabrication source ON source.id=c.source_of_id
     WHERE c.source_of_id=$1 ORDER BY c.created_at,c.id`, [ofId])).rows;
     const terminal = operations.at(-1);
-    const finished = ["TERMINE", "CLOTURE"].includes(of.status) && !!terminal && operations.every(operation => operation.status === "DONE");
+    const completeStatus = ["TERMINE", "CLOTURE"].includes(of.status);
+    const { balances:sortedTreatments } = await readSortedTreatmentBalances(tx, ofId, completeStatus);
+    const finished = completeStatus && !!terminal && operations.every(operation => operation.status === "DONE"
+      || sortedTreatments.some(balance => balance.operationId === operation.id && !balance.recorded));
     const shortfall = await readShortfallState(tx, ofId, finished);
+    // A group producer has no single delivery destination. Its scrap does
+    // not justify a separate unallocated OF alongside a commercial shortage.
+    const byAffairOnly = of.groupedCustomerDemand || shortfall.demands.length > 0
+      || shortfall.assignments.some(a=>a.status!=="ANNULE");
     const first = shortfall.demands.length === 1 ? shortfall.demands[0] : null;
     const commercialShortfall = first && terminal
         ? { operationId: terminal.id, quantity: first.quantity, affaires: [first.reference] } : null;
@@ -79,14 +94,36 @@ export async function readLossesTx(tx: Db, ofId: number) {
       .reduce((n,c)=>n+Number(c.quantity),0)
     const blankShortage=limiting ? {...limiting,
       coveredByComplements:blankComplements,
-      toPrepare:limiting.cutClosed && !shortfalls.length && !shortfall.assignments.length &&
+      toPrepare:limiting.cutClosed && !byAffairOnly && !shortfalls.length && !shortfall.assignments.length &&
         !shortfall.settlementPending && of.status!=="CLOTURE" ?
         Math.max(0, Math.min(limiting.missingPieces,of.launched-of.produced)-blankComplements):0
     } : null
-    return { of, blankShortage, commercialShortfall, shortfall, shortfalls, assignments: shortfall.assignments,
+    return { of, byAffairOnly, sortedTreatments, blankShortage, commercialShortfall, shortfall, shortfalls, assignments: shortfall.assignments,
         settlementPending: shortfall.settlementPending, candidateOrders: shortfalls[0]?.candidates ?? [],
         operations: operations.map(op => ({ ...op, remaining: Math.max(0, op.loss - op.covered) })), complements,
-        version: materialPropertiesFingerprint({ of, operations, complements, blankShortage, shortfalls, assignments: shortfall.assignments }) };
+        version: materialPropertiesFingerprint({ of, operations, complements, sortedTreatments, blankShortage, shortfalls, assignments: shortfall.assignments }) };
+}
+// Explicit OF closure only. A fully returned population can still leave
+// customer demand open. Never close a partial treatment as if it were complete.
+export async function assertTreatmentClosureTx(tx:PoolClient, ofId:number, actor:number) {
+  const { balances, pending } = await readSortedTreatmentBalances(tx,ofId,true);
+  for (const phase of pending) {
+    if (!balances.some(item => item.operationId===phase.id && !item.recorded) ||
+        !await syncClosedSubcontractOperationTx(tx,phase.id,actor))
+      throw new HttpError(409,"OF_SUBCONTRACT_RECONCILIATION_REQUIRED",
+        `La phase ${phase.phase} reste à solder. Vérifiez les retours, le contrôle et le transfert des pièces bonnes.`,{operationId:phase.id});
+  }
+  if (!balances.length) return;
+  if (!await shortfallSchemaAvailable(tx))
+    throw new HttpError(409,"PRODUCTION_SHORTFALL_NOT_INSTALLED","Le registre de reprise est indisponible.");
+  const losses = await readLossesTx(tx,ofId);
+  if (losses.operations.some(op=>op.status!=="DONE"))
+    throw new HttpError(409,"OF_SUBCONTRACT_RECONCILIATION_REQUIRED","Terminez les opérations restantes avant la clôture.");
+  if (losses.settlementPending || losses.shortfalls.length)
+    throw new HttpError(409,"OF_SUBCONTRACT_SHORTFALL_PENDING",
+      losses.settlementPending ? "Terminez la mise au stock et la décision qualité avant de clôturer."
+        : "Il reste des pièces à couvrir. Dans Opérations, créez un complément ou affectez le reliquat à un OF en cours.",
+      { shortfalls:losses.shortfalls.map(({reference,quantity})=>({reference,quantity})) });
 }
 export async function readProductionLosses(ofId: number) {
     const tx = await pool.connect();
@@ -152,6 +189,11 @@ export async function createLossComplementTx(tx: PoolClient, ofId: number, body:
     const current = await readLossesTx(tx, ofId);
     if (current.version !== body.expectedVersion)
         throw new HttpError(409, 'PRODUCTION_LOSS_CHANGED', 'Les pertes ou leurs compléments ont changé. Relisez le bilan.');
+    if (current.byAffairOnly)
+        throw new HttpError(409, "PRODUCTION_LOSS_ALLOCATION_REQUIRED",
+            current.shortfalls.length
+                ? "Choisissez l’affaire à couvrir dans les reliquats. Une création par phase enverrait les pièces au stock libre."
+                : "Aucun reliquat à affecter. Terminez la mise au stock, puis vérifiez les besoins par affaire avant de créer un complément.");
     const operation = current.operations.find(op => op.id === body.operationId);
     if (!operation)
         throw new HttpError(404, 'OF_OPERATION_NOT_FOUND', 'Opération introuvable dans cet OF.');

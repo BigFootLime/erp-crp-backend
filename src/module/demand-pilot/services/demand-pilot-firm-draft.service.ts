@@ -19,8 +19,10 @@ export async function prepareFirmDraft(
   try {
     await tx.query("BEGIN");
     const requestHash = digest(input);
+    // The intent and draft ledgers are append-only. Serialize creators, including the first one.
+    await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[JSON.stringify(["firm-draft-intent",intentKey])]);
     const replay = await tx.query<any>(
-      "SELECT commande_id::text,request_hash FROM public.demand_pilot_firm_drafts WHERE intent_key=$1::uuid FOR UPDATE",
+      "SELECT commande_id::text,request_hash FROM public.demand_pilot_firm_drafts WHERE intent_key=$1::uuid",
       [intentKey],
     );
     if (replay.rowCount) {
@@ -75,7 +77,7 @@ export async function prepareFirmDraft(
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[JSON.stringify(["firm-draft",input.client_id,revisions[0].external_site,revisions[0].external_order_key])]);
     const existingDraft = (
       await tx.query<any>(
-        "SELECT commande_id::text FROM public.demand_pilot_firm_drafts WHERE client_id=$1 AND external_site=$2 AND external_order_key=$3 FOR UPDATE",
+        "SELECT commande_id::text FROM public.demand_pilot_firm_drafts WHERE client_id=$1 AND external_site=$2 AND external_order_key=$3",
         [
           input.client_id,
           revisions[0].external_site,

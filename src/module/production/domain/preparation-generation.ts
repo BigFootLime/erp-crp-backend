@@ -1,3 +1,4 @@
+import { generatedPrioritySql } from "./order-workshop-priority";
 import { randomUUID, createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
@@ -111,8 +112,8 @@ export async function createPreparationDraftTree(
     ],
   );
   await tx.query(
-    `INSERT INTO public.ordres_fabrication(id,numero,client_id,article_id,piece_technique_id,commande_id,commande_ligne_id,affaire_id,root_of_id,generation_batch_id,generation_level,structure_path,quantity_per_parent,quantity_cumulative,quantite_lancee,statut,technical_preparation,preparation_rules_version,created_by,updated_by)
-    VALUES($1,$2,$3,$4::uuid,$5::uuid,$6,$7,$8,$1,$9::uuid,0,$10,1,1,$11,'BROUILLON',jsonb_build_object('selected_version_id',$12::text),$14,$13,$13)`,
+    `INSERT INTO public.ordres_fabrication(id,numero,client_id,article_id,piece_technique_id,commande_id,commande_ligne_id,affaire_id,root_of_id,generation_batch_id,generation_level,structure_path,quantity_per_parent,quantity_cumulative,quantite_lancee,statut,priority,priority_origin,technical_preparation,preparation_rules_version,created_by,updated_by)
+    VALUES($1,$2,$3,$4::uuid,$5::uuid,$6,$7,$8,$1,$9::uuid,0,$10,1,1,$11,'BROUILLON',${generatedPrioritySql("$6")},'ORDER',jsonb_build_object('selected_version_id',$12::text),$14,$13,$13)`,
     [
       id,
       numero,

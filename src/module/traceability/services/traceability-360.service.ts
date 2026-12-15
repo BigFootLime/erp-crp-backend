@@ -1,3 +1,4 @@
+import { resolveTraceabilitySources } from "./traceability-source-access";
 // Traçabilité industrielle 360 (#142) — service unique.
 //
 // UN SEUL moteur : `/traceability/chain` (contrat historique), `/v2/chain`,
@@ -22,6 +23,7 @@ import {
   IMPACT_CLASSIFICATION_LABELS,
   NODE_TYPE_LABELS,
   PROOF_LEVEL_LABELS,
+  TRACEABILITY_RELATION_TYPES,
   nodeIdShapeIsValid,
   nodeKey,
   relationInverseLabel,
@@ -83,6 +85,9 @@ const AUTHORITATIVE_SOURCES = [
   "of_receipts",
   "of_technical_snapshots",
   "production_pointages",
+  "commande_fournisseur",
+  "commande_fournisseur_ligne",
+  "commande_fournisseur_ligne_besoin",
   "receptions_fournisseurs",
   "reception_fournisseur_lignes",
   "reception_fournisseur_stock_receipts",
@@ -99,6 +104,8 @@ const AUTHORITATIVE_SOURCES = [
   "bon_livraison_ligne",
   "bon_livraison_ligne_allocations",
   "bon_livraison_delivery_proofs",
+  "facture",
+  "facture_source_allocations",
   "asbuilt_pack_versions",
 ] as const;
 
@@ -109,6 +116,7 @@ const AUTHORITATIVE_SOURCES = [
 export type ChainParams = {
   seed: TraceabilityNodeRef;
   role: string | null | undefined;
+  actorId?: number;
   moduleGranted?: boolean;
   direction?: TraceabilityDirection;
   asOf?: string | null;
@@ -173,7 +181,7 @@ function coverageState(
 }
 
 const COVERAGE_STATE_LABELS: Record<TraceabilityCoverage["state"], string> = {
-  COMPLETE: "Chaîne complète",
+  COMPLETE: "Parcours terminé sur les relations interrogées",
   PARTIAL: "Chaîne partielle",
   PERMISSION_LIMITED: "Chaîne limitée par vos autorisations",
   HISTORICALLY_INCOMPLETE: "Historique incomplet",
@@ -199,7 +207,10 @@ export async function svcGetTraceabilityChain(
 
   // Garde d'entrée : le type du point de départ doit être visible. Sinon 403,
   // JAMAIS 404 déguisé et jamais un graphe vide qui laisserait deviner.
-  if (!nodeTypeIsVisible(caps, params.seed.type)) {
+  const sources = await resolveTraceabilitySources(params.actorId, params.role, caps);
+  if (!nodeTypeIsVisible(caps, params.seed.type)
+      || (params.seed.type === "facture" && !sources.includeInvoices)
+      || (params.seed.type === "document" && !sources.parents.size)) {
     throw new HttpError(
       403,
       "TRACEABILITY_NODE_FORBIDDEN",
@@ -218,6 +229,9 @@ export async function svcGetTraceabilityChain(
   const relationFilter = params.relations?.length ? new Set(params.relations) : null;
 
   const ctx: NeighborContext = {
+    includeInvoices: sources.includeInvoices,
+    documentParents: sources.parents,
+    documents: new Map(),
     lateralOn: directions.includes("downstream") ? "downstream" : "upstream",
     asOf,
   };
@@ -237,7 +251,7 @@ export async function svcGetTraceabilityChain(
     periodTo: params.periodTo ?? null,
   });
 
-  const hydrated = await repoHydrateNodesBatched(graph.nodes, caps);
+  const hydrated = await repoHydrateNodesBatched(graph.nodes, caps, ctx.documents);
   const seedKey = nodeKey(params.seed);
   const seedNode = hydrated.get(seedKey);
   if (!seedNode) {
@@ -312,7 +326,10 @@ export async function svcGetTraceabilityChain(
       state_label: COVERAGE_STATE_LABELS[state],
     },
     data_quality_issues: issues,
-    sources: [...AUTHORITATIVE_SOURCES],
+    sources: [
+      ...AUTHORITATIVE_SOURCES.filter(name => sources.includeInvoices || !name.startsWith("facture")),
+      ...(sources.parents.size > 0 ? ["ged_document_links", "ged_documents", "ged_document_versions"] : []),
+    ],
     truncated: graph.truncated,
     // Le graphe est déplié à la demande branche par branche : la pagination
     // d'un graphe se fait par expansion, pas par page. `next_cursor` reste dans
@@ -333,6 +350,7 @@ export async function svcGetTraceabilityChain(
 export async function svcExpandTraceabilityNode(params: {
   node: TraceabilityNodeRef;
   role: string | null | undefined;
+  actorId?: number;
   moduleGranted?: boolean;
   direction: TraceabilityDirection;
   asOf?: string | null;
@@ -342,6 +360,7 @@ export async function svcExpandTraceabilityNode(params: {
   return svcGetTraceabilityChain({
     seed: params.node,
     role: params.role,
+    actorId: params.actorId,
     moduleGranted: params.moduleGranted,
     direction: params.direction,
     asOf: params.asOf,
@@ -359,6 +378,7 @@ export async function svcExpandTraceabilityNode(params: {
 export async function svcSearchTraceability(params: {
   term: string;
   role: string | null | undefined;
+  actorId?: number;
   moduleGranted?: boolean;
   types?: TraceabilityNodeType[] | null;
   limit?: number;
@@ -369,7 +389,9 @@ export async function svcSearchTraceability(params: {
   const offset = Math.max(0, Math.trunc(params.offset ?? 0));
   const term = params.term.trim();
 
+  const sources = await resolveTraceabilitySources(params.actorId, params.role, caps);
   const result = await repoSearchTraceability({
+    includeInvoices: sources.includeInvoices,
     term,
     caps,
     types: params.types?.length ? new Set(params.types) : null,
@@ -415,6 +437,7 @@ const IMPACT_TARGET_TYPES: ReadonlySet<TraceabilityNodeType> = new Set<Traceabil
 export async function svcPreviewTraceabilityImpact(params: {
   seed: TraceabilityNodeRef;
   role: string | null | undefined;
+  actorId?: number;
   moduleGranted?: boolean;
   since?: string | null;
   asOf?: string | null;
@@ -424,6 +447,7 @@ export async function svcPreviewTraceabilityImpact(params: {
   const chain = await svcGetTraceabilityChain({
     seed: params.seed,
     role: params.role,
+    actorId: params.actorId,
     moduleGranted: params.moduleGranted,
     direction: "downstream",
     asOf: params.asOf,
@@ -432,6 +456,8 @@ export async function svcPreviewTraceabilityImpact(params: {
     maxEdges: TRACEABILITY_LIMITS.MAX_EDGES,
     nodeTypes: params.nodeTypes ?? null,
     periodFrom: params.since ?? null,
+    // Planned stock and machine assignments do not prove physical exposure.
+    relations: TRACEABILITY_RELATION_TYPES.filter(r => r !== "PLANNED_SUPPLY" && r !== "ASSIGNED_TO"),
     withQualityAudit: true,
   });
 

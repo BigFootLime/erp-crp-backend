@@ -160,7 +160,10 @@ beforeEach(() => {
   mocks.poolQuery.mockResolvedValue({ rows: [] });
   mocks.clientQuery.mockResolvedValue({ rows: [] });
   mocks.poolConnect.mockResolvedValue({
-    query: mocks.clientQuery,
+    query: (sql:unknown,...params:unknown[]) =>
+      String(sql).includes("FROM public.clients WHERE client_id=$1 FOR NO KEY UPDATE")
+        ? Promise.resolve({rows:[{status:"client",blocked:false,archived:false}]})
+        : mocks.clientQuery(sql,...params),
     release: mocks.clientRelease,
   });
 });

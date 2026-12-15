@@ -107,3 +107,9 @@ export const deliveryPrepaymentTermsBodySchema = z.object({
 }).strict();
 
 export type DeliveryPrepaymentTermsBodyDTO = z.infer<typeof deliveryPrepaymentTermsBodySchema>;
+
+export const proformaSourceQuerySchema = z.object({
+  q: z.string().trim().min(2).max(120).optional(),
+  commande_id: z.coerce.number().int().positive().safe().optional(),
+}).strict().refine(value => Boolean(value.q || value.commande_id), "Recherchez une commande, une affaire ou un client.");
+export type ProformaSourceQueryDTO = z.infer<typeof proformaSourceQuerySchema>;

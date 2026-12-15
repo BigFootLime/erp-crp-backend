@@ -1026,11 +1026,11 @@ export async function repoArchiveClient(id: string, audit: AuditContext): Promis
   try {
     await db.query("BEGIN");
 
-    const beforeRes = await db.query<{ client_id: string; company_name: string; status: string }>(
+    const beforeRes = await db.query<{ client_id: string; company_name: string; status: string; archived:boolean }>(
       `
         SELECT client_id::text AS client_id,
                company_name,
-               status::text AS status
+               status::text AS status, archived_at IS NOT NULL AS archived
           FROM clients
          WHERE client_id = $1
          FOR UPDATE
@@ -1042,14 +1042,16 @@ export async function repoArchiveClient(id: string, audit: AuditContext): Promis
       throw new HttpError(404, "CLIENT_NOT_FOUND", "Client not found");
     }
 
-    if (String(before.status).toLowerCase() !== "inactif") {
-      await db.query(
+    if (before.archived && String(before.status).toLowerCase() === "inactif") {
+      await db.query("COMMIT");
+      return;
+    }
+    await db.query(
         `UPDATE clients
-            SET status = 'inactif', archived_at = now(), archived_by = $2, updated_by = $2
+            SET status = 'inactif', archived_at = COALESCE(archived_at, now()), archived_by = COALESCE(archived_by, $2), updated_by = $2
           WHERE client_id = $1`,
         [id, audit.user_id]
       );
-    }
 
     await insertAuditLog(db, audit, {
       action: "CLIENT_ARCHIVE",
