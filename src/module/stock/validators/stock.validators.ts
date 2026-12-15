@@ -4,7 +4,11 @@ import { createCatalogueSchema } from "../../fournisseurs/validators/fournisseur
 import { z } from "zod";
 import { nuanceNormeShape } from "../domain/nuance-library";
 import { materialBarMovementCommandSchema } from './material-bar-movement.validators';
-import { materialBarInventoryCommand } from './material-bars.validators';
+import { materialBarInventoryCommand, receivedMaterialBarsSchema } from './material-bars.validators';
+import { finishedBagsSchema, historicalFinishedPackaging } from '../domain/historical-finished-packaging';
+import { receivedMaterialBarLengths } from '../domain/material-bar-receipt';
+import { HttpError } from '../../../utils/httpError';
+import { canonicalizeStockUnitCode } from '../../../shared/stock-unit';
 
 export const articleSupplierConditionSchema = createCatalogueSchema.shape.body.omit({article_id:true,type:true,designation:true}).partial().extend({
   // This schema updates an existing supplier condition. Do not let create-only
@@ -881,6 +885,7 @@ export const stockScopeSchema = z.enum(["OLD", "NEW"]);
 export type StockScopeDTO = z.infer<typeof stockScopeSchema>;
 
 const historicalPfImportSchema = z.object({
+    finished_bags: finishedBagsSchema.optional(),
     kind: z.literal("PF"),
     client_number: z.string().trim().min(1).max(40),
     article_id: uuid.optional(),
@@ -894,7 +899,7 @@ const historicalPfImportSchema = z.object({
     indice: z.string().trim().min(1).max(40).optional().nullable(),
     family_code: z.string().trim().min(1).max(40).optional(),
     designation: z.string().trim().min(1).max(400).optional(),
-    quantity: z.coerce.number().positive(),
+    quantity: z.union([z.number(), z.string()]).transform(Number).pipe(z.number().positive()),
     of_affaire_refs: z.array(z.string().trim().min(1).max(120)).max(4).optional().default([]),
     mp_lot_refs: z.array(z.string().trim().min(1).max(120)).max(4).optional().default([]),
     traitement_lot_refs: z.array(z.string().trim().min(1).max(120)).max(4).optional().default([]),
@@ -910,6 +915,7 @@ const historicalPfImportSchema = z.object({
     notes: z.string().trim().min(1).max(2000).optional().nullable(),
   }).strict();
 const historicalMpImportSchema = z.object({
+    material_bars: receivedMaterialBarsSchema.optional(),
     traceability: traceabilitySchema.optional(),
     kind: z.literal("MP"),
     article_id: uuid.optional(),
@@ -931,12 +937,34 @@ const historicalMpImportSchema = z.object({
   }).strict();
 export const historicalImportSchema = z.object({ body: z.discriminatedUnion("kind", [historicalPfImportSchema, historicalMpImportSchema]) }).superRefine((value, ctx) => {
   if (value.body.kind === "PF") {
+    if (value.body.finished_bags !== undefined) {
+      const { quantity, finished_bags, unite } = value.body;
+      if (unite && canonicalizeStockUnitCode(unite) !== "u")
+        ctx.addIssue({ code: "custom", path: ["body", "unite"], message: "Le conditionnement en sachets exige une quantité en pièces." });
+      try { historicalFinishedPackaging(quantity, finished_bags, null); }
+      catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        ctx.addIssue({ code: "custom", path: ["body", "finished_bags"], message: error.message });
+      }
+    }
     if (!value.body.article_id && !value.body.reference) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["body", "reference"], message: "reference is required when article_id is absent" });
     if (!value.body.article_id && !value.body.designation) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["body", "designation"], message: "designation is required when article_id is absent" });
     if (value.body.article_id && (value.body.reference || value.body.indice || value.body.family_code || value.body.designation)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["body", "article_id"], message: "article_id and article creation fields are mutually exclusive" });
     }
     return;
+  }
+  if (value.body.material_bars) {
+    const { article, material_bars, quantity, unite } = value.body;
+    if (article && (article.article_category !== "matiere" || !article.article_matiere?.barre_a_decouper))
+      ctx.addIssue({ code: "custom", path: ["body", "material_bars"], message: "Sélectionnez une matière configurée en barres à découper." });
+    if ([unite, article?.unite].some(unit => unit && canonicalizeStockUnitCode(unit) !== "mm"))
+      ctx.addIssue({ code: "custom", path: ["body", "unite"], message: "Indiquez le total des longueurs en millimètres." });
+    try { receivedMaterialBarLengths(material_bars, quantity); }
+    catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      ctx.addIssue({ code: "custom", path: ["body", "material_bars"], message: error.message });
+    }
   }
   if (value.body.traceability) {
     const message = traceabilityError(value.body.traceability, true)

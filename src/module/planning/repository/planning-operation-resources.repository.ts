@@ -1,3 +1,4 @@
+import { frozenManualReworkSql } from "../../production/domain/manual-rework";
 import type { PoolClient } from "pg";
 import { WORKSTATION_TYPES } from "../../production/domain/workstation-defaults";
 
@@ -22,13 +23,13 @@ export async function readOperationQualifications(tx:Pick<PoolClient,"query">,op
       )
       SELECT op.id::text,NULLIF(btrim(op.machine_family_code),'') AS family,frozen.operation_type,
         CASE WHEN op.poste_id IS NOT NULL AND (p.id IS NULL OR NOT p.is_active OR p.archived_at IS NOT NULL) THEN '{}'::text[]
-          WHEN frozen.operation_type=ANY($3::text[])
+          WHEN (frozen.operation_type=ANY($3::text[]) OR (frozen.manual_rework AND op.machine_family_code IS NULL AND op.poste_id IS NOT NULL))
           AND p.id IS NOT NULL AND p.is_active AND p.archived_at IS NULL AND p.machine_id IS NULL AND op.machine_id IS NULL
           THEN ARRAY['poste:'||p.id::text]
           ELSE COALESCE(array_agg(r.id ORDER BY r.id) FILTER(WHERE r.id IS NOT NULL),'{}'::text[]) END AS eligible
       FROM public.of_operations op
       JOIN public.ordres_fabrication o ON o.id=op.of_id
-      LEFT JOIN LATERAL (SELECT value->>'type_operation' AS operation_type,${ROUTING_ALLOWED_MACHINES_SQL} AS machine_ids
+      LEFT JOIN LATERAL (SELECT value->>'type_operation' AS operation_type,${frozenManualReworkSql("value")} AS manual_rework,${ROUTING_ALLOWED_MACHINES_SQL} AS machine_ids
         FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'operations','[]'::jsonb))
         WHERE value->>'phase'=op.phase::text LIMIT 1) frozen ON true
       LEFT JOIN public.postes p ON p.id=COALESCE(op.poste_id,($2::jsonb->>frozen.operation_type)::uuid)
@@ -36,6 +37,6 @@ export async function readOperationQualifications(tx:Pick<PoolClient,"query">,op
         ON (r.family=upper(NULLIF(btrim(op.machine_family_code),''))
             OR (NULLIF(btrim(op.machine_family_code),'') IS NULL AND frozen.machine_ids <> '[]'::jsonb))
         AND (frozen.machine_ids IS NULL OR frozen.machine_ids='[]'::jsonb OR frozen.machine_ids ? r.machine_id)
-      WHERE op.id=ANY($1::uuid[]) GROUP BY op.id,p.id,frozen.operation_type`,[operationIds,JSON.stringify(defaultPostes),WORKSTATION_TYPES]);
+      WHERE op.id=ANY($1::uuid[]) GROUP BY op.id,p.id,frozen.operation_type,frozen.manual_rework`,[operationIds,JSON.stringify(defaultPostes),WORKSTATION_TYPES]);
   return qualifications;
 }

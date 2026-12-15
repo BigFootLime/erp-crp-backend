@@ -12,6 +12,7 @@ import {
 } from "../../../utils/cerpStorage"
 import { HttpError } from "../../../utils/httpError"
 import logger from "../../../utils/logger"
+import { withDeliveryDocumentOrders } from "../repository/delivery-document-orders.repository"
 import { repoGetLivraisonDetail, repoGetDocumentName } from "../repository/livraisons.repository"
 import type {
   BonLivraisonStatut,
@@ -490,11 +491,13 @@ export async function svcGenerateLivraisonPdf(
     }
     const version = await nextPdfVersion(db, bonLivraisonId)
     const issuer = await readIssuerParty({
-      at: detail.bon_livraison.date_expedition ?? detail.bon_livraison.date_creation,
+      at: lockedDelivery.statut === "SHIPPED" || lockedDelivery.statut === "DELIVERED"
+        ? detail.bon_livraison.date_expedition ?? detail.bon_livraison.date_creation
+        : detail.bon_livraison.date_creation,
     })
     const pdfBytes = await renderBonLivraisonDocument({
       header: detail.bon_livraison,
-      lignes: detail.lignes,
+      lignes: await withDeliveryDocumentOrders(db, bonLivraisonId, detail.bon_livraison.client?.client_id, detail.lignes),
       version,
       company: pickMention(issuer, "company_name"),
       issuer,

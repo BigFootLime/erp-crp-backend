@@ -1,10 +1,16 @@
 import { readIssuerParty } from "../../../shared/documents/issuer-identity.repository"
+import { documentFont } from "../../../shared/pdf/document-fonts"
 import { CONTENT_WIDTH, renderCerpDocument, type CerpLineRow } from "../../../shared/pdf/cerp-document"
 import { issuerIdentityLine, issuerLegalMentions, pickMention } from "../../../shared/pdf/legal-mentions"
 
-import { clean, formatDateFR, lotCodesOf, renderBonLivraisonDocument, toUtcMidnightFromIso } from "./bon-livraison-document"
+import { clean, deliveryOrderLabel, deliveryShipped, formatDateFR, lotCodesOf, renderBonLivraisonDocument, toUtcMidnightFromIso } from "./bon-livraison-document"
 
-import type { LivraisonPackPreview } from "../types/pack.types"
+import type { DeliveryDocumentOrder } from "../repository/delivery-document-orders.repository"
+import type { LivraisonPackLine, LivraisonPackPreview } from "../types/pack.types"
+
+type DocumentPreview = Omit<LivraisonPackPreview, "lignes"> & {
+  lignes: Array<LivraisonPackLine & { document_order?: DeliveryDocumentOrder | null }>
+}
 
 /**
  * Pack d'expedition : bon de livraison et certificat de conformite.
@@ -51,9 +57,9 @@ function labelOf(dictionary: Record<string, string>, code: string | null | undef
   return dictionary[raw.toUpperCase()] ?? raw
 }
 
-export async function svcRenderPackBonLivraisonPdf(args: { preview: LivraisonPackPreview; version: number }): Promise<Buffer> {
+export async function svcRenderPackBonLivraisonPdf(args: { preview: DocumentPreview; version: number }): Promise<Buffer> {
   const bl = args.preview.bon_livraison
-  const issuer = await readIssuerParty({ at: bl.date_expedition ?? bl.date_creation })
+  const issuer = await readIssuerParty({ at: (deliveryShipped(bl) && bl.date_expedition) || bl.date_creation })
   return renderBonLivraisonDocument({
     header: bl,
     lignes: args.preview.lignes,
@@ -64,7 +70,7 @@ export async function svcRenderPackBonLivraisonPdf(args: { preview: LivraisonPac
 }
 
 export async function svcRenderPackCofcPdf(args: {
-  preview: LivraisonPackPreview
+  preview: DocumentPreview
   version: number
   signataireLabel: string
   commentairePack: string | null
@@ -72,7 +78,9 @@ export async function svcRenderPackCofcPdf(args: {
 }): Promise<Buffer> {
   const p = args.preview
   const bl = p.bon_livraison
-  const issuer = await readIssuerParty({ at: bl.date_expedition ?? bl.date_creation })
+  const shipped = deliveryShipped(bl)
+  const documentDate = (shipped && bl.date_expedition) || bl.date_creation
+  const issuer = await readIssuerParty({ at: documentDate })
   const company = pickMention(issuer, "company_name")
   const clientName = clean(bl.client.company_name) ?? "Client"
   const quality = p.quality_release
@@ -85,10 +93,11 @@ export async function svcRenderPackCofcPdf(args: {
         designation: line.designation,
         code_piece: clean(line.code_piece) ?? "—",
         quantite: String(line.quantite ?? 0),
+        unite: clean(line.unite) ?? "—",
         lots: lots.length ? lots.join(", ") : "—",
       },
       metaColumn: "designation",
-      meta: null,
+      meta: deliveryOrderLabel(line.document_order, bl),
     }
   })
 
@@ -101,29 +110,32 @@ export async function svcRenderPackCofcPdf(args: {
       subtitle: clientName,
       status: underDerogation ? "Conformité sous dérogation" : "Conforme",
       monogramName: clientName,
-      generatedAt: formatDateFR(bl.date_expedition ?? bl.date_creation),
+      generatedAt: formatDateFR(documentDate),
       generatedBy: clean(args.signataireLabel),
       title: `Certificat de conformité ${bl.numero}`,
       subject: "Certificat de conformité CERP",
       legalIdentity: issuerIdentityLine(issuer),
       legalMentions: issuerLegalMentions(issuer),
-      creationDate: toUtcMidnightFromIso(bl.date_expedition ?? bl.date_creation),
+      creationDate: toUtcMidnightFromIso(documentDate),
     },
     (ctx) => {
       ctx.legalStrip([
         { label: "Bon de livraison", value: bl.numero },
-        { label: "Date", value: formatDateFR(bl.date_expedition ?? bl.date_creation) },
-        { label: "Commande", value: clean(bl.commande?.numero) },
-        { label: "Affaire", value: clean(bl.affaire?.reference) },
+        { label: "Date", value: formatDateFR(documentDate) },
+        { label: (bl.commande_numeros?.length ?? 0) > 1 ? "Commandes" : "Commande",
+          value: bl.commande_numeros?.join(" · ") || clean(bl.commande?.numero) },
+        { label: (bl.affaire_references?.length ?? 0) > 1 ? "Affaires" : "Affaire",
+          value: bl.affaire_references?.join(" · ") || clean(bl.affaire?.reference) },
       ])
 
       ctx.section("Attestation", { cohesion: 70 })
+      const parts = shipped ? "pièces expédiées au titre du" : "pièces désignées sur le"
       ctx.notes(
         underDerogation
-          ? `${company ?? "Croix Rousse Precision"} certifie que les pièces livrées au titre du bon de livraison ` +
+          ? `${company ?? "Croix Rousse Precision"} certifie que les ${parts} bon de livraison ` +
               `${bl.numero} sont acceptées sous la ou les dérogations approuvées référencées ci-dessous.`
           : quality.policy
-            ? `${company ?? "Croix Rousse Precision"} certifie que les pièces livrées au titre du bon de livraison ` +
+            ? `${company ?? "Croix Rousse Precision"} certifie que les ${parts} bon de livraison ` +
               `${bl.numero} sont conformes aux exigences contractuelles et aux contrôles réalisés.`
             : `${company ?? "Croix Rousse Precision"} atteste que les preuves de libération des lots ` +
               `du bon de livraison ${bl.numero} ont été vérifiées.`
@@ -167,16 +179,24 @@ export async function svcRenderPackCofcPdf(args: {
         ctx.notes(args.commentairePack as string)
       }
 
-      ctx.section("Pièces et lots expédiés", { cohesion: 104 })
+      // Keep the visa with the final row, including a wrapped signatory.
+      const signatory = clean(args.signataireLabel)
+      const half = CONTENT_WIDTH / 2 - 12
+      const nameHeight = ctx.doc.font(documentFont(ctx.doc, true)).fontSize(11).heightOfString(signatory ?? "", { width: half })
+      const signerHeight = Math.max(40, nameHeight + 24)
+      const keepVisa = 48 + signerHeight
+      ctx.section(shipped ? "Pièces et lots expédiés" : "Pièces et lots à expédier", { cohesion: 104 })
       ctx.linesTable({
         columns: [
-          { key: "designation", label: "Désignation", flex: 5 },
+          { key: "designation", label: "Désignation", flex: 4.3 },
           { key: "code_piece", label: "Code pièce", flex: 1.8 },
-          { key: "quantite", label: "Quantité", flex: 1.2, align: "right" },
-          { key: "lots", label: "Lots expédiés", flex: 3 },
+          { key: "quantite", label: "Quantité", flex: 1.35, align: "right" },
+          { key: "unite", label: "Unité", flex: 1, align: "right" },
+          { key: "lots", label: shipped ? "Lots expédiés" : "Lots à expédier", flex: 2.55 },
         ],
         rows,
         emptyLabel: "Aucune pièce sur ce certificat.",
+        keepAfterLastRow: !p.stock_movements.length && !args.includeDocuments ? keepVisa : 0,
       })
 
       // La tracabilite est ce qui rend le certificat opposable : elle reste au document.
@@ -201,6 +221,7 @@ export async function svcRenderPackCofcPdf(args: {
             },
           })),
           emptyLabel: "Aucun mouvement de stock rattaché.",
+          keepAfterLastRow: !args.includeDocuments ? keepVisa : 0,
         })
       }
 
@@ -212,14 +233,15 @@ export async function svcRenderPackCofcPdf(args: {
             cells: { nom: clean(document.document_name) ?? document.document_id },
           })),
           emptyLabel: "Aucun document joint.",
+          keepAfterLastRow: keepVisa,
         })
       }
 
-      ctx.section("Établi par", { cohesion: 40 })
-      const half = CONTENT_WIDTH / 2 - 12
-      const bottom = ctx.field("Signataire", clean(args.signataireLabel), 38, half)
-      ctx.field("Date", formatDateFR(bl.date_expedition ?? bl.date_creation), 38 + half + 24, half)
-      ctx.y = bottom
+      ctx.section("Établi par", { cohesion: signerHeight })
+      ctx.fieldsGrid([
+        { label: "Signataire", value: signatory },
+        { label: "Date", value: formatDateFR(documentDate) },
+      ], 2)
     }
   )
 }

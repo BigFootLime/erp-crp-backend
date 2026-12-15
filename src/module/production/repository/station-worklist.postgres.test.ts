@@ -4,6 +4,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pool from "../../../config/database";
 import { dossierSourceHash } from "../domain/of-dossier";
+import { frozenStationPlansSql } from "./station-plan.sql";
 import { repoResolveScan, repoWorklist } from "./station.repository";
 import { assertCuttingTarget } from "./station-cutting.repository";
 
@@ -52,7 +53,8 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
         started_at timestamptz, temps_total_planned numeric, temps_total_real numeric, tp numeric, tf_unit numeric, qte numeric, coef numeric
       );
       CREATE TABLE of_dossier_validations(
-        id uuid PRIMARY KEY DEFAULT gen_random_uuid(), of_id bigint, source_hash text, decided_at timestamptz, invalidated_at timestamptz, invalidation_reason text
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(), of_id bigint, source_hash text, decided_at timestamptz, invalidated_at timestamptz, invalidation_reason text,
+        evidence jsonb NOT NULL DEFAULT '{}'::jsonb
       );
       CREATE TABLE planning_events(of_operation_id uuid, archived_at timestamptz, status text, start_ts timestamptz,
         end_ts timestamptz, machine_id uuid, poste_id uuid);
@@ -227,5 +229,37 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
     expect((await repoWorklist(filters)).map(row => row.of_id).sort()).toEqual(ids);
     expect(await repoResolveScan("801/10", true)).toMatchObject({operation_id:source.operation_id});
     expect(await assertCuttingTarget(pool, 801, source.operation_id)).toBe(machine);
+  });
+
+  it("épingle le plan de l’OF visé et conserve la PT sur l’OF voisin du même indice", async()=>{
+    const [first,second]=[9751,9752];
+    await seed(first);await seed(second);
+    async function addFile(entity:string,parent:string,role:string) {
+      const [id,version,blob,scan]=[randomUUID(),randomUUID(),randomUUID(),randomUUID()];
+      const sha256=entity==="OF"?"a".repeat(64):"b".repeat(64);
+      await owner.query("INSERT INTO ged_documents VALUES($1,'Essai')",[id]);
+      await owner.query("INSERT INTO ged_blobs VALUES($1,'application/pdf',10,$2)",[blob,sha256]);
+      await owner.query("INSERT INTO ged_upload_sessions VALUES($1,'clean','released')",[scan]);
+      await owner.query("INSERT INTO ged_document_versions VALUES($1,$2,'test.pdf',$3,$4,'APPLICABLE')",[version,id,blob,scan]);
+      await owner.query("INSERT INTO ged_document_links VALUES($1,$2,$3,$4)",[id,entity,parent,role]);
+      return {id,version_id:version,role:"PLAN_CLIENT",link_role:role,sha256};
+    }
+    const pt=await addFile("PIECE_TECHNIQUE_VERSION",technicalVersion,"PLAN_CLIENT");
+    const plan=await addFile("OF",String(first),"DOSSIER_OF");
+    await owner.query("UPDATE ordres_fabrication SET technical_snapshot=$1::jsonb WHERE id IN ($2,$3)",
+      [JSON.stringify({documents:[pt]}),first,second]);
+    const read=async(id:number)=>(await pool.query(`
+      SELECT p.id FROM (SELECT o.id AS of_id,o.* FROM ordres_fabrication o WHERE id=$1) b
+      CROSS JOIN LATERAL (${frozenStationPlansSql("b")}) p ORDER BY p.position`,[id])).rows;
+    expect(await read(first)).toEqual([{id:pt.version_id}]);
+    await owner.query("UPDATE of_dossier_validations SET evidence=$1::jsonb WHERE of_id=$2",
+      [JSON.stringify({ofDocumentRevision:technicalVersion,ofDocuments:[plan]}),first]);
+    expect(await read(first)).toEqual([{id:plan.version_id}]);
+    expect(await read(second)).toEqual([{id:pt.version_id}]);
+    await owner.query("UPDATE ged_document_versions SET status='OBSOLETE' WHERE id=$1",[plan.version_id]);
+    await owner.query("UPDATE of_dossier_validations SET invalidated_at=now() WHERE of_id=$1",[first]);
+    expect(await read(first)).toEqual([{id:plan.version_id}]);
+    await owner.query("UPDATE ged_document_links SET entity_id=$1 WHERE document_id=$2",[String(second),plan.id]);
+    expect(await read(first)).toEqual([]);
   });
 });

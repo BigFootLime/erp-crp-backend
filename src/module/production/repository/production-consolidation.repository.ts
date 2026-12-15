@@ -1,3 +1,4 @@
+import { sameOfVersion } from "../domain/of-version-token";
 import { consolidationDueDate } from "./consolidation-date.sql";
 import { shortfallSchemaAvailable } from "./production-shortfall.repository";
 import { PLANNED_OPERATION_DURATION_MINUTES_SQL } from "../domain/planned-operation-duration";
@@ -95,8 +96,7 @@ async function readSources(
     );
   for (const s of sources)
     if (
-      s.updated_at !==
-      request.sources.find((r) => r.of_id === s.id)!.expected_updated_at
+      !sameOfVersion(s.updated_at, request.sources.find((r) => r.of_id === s.id)!.expected_updated_at)
     )
       throw new HttpError(
         409,
@@ -614,7 +614,7 @@ export async function repoDissolveConsolidation(
         [group.producer_of_id],
       )
     ).rows[0];
-    if (producer.updated_at !== body.expected_updated_at)
+    if (!sameOfVersion(producer.updated_at, body.expected_updated_at))
       throw new HttpError(
         409,
         "CONCURRENT_MODIFICATION",

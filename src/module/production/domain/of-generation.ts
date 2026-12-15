@@ -535,7 +535,14 @@ export async function loadApplicableTechnicalSnapshot(
             'temps_fabrication', op.temps_fabrication, 'temps_total', op.temps_total,
             'cout_mo', op.cout_mo,
             'consignes', op.consignes
-          ) || ${operationPackagingSql("op")} || jsonb_strip_nulls(jsonb_build_object('machine_ids',op.machine_ids,'programmation_minutes',op.programmation_minutes))
+          ) || CASE
+            -- Preserve fingerprints of previous routings. The standard labour
+            -- centre is already unambiguous in cf_code.
+            WHEN op.type_operation = 'REPRISE' AND ccf.type_cf='MAIN_OEUVRE'
+              AND upper(btrim(COALESCE(ccf.code,'')))<>'CF-MAIN-OEUVRE'
+              AND op.machine_family_code IS NULL AND op.machine_id IS NULL
+            THEN jsonb_build_object('cf_type', ccf.type_cf)
+            ELSE '{}'::jsonb END || ${operationPackagingSql("op")} || jsonb_strip_nulls(jsonb_build_object('machine_ids',op.machine_ids,'programmation_minutes',op.programmation_minutes))
             ORDER BY op.phase, op.id)
           FROM ${pieceOperationSource("op")}
           LEFT JOIN public.production_machine_families fam ON fam.code = op.machine_family_code

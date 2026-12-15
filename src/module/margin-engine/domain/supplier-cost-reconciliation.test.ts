@@ -78,3 +78,30 @@ describe("supplier cost attribution without invoice/receipt double counting", ()
     expect(costs.map(cost => cost.amount_ht)).toEqual(["440", "720.000000"]);
   });
 });
+
+describe("coût d’un forfait pour cent pièces", () => {
+  const returns = [receipt({ flat_fee_pieces: 100, receipt_quantity: "40", amount_ht: "49.980000" }),
+    receipt({ key: "receipt:2", flat_fee_pieces: 100, receipt_quantity: "60", amount_ht: "74.970000" })];
+  const charge = invoice({ invoiced_quantity: "1", amount_ht: "124.95" });
+  it("remplace les deux estimations au lieu de conserver 99 % du montant", () => {
+    expect(reconcileSupplierCostSources(returns, []).map(row => row.amount_ht)).toEqual(["49.980000", "74.970000"]);
+    expect(reconcileSupplierCostSources(returns, [charge])).toEqual([expect.objectContaining({
+      amount_ht: "124.95", source_reliability: "VERIFIED",
+    })]);
+  });
+  it("ne facture pas les pièces à la place du forfait et refuse un second forfait", () => {
+    for (const invoices of [[charge, charge], [{ ...charge, invoiced_quantity: "100" }], [{ ...charge, invoiced_quantity: "0.5" }]]) {
+      expect(reconcileSupplierCostSources(returns, invoices)).toEqual([expect.objectContaining({
+        amount_ht: null, source_reliability: "UNKNOWN",
+      })]);
+    }
+  });
+  it("garde une preuve indéterminée si le forfait est incohérent, partiel ou dépassé", () => {
+    for (const physical of [returns.slice(0, 1), [...returns, returns[0]], [returns[0], receipt()],
+      [receipt({ flat_fee_pieces: 0 })], [receipt({ flat_fee_pieces: 2.5 })]]) {
+      expect(reconcileSupplierCostSources(physical, [charge])[0]).toMatchObject({
+        amount_ht: null, source_reliability: "UNKNOWN",
+      });
+    }
+  });
+});

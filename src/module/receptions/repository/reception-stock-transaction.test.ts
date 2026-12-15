@@ -33,7 +33,12 @@ beforeEach(()=>{
 describe("Stock receipt transaction ownership",()=>{
   it('records received bar geometry before automatic OF allocation, in the canonical transaction',async()=>{
     const plan={movementId:'movement',lengths:[3000,3000],postingOwner:{kind:'RECEIPT'}};mocks.barPrepare.mockResolvedValueOnce(plan);
-    await repoCreateStockReceipt('reception','line',{...request,material_bars:[{lengthMm:3000,count:2}]},audit,'receipt-test-key');
+    const createdBars = [{id:'bar1',code:'MP-9000-2',lengthMm:3000},{id:'bar2',code:'MP-9000-3',lengthMm:3000}];
+    mocks.barLock.mockResolvedValueOnce('LIBERE');
+    mocks.barApply.mockResolvedValueOnce({batch:{id:'batch'},createdBars,bars:[{id:'old'},...createdBars]});
+    const result = await repoCreateStockReceipt('reception','line',{...request,material_bars:[{lengthMm:3000,count:2}]},audit,'receipt-test-key');
+    expect(result?.materialBarLabels).toEqual([{batchId:'batch',lotStatus:'LIBERE',bars:createdBars}]);
+    expect(result?.idempotent_replay).toBe(false);
     expect(mocks.barLock).toHaveBeenCalledWith(client,'lot');
     expect(mocks.barPrepare).toHaveBeenCalledWith(client,{movementId:'movement',required:false,groups:[{lengthMm:3000,count:2}]});
     expect(mocks.barApply).toHaveBeenCalledWith(client,plan,1);
@@ -68,7 +73,9 @@ describe("Stock receipt transaction ownership",()=>{
     expect(mocks.create).not.toHaveBeenCalled();
   });
   it("posts converted stock and records received units in the same transaction as its allocations",async()=>{
-    await repoCreateStockReceipt("reception","line",request,audit,"receipt-test-key");
+    const result = await repoCreateStockReceipt("reception","line",request,audit,"receipt-test-key");
+    expect(result?.idempotent_replay).toBe(false);
+    expect(result).not.toHaveProperty("materialBarLabels");
     expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({lines:expect.arrayContaining([expect.objectContaining({qty:6000,unite:"mm"})])}),audit,{trusted_source_flow:true,client});
     expect(mocks.post.mock.calls[0][4]).toBe(client);
     expect(mocks.transfer).toHaveBeenCalledWith(client,"receipt",audit);
@@ -98,7 +105,9 @@ describe("Stock receipt transaction ownership",()=>{
       throw new Error("A replay must not reread mutable receipt quantities");
     });
     mocks.get.mockResolvedValueOnce({movement:{id:"movement",movement_no:"MV-TEST"}});
-    await expect(repoCreateStockReceipt("reception","line",request,audit,"receipt-test-key")).resolves.toMatchObject({stock_movement_id:"movement"});
+    const replay = await repoCreateStockReceipt("reception","line",request,audit,"receipt-test-key");
+    expect(replay).toMatchObject({stock_movement_id:"movement",idempotent_replay:true});
+    expect(replay).not.toHaveProperty("materialBarLabels");
     expect(mocks.create).not.toHaveBeenCalled();expect(mocks.quality).not.toHaveBeenCalled();expect(mocks.transfer).not.toHaveBeenCalled();
     await expect(repoCreateStockReceipt("reception","line",{...request,qty:1},audit,"receipt-test-key")).rejects.toMatchObject({code:"IDEMPOTENCY_KEY_REUSED"});
   });

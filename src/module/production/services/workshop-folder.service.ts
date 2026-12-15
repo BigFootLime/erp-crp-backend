@@ -80,7 +80,7 @@ async function readAnnexes(tx: documents.DbQueryer, document: Pick<documents.OfD
         manifest.push({ ...part, ...(sheet ? { id: sheet.id, source_hash: sheet.source_hash }
             : { id: imported!.id, version_id: imported!.version_id }) });
     }
-    return { parts, manifest };
+    return { parts, manifest, ofDocumentsHash: source.ofDocumentsHash };
 }
 async function supportParts(payload: OfDocumentPayload, preparationKind: WorkshopSupportKind | null) {
     const result: WorkshopPdfPart[] = [];
@@ -130,7 +130,8 @@ export async function prepareWorkshopFolder(ofId: number, key: string, actor: Of
             const supports = await supportParts(payload, returns.length ? "PREPARATION_IMPROVEMENT" : preparationKind);
             const original = await readOfDocumentStoredPdf(document);
             const parts: WorkshopPdfPart[] = [{ kind: "OF", name: payload.ofNumero, bytes: original.pdf, sha256: document.pdf_sha256! }, ...annexes.parts, ...supports];
-            const manifest: folders.FolderSourcePart[] = [{ kind: "OF", name: payload.ofNumero, sha256: document.pdf_sha256!, id: document.id }, ...annexes.manifest,
+            const manifest: folders.FolderSourcePart[] = [{ kind: "OF", name: payload.ofNumero, sha256: document.pdf_sha256!, id: document.id,
+                    ...(annexes.ofDocumentsHash ? { source_hash: annexes.ofDocumentsHash } : {}) }, ...annexes.manifest,
                 ...supports.map(part => ({ kind: part.kind, name: part.name, sha256: part.sha256 }))];
             const fingerprint = digest(Buffer.from(JSON.stringify(manifest)));
             const existing = await folders.findWorkshopFolderBySource(tx, document.id, fingerprint);
@@ -183,6 +184,26 @@ export async function previewWorkshopFolder(ofId: number, folderId: string) {
         throw copyUnavailable();
     return { pdf: await readCopy(copy), metadata: info };
 }
+async function assertFolderStillCurrent(tx: documents.DbQueryer, folder: folders.WorkshopFolderRow, document: documents.OfDocumentRow) {
+    await assertPreparation(tx, folder.of_id, folder.document_status === "OFFICIEL" ? "OFFICIEL" : "BROUILLON");
+    const current = await readWorkshopAnnexSources(tx, document);
+    const previous = folder.source_manifest.filter(part => part.kind === "PLAN_CLIENT" || part.kind === "PLAN_FABRICATION");
+    const samePlans = current.hasClientPlan && !current.missingPlans.length && previous.length === current.plans.length
+        && current.plans.every((plan,index) => previous[index].kind === plan.role && previous[index].id === plan.document_id
+            && previous[index].version_id === plan.version_id && previous[index].sha256 === plan.sha256);
+    const of = folder.source_manifest.find(part => part.kind === "OF");
+    const sheet = folder.source_manifest.find(part => part.kind === "AUTOCONTROLE");
+    const sameSheet = current.inspection
+        ? sheet?.id === current.inspection.id && sheet?.sha256 === current.inspection.pdf_sha256
+            && sheet?.source_hash === current.inspection.source_hash
+        : !!current.importedPdf && sheet?.id === current.importedPdf.id && sheet?.version_id === current.importedPdf.version_id
+            && sheet?.sha256 === current.importedPdf.sha256;
+    if (!samePlans || !sameSheet || of?.id !== document.id || of.sha256 !== document.pdf_sha256
+        || (of.source_hash ?? null) !== current.ofDocumentsHash)
+        throw new HttpError(409, "WORKSHOP_FOLDER_DOCUMENTS_CHANGED",
+            "Les documents de cet OF ont changé. Ouvrez le dossier validé à jour avant de demander une nouvelle impression.");
+}
+
 export async function printWorkshopFolder(ofId: number, folderId: string, key: string, actorId: number, audit: AuditContext,
   afterDelivery?: (tx: documents.DbQueryer, intent: OfPrintIntent, folderId: string) => Promise<void>) {
     const folder = await folders.getWorkshopFolder(ofId, folderId);
@@ -206,6 +227,7 @@ export async function printWorkshopFolder(ofId: number, folderId: string, key: s
         return pdf;
     };
     return requestOfDocumentPrint(ofId, folder.document_id, scopedKey(`print:${folderId}`, key), actorId, audit, { expectedDocumentStatus: folder.document_status,
+        beforeCreate: (tx, document) => assertFolderStillCurrent(tx, folder, document),
         deliver, replay: async (intent) => {
             const saved = await folders.getWorkshopFolderPrint(intent.id);
             if (saved?.folder_id !== folderId || saved.copy_mark !== (intent.copy_mark ?? "ORIGINAL"))

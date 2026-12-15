@@ -1,3 +1,4 @@
+import { isManualRework, type ReworkCentre } from "../domain/manual-rework";
 import { RETURN_AWARE_STOCK_SQL } from "../../stock/repository/customer-return-availability.sql";
 import { pieceOperationSource, operationPackagingSql } from "../../gammes/repository/workshop-settings.sql";
 import { linkPublishedInspection, type InspectionBeforePublication, type InspectionPublication } from "../domain/inspection-publication";
@@ -470,6 +471,16 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
       }
     }
   }
+  const centreRows = (await tx.query<ReworkCentre & { id:string; label:string }>(
+    `SELECT id::text, concat_ws(' ',code,designation,type_cf) AS label, code, type_cf,
+            machine_family_code, statut, archived_at
+       FROM public.centres_frais WHERE id::text=ANY($1::text[])`,
+    [sources.operations.map(op => op.cf_id).filter(Boolean)])).rows;
+  const centreById = new Map(centreRows.map(row => [row.id, row]));
+  // Qualification only. Keep the approved routing and its historical hash unchanged.
+  const routingOperations = sources.operations.map(op => ({
+    ...op, manual_rework: isManualRework(op, centreById.get(op.cf_id ?? "")),
+  }));
   const f: PreparationFacts = {
     version_id: of.version_id,
     version_status: sources.version?.statut ?? null,
@@ -480,7 +491,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     symmetric_finishing: finishing && {...finishing, route_current:member?.common_route_current === true},
     decisions,
     purchases: sources.purchases,
-    operations: sources.operations,
+    operations: routingOperations,
     client_plan_count: sources.documents.filter((d) =>
       ["PLAN_CLIENT", "PLAN", "TECHNICAL_DRAWING"].includes(d.role),
     ).length,
@@ -492,8 +503,8 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
       sources.gamme && ["BROUILLON", "EN_VALIDATION", "APPLICABLE"].includes(sources.gamme.statut) && sources.gamme.is_current
         ? sources.operations.length
         : 0,
-    invalid_operations: sources.operations.filter((o) => preparationOperationIssues(o).length > 0).length,
-    operation_issues: sources.operations.flatMap((o) => preparationOperationIssues(o).map((issue) => `${o.designation || "Opération"} : ${issue}`)),
+    invalid_operations: routingOperations.filter((o) => preparationOperationIssues(o).length > 0).length,
+    operation_issues: routingOperations.flatMap((o) => preparationOperationIssues(o).map((issue) => `${o.designation || "Opération"} : ${issue}`)),
     component_count: sources.components.length,
     invalid_components: sources.components.filter(
       (c) =>
@@ -592,9 +603,6 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
       [id],
     )
   ).rows[0];
-  const centreRows = (await tx.query<{id:string; label:string}>(
-    `SELECT id::text, concat_ws(' ',code,designation,type_cf) AS label FROM public.centres_frais WHERE id::text=ANY($1::text[])`,
-    [sources.operations.map(op => op.cf_id).filter(Boolean)])).rows;
   const centres = new Map(centreRows.map(row => [row.id, row.label]));
   const operationsWithProgramming = sources.operations.filter(op =>
     op.programmation_minutes != null || needsProgramming(op, centres));
@@ -634,7 +642,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
   const purchasing=sources.purchases.some(p=>['MATIERE','SOUS_TRAITANCE','TRAITEMENT'].includes(p.type_achat));
   if(purchasing){const messages=[...(await readProcurementWarningsTx(tx,id,of.version_id,of.quantite_lancee,sources.purchases)).values()].flat();
     items.push({key:'procurement',label:'Dates prévues et achats fournisseur',scope:'OF',required:false,status:messages.length?'MISSING':'READY',detail:[...new Set(messages)].join(' · ')||'Prévisions et brouillons préparés. Les réceptions réelles restent à confirmer avant fabrication.'});}
-  const resourcePreparation=await prepareOperationResources(tx,sources.operations,id, Boolean(of.technical_snapshot_sha256),of.technical_preparation?.manual_postes,of.version_id);
+  const resourcePreparation=await prepareOperationResources(tx,routingOperations,id, Boolean(of.technical_snapshot_sha256),of.technical_preparation?.manual_postes,of.version_id);
   const resourceIssues=resourcePreparation.filter(operation=>operation.issue);
   const improvementFlags = of.statut === 'BROUILLON' && !of.technical_snapshot_sha256 && sources.gamme
     ? (await tx.query<{id: string; phase: number | null; designation: string; note: string}>(`

@@ -40,7 +40,7 @@ describe("PT-02 — qualification de la reprise à la saisie", () => {
     mocks.query.mockReset().mockImplementation(async (sql: string, args: string[] = []) => {
       if (sql.includes("FROM public.gammes g")) return { rows: [{ gamme_id: "g", statut: "BROUILLON" }] };
       if (sql.includes("FROM public.centres_frais")) return { rows: [{
-        id: args[0], code: args[0] === "mill" ? "CF-FRAISAGE" : "CF-MAIN-OEUVRE",
+        id: args[0], code: args[0] === "mill" ? "CF-FRAISAGE" : args[0] === "mo" ? "CF-MAIN-OEUVRE" : "CF-AUTRE",
         machine_family_code: args[0] === "mill" ? "F" : null, statut: "ACTIF",
       }] };
       if (sql.includes("FROM public.production_machine_families")) return { rows: [{
@@ -57,8 +57,8 @@ describe("PT-02 — qualification de la reprise à la saisie", () => {
   });
 
   it.each([
-    { cf_id: "mo", machine_ids: [] },
-    { cf_id: "mo" },
+    { cf_id: "missing", machine_ids: [] },
+    { cf_id: "missing" },
     { machine_family_code: "F", numero_programme: "RC-LPT02-40" },
     {},
   ])("refuse avant écriture une nouvelle reprise incomplète %j", async options => {
@@ -66,6 +66,12 @@ describe("PT-02 — qualification de la reprise à la saisie", () => {
     expect(mocks.query).toHaveBeenLastCalledWith("ROLLBACK");
     expect(mocks.query.mock.calls.some(([sql]) => /^\s*(INSERT|UPDATE|DELETE)\b/.test(sql))).toBe(false);
   });
+
+  it.each([{cf_id:"mo",machine_ids:[]}, {cf_id:"mo"}])("accepte une reprise manuelle au centre de main-d’œuvre %j", async options => {
+    await create(options)
+    const insert = mocks.query.mock.calls.find(([sql]) => sql.includes("INSERT INTO public.pieces_techniques_operations"))
+    expect(insert?.[1].slice(7,13)).toEqual(["REPRISE", null, null, "mo", null, null])
+  })
 
   it("utilise la famille du centre, sans imposer de machine ni lever l’obligation du programme", async () => {
     await expect(create({ cf_id: "mill", machine_ids: [] })).rejects.toMatchObject({ code: "PROGRAM_NUMBER_REQUIRED" });

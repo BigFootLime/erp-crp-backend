@@ -51,7 +51,7 @@ export async function repoAssignPreparationPoste(id: number, input: z.infer<type
     const evaluation = await evaluateOfPreparation(tx,id);
     const operation = evaluation.resource_preparation.find(row=>row.operation_id===input.operation_id);
     const type = evaluation.sources.operations.find(row=>row.id===input.operation_id)?.type_operation;
-    if (!isManualPreparationPosteType(type) || !operation || !('manual_postes' in operation) || !operation.manual_postes || !operation.issue)
+    if ((!isManualPreparationPosteType(type) && type !== 'REPRISE') || !operation || !('manual_postes' in operation) || !operation.manual_postes || !operation.issue)
       throw new HttpError(409,'MANUAL_POSTE_NOT_REQUIRED','Cette phase ne demande plus de poste manuel. Rechargez la préparation.');
     const posteId = input.poste_id;
     if (!operation.manual_postes.some(row=>row.id===posteId))

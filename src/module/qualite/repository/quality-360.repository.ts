@@ -1463,11 +1463,15 @@ async function readAutocontrolScan(q: DbQueryer, row: ExecutionRow, documentId: 
 export async function recordSubcontractIssueAutocontrol(
   tx: PoolClient,
   input: {
-    ofId: number; operationId: string; issueId: string; lotId: string; originLotId: string;
+    ofId: number; operationId: string; issueId: string; lotId: string | null; originLotId: string | null;
+    wipPredecessorId?: string | null;
     unambiguousOfOrigin: boolean; checkedReturnLot: boolean; quantity: number; unit: string; machiningPredecessors: string[];
   },
   actor: QualityActor,
 ) {
+  if ((input.lotId === null || input.originLotId === null) &&
+      !(input.wipPredecessorId && input.lotId === null && input.originLotId === null && input.unambiguousOfOrigin && !input.checkedReturnLot))
+    throw new HttpError(409, "SUBCONTRACT_AUTOCONTROL_LOT_UNVERIFIED", "Vérifiez la provenance de l’encours à contrôler.");
   for (const operationId of [...input.machiningPredecessors].sort()) {
     const latest = (await tx.query<{ id: string; proof: AutocontrolProof }>(
       "SELECT qc.id::text,e.new_values AS proof FROM public.quality_control qc " +
@@ -1496,7 +1500,7 @@ export async function recordSubcontractIssueAutocontrol(
       if (digest !== proof.documentSha256) throw fail();
     }
     const usage = (await tx.query<{ quantity: number; other_origin: boolean }>(
-      "SELECT COALESCE(sum((new_values->>'quantity')::numeric) FILTER (WHERE new_values->>'originLotId'=$3 AND ($5::text IS NULL OR new_values->>'lotId'=$5)),0)::float8 AS quantity," +
+      "SELECT COALESCE(sum((new_values->>'quantity')::numeric) FILTER (WHERE new_values->>'originLotId' IS NOT DISTINCT FROM $3::text AND ($5::text IS NULL OR new_values->>'lotId'=$5)),0)::float8 AS quantity," +
       "COALESCE(bool_or(new_values->>'originLotId' IS DISTINCT FROM $3) FILTER (WHERE entity_id=$1::uuid),false) AS other_origin " +
       "FROM public.quality_event_log WHERE entity_type='CONTROL' AND event_type=$2 AND new_values->'proof'->>'operationId'=$4",
       [row.id, SUBCONTRACT_AUTOCONTROL_ISSUED, input.originLotId, operationId,
@@ -1506,6 +1510,7 @@ export async function recordSubcontractIssueAutocontrol(
     await insertQualityEvent(tx, { entity_type: "CONTROL", entity_id: row.id, event_type: SUBCONTRACT_AUTOCONTROL_ISSUED,
       actor, old_values: null, new_values: {
         proof, issueId: input.issueId, lotId: input.lotId, originLotId: input.originLotId, operationId: input.operationId,
+        ...(input.wipPredecessorId ? { wipPredecessorId: input.wipPredecessorId } : {}),
         quantity: input.quantity, unit: input.unit,
       }, correlation_id: row.correlation_id, rule_code: "SUBCONTRACT_MACHINING_PROOF" });
   }

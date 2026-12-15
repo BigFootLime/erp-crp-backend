@@ -15,6 +15,7 @@ import type { PrepareGroupedReceipt,ConfirmGroupedReceipt } from '../validators/
 import { RECEIPT_EVIDENCE_POLICY } from '../validators/grouped-receipts.validators';
 import { roleHasCommandeFournisseurCapability } from '../../commande-fournisseur/domain/commande-fournisseur-rbac';
 import { groupedMaterialBarPortions } from '../domain/grouped-material-bars';
+import type { MaterialBarLabelGroup, OnReceiptApplied } from '../domain/receipt-bar-labels';
 import { bindReceiptSubcontractTx, readReceiptSubcontract } from "./receipt-subcontract.repository";
 import { assertTreatmentReceiptDraft, TREATMENT_RECEIPT_PREPARE } from "./treatment-receipt-access";
 
@@ -32,7 +33,7 @@ export async function prepareGroupedReceipt(body:PrepareGroupedReceipt,audit:Aud
   });
 }
 
-export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGroupedReceipt,audit:AuditContext,treatmentsOnly=false){
+export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGroupedReceipt,audit:AuditContext,treatmentsOnly=false,applied?:OnReceiptApplied){
   const actionBody={...body,receiptId};
   return consumableCommand({},treatmentsOnly ? 'RECEIPT_CONFIRM_TREATMENT' : 'RECEIPT_CONFIRM',actionBody,audit,async tx=>{
     const lineIds=body.lines.map(l=>l.lineId);
@@ -64,6 +65,9 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
       if((!line.articleId&&!line.offStockService)||!line.unit||!line.stockUnit)throw new HttpError(422,'RECEIPT_ARTICLE_REQUIRED','Complétez l’article et les unités de la ligne de commande avant réception.');
       if(line.offStockService&&(choice.destination||choice.supplierLotCode||choice.packs.length||choice.materialBars?.length))
         throw new HttpError(422,'RECEIPT_SERVICE_OFF_STOCK','Une prestation hors stock ne comporte ni lot, ni barres, ni destination de stock.');
+      if (line.subcontractBillingMode === 'FLAT_FEE' &&
+          (!Number.isSafeInteger(choice.quantity) || choice.quantity>line.remaining || line.treatmentCustody==null))
+        throw new HttpError(409,'SUBCONTRACT_OVER_RETURN','Le retour doit compter des pièces entières dans la limite du solde expédié.');
       if(choice.quantity>line.remaining+0.000001&&(!roleHasCommandeFournisseurCapability(actor?.role,'over_receipt')||!choice.overReceiptReason||choice.overReceiptReason.length<3))
         throw new HttpError(403,'RECEIPT_OVER_DELIVERY_FORBIDDEN','Une sur-réception exige l’autorisation dédiée et une justification.');
       if (choice.packs.length && choice.traceability) throw new HttpError(422,'RECEIPT_TRACE_PACK','Renseignez les numéros sur chaque conditionnement.')
@@ -90,6 +94,7 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
     if (articleIds.length) {
       await tx.query("SELECT id FROM public.articles WHERE id=ANY($1::uuid[]) ORDER BY id FOR KEY SHARE", [articleIds]);
     }
+    const labels: MaterialBarLabelGroup[] = [];
     const results:Array<{orderLineId:string;receiptLineId:string;quantity:number;lotId:string|null;lotCode:string|null;state:'STOCKED'|'QUALITY_PENDING'|'ACCEPTED_OFF_STOCK'}>=[];
     for(const choice of body.lines){
       const expected=current.items.find(i=>i.id===choice.lineId)!;
@@ -117,6 +122,7 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
           const posted=await repoCreateStockReceiptLocked(tx,installed,receiptId,created.id,{qty:portion.quantity,dst_magasin_id:choice.destination!.magasinId,dst_emplacement_id:choice.destination!.emplacementId,
             unite:expected.unit!,notes:`Réception ${receipt.number} · BL confirmé`,...(portion.materialBars?{material_bars:portion.materialBars}:{})},audit,`${body.idempotencyKey}:${choice.lineId}:${index}`);
           if(!posted)throw new HttpError(409,'RECEIPT_STOCK_NOT_POSTED','L’entrée en stock n’a pas pu être enregistrée.');
+          if (!posted.idempotent_replay && posted.materialBarLabels) labels.push(...posted.materialBarLabels);
         }
         if(expected.toolId&&!expected.qualityRequired)await postToolReceiptTx(tx,receiptId,created.id,portion.quantity,audit);
         results.push({orderLineId:choice.lineId,receiptLineId:created.id,quantity:portion.quantity,lotId,lotCode,state:expected.qualityRequired?'QUALITY_PENDING':expected.stockManaged||expected.toolId?'STOCKED':'ACCEPTED_OFF_STOCK'});
@@ -135,6 +141,7 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
     }
     await closeFullyStockedMaterialReceipt(tx, receiptId, audit);
     const surplus=await readOffStockSurplusTx(tx,results.filter(r=>{const l=current.items.find(l=>l.id===r.orderLineId)!;return !l.stockManaged&&!l.toolId&&!l.offStockService;}).map(r=>r.receiptLineId));
+    applied?.(labels);
     return {id:receiptId,number:receipt.number,state:'CONFIRMED' as const,documentIds,lines:results.map(r=>({...r,unallocatedOffStock:surplus.get(r.receiptLineId)??null}))};
   });
 }

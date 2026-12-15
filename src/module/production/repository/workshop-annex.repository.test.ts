@@ -35,3 +35,27 @@ it("does not cast malformed paper UUIDs or fall back to another inspection sheet
   query=vi.fn().mockResolvedValue({rows:[{snapshot,hash:"technical-hash",sheet_id:"broken-id"}]});
   expect((await read()).inspection).toBeNull();expect(query).toHaveBeenCalledTimes(1);
 });
+
+it("joint les plans visés de l’OF, le dernier en premier, et garde le plan de fabrication PT",async()=>{
+  const local=(n:number)=>({id:uuid(n),version_id:uuid(n+1),role:"PLAN_CLIENT",sha256:"f".repeat(64),link_role:"DOSSIER_OF"});
+  const newer=local(20),older=local(12),fabrication={id:uuid(22),version_id:uuid(23),role:"PLAN_FABRICATION",sha256:"b".repeat(64)};
+  query=vi.fn().mockResolvedValue({rows:[{snapshot:{...snapshot,documents:[...snapshot.documents,fabrication]},
+    hash:"technical-hash",of_documents:[newer,older]}]});
+  mock.plans.mockResolvedValue([newer,older,fabrication].map(file=>({...file,document_id:file.id})));
+  const result=await read();
+  expect(mock.plans.mock.calls[0][3]).toBe(7);
+  expect(mock.plans.mock.calls[0][2]).toMatchObject([
+    {id:newer.id,version_id:newer.version_id,ofLinkRole:"DOSSIER_OF"},
+    {id:older.id,version_id:older.version_id,ofLinkRole:"DOSSIER_OF"},
+    fabrication,
+  ]);
+  expect(result.missingPlans).toEqual([]);
+  expect(result.source.snapshot.documents).toEqual([...snapshot.documents,fabrication]);
+});
+it("une pièce OF devenue indisponible ne fait pas réapparaître un plan PT silencieusement",async()=>{
+  const local={id:uuid(20),version_id:uuid(21),role:"PLAN_CLIENT",sha256:"c".repeat(64),link_role:"PLAN_CLIENT"};
+  query=vi.fn().mockResolvedValue({rows:[{snapshot,hash:"technical-hash",of_documents:[local]}]});
+  mock.plans.mockResolvedValue([]);
+  expect((await read()).missingPlans).toMatchObject([{id:local.id,version_id:local.version_id}]);
+  expect(mock.plans.mock.calls[0][2]).toHaveLength(1);
+});

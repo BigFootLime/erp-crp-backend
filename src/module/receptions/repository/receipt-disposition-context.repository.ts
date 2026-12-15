@@ -46,7 +46,8 @@ export async function readSubcontractReceiptOrigin(
   if (!lineId || !lotId) return null;
   const result = await tx.query<SubcontractReceiptOrigin>(
     `SELECT r.id::text AS "receiptLineId", r.line_no AS "lineNumber", rf.reception_no AS "receiptNumber",
-           b.id::text AS "originId", issue.id::text AS "issueId", src.lot_code AS "issueLotCode",
+           b.id::text AS "originId", issue.id::text AS "issueId",
+           COALESCE(src.lot_code,'Encours '||f.numero||' · phase '||prev.phase::text) AS "issueLotCode",
            tr.lot_code AS "returnLotCode", b.quantity::float8 AS "originQty",
            COALESCE(nc.qty, CASE WHEN jsonb_typeof(e.details->'quantity')='number' THEN (e.details->>'quantity')::numeric END)::float8 AS "isolatedQty",
            COALESCE(NULLIF(nc.unite,''),e.details->>'unit',r.stock_unit) AS unit,
@@ -62,7 +63,9 @@ export async function readSubcontractReceiptOrigin(
     JOIN public.reception_subcontract_origins b ON b.receipt_line_id=r.id AND b.id::text=e.details->>'originId'
     JOIN public.subcontract_work_package_ledger issue ON issue.id=b.issue_event_id
       AND issue.package_id=b.package_id AND issue.event_type='ISSUE' AND issue.id::text=e.details->>'sourceIssueId'
-    JOIN public.lots src ON src.id=issue.lot_id
+    LEFT JOIN public.lots src ON src.id=issue.lot_id
+    LEFT JOIN public.of_operations prev ON prev.id=issue.wip_predecessor_id
+    LEFT JOIN public.ordres_fabrication f ON f.id=prev.of_id
     JOIN public.lots tr ON tr.id=r.lot_id AND tr.id::text=e.details->>'sourceLotId'
     WHERE nc.id=$1::uuid AND nc.reception_ligne_id=$2::uuid AND nc.lot_id=$3::uuid
     LIMIT 2`,

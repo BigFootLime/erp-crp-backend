@@ -3,6 +3,7 @@ import pool from '../../../config/database';
 import { HttpError } from '../../../utils/httpError';
 import { coverageFingerprint } from '../../production/domain/of-material';
 import { assertOperationalLotQualityEligibility } from '../../qualite/repository/quality-operational-gate.repository';
+import { readHistoricalPackagingTx } from './stock-historical-packaging.repository';
 import { packagingPolicySchema, packagingPortions } from '../domain/finished-packaging';
 import type { PackagingCommand } from '../validators/finished-packaging.validators';
 import { randomUUID } from 'node:crypto';
@@ -28,10 +29,11 @@ async function readPackagingTx(tx: Db, lotId: string) {
         articleCode: string;
         articleDesignation: string;
         scope: string;
+        lotStatus: string | null;
         physical: number;
         index: string | null;
         internalVersion: number | null;
-    }>(`SELECT l.id::text,l.lot_code AS label,a.code AS "articleCode",a.designation AS "articleDesignation",
+    }>(`SELECT l.id::text,l.lot_code AS label,l.lot_status AS "lotStatus",a.code AS "articleCode",a.designation AS "articleDesignation",
     COALESCE(l.origin_stock_scope,l.source_scope,l.stock_scope,'NEW') AS scope,
     COALESCE((SELECT sum(b.qty_total) FROM public.stock_batches b WHERE b.lot_id=l.id),0)::float8 AS physical,
     v.indice_externe_original AS index,v.version_interne::int AS "internalVersion"
@@ -50,14 +52,18 @@ async function readPackagingTx(tx: Db, lotId: string) {
     FROM public.finished_lot_packaging p LEFT JOIN public.finished_packaging_voids v ON v.packaging_id=p.id WHERE p.lot_id=$1::uuid ORDER BY p.created_at,p.id`, [lotId])).rows;
     const source = outputs.length === 1 ? outputs[0] : null;
     const parsed = packagingPolicySchema.safeParse(source?.policy);
-    return { lot, source, policy: parsed.success ? parsed.data : null, records,
+    const { lotStatus, ...identity } = lot;
+    return { lot: identity, lotStatus, source, policy: parsed.success ? parsed.data : null, records,
         remaining: source ? Math.max(0, Math.min(lot.physical, source.received - records.filter(r => !r.voided).reduce((n, r) => n + r.quantity, 0))) : 0 };
 }
 export async function readFinishedPackaging(lotId: string) { const tx = await pool.connect(); try {
     await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const result = await readPackagingTx(tx, lotId);
+    const { lotStatus, ...result } = await readPackagingTx(tx, lotId);
+    const finished_packaging = result.lot.scope === "OLD" && !result.source
+      ? await readHistoricalPackagingTx(tx, lotId)
+      : undefined;
     await tx.query('COMMIT');
-    return result;
+    return { ...result, lot: { ...result.lot, lotStatus }, ...(finished_packaging && { finished_packaging }) };
 }
 catch (error) {
     await tx.query('ROLLBACK');

@@ -12,9 +12,10 @@ export type MaterialBarReceiptPlan = { current: MaterialBarInventory; movementId
 /** Take canonical lot/reservation locks BEFORE movement creation can create or
  * lock the destination batch. Same order as reservation, debit and inventory. */
 export async function lockMaterialBarReceiptLotTx(tx: Db, lotId: string) {
-  await tx.query('SELECT id FROM public.lots WHERE id=$1::uuid FOR UPDATE', [lotId]);
+  const lot = await tx.query<{lot_status: string | null}>('SELECT id,lot_status FROM public.lots WHERE id=$1::uuid FOR UPDATE', [lotId]);
   await tx.query(`SELECT r.id FROM public.stock_reservations r JOIN public.stock_batches b ON b.id=r.stock_batch_id
     WHERE b.lot_id=$1::uuid ORDER BY r.id FOR UPDATE OF r`, [lotId]);
+  return lot.rows[0]?.lot_status ?? null;
 }
 
 export async function prepareMaterialBarReceiptTx(tx: Db, input: {
@@ -57,8 +58,10 @@ export async function applyMaterialBarReceiptTx(tx: Db, plan: MaterialBarReceipt
     SET movement_count=excluded.movement_count,row_version=stock_material_bar_inventories.row_version+1,
       confirmed_at=now(),confirmed_by=excluded.confirmed_by,note=excluded.note`, [current.batch.id,current.batch.movementCount,actor]);
   const codes = await allocateReceivedBarCodesTx(tx, current.batch, plan.lengths.length);
+  const createdIds: string[] = [];
   for (const [index, length] of plan.lengths.entries()) {
     const barId = randomUUID();
+    createdIds.push(barId);
     const code = codes[index] ?? null;
     await tx.query(`INSERT INTO public.stock_material_bars(id,stock_batch_id,initial_length_mm,remaining_length_mm,created_by,updated_by,receipt_bar_code)
       VALUES($1::uuid,$2::uuid,$3,$3,$4,$4,$5)`, [barId,current.batch.id,length,actor,code]);
@@ -68,5 +71,15 @@ export async function applyMaterialBarReceiptTx(tx: Db, plan: MaterialBarReceipt
   }
   const result = await readMaterialBarInventoryTx(tx, current.batch.id);
   if (result.status !== 'CONFIRMED') throw new HttpError(409, 'MATERIAL_BAR_RECEIPT_CHANGED', result.warning ?? 'Les barres reçues ne correspondent pas à l’entrée en stock.');
-  return result;
+  // A batch can already contain older bars, even of the same length.
+  // Read only our new identities, in receipt order, with their actual public codes.
+  const byId = new Map(result.bars.map(bar => [bar.id, bar]));
+  const createdBars = createdIds.map((id, index) => {
+    const bar = byId.get(id);
+    if (!bar?.code || bar.batchId !== current.batch.id || bar.lengthMm !== plan.lengths[index] ||
+        bar.initialLengthMm !== bar.lengthMm || (codes[index] && codes[index] !== bar.code))
+      throw new HttpError(409, 'MATERIAL_BAR_RECEIPT_CHANGED', 'Une barre reçue ne correspond pas à l’entrée en stock.');
+    return { id, code: bar.code, lengthMm: bar.lengthMm };
+  });
+  return { ...result, createdBars };
 }

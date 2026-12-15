@@ -21,3 +21,19 @@ it("does not query another definition when the frozen dossier contains no plan",
   expect(await readWorkshopPlanSources({ query } as DbQueryer, "version", [])).toEqual([]);
   expect(query).not.toHaveBeenCalled();
 });
+
+it("recontrôle le lien exact de l’OF et le rôle de dépôt, sans autoriser une autre PT",async()=>{
+  const query=vi.fn().mockResolvedValue({rows:[]});
+  await readWorkshopPlanSources({query} as DbQueryer,"pt",[
+    {id:"doc",version_id:"v",sha256:"sha",role:"PLAN_CLIENT",ofLinkRole:"DOSSIER_OF"},
+    {id:"doc-pt",version_id:"v-pt",sha256:"sha-pt",role:"PLAN_FABRICATION"},
+  ],75);
+  const [sql,args]=query.mock.calls[0];
+  expect(args[2]).toBe("75");
+  expect(JSON.parse(args[1])).toMatchObject([
+    {link_role:"DOSSIER_OF",role:"PLAN_CLIENT",from_of:true},{link_role:"PLAN_FABRICATION",from_of:false},
+  ]);
+  for(const guard of ["NOT frozen.from_of","frozen.from_of AND link.entity_type IN","link.entity_id=$3::text",
+    "link.link_role IS NOT DISTINCT FROM frozen.link_role","scan.scan_status='clean'","blob.sha256=frozen.sha256"])
+      expect(sql).toContain(guard);
+});

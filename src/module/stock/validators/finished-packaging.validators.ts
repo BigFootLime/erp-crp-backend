@@ -1,5 +1,9 @@
 import { z } from 'zod';
 import { packagingPolicySchema } from '../domain/finished-packaging';
+export const historicalPackagingQuery = z.object({
+  article_id: z.string().guid(),
+  quantity: z.string().regex(/^[1-9][0-9]{0,14}$/).transform(Number),
+}).strict();
 export const packagingLotIdentity = z.object({ id: z.string().guid() });
 export const packagingPrintIdentity = packagingLotIdentity.extend({ packagingId: z.string().guid() });
 export const packagingCommand = z.object({ idempotencyKey: z.string().guid(), quantity: z.number().int().positive(), reason: z.string().trim().min(10).max(1000), legacyPolicy: packagingPolicySchema.optional() }).strict();

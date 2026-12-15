@@ -1,4 +1,9 @@
 import { pieceClientCodeSql } from "./stock-article-projection";
+import { canonicalizeStockUnitCode } from "../../../shared/stock-unit";
+import { historicalFinishedPackaging } from "../domain/historical-finished-packaging";
+import { receivedMaterialBarLengths } from "../domain/material-bar-receipt";
+import { lockMaterialBarPostingScopeTx } from "./material-bar-posting.repository";
+import { applyHistoricalMaterialBarsTx } from "./stock-historical-bars.repository";
 import type { PoolClient } from "pg";
 import crypto from "node:crypto";
 
@@ -240,14 +245,31 @@ export async function repoCreateHistoricalImportTx(client: PoolClient, body: His
       if (!data) throw new Error("Historical import receipt has no result");
       return { ...data, replayed: true };
     }
+    const bags = body.kind === "PF" && body.finished_bags !== undefined
+      ? historicalFinishedPackaging(body.quantity, body.finished_bags, null)
+      : undefined;
     let articleId: string;
     let shelf: string;
+    let trackedMaterial = false;
     if (body.kind === "MP") {
       if (body.article_id) articleId = body.article_id;
       else if (body.article) articleId = (await repoCreateArticleTx(client, body.article, audit)).id;
       else throw new HttpError(400, "ARTICLE_REQUIRED", "Article matière requis.");
-      const a = await client.query<{ category: string; nuance: string | null }>(`SELECT a.article_category::text AS category, n.code AS nuance FROM public.articles a LEFT JOIN public.articles_matiere am ON am.article_id=a.id LEFT JOIN public.stock_nuances n ON n.id=am.nuance_id WHERE a.id=$1::uuid FOR SHARE OF a`, [articleId]);
+      const a = await client.query<{ category: string; nuance: string | null; millimetres: boolean; cut_bar: boolean }>(
+        `SELECT ${normalizedArticleCategorySql("a.article_category::text")} AS category, n.code AS nuance,
+           lower(trim(a.unite))='mm' AS millimetres,COALESCE(am.barre_a_decouper,false) AS cut_bar
+         FROM public.articles a LEFT JOIN public.articles_matiere am ON am.article_id=a.id
+         LEFT JOIN public.stock_nuances n ON n.id=am.nuance_id WHERE a.id=$1::uuid FOR SHARE OF a`, [articleId]);
       if (a.rows[0]?.category !== "matiere") throw new HttpError(422, "MP_ARTICLE_REQUIRED", "L'import MP requiert un article matière première.");
+      const inMm = a.rows[0].millimetres && (!body.unite || canonicalizeStockUnitCode(body.unite) === "mm");
+      trackedMaterial = Boolean(inMm && a.rows[0].cut_bar);
+      if (body.material_bars) {
+        if (!inMm || (body.article?.unite && canonicalizeStockUnitCode(body.article.unite) !== "mm"))
+          throw new HttpError(422, "MATERIAL_BAR_UNIT_REQUIRED", "Les longueurs et la quantité en stock doivent être en millimètres.");
+        if (!trackedMaterial)
+          throw new HttpError(422, "MATERIAL_BAR_NOT_CONFIGURED", "Sélectionnez une matière configurée en barres à découper.");
+        receivedMaterialBarLengths(body.material_bars, body.quantity);
+      }
       shelf = body.historical_shelf?.trim() || a.rows[0]?.nuance?.trim() || "SANS-NUANCE";
     } else {
       if (body.article_id) {
@@ -309,6 +331,8 @@ export async function repoCreateHistoricalImportTx(client: PoolClient, body: His
              ON version.piece_technique_id = article.piece_technique_id
            WHERE article.id = $1::uuid
            ORDER BY
+             ${bags ? `(version.statut='APPLICABLE' AND (version.date_effet IS NULL OR version.date_effet<=CURRENT_DATE)) DESC,
+             CASE WHEN version.statut='APPLICABLE' AND version.date_effet<=CURRENT_DATE THEN version.date_effet END DESC NULLS LAST,` : ""}
              (version.statut = 'APPLICABLE') DESC,
              version.is_current DESC,
              version.version_interne DESC,
@@ -317,6 +341,10 @@ export async function repoCreateHistoricalImportTx(client: PoolClient, body: His
           [articleId]
         )).rows[0]?.id ?? null;
     }
+    const pfPieceUnit = bags ? await resolveUnitIdForArticle(client, articleId, null) : null;
+    if (bags && ((body.unite && canonicalizeStockUnitCode(body.unite) !== "u") ||
+        pfPieceUnit !== await resolveUnitIdForArticle(client, articleId, "u")))
+      throw new HttpError(422, "PF_BAG_UNIT_REQUIRED", "Le conditionnement en sachets exige un article géré en pièces.");
     const position = await ensureHistoricalPositionTx(client, body.kind, shelf, audit);
     const lotCode = await generateStockLotCode(client, body.kind === "MP" ? "matiere" : "fabrique");
     const traceSequence = await client.query<{ value: string }>(`SELECT nextval('public.stock_trace_code_446_seq')::text AS value`);
@@ -331,9 +359,15 @@ export async function repoCreateHistoricalImportTx(client: PoolClient, body: His
       : [["MP_LOT", [body.lot_number]]];
     for (const [type, values] of refs) for (const value of values) await client.query(`INSERT INTO public.stock_lot_trace_references (lot_id, reference_type, reference_value, created_by) VALUES ($1::uuid,$2,$3,$4) ON CONFLICT DO NOTHING`, [lotId, type, value, audit.user_id]);
     if (body.historical_lot_reference) await client.query(`INSERT INTO public.stock_lot_trace_references (lot_id, reference_type, reference_value, created_by) VALUES ($1::uuid,'HISTORICAL_LOT',$2,$3) ON CONFLICT DO NOTHING`, [lotId, body.historical_lot_reference, audit.user_id]);
+    if (body.kind === "MP" && body.material_bars) {
+      // The lot is new. Keep the same lot → reservation → level → batch order as receipts.
+      const scope = await lockMaterialBarPostingScopeTx(client, { articleId, lotIds: [lotId], explicit: true });
+      if (!scope.enabled || !scope.required)
+        throw new HttpError(409, "MATERIAL_BAR_CONFIGURATION_CHANGED", "Relisez la configuration des barres de cette matière.");
+    }
     const suppliedUnit = body.unite ?? null;
-    const unitId = await resolveUnitIdForArticle(client, articleId, suppliedUnit);
-    if (body.kind === "PF" && suppliedUnit) {
+    const unitId = pfPieceUnit ?? await resolveUnitIdForArticle(client, articleId, suppliedUnit);
+    if (body.kind === "PF" && suppliedUnit && !bags) {
       const articleUnitId = await resolveUnitIdForArticle(client, articleId, null);
       if (unitId !== articleUnitId) {
         throw new HttpError(422, "PF_ARTICLE_UNIT_MISMATCH", "L'unité du stock historique ne correspond pas à l'unité de l'article fini.");
@@ -348,7 +382,24 @@ export async function repoCreateHistoricalImportTx(client: PoolClient, body: His
     await client.query(`INSERT INTO public.stock_movement_lines (movement_id,line_no,article_id,lot_id,qty,unite,dst_magasin_id,dst_emplacement_id,created_by,updated_by) VALUES ($1::uuid,1,$2::uuid,$3::uuid,$4,(SELECT code FROM public.units WHERE id=$5::uuid),$6::uuid,$7::bigint,$8,$8)`, [movementId, articleId, lotId, body.quantity, unitId, position.magasinId, position.emplacementId, audit.user_id]);
     await insertMovementEvent(client, { movement_id: movementId, event_type: "CREATED_POSTED", old_values: null, new_values: { status: "POSTED", source: "CERP_HISTORICAL_OPENING" }, user_id: audit.user_id });
     const result: HistoricalStockImport = { article_id: articleId, lot_id: lotId, lot_code: lotCode, movement_id: movementId, stock_trace_code: trace, qr_payload: `CERP-STOCK:${trace}`, replayed: false };
-    await insertAuditLog(client, audit, { action: "stock.historical-import.create", entity_type: "stock_movements", entity_id: movementId, details: { kind: body.kind, article_id: articleId, lot_id: lotId, stock_scope: "OLD" } });
+    // Persist only the confirmed distribution in the immutable stock command.
+    // No production OF, packaging write or print side effect is manufactured.
+    if (bags) result.finished_packaging = { ...bags, technical_version_id: historicalTechnicalVersionId };
+    if (body.kind === "MP" && trackedMaterial) {
+      result.stock_batch_id = batchId;
+      if (body.material_bars) {
+        result.created_bars = await applyHistoricalMaterialBarsTx(client, {
+          articleId, levelId, batchId, lotId, lotCode, movementId, quantityMm: body.quantity,
+          groups: body.material_bars, actor: audit.user_id,
+        });
+      } else {
+        // Old clients report an aggregate, not a counted set of physical bars.
+        result.material_bars_pending = true;
+      }
+    }
+    await insertAuditLog(client, audit, { action: "stock.historical-import.create", entity_type: "stock_movements", entity_id: movementId, details: { kind: body.kind, article_id: articleId, lot_id: lotId, stock_scope: "OLD",
+      ...(bags && { bag_count: bags.portions.length }),
+      ...(result.created_bars && { stock_batch_id: batchId, bar_count: result.created_bars.length }) } });
     await completeStockCommand(client, { audit, command, command_type: "MOVEMENT_CREATE", resource_type: "stock_movement", resource_id: movementId, result_payload: result });
     return result;
 }

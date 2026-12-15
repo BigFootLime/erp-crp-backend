@@ -1,4 +1,5 @@
 import { closeDeliveredTreatments } from "./subcontract-operation-completion.repository";
+import { issueLineOptionsSql } from "./subcontract-creation-options.sql";
 import pool from "../../config/database";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../utils/httpError";
@@ -88,18 +89,13 @@ export async function getSubcontractCreationOptions(
 ) {
   const lines = (
     await pool.query(
-      `SELECT l.id::text,l.of_id AS "ofId",cf.code||' · '||l.designation AS label,l.unite AS unit,l.quantite::float8 AS quantity,p.id::text AS "packageId"
-    FROM public.commande_fournisseur_ligne l JOIN public.commande_fournisseur cf ON cf.id=l.commande_id
-    LEFT JOIN public.subcontract_work_packages p ON p.supplier_order_line_id=l.id
-    WHERE l.type='SOUS_TRAITANCE' AND l.statut_ligne='ACTIVE' AND cf.statut IN('ENVOYEE','ACCUSE_RECU','PARTIELLEMENT_RECUE')
-      AND (($1::bigint IS NOT NULL AND l.of_id=$1) OR ($2::uuid IS NOT NULL AND l.commande_id=(SELECT commande_id FROM public.commande_fournisseur_ligne WHERE id=$2)))
-    ORDER BY cf.code,l.id`,
+      issueLineOptionsSql,
       [ofId ?? null, lineId ?? null],
     )
   ).rows;
   const operations = (
     await pool.query(
-      `SELECT op.id::text,op.of_id AS "ofId",op.phase||' · '||op.designation AS label
+      `SELECT op.id::text,op.of_id::int AS "ofId",op.phase||' · '||op.designation AS label
     FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id
     LEFT JOIN public.pieces_techniques_operations source ON source.id=op.source_piece_operation_id
     LEFT JOIN LATERAL(SELECT value FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'operations','[]')) WHERE value->>'phase'=op.phase::text LIMIT 1) frozen ON true
@@ -109,7 +105,15 @@ export async function getSubcontractCreationOptions(
       [lines.map((l) => l.ofId)],
     )
   ).rows;
-  return { lines, operations };
+  return {
+    lines: lines.map(({ operationId, evidenceDocumentId, evidenceLabel, ...line }) => ({
+      ...line,
+      ...(operationId && operations.some(op => op.id === operationId && op.ofId === line.ofId)
+        ? { operationId, ...(evidenceDocumentId ? { evidenceDocumentId, evidenceLabel } : {}) }
+        : {}),
+    })),
+    operations,
+  };
 }
 
 export async function transferSubcontractReturn(

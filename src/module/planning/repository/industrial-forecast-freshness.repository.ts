@@ -28,14 +28,21 @@ export async function readForecastStamp(db: Db, scope: Scope): Promise<string | 
   return "v1:" + createHash("sha256").update(JSON.stringify(values)).digest("hex");
 }
 
-export async function compareClientForecasts(db: Db, scope: Scope, saved: unknown): Promise<ForecastFreshness> {
-  if (typeof saved !== "string" || !/^v1:[0-9a-f]{64}$/.test(saved)) return "UNKNOWN";
+export async function inspectClientForecasts(
+  db: Db, scope: Scope, saved: unknown,
+): Promise<{ freshness: ForecastFreshness; stamp: string | null }> {
+  const unavailable = { freshness: "UNKNOWN", stamp: null } as const;
+  if (typeof saved !== "string" || !/^v1:[0-9a-f]{64}$/.test(saved)) return unavailable;
   try {
     const current = await readForecastStamp(db, scope);
-    if (!current) return "UNKNOWN";
-    return current === saved ? "UNCHANGED" : "CHANGED";
+    if (!current) return unavailable;
+    return { freshness: current === saved ? "UNCHANGED" : "CHANGED", stamp: current };
   } catch {
     // A failed comparison must not hide a historical plan or mark it current.
-    return "UNKNOWN";
+    return unavailable;
   }
+}
+
+export async function compareClientForecasts(db: Db, scope: Scope, saved: unknown): Promise<ForecastFreshness> {
+  return (await inspectClientForecasts(db, scope, saved)).freshness;
 }
