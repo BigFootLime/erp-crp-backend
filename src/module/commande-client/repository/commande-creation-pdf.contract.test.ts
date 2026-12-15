@@ -142,14 +142,25 @@ describe("commande creation PDF transaction contract", () => {
   it("covers every lifecycle-created affaire while preserving replay no-op paths", () => {
     const created = (source.match(/await createAffaire\(client/g) ?? []).length;
     const queued = (source.match(/await queueAffaireCreationPdf\(client/g) ?? []).length;
-    // The command workflow now creates the principal affair in addition to the
-    // delivery affairs covered by the historical contract.
-    expect(created).toBe(6);
+    // One principal and one loop for all delivery groups, plus the two legacy creation paths.
+    expect(created).toBe(4);
     expect(queued).toBe(created);
     expect(source).toContain('documentKind: "AFFAIR_CREATION_SNAPSHOT"');
     expect(source).toContain('idempotencyKey: `affaire:${affaire.id}:creation:v1`');
-    // Existing mappings return before any create helper call, so a replay has no queue side effect.
-    expect(source).toContain("if (existingLivraisons.length >= requestedLivraisonCount)");
+    const launch = functionBody(source, "repoGenerateAffairesFromOrderTx");
+    expect(launch).toContain("const launching = !existingLivraisons.length || recoveredInvalidPlanningState");
+    expect(launch).toContain('if (launching && orderType !== "INTERNE" && principalAffaireId === null)');
+    const replayStart = launch.indexOf('if (orderType !== "INTERNE" && !launching)');
+    const groupsStart = launch.indexOf("for (const [index, group] of groups.entries())");
+    expect(replayStart).toBeGreaterThan(0);
+    expect(groupsStart).toBeGreaterThan(replayStart);
+    const replay = launch.slice(replayStart, groupsStart);
+    expect(replay).toContain("idempotent_replay: true");
+    expect(replay).not.toContain("await createAffaire(");
+    expect(replay).not.toContain("await queueAffaireCreationPdf(");
+    const groups = launch.slice(groupsStart);
+    expect(groups).toContain("await createAffaire(client");
+    expect(groups).toContain("await queueAffaireCreationPdf(client");
   });
 
   it("locks only the generated business rows when creation snapshots use optional client joins", () => {

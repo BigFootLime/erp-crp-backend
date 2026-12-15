@@ -1,4 +1,5 @@
-import { packagingForOfSql, planReceiptLabels } from "./receipt-packaging.repository"
+import { mayReceiveProductionSql } from "./receipt-print-safety"
+import { packagingForOfSql, planReceiptLabels, quarantineBatches } from "./receipt-packaging.repository"
 import {assemblySnapshotSql, readAssemblyOutputBlock} from "./assembly-output.repository"
 import { internalReceiptLocation, receiptPieceIdentitySql } from "./internal-receipt-location";
 import { readOfDeliveryAffairs } from "./of-document-commercial.repository";
@@ -546,12 +547,13 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
           SELECT id::text AS id, lot_code, lot_status, piece_technique_version_id::text AS piece_technique_version_id
           FROM public.lots
           WHERE id = $1::uuid AND article_id = $2::uuid
-          LIMIT 1
+            AND ${mayReceiveProductionSql("lots")}
+          LIMIT 1 FOR UPDATE
         `,
         [rawLotId, article.id]
       );
       const row = lot.rows[0] ?? null;
-      if (!row) throw new HttpError(400, "INVALID_LOT", "Lot introuvable pour cet article");
+      if (!row) throw new HttpError(400, "INVALID_LOT", "Ce lot est introuvable ou réservé au traitement d’un écart fournisseur. Choisissez un autre lot.");
 
       if (
         row.piece_technique_version_id
@@ -876,7 +878,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       location_id: map.location_id, distribution: allocation,
       order_type: !params.treatmentReturn ? ofRow.order_type : null, internal_order_purpose: ofRow.internal_order_purpose }, params.audit) : null;
     const documentsOnLabels = new Map<number, number>();
-    for (const batch of params.body.label_batches ?? []) {
+    for (const batch of params.body.quality_status === "LIBERE" ? params.body.label_batches ?? [] : []) {
       if (batch.affaire_id) documentsOnLabels.set(batch.affaire_id,
         (documentsOnLabels.get(batch.affaire_id) ?? 0) + batch.pieces * batch.copies);
     }
@@ -925,7 +927,7 @@ export async function createOfReceiptTx(client: PoolClient, params: CreateOfRece
       ? await planReceiptLabels(client, {
           policy: ofRow.packaging_policy, distribution: laneDistribution, quantity: params.body.qty_ok,
           manual: params.body.manual_bags?.map(bag => ({ ...bag, copies: 1 })) ?? params.body.label_batches,
-        }) : params.body.label_batches
+        }) : quarantineBatches(ofRow.packaging_policy, params.body.qty_ok)
     const receiptResult: OfReceiptResult = {
       receipt_id: receiptId,
       lot_id: lotId,

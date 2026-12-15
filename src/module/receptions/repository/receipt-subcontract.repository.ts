@@ -50,19 +50,20 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
   const links = (
     await tx.query(
       `SELECT b.id::text,b.package_id::text,b.return_event_id::text,b.issue_event_id::text,b.quantity::float8,
-    i.lot_id::text AS source_lot_id,lot.lot_code AS source_lot_code,p.of_operation_id::text,o.of_id,${issueSequence}
+    i.lot_id::text AS source_lot_id,lot.lot_code AS source_lot_code,p.of_operation_id::text,o.of_id,of_doc.numero AS of_number,o.phase::int AS phase,${issueSequence}
     FROM public.reception_subcontract_origins b JOIN public.subcontract_work_package_ledger i ON i.id=b.issue_event_id
     JOIN public.lots lot ON lot.id=i.lot_id JOIN public.subcontract_work_packages p ON p.id=b.package_id
-    JOIN public.of_operations o ON o.id=p.of_operation_id WHERE b.receipt_line_id=$1::uuid ORDER BY i.created_at,i.id`,
+    JOIN public.of_operations o ON o.id=p.of_operation_id JOIN public.ordres_fabrication of_doc ON of_doc.id=o.of_id WHERE b.receipt_line_id=$1::uuid ORDER BY i.created_at,i.id`,
       [lineId],
     )
   ).rows;
   const options = (
     await tx.query(
-      `SELECT p.id::text AS package_id,p.of_operation_id::text,o.of_id,p.unit,i.id::text AS issue_event_id,i.lot_id::text,lot.lot_code,${issueSequence},
+      `SELECT p.id::text AS package_id,p.of_operation_id::text,o.of_id,of_doc.numero AS of_number,o.phase::int AS phase,p.unit,i.id::text AS issue_event_id,i.lot_id::text,lot.lot_code,${issueSequence},
     (i.qty-COALESCE((SELECT sum(b.quantity) FROM public.reception_subcontract_origins b WHERE b.issue_event_id=i.id),0))::float8 AS available,
     (SELECT COALESCE(sum(e.qty) FILTER(WHERE e.event_type='ISSUE'),0)-COALESCE(sum(e.qty) FILTER(WHERE e.event_type='RETURN'),0) FROM public.subcontract_work_package_ledger e WHERE e.package_id=p.id)::float8 AS outstanding
     FROM public.subcontract_work_packages p JOIN public.of_operations o ON o.id=p.of_operation_id
+    JOIN public.ordres_fabrication of_doc ON of_doc.id=o.of_id
     JOIN public.subcontract_work_package_ledger i ON i.package_id=p.id AND i.event_type='ISSUE' JOIN public.lots lot ON lot.id=i.lot_id
     WHERE p.supplier_order_line_id=$1::uuid AND p.status='SENT' ORDER BY i.created_at,i.id`,
       [context.line_id],
@@ -76,10 +77,15 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
       package_id: string;
       unit: string;
       lot_id: string;
+      return_sequence: number;
+      of_number: string;
+      phase: number;
     }>(
       `SELECT e.id::text,e.lot_id::text,lot.lot_code,e.package_id::text,e.unit,
+    (row_number() OVER (ORDER BY e.created_at,e.id))::int AS return_sequence,of_doc.numero AS of_number,o.phase::int AS phase,
     (e.qty-COALESCE((SELECT sum(b.quantity) FROM public.reception_subcontract_origins b WHERE b.return_event_id=e.id),0))::float8 AS available
     FROM public.subcontract_work_package_ledger e JOIN public.subcontract_work_packages p ON p.id=e.package_id JOIN public.lots lot ON lot.id=e.lot_id
+    JOIN public.of_operations o ON o.id=p.of_operation_id JOIN public.ordres_fabrication of_doc ON of_doc.id=o.of_id
     WHERE p.supplier_order_line_id=$1::uuid AND e.event_type='RETURN' ORDER BY e.created_at,e.id`,
       [context.line_id],
     )

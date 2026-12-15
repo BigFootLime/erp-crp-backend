@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { getCreditDeliveryLinks } from "../../livraisons/controllers/customer-return.controller";
 import {
   createAvoir,
   deleteAvoir,
@@ -54,6 +55,7 @@ router.get("/:id/official-documents/:documentId/download", requireFinanceCapabil
 router.post("/:id/official-documents/:documentId/print-intents", requireFinanceCapability("documents_read"), avoirLegalArchive.print);
 
 router.get("/", requireFinanceCapability("read"), listAvoirs);
+router.get("/:id/delivery-links", requireFinanceCapability("read"), getCreditDeliveryLinks);
 router.get("/:id", requireFinanceCapability("read"), getAvoir);
 router.get("/:id/pdf", requireFinanceCapability("documents_read"), getAvoirPdf);
 router.post("/", requireFinanceCapability("credit_write"), createAvoir);

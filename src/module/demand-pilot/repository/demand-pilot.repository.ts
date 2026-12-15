@@ -1,3 +1,4 @@
+import { counterOfferSql, resolveDemandDecisionDate } from "./demand-counter-offer";
 import { firmScheduleBound } from "./firm-binding-scope";
 import { createHash, randomUUID } from "node:crypto";
 import pool from "../../../config/database";
@@ -16,8 +17,7 @@ const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const currentWhere = `NOT EXISTS(SELECT 1 FROM public.demand_pilot_revisions n WHERE n.client_id=r.client_id AND n.external_site=r.external_site AND n.external_order_key=r.external_order_key AND n.external_line_key=r.external_line_key AND n.external_schedule_key=r.external_schedule_key AND n.revision_no>r.revision_no)`;
 const fields = `r.id::text,r.import_id::text,r.client_id,r.external_site,r.external_order_key,r.external_line_key,r.external_schedule_key,r.source_version,r.source_as_of::text,r.kind,r.quantity::text,r.unit,r.quantity_basis,r.need_date::text,r.article_code,r.article_id::text,r.contract_id::text,r.contract_line_id::text,r.customer_reference,r.comment,r.revision_no,r.diff_type,r.status,r.before_snapshot,r.after_snapshot,r.created_at::text,r.decided_at::text,r.decision_reason,r.scenario_code,r.planner_evidence,r.materialization_ref,r.accepted_need_date::text,
- (SELECT jsonb_build_object('id',o.id,'due_date',o.due_date,'customer_message',o.customer_message,'status',o.status) FROM public.demand_counter_offers o
-  WHERE o.revision_id=r.id ORDER BY o.created_at DESC,o.id DESC LIMIT 1) AS counter_offer`;
+ ${counterOfferSql} AS counter_offer`;
 const advFields = `${fields},${firmScheduleBound} AS firm_bound`;
 const snapshot = (r: CanonicalRow) => ({
   ...r,
@@ -258,7 +258,7 @@ export async function decideDemand(p: {
   plannerEvidence?: unknown;
   actor: Actor;
   idempotencyKey: string;
-}) {
+}, expectedCounterId?: string) {
   const tx = await pool.connect();
   try {
     await tx.query("BEGIN");
@@ -382,10 +382,7 @@ export async function decideDemand(p: {
         "DECISION_REASON_REQUIRED",
         "Précisez le motif.",
       );
-    const need = p.confirmedNeedDate ?? row.need_date;
-    const agreed =
-      row.counter_offer?.status === "AGREED" &&
-      row.counter_offer.due_date === need;
+    const { date: need, agreed } = resolveDemandDecisionDate(row, p, expectedCounterId);
     if (
       p.action === "COUNTER" ||
       (p.action === "ACCEPT" && need !== row.need_date && !agreed)
@@ -434,12 +431,6 @@ export async function decideDemand(p: {
       await tx.query("COMMIT");
       return { replayed: false, data: await getDemand(p.clientId, row.id) };
     }
-    if (p.action === "ACCEPT" && row.counter_offer?.status === "OPEN")
-      throw new HttpError(
-        409,
-        "COUNTER_ANSWER_REQUIRED",
-        "Réponse du client attendue.",
-      );
     let evidence: Awaited<ReturnType<typeof assessDemandStock>> | null = null;
     // A forecast is a commercial book entry, not a production/spend promise.
     // Capacity and risk ceilings are enforced downstream by PDP/CBN. Firm

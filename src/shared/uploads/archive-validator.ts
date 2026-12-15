@@ -52,6 +52,8 @@ export const STRUCTURAL_ARCHIVE_EXTENSIONS = new Set([
 
 export type StructuralArchiveExtension = ".zip" | ".3mf" | ".docx" | ".xlsx" | ".pptx" | ".odt" | ".ods";
 
+export type ArchiveValidationProfile = "carco-xlsx";
+
 export type ArchiveValidationSource = Readonly<{
   buffer?: Buffer;
   path?: string;
@@ -367,7 +369,7 @@ async function readAndVerifyEntry(
   return capture ? Buffer.concat(chunks, actualSize) : null;
 }
 
-function parsePackageXml(value: Buffer): XmlElement[] | null {
+function parsePackageXml(value: Buffer, strictWorkbook = false): XmlElement[] | null {
   const text = value.toString("utf8");
   if (text.includes("\ufffd") || /<!DOCTYPE|<!ENTITY/iu.test(text)) return null;
   const elements: XmlElement[] = [];
@@ -375,6 +377,24 @@ function parsePackageXml(value: Buffer): XmlElement[] | null {
     const parser = sax.parser(true, { xmlns: true, trim: false, normalize: false });
     parser.onerror = (error) => { throw error; };
     parser.ondoctype = () => { throw new Error("DOCTYPE is forbidden in package metadata"); };
+    if (strictWorkbook) {
+      // OPC metadata consists of one root and direct declarations. Check raw
+      // attribute names here, before the SAX attribute map merges duplicates.
+      const attributes = new Set<string>();
+      let depth = 0;
+      parser.onopentagstart = () => {
+        if (depth > 1 || (depth === 0 && elements.length)) throw new Error("ambiguous package metadata");
+        depth += 1;
+        attributes.clear();
+      };
+      parser.onattribute = ({ name }) => {
+        if (attributes.has(name) || /:(?:PartName|Extension|ContentType|Id|Target|Type|TargetMode)$/.test(name)) {
+          throw new Error("ambiguous package attribute");
+        }
+        attributes.add(name);
+      };
+      parser.onclosetag = () => { depth -= 1; };
+    }
     parser.onopentag = (node) => {
       const qualifiedNode = node as typeof node & { local: string; uri: string };
       if (elements.length >= ARCHIVE_VALIDATION_LIMITS.maxXmlElements) {
@@ -471,10 +491,64 @@ function expectedMainXml(
   return null;
 }
 
+/**
+ * Some CARCO spreadsheets use the workbook media type as the package's
+ * default for XML, with explicit overrides for every other XML part.
+ * Do not infer this profile from the filename, MIME header, or request body.
+ */
+function carcoWorkbookType(
+  elements: readonly XmlElement[],
+  entries: ReadonlyMap<string, ValidatedEntry>
+): boolean {
+  const specification = OOXML_CONTENT_TYPES[".xlsx"];
+  const mainPart = "/" + specification.mainEntry;
+  const defaults = new Map<string, string>();
+  const overrides = new Map<string, string>();
+  for (const element of elements.slice(1)) {
+    if (element.namespaceUri !== CONTENT_TYPES_NAMESPACE) return false;
+    const type = attributeValue(element, "ContentType");
+    if (!type || type !== type.trim()) return false;
+    if (element.localName === "Default") {
+      const ext = attributeValue(element, "Extension")?.toLowerCase();
+      if (attributeValue(element, "PartName") !== undefined || !ext || !/^[a-z0-9_+-]+$/.test(ext) || defaults.has(ext)) return false;
+      if (ext !== "xml" && type === specification.contentType) return false;
+      defaults.set(ext, type);
+    } else if (element.localName === "Override") {
+      if (attributeValue(element, "Extension") !== undefined) return false;
+      const part = attributeValue(element, "PartName");
+      if (!part?.startsWith("/") || part !== part.trim() || /[\\?#]|\/\/|\/\.{1,2}\//.test(part)) return false;
+      const key = part.toLowerCase();
+      // Even a standard explicit workbook must not be retyped through a URI alias.
+      if (key.includes("%") && decodeURIComponent(key).toLowerCase() === mainPart) return false;
+      if (overrides.has(key) || (key === mainPart && part !== mainPart)) return false;
+      if (key !== mainPart && type === specification.contentType) return false;
+      overrides.set(key, type);
+    } else return false;
+  }
+
+  const xml = defaults.get("xml");
+  const explicit = overrides.get(mainPart);
+  // A normal workbook may have the generic XML default. Never fall back to
+  // a default if a conflicting workbook override was actually supplied.
+  if (xml && xml !== "application/xml" && xml !== "text/xml" && xml !== specification.contentType) return false;
+  if ((explicit ?? xml) !== specification.contentType) return false;
+  if (xml !== specification.contentType) return true;
+
+  // There must be a single XML part with the effective workbook type.
+  for (const part of overrides.keys()) if (part.includes("%")) return false;
+  for (const entry of entries.values()) {
+    if (entry.isDirectory || entry.name === specification.mainEntry || entry.name === "[Content_Types].xml") continue;
+    const name = entry.name.toLowerCase();
+    if (name.endsWith(".xml") && !overrides.has("/" + name)) return false;
+  }
+  return true;
+}
+
 function validateOoxmlPackage(
   extension: ".docx" | ".xlsx" | ".pptx",
   entries: ReadonlyMap<string, ValidatedEntry>,
-  captured: ReadonlyMap<string, Buffer>
+  captured: ReadonlyMap<string, Buffer>,
+  profile?: ArchiveValidationProfile
 ): boolean {
   const specification = OOXML_CONTENT_TYPES[extension];
   const contentTypes = captured.get("[Content_Types].xml");
@@ -484,28 +558,40 @@ function validateOoxmlPackage(
     return false;
   }
 
-  const contentTypeElements = parsePackageXml(contentTypes);
-  const relationshipElements = parsePackageXml(relationships);
+  const strictWorkbook = profile === "carco-xlsx" && extension === ".xlsx";
+  const contentTypeElements = parsePackageXml(contentTypes, strictWorkbook);
+  const relationshipElements = parsePackageXml(relationships, strictWorkbook);
   if (
     !contentTypeElements
     || !relationshipElements
     || !hasExpectedRoot(contentTypeElements, "Types", CONTENT_TYPES_NAMESPACE)
     || !hasExpectedRoot(relationshipElements, "Relationships", RELATIONSHIPS_NAMESPACE)
   ) return false;
-  const hasContentType = hasElement(contentTypeElements, "Override", CONTENT_TYPES_NAMESPACE, {
-    PartName: `/${specification.mainEntry}`,
-    ContentType: specification.contentType,
-  });
-  const hasOfficeRelationship = relationshipElements.some((element) => (
+  const targets = relationshipElements.filter((element) => (
     element.localName === "Relationship"
     && element.namespaceUri === RELATIONSHIPS_NAMESPACE
     && [
       "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
       "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
     ].includes(attributeValue(element, "Type") ?? "")
-    && [specification.mainEntry, `/${specification.mainEntry}`].includes(attributeValue(element, "Target") ?? "")
   ));
-  return hasContentType && hasOfficeRelationship;
+  if (strictWorkbook) {
+    const ids = new Set<string>();
+    for (const element of relationshipElements.slice(1)) {
+      const id = attributeValue(element, "Id");
+      if (element.namespaceUri !== RELATIONSHIPS_NAMESPACE || element.localName !== "Relationship" ||
+          !id?.trim() || id !== id.trim() || ids.has(id)) return false;
+      ids.add(id);
+    }
+    if (targets.length !== 1 || (attributeValue(targets[0], "TargetMode") ?? "Internal") !== "Internal") return false;
+    if (!carcoWorkbookType(contentTypeElements, entries)) return false;
+  } else if (!hasElement(contentTypeElements, "Override", CONTENT_TYPES_NAMESPACE, {
+    PartName: "/" + specification.mainEntry,
+    ContentType: specification.contentType,
+  })) return false;
+  return targets.some((element) => (
+    [specification.mainEntry, "/" + specification.mainEntry].includes(attributeValue(element, "Target") ?? "")
+  ));
 }
 
 function validateThreeMfPackage(
@@ -586,14 +672,15 @@ function validatePackageSemantics(
   extension: StructuralArchiveExtension,
   orderedEntries: readonly ValidatedEntry[],
   entries: ReadonlyMap<string, ValidatedEntry>,
-  captured: ReadonlyMap<string, Buffer>
+  captured: ReadonlyMap<string, Buffer>,
+  profile?: ArchiveValidationProfile
 ): boolean {
   if (extension === ".zip") return true;
   if (extension === ".3mf") return validateThreeMfPackage(entries, captured);
   if (extension === ".odt" || extension === ".ods") {
     return validateOdfPackage(extension, orderedEntries, entries, captured);
   }
-  return validateOoxmlPackage(extension, entries, captured);
+  return validateOoxmlPackage(extension, entries, captured, profile);
 }
 
 async function validateOpenArchive(
@@ -601,7 +688,8 @@ async function validateOpenArchive(
   zipFile: ZipFile,
   eocd: EocdRecord,
   source: ArchiveValidationSource,
-  signal: AbortSignal
+  signal: AbortSignal,
+  profile?: ArchiveValidationProfile
 ): Promise<boolean> {
   const centralDirectoryCursor = (zipFile as unknown as { readEntryCursor: number }).readEntryCursor;
   if (
@@ -721,7 +809,7 @@ async function validateOpenArchive(
   for (let index = 1; index < occupiedRanges.length; index += 1) {
     if (occupiedRanges[index]!.start < occupiedRanges[index - 1]!.end) return false;
   }
-  return validatePackageSemantics(extension, orderedEntries, entries, captured);
+  return validatePackageSemantics(extension, orderedEntries, entries, captured, profile);
 }
 
 export function isStructurallyValidatedArchiveExtension(extension: string): extension is StructuralArchiveExtension {
@@ -736,7 +824,8 @@ export function isStructurallyValidatedArchiveExtension(extension: string): exte
 export async function archiveMatchesExtension(
   extension: StructuralArchiveExtension,
   source: ArchiveValidationSource,
-  signal: AbortSignal
+  signal: AbortSignal,
+  profile?: ArchiveValidationProfile
 ): Promise<boolean> {
   if (!archiveSourceIsValid(source) || signal.aborted) return false;
   let zipFile: ZipFile | null = null;
@@ -759,7 +848,7 @@ export async function archiveMatchesExtension(
         validateEntrySizes: true,
         strictFileNames: true,
       });
-    return await validateOpenArchive(extension, zipFile, eocd, source, signal);
+    return await validateOpenArchive(extension, zipFile, eocd, source, signal, profile);
   } catch {
     return false;
   } finally {

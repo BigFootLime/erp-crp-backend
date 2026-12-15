@@ -29,12 +29,13 @@ export async function processAgreedCounterOffer() {
       actor: { userId: c.actor_id },
       reason: "Contre-proposition CRP acceptée par le client",
       idempotencyKey: c.id,
-    });
+    }, c.id);
   } catch (e) {
     if (!(e instanceof HttpError) || e.status >= 500) throw e;
     await pool.query(
-      "UPDATE public.demand_pilot_revisions SET decision_reason=$2 WHERE id=$1 AND status='REVIEW'",
-      [c.revision_id, e.message],
+      `UPDATE public.demand_pilot_revisions SET decision_reason=$2 WHERE id=$1 AND status='REVIEW'
+       AND EXISTS (SELECT 1 FROM public.demand_counter_offers WHERE id=$3 AND revision_id=$1 AND status='AGREED')`,
+      [c.revision_id, e.message, c.id],
     );
   }
   await pool.query(

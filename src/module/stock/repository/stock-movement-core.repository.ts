@@ -5,6 +5,7 @@ import db from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { assertOperationalLotQualityEligibility, recordDirectLotQualityConsumption } from "../../qualite/repository/quality-operational-gate.repository";
 import { assertPieceReceiptMovement } from "../../receptions/repository/receipt-processing-guard";
+import { customerReturnOwnsMovement, requireReturnDisposition, returnCompensationBlocker } from "./customer-return-guard";
 import { recordMaterialConsumptionOnPost } from "../../traceability/services/material-consumption.automation";
 import { assertStockEntrySource } from "../domain/manual-entry-policy";
 import { calculateStockAvailability, evaluateNegativeStockOverride, type NegativeStockOverride, type StockLotQualityStatus } from "../domain/stock-availability";
@@ -1396,6 +1397,8 @@ export async function repoPostMovement(
       throw new HttpError(409, "INVALID_STATUS", "Only DRAFT movements can be posted");
     }
     assertStockEntrySource({ movementType: m.movement_type, trustedSource: Boolean(externalClient), reversalOfId: m.reversal_of_id });
+    if (m.reversal_of_id && await customerReturnOwnsMovement(client, m.reversal_of_id))
+      throw new HttpError(409, returnCompensationBlocker.code, returnCompensationBlocker.message);
 
     if(!externalClient){
       const reversal=(await client.query<{reversal_of_id:string|null}>('SELECT reversal_of_id::text FROM public.stock_movements WHERE id=$1::uuid',[id])).rows[0];
@@ -1433,6 +1436,8 @@ export async function repoPostMovement(
     );
     await ensureLotTrackingRespected(client, m.article_id, draftLines.rows);
     await assertPieceReceiptMovement(client, id, m.movement_type, draftLines.rows);
+    if (m.movement_type === "SCRAP" || m.movement_type === "DEPRECIATE")
+      await requireReturnDisposition(client, draftLines.rows.flatMap(line => line.lot_id ? [line.lot_id] : []));
     const barScope = await lockMaterialBarPostingScopeTx(client, { articleId: m.article_id,
       lotIds: draftLines.rows.flatMap(line => line.lot_id ? [line.lot_id] : []), explicit: !!body.material_bars || !!physicalBarOwner });
     if (physicalBarOwner?.kind === 'DEBIT' && !reservedConsumption)

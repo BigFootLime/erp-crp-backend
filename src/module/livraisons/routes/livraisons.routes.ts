@@ -1,4 +1,5 @@
 import { Router, type RequestHandler } from "express"
+import { getCustomerReturns, postCustomerReturn } from "../controllers/customer-return.controller"
 import { listDeliveryAffairs } from "../controllers/delivery-affairs.controller"
 import { previewDeliveryStockRecovery, reserveDeliveryStockRecovery } from "../controllers/delivery-stock-recovery.controller"
 import { previewDeliveryUrgency, createDeliveryUrgencyRequest, listDeliveryUrgencyRequests, cancelDeliveryUrgencyRequest, previewDeliveryUrgencyCancellation, previewUrgencyWithdrawal, withdrawDeliveryUrgency } from "../controllers/delivery-urgency.controller"
@@ -166,6 +167,8 @@ router.delete(
   deleteLivraisonLineAllocation
 )
 
+router.get("/:id/customer-returns", requireLivraisonCapability("read"), getCustomerReturns)
+router.post("/:id/customer-returns", requireLivraisonCapability("allocate"), postCustomerReturn)
 router.get(
   "/:id/preparation",
   requireLivraisonCapability("read"),

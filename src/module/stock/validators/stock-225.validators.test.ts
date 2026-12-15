@@ -248,6 +248,18 @@ describe("#225 stock validators", () => {
     });
   }
 
+  it("distingue une quantité nulle d’un comptage absent ou négatif", () => {
+    const count = (counted_qty: unknown) => upsertInventoryLineSchema.safeParse({body:{
+      article_id:UUID_A,magasin_id:UUID_B,emplacement_id:1,expected_session_version:1,counted_qty,
+    }});
+    for (const n of ["", " ", null, undefined, false, -1, "-0.1"]) {
+      const result = count(n);
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.error.issues[0]?.message).toContain("quantité comptée");
+    }
+    for (const n of [0, "0", "0.001", 12]) expect(count(n).data?.body.counted_qty).toEqual(Number(n));
+  });
+
   it("validates count rounds, optimistic version and discrepancy metadata", () => {
     const base = {
       article_id: UUID_A,

@@ -50,6 +50,8 @@ export type InvoiceDeliveryReference = {
 export type FacturePreviewLine = {
   /** Copied from the selected delivery line, never from a browser field. */
   delivery_reference?: InvoiceDeliveryReference;
+  /** Server-side delivery anchor for a once-per-order commercial shipping charge. */
+  shipping_delivery_line_id?: string;
   source_type: "DELIVERY_LINE" | "EXTERNAL_FULFILMENT_RECEIPT_LINE" | "MILESTONE" | "DEPOSIT" | "ORDER_CHARGE";
   source_id: string;
   source_line_id: string;
@@ -116,6 +118,7 @@ export type FinanceCommandResult = {
 };
 
 export type AvoirPreviewLine = {
+  shipping_fee?: true;
   facture_line_id: number;
   designation: string;
   code_piece: string | null;

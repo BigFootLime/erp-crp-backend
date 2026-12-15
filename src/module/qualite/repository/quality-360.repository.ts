@@ -15,6 +15,7 @@ import {resolveStockLotContext} from "./quality-stock-lot-context";
 import { executionPreviewSchema } from "../validators/quality-360.validators";
 import { isOfQualitySource, readFrozenQualityPlanId, readQualityOfIdentity, qualityOfPopulationCeiling, resolveQualityOfContext } from "./quality-of-context";
 import {applyMaterialLotDecision} from "./quality-material-lot-decision";
+import { readReturnedLotEligibility } from "./customer-return-eligibility";
 import { lockReceiptReleaseScope, assertReceiptReleaseAvailable } from "../../receptions/repository/receipt-quality-release.repository";
 import { releaseCustomerAcceptedSubcontractReturn, routeQualityReleasedSubcontractReturn } from "../../receptions/repository/receipt-subcontract-destination.repository";
 
@@ -3401,11 +3402,16 @@ export async function repoEvaluateEligibility(
 ): Promise<{ target: EligibilityTarget; verdict: ReturnType<typeof evaluateQualityEligibility> }> {
   const lotRes =
     query.object_type === "LOT"
-      ? await pool.query<{ lot_code: string | null; lot_status: string | null; expiry_at: string | null }>(
-          `SELECT lot_code, lot_status, expiry_at::text FROM public.lots WHERE id = $1::uuid`,
+      ? await pool.query<{ lot_code: string | null; lot_status: string | null; expiry_at: string | null; customer_return: boolean }>(
+          `SELECT l.lot_code,l.lot_status,l.expiry_at::text,
+             EXISTS(SELECT 1 FROM public.delivery_customer_returns r WHERE r.lot_id=l.id) AS customer_return
+           FROM public.lots l WHERE l.id = $1::uuid`,
           [query.object_id]
         )
-      : { rows: [] as Array<{ lot_code: string | null; lot_status: string | null; expiry_at: string | null }> };
+      : { rows: [] };
+
+  if (lotRes.rows[0]?.customer_return)
+    return readReturnedLotEligibility(pool, query.object_id, query.qty, query.purpose);
 
   const aggregates = await pool.query<{
     qty_released: string;

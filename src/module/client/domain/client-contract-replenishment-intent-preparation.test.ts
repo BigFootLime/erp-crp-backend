@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { PoolClient } from 'pg';
+import { readReplenishmentTargetReviews } from '../repository/client-contract-target-reviews.repository';
 import { allocateContractCoverage, projectContractCoverageMonths } from './client-contract-coverage';
 import { projectContractReplenishmentLots } from './client-contract-replenishment';
 import { prepareContractReplenishmentWithIntents } from './client-contract-replenishment-intent-preparation';
@@ -32,6 +34,36 @@ function snapshot(allDemands: ContractCoverageDemand[], allSources: ContractCove
   return { report, today, allDemands, allSources, allAllocations };
 }
 describe('launch proposal preparation with shared draft intentions', () => {
+  it('flags only the 15 firm parts due on 26 March when a 25-part April lot first targets 31 March', async () => {
+    const march = { ...demand('march', '15'), kind: 'FIRM' as const, month: '2027-03', order_line_id: '87',
+      target_date: '2027-03-26', due_date: '2027-03-26' };
+    const april = { ...demand('april', '23'), month: '2027-04', target_date: '2027-03-31', due_date: '2027-04-19' };
+    const input = snapshot([]);
+    input.allDemands = input.report.demands = [march, april];
+    input.report.lines[0].replenishment_qty = '25';
+    input.report.lines[0].months = projectContractCoverageMonths({ periods: [
+      { month: '2027-03', target_date: '2027-02-28', end_date: '2027-03-31' },
+      { month: '2027-04', target_date: '2027-03-31', end_date: '2027-04-30' },
+    ], demands: input.allDemands, today, allocations: [] });
+    const first = { ...intent('lot-avril', '25'), target_date: '2027-03-31' };
+    const prepared = prepareContractReplenishmentWithIntents({ ...input, intents: [first] });
+    expect(prepared.report.lines[0].months.map(m => m.missing_quantity)).toEqual(['15', '23']);
+    expect(prepared.proposals).toMatchObject([{ month: '2027-04', target_date: '2027-03-31', proposed_quantity: '25', surplus_quantity: '12' }]);
+    const query = vi.fn().mockResolvedValueOnce({ rows: [{ id: 'lot-avril', of_id: 56, number: 'OF-56' }] }).mockResolvedValue({ rows: [] });
+    const tx = { query } as unknown as Pick<PoolClient, 'query'>;
+    const reviews = await readReplenishmentTargetReviews(tx, prepared);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('root.contract_id = $1::uuid'), ['contract-a', ['lot-avril']]);
+    expect(reviews).toEqual([{ article_code: 'PF-AXE', unit: 'U', kind: 'FIRM', quantity: '15', of_number: 'OF-56', of_id: 56,
+      of_target_date: '2027-03-31', demand_target_date: '2027-03-26', due_date: '2027-03-26' }]);
+    expect((await readReplenishmentTargetReviews(tx, prepared))[0]).toMatchObject({ of_number: null, of_id: null });
+    const after = prepareContractReplenishmentWithIntents({ ...input, intents: [first, { ...first, id: 'lot-2' }] });
+    expect(after.proposals).toEqual([]);
+    expect(await readReplenishmentTargetReviews(tx, after)).toHaveLength(1);
+    const onTime = prepareContractReplenishmentWithIntents({ ...input, intents: [{ ...first, target_date: '2027-03-26' }] });
+    query.mockClear();
+    expect(await readReplenishmentTargetReviews(tx, onTime)).toEqual([]);
+    expect(query).not.toHaveBeenCalled();
+  });
   it('retains actual delivery shortage 17/28/5 while proposing only the additional 40 after an existing draft of20', () => {
     const input = snapshot([demand('oct', '17'), demand('nov', '28', 1), demand('dec', '5', 2)]);
     const before = JSON.stringify(input.report);

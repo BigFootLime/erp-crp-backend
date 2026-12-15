@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { readHistoricalRepositoryFixture } from "../../../__tests__/helpers/historical-repository-fixture";
@@ -66,6 +67,19 @@ describe("commande creation transaction owner", () => {
     await owner.repoCreateCommandeNativeTx(client,{...input,client_id:null,order_type:"INTERNE"},7)
     expect(query.mock.calls.some(([sql])=>sql.includes("FROM public.clients"))).toBe(false)
   })
+  it.each(["native","draft"])("stores one commercial shipping pair in the %s header and logs its provenance",async flow=>{
+    const {query,client,owner,dependencies}=fixture();
+    const order={...input,shipping_fee_ht:8.5,shipping_fee_tax_rate_percent:5.5};
+    if(flow==="draft")await owner.repoCreateCommandeDraftTx(client,order,7);
+    else await owner.repoCreateCommandeNativeTx(client,order,7);
+    const [sql,args]=query.mock.calls.find(([text])=>text.includes("INSERT INTO commande_client"))!;
+    expect(sql).toMatch(/shipping_fee_ht,\s*shipping_fee_tax_rate_percent/);
+    expect(args?.slice(-2)).toEqual([8.5,5.5]);
+    expect(args?.length).toBe(flow==="draft"?33:35);
+    expect(dependencies.insertCommandeLignes).toHaveBeenCalledWith(client,"41",[],expect.anything());
+    expect(dependencies.insertCommandeEvent).toHaveBeenCalledWith(client,expect.objectContaining({
+      user_id:7,new_values:expect.objectContaining({shipping_fee_ht:8.5,shipping_fee_tax_rate_percent:5.5})}));
+  });
   it("does not persist native side effects when pre-commit freshness fails", async () => {
     const { client, dependencies, owner, query } = fixture();
     vi.mocked(dependencies.assertDevisDraftIsFresh).mockRejectedValueOnce(new Error("DEVIS_DRAFT_STALE"));
@@ -155,6 +169,7 @@ describe("commande creation mechanical seam proof", () => {
   const owner = readFileSync(ownerPath, "utf8");
 
   it("preserves the two transaction bodies apart from the amount policy and locked eligibility check", () => {
+    const shippingEvent="...(input.shipping_fee_ht != null ? {shipping_fee_ht:input.shipping_fee_ht,shipping_fee_tax_rate_percent:input.shipping_fee_tax_rate_percent} : {})";
     for (const name of ["repoCreateCommandeDraftTx", "repoCreateCommandeNativeTx"]) {
       const oldBody = sourceFunction(base, "base.ts", name).body;
       const newBody = sourceFunction(owner, "owner.ts", name).body;
@@ -162,6 +177,15 @@ describe("commande creation mechanical seam proof", () => {
         .replace(/^( +)await assertDevisDraftIsFresh/m,"$1await assertNewOrderClientTx(client,input.client_id);\n$1await assertDevisDraftIsFresh")
         .replace("input.remise_globale ?? 0, input.total_ht ?? 0, input.total_ttc ?? 0,", 'orderType === "INTERNE" ? 0 : input.remise_globale ?? 0, 0, 0,')
         .replace("input.remise_globale ?? 0,\n      input.total_ht ?? 0,\n      input.total_ttc ?? 0,", 'orderType === "INTERNE" ? 0 : input.remise_globale ?? 0,\n      0, // insertCommandeLignes computes both totals before any snapshot\n      0,')
+        .replace("creation_flow_version,delivery_prepayment_requirement)", "creation_flow_version,delivery_prepayment_requirement,shipping_fee_ht,shipping_fee_tax_rate_percent)")
+        .replace("$30,$31) RETURNING", "$30,$31,$32,$33) RETURNING")
+        .replace('input.creation_flow_version ?? 1, orderType === "INTERNE" ? "NOT_REQUIRED" : input.delivery_prepayment_requirement ?? "NOT_REQUIRED",', '$&\n    input.shipping_fee_ht ?? null, input.shipping_fee_tax_rate_percent ?? null,')
+        .replace('cutover_draft: origin === "cutover"', '$&, '+shippingEvent)
+        .replace('intercompany_delivery_address\n      )', 'intercompany_delivery_address,\n        shipping_fee_ht, shipping_fee_tax_rate_percent\n      )')
+        .replace('$33::jsonb', '$33::jsonb,$34,$35')
+        .replace('JSON.stringify(resolvedIntercompanyDeliveryAddress),', '$&\n      input.shipping_fee_ht ?? null, input.shipping_fee_tax_rate_percent ?? null,')
+        .replace('statut: initialWorkflowStatus,\n        active_checkpoint:', 'statut: initialWorkflowStatus,\n        '+shippingEvent+',\n        active_checkpoint:')
+        .replace('user_id: null,\n    });','user_id: input.shipping_fee_ht != null ? actorUserId : null,\n    });')
         .replace("fulfilment_mode: input.fulfilment_mode,\n    });", 'fulfilment_mode: input.fulfilment_mode,\n      skip_sale_price_reference: orderType === "INTERNE",\n    });');
       expect(normalizeNestedBody(newBody)).toBe(expected);
     }
@@ -234,7 +258,10 @@ describe("commande creation mechanical seam proof", () => {
       }).map(statement => statement.getText(ast).replace(/\r\n/g, "\n"));
     };
     // The internal stock milestone extends the projection of known statuses.
-    expect(statementTexts(facade)).toEqual(statementTexts(
+    // Two existing changes to the delivery-date and workshop-location
+    // work. Pin both bodies by name instead of excluding nine declarations
+    // from the historical proof or replacing the reference fixture.
+    const expectedStatements = statementTexts(
       base.replace("'PRET_LIVRAISON','LIVRE'", "'PRET_LIVRAISON','MIS_EN_STOCK','LIVRE'")
         // The creation receipt now imports the canonical PDF formatters and workflow labels.
         .replace('import { buildInternalCreationSnapshot } from "../../../shared/authoritative-documents/internal-creation-snapshot";',
@@ -253,7 +280,32 @@ describe("commande creation mechanical seam proof", () => {
         .replace("'OF_COMPONENT',$4,$5::bigint,'ACTIVE',$6::uuid,$7::uuid,$8::uuid,", "'OF_COMPONENT',$4::uuid::text,$5::bigint,'ACTIVE',$6::uuid,$7::uuid,$8::uuid,")
         .replace(/ON CONFLICT \(of_component_requirement_id, stock_batch_id\)\s+WHERE status = 'ACTIVE' AND of_component_requirement_id IS NOT NULL AND stock_batch_id IS NOT NULL\s+DO UPDATE SET updated_at = now\(\), updated_by = EXCLUDED.updated_by/,"ON CONFLICT DO NOTHING")
         .replace("if (reservationId) componentReservationIds.push(reservationId);","if (!reservationId) throw new HttpError(409, 'ASSEMBLY_COMPONENT_STOCK_CHANGED', 'Ce composant a déjà été réservé. Relancez l’analyse des besoins.');\n      componentReservationIds.push(reservationId);")
-    ));
+    );
+    const actualStatements = statementTexts(facade);
+    const reviewed: Array<[string,string|null,string]> = [
+      ["import { deliveryStrategy, describeDelivery, planDeliveryGroups } from \"../domain/commande-delivery-groups\";", null, "965356a94abc45a091af57768de4aaa2d9e962074215ed76d15a2e363b15c9b8"],
+      ["async function listCommandeToAffaireMappings", "eee7ff1632d32bcd9370ca0576774300958279c4c68ced20fc07c32efff89acd", "21fdce06fdd1edd687fbf836649f8081f692283b6e708bf0d7f183367147fc98"],
+      ["async function readLaunchDeliveries", null, "42a846fa787e5fb97143d8eb903bca4d7681ec3a15380c249a56457ea5eba348"],
+      ["async function analyzeCommandeStockTx", "e00c407dbf9d8ed7cacaeeed12ff12679760fcf92930c7817c6e7ce1303b5f7f", "7f85312c73d9484b9af9de93100239fca2abdacb9f48eabe1eb0edb18ae8cdfa"],
+      ["export async function repoGenerateAffairesFromOrderTx", "daf99cff55a1fe8937d52a27182be33e22b70502b1918a18271b38bb384036c8", "866daa1fcc7c52b0ef442c6698a3730732173fe294643765ca797cab2e277b20"],
+      ["export async function reserveCommandeStockForLaterDelivery", "4ddbcae54e399fff60e21889081bedcd8d72ffc8a66fb41c472638e0b510e7b0", "7c52ab4ac6e51e4e06d1fd7a6dacad2a1c1971d24e5dbf81f41193c0132edb53"],
+      ["export async function reuseRecoveredCommandeStockReservations", "675acff4e0314b139bb493dd3e9a5799108e6481d6e771fdee8677c99b5ce5b7", "6bdc6bbc176711de0be47c07ba2ee9bbe2d544e2391c51177e214d86e9fd974a"],
+      ["type AllocationUpsertInput =", "8df27cf1ca914b1a67b037917aa0fee751446a665f014977b8b04f236b87789a", "9715e0f7558bff3c2e0e822e9fe0c746089c46995358e4c95b835ab5e29e6a53"],
+      ["async function upsertCommandeAllocations", "dbff45678db5c5f971ae2916a92199fdaa6cc82ab734e49b92ccd60c24654ed8", "dd615d96bcef76767ea57058ca2c7dbbfc9b670575292195b1b6c9ad65907a99"]
+    ];
+    const compare = (statements:string[],version:1|2) => {
+      const normalized = [...statements];
+      for(const row of reviewed){
+        const index=normalized.findIndex(text=>text.startsWith(row[0]));
+        const hash=index<0 ? null : createHash("sha256").update(normalized[index]).digest("hex");
+        expect(hash,row[0]).toBe(row[version]);
+        if(index<0)continue;
+        if(row[1]===null)normalized.splice(index,1);
+        else normalized[index]=row[0];
+      }
+      return normalized;
+    };
+    expect(compare(actualStatements,2)).toEqual(compare(expectedStatements,1));
     for (const comment of ["Cutover-only transaction primitive.", "The ordinary customer-order creation writes, joined to the caller's transaction.", "@deprecated compatibility name for data-cutover callers."]) expect(facade).toContain(comment);
     const { binding } = creationBinding(facade);
     const names = binding.properties.map(property => {

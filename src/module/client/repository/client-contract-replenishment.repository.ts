@@ -5,7 +5,11 @@ import type { ContractReplenishmentPreparation, PreparedContractReplenishmentPla
 type Queryer = Pick<PoolClient, 'query'>;
 const PLAN_FIELDS = `p.id::text,p.contract_id::text,p.contract_version,p.status,'PREPARATION_ONLY'::text AS purpose,
   p.fingerprint,p.coverage_snapshot_hash,to_char(p.start_month,'YYYY-MM') AS start_month,p.months,p.as_of_date::text,
-  p.created_at::text,p.created_by,actor.username AS actor_label`;
+  p.created_at::text,p.created_by,actor.username AS actor_label,
+  COALESCE((SELECT e.result_payload #> '{plan,target_reviews}'
+    FROM public.client_contract_replenishment_events e
+    WHERE e.plan_id=p.id AND e.contract_id=p.contract_id
+    ORDER BY e.created_at DESC,e.id DESC LIMIT 1), '[]'::jsonb) AS target_reviews`;
 export async function readReplenishmentPlan(db: Queryer, contractId: string, planId?: string) {
   const plan = (await db.query<Omit<PreparedContractReplenishmentPlan, 'proposals'>>(`SELECT ${PLAN_FIELDS}
     FROM public.client_contract_replenishment_plans p JOIN public.users actor ON actor.id=p.created_by

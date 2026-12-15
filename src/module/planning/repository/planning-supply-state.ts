@@ -1,4 +1,6 @@
 import {effectivePreparationVersionSql} from '../../production/repository/effective-preparation-version.sql';
+import {mixedBarStep} from '../../production/domain/mixed-bar-cut';
+import {collectMaterialDelay, type MaterialSignals} from '../domain/material-delay';
 import {materialForecastAvailability} from '../domain/material-forecast';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -20,28 +22,55 @@ export async function readPlanningSupplyStates(tx:Pick<PoolClient,'query'>,ofIds
  return result;
 }
 /** Refresh assumptions against the canonical material/AR/receipt ledgers on every calculation. */
-export async function hydratePlanningSupply(tx:Pick<PoolClient,'query'>,tasks:CentralTask[]) {
- const ids=[...new Set(tasks.flatMap(t=>t.ofId?[t.ofId]:[]))],states=await readPlanningSupplyStates(tx,ids);
+export async function hydratePlanningSupply(tx:Pick<PoolClient,'query'>,tasks:CentralTask[],signals?:MaterialSignals) {
+ const byOf = new Map<number, CentralTask[]>();
+ for (const task of tasks) if (task.ofId) {
+   const group = byOf.get(task.ofId);
+   if (group) group.push(task);
+   else byOf.set(task.ofId, [task]);
+ }
+ const states = await readPlanningSupplyStates(tx, [...byOf.keys()]);
+ const mixed = new Map<number, { operationIds: string[]; firstGroups: MaterialSignals }>();
  const {readMaterialTx}=await import('../../production/repository/of-material.repository');
  const {readMaterialReservationAvailabilityTx}=await import('../../production/repository/material-reservation-availability.repository');
  const {projectMaterialCoverage}=await import('../domain/planning-material-coverage');
  const {provisionalMaterialAvailability}=await import('../domain/procurement-forecast');
  const now=new Date().toISOString();
- for(const ofId of ids){
-  const state=states.get(ofId),ofTasks=tasks.filter(t=>t.ofId===ofId);
+ for(const [ofId, ofTasks] of byOf){
+  const state=states.get(ofId);
   const internal=ofTasks.filter(t=>t.source==='OPERATION'&&!t.external).sort((a,b)=>(a.phase??0)-(b.phase??0));
   if(!internal.length&&!ofTasks.some(t=>t.external))continue;
-  const material=await readMaterialTx(tx,ofId),availability=await readMaterialReservationAvailabilityTx(tx,material);
+  const material=await readMaterialTx(tx,ofId);
+  const sourceVersion = JSON.stringify([state ?? null, material.version]);
+  for (const task of ofTasks) task.version = createHash('sha256').update(task.version + sourceVersion).digest('hex');
+  // The read view includes historical bookings, including older closed orders
+  // with an unfinished routing. They are not candidates for a supply delay.
+  if (signals && ['TERMINE', 'CLOTURE', 'ANNULE'].includes(material.executionStatus)) continue;
+  const finished = signals ? new Set(material.operations
+    .filter(op => op.status === 'DONE' || op.status === 'CANCELLED').map(op => op.id)) : null;
+  const availability=await readMaterialReservationAvailabilityTx(tx,material);
   const coverage=projectMaterialCoverage(material,ofTasks,availability,now);
+  const firstGroups: MaterialSignals = new Map();
   for(const need of material.needs){
+   if (need.operationId && finished?.has(need.operationId)) continue;
    const demand=coverage.demands.find(d=>d.coverage?.sourceRef===need.key)?.coverage;
    const saved=state?.entries.find(e=>e.kind==='MATIERE'&&e.sourceRef===need.key);
-   const task=internal.find(t=>t.operationId===need.operationId)??internal.find(t=>t.operationId===saved?.operationId)??internal[0];
-   if(!task||!demand)continue;
+   if(!demand)continue;
+   const checked=signals ? collectMaterialDelay(signals,need,demand,coverage,now) : undefined;
+   if (checked && need.operationId && material.needs.length > 1) {
+    const step = mixedBarStep(material.needs.filter(n => n.operationId === need.operationId).map(n => n.debitRule ?? null));
+    if (step) {
+      const blanks = Math.ceil(step / (need.debitRule?.piecesPerBlank ?? 1));
+      collectMaterialDelay(firstGroups, need, demand, coverage, now, blanks);
+    }
+   }
+   const task=internal.find(t=>t.operationId===need.operationId)??
+     (signals&&need.operationId ? undefined : internal.find(t=>t.operationId===saved?.operationId)??internal[0]);
+   if(!task)continue;
    const shortage=Math.max(0,need.required-need.consumed-demand.usableReserved);
    if(shortage<=0)continue;
    const announced=materialForecastAvailability({now,required:need.required,consumed:need.consumed,reserved:demand.usableReserved,blocked:need.receivedBlocked,preparation:[],promises:need.promises.filter(p=>['ENVOYEE','ACCUSE_RECU','PARTIELLEMENT_RECUE','RECUE','CLOTUREE'].includes(p.statut)&&p.article_id===need.articleId&&p.unite===need.unit&&(p.destination_id??null)===need.destinationId&&(p.owner_client_id??null)===need.requirements.ownerClientId).map(p=>({quantity:Math.max(0,p.assigned-p.received),date:p.due}))});
-   const confirmed=demand.availableAt??announced.date;
+   const confirmed=checked===undefined ? demand.availableAt??announced.date : checked;
    const estimate = provisionalMaterialAvailability({
      now, plannedDay: saved?.due ?? null, missing: shortage,
      catalogueDays: need.supplyMode === 'PURCHASE' ? need.catalog?.delai_jours : null,
@@ -56,6 +85,9 @@ export async function hydratePlanningSupply(tx:Pick<PoolClient,'query'>,tasks:Ce
     ? `${need.designation} : disponibilité annoncée par le fournisseur le ${confirmed.slice(0,10)}. Réception et libération requises avant démarrage.`
     : `${need.designation} : approvisionnement prévisionnel, ${estimate.reason}, minimum 24 h après le brouillon. À confirmer par l’AR fournisseur et la réception.`];
   }
+  if ([...firstGroups].some(([id, value]) => value.firstAt !== signals?.get(id)?.firstAt)) {
+    mixed.set(ofId, { operationIds: material.operations.filter(op => op.status !== 'CANCELLED').map(op => op.id), firstGroups });
+  }
   for(const task of ofTasks.filter(t=>t.external&&t.commitment!=='DONE')){
    const entry=state?.entries.find(e=>e.kind==='PRESTATION'&&e.operationId===task.operationId);
    if(entry?.due)task.external!.plannedReturnAt=promiseEnd(entry.due,'Europe/Paris');
@@ -68,6 +100,23 @@ export async function hydratePlanningSupply(tx:Pick<PoolClient,'query'>,tasks:Ce
      task.procurementWarnings=[...(task.procurementWarnings??[]),task.label+" · délai prévisionnel en attente de l’AR fournisseur. Confirmez le retour avant la sortie d’usinage."];
    }
   }
-  for(const task of ofTasks)task.version=createHash('sha256').update(task.version+JSON.stringify([state??null,material.version])).digest('hex');
+ }
+ // Match operation readiness. A route with an explicit conversion keeps its own
+ // unit. Check just the relevant active operations, once for the whole page.
+ if (signals && mixed.size) {
+   const ids = [...mixed.values()].flatMap(row => row.operationIds);
+   const { rows } = await tx.query<{ id: number }>(`
+     SELECT DISTINCT op.of_id::int AS id FROM public.of_operations op
+     WHERE op.id = ANY($1::uuid[]) AND op.status::text <> 'CANCELLED'
+       AND (to_jsonb(op)->>'conversion_input_qty')::integer > 0
+       AND (to_jsonb(op)->>'conversion_output_qty')::integer > 0`, [ids]);
+   const converted = new Set(rows.map(row => row.id));
+   for (const [ofId, { firstGroups }] of mixed) if (!converted.has(ofId)) {
+     for (const [id, grouped] of firstGroups) {
+       const signal = signals.get(id);
+       if (signal && signal.firstAt && grouped.firstAt && grouped.firstAt > signal.firstAt)
+         signal.firstAt = grouped.firstAt;
+     }
+   }
  }
 }

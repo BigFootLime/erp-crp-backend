@@ -4,7 +4,7 @@ import { documentTaxBreakdownFromSnapshot } from "./document-tax-breakdown";
 import { apportionExactCents } from "./final-prepayment-targets";
 
 export type OriginalCreditLine = {
-  id:string; quantity:string; net:string; tax:string; gross:string; rate:string; discount:string;
+  fixed?:boolean; id:string; quantity:string; net:string; tax:string; gross:string; rate:string; discount:string;
   creditedQuantity:string; creditedNet:string; creditedTax:string; creditedGross:string;
 };
 export type OriginalCreditBudget = {net:bigint;tax:bigint;gross:bigint};
@@ -16,14 +16,22 @@ function invalid():never {
  * their exact cents over its lines. No current price or tax rule is consulted. */
 export function originalInvoiceCreditBudgets(args:{snapshot:unknown;lines:readonly OriginalCreditLine[];net:string;tax:string;gross:string}):Map<string,OriginalCreditBudget>{
   if(new Set(args.lines.map(line=>line.id)).size!==args.lines.length)invalid();
-  const model=documentTaxBreakdownFromSnapshot({snapshot:args.snapshot,lines:args.lines.map(line=>({ratePercent:line.rate,net:line.net,tax:line.tax})),
+  const model=documentTaxBreakdownFromSnapshot({snapshot:args.snapshot,lines:args.lines.map(line=>({ratePercent:line.rate,net:line.net,tax:line.tax,fixed:line.fixed})),
     totalExTax:args.net,totalTax:args.tax,totalInclTax:args.gross});
   const result=new Map<string,OriginalCreditBudget>();
   for(const group of model.entries){
-    const lines=args.lines.filter(line=>formatDecimal(parseDecimal(line.rate,4,"Taux de TVA"),4)===group.rate_percent);
-    const bases=apportionExactCents(moneyToCents(group.taxable_amount),lines.map(line=>({key:line.id,weight:moneyToCents(line.net)})));
+    const category=args.lines.filter(line=>formatDecimal(parseDecimal(line.rate,4,"Taux de TVA"),4)===group.rate_percent);
+    let fixedNet=0n,fixedTax=0n;
+    for(const line of category.filter(line=>line.fixed)){
+      const net=moneyToCents(line.net),tax=moneyToCents(line.tax);
+      if(net+tax!==moneyToCents(line.gross)||parseDecimal(line.quantity,3,"Quantité facturée")!==1000n)invalid();
+      fixedNet+=net;fixedTax+=tax;
+      result.set(line.id,{net,tax,gross:net+tax});
+    }
+    const lines=category.filter(line=>!line.fixed);
+    const bases=apportionExactCents(moneyToCents(group.taxable_amount)-fixedNet,lines.map(line=>({key:line.id,weight:moneyToCents(line.net)})));
     const taxWeights=lines.map(line=>({key:line.id,weight:moneyToCents(line.tax)}));
-    const taxes=apportionExactCents(moneyToCents(group.tax_amount),taxWeights.some(item=>item.weight>0n)?taxWeights:lines.map(line=>({key:line.id,weight:bases.get(line.id)!})));
+    const taxes=apportionExactCents(moneyToCents(group.tax_amount)-fixedTax,taxWeights.some(item=>item.weight>0n)?taxWeights:lines.map(line=>({key:line.id,weight:bases.get(line.id)!})));
     for(const line of lines){const net=bases.get(line.id)!,tax=taxes.get(line.id)!;
       if(moneyToCents(line.net)+moneyToCents(line.tax)!==moneyToCents(line.gross)||parseDecimal(line.quantity,3,"Quantité facturée")<=0n)invalid();
       result.set(line.id,{net,tax,gross:net+tax});

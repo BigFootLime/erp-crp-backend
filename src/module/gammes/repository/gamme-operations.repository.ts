@@ -632,6 +632,19 @@ async function resolveOperation(
       assertMachineFamilyConsistent(candidate, familyCode);
     }
   }
+  if (typeOperation === "REPRISE" && (!cfId || !familyCode)) {
+    // Une ancienne fiche reste retouchable à affectation identique. Pour une
+    // nouvelle affectation, exiger les deux données que vérifie la préparation OF.
+    const previous = existing?.machine_ids ?? (existing?.machine_id ? [existing.machine_id] : []);
+    const selected = machineIds ?? (machineId ? [machineId] : []);
+    const unchanged = existing?.type_operation === "REPRISE"
+      && existing.cf_id === cfId && existing.machine_family_code === familyCode
+      && previous.length === selected.length && selected.every(id => previous.includes(id));
+    if (!unchanged) {
+      throw new HttpError(422, "MACHINE_COST_CENTER_REQUIRED",
+        "Choisissez un centre de frais associé à une famille de machines pour la reprise.", { field: "cf_id" });
+    }
+  }
   const machiningFamilies = typeOperation === "FRAISAGE" ? ["F", "FTRAD"] : typeOperation === "TOURNAGE" ? ["T", "TTRAD"] : null;
   if (retargeting && machineIds !== null && machiningFamilies
       && (!familyCode || !machiningFamilies.includes(familyCode) || costCenter?.machine_family_code !== familyCode)) {

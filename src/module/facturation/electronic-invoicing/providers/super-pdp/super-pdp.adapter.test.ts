@@ -94,6 +94,16 @@ function jsonResponse(value: unknown, status = 200): Response {
 }
 
 describe("SUPER PDP adapter", () => {
+  it("exports a shipping fee or its credit as a single unit outside the goods allowance",()=>{
+    const fee={...source.lines[0],id:"shipping:42",description:"Frais de port",quantity:"1.000",unit:"forfait",
+      unit_price_ex_tax:"8.50",vat_rate:"20.0000",total_ex_tax:"8.50",total_incl_tax:"10.20",shipping_fee:true};
+    const invoice=buildSuperPdpEn16931Invoice({...source,lines:[...source.lines,fee],
+      totals:{net:"98.50",tax:"19.70",gross:"118.20"}});
+    expect(invoice).toMatchObject({document_level_allowances:[{amount:"10.00",base_amount:"100.00",reason:"Remise hors port"}]});
+    expect((invoice.lines as Array<Record<string,unknown>>)[1]).toMatchObject({invoiced_quantity_code:"C62"});
+    const credit=buildSuperPdpEn16931Invoice({...creditSource,lines:[fee],totals:{net:"8.50",tax:"1.70",gross:"10.20"}});
+    expect(credit).toMatchObject({type_code:381,lines:[{invoiced_quantity_code:"C62"}]});
+  });
   it("exports a document allowance instead of undiscounted VAT bases",()=>{
     const result=buildSuperPdpEn16931Invoice({...source,totals:{net:"95.00",tax:"19.00",gross:"114.00"}});
     expect(result).toMatchObject({totals:{sum_invoice_lines_amount:"100.00",sum_allowances_amount:"5.00",

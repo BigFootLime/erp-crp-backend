@@ -51,7 +51,9 @@ export const SUPPLIER_RECOMMENDATION_CATALOGUES_SQL = `SELECT id::text AS catalo
   updated_at::text AS version,unite AS unit,devise AS currency,prix_unitaire::float8,
   forfait_ht::float8,minimum_facturation_ht::float8,moq::float8,COALESCE(price_tiers,'[]'::jsonb) AS price_tiers,
   unite_stock AS stock_unit,coef_conversion::float8 AS coefficient,lot_achat::float8 AS pack,
-  pricing_basis,prix_multiple::float8 AS price_multiple,delai_jours::int AS delay_days,type
+  pricing_basis,prix_multiple::float8 AS price_multiple,delai_jours::int AS delay_days,type,
+  (SELECT COALESCE(m.longueur_barre_source_mm,m.longueur_unitaire_mm)::float8
+     FROM public.articles_matiere m WHERE m.article_id=$1::uuid AND m.barre_a_decouper) AS source_bar_length_mm
 FROM public.fournisseur_catalogue WHERE article_id=$1::uuid AND fournisseur_id=ANY($2::uuid[]) AND actif
   AND (valid_from IS NULL OR valid_from<=$3::date) AND (valid_to IS NULL OR valid_to>=$3::date)
 ORDER BY fournisseur_id,updated_at DESC,id LIMIT 400`;

@@ -1,11 +1,12 @@
-import { latestTreatmentLabels, treatmentBags } from "./receipt-treatment-packaging.repository";
+import { readReturnLabels } from "./receipt-return-labels.repository";
+import { readReturnExits, remainingIsolation } from "./receipt-return-exits.repository";
+import { treatmentBags } from "./receipt-treatment-packaging.repository";
 import { inspectedGoodQuantity, treatmentDistribution } from "../domain/treatment-distribution";
 import { assertTreatmentReceiptDocuments } from "./receipt-subcontract-documents";
 import type { PoolClient } from "pg";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { consumableCommand } from "../../production/repository/consumable-command.repository";
-import type { ReceiptLaneDistribution } from "../../production/domain/receipt-lane-distribution";
 import { readVerifiedAutocontrolScan, type AutocontrolScanFile } from "../../qualite/repository/autocontrol-scan";
 import type { AutocontrolProof } from "../../qualite/domain/autocontrol-proof";
 import { insertQualityEvent, lockReceiptPlanQualification, type QualityActor } from "../../qualite/repository/quality-360.repository";
@@ -16,7 +17,7 @@ import type { SubcontractReturnControlBody } from "../validators/receipt-process
 import { processingEvent, readProcessingLine } from "./receipt-processing.repository";
 import { readSubcontractOperatorReleaseContext, releaseVerifiedSubcontractReturn } from "./receipt-subcontract-operator-release.repository";
 import { closeTreatmentReception, quarantineSubcontractReturn, routeConformingSubcontractReturn } from "./receipt-subcontract-destination.repository";
-import { SUBCONTRACT_CUSTOMER_RELEASE, SUBCONTRACT_FINISHED_STOCK, SUBCONTRACT_QUARANTINE_STOCK, SUBCONTRACT_WIP_RELEASED } from "./receipt-subcontract-stock-evidence";
+import { SUBCONTRACT_FINISHED_STOCK, SUBCONTRACT_QUARANTINE_STOCK, SUBCONTRACT_WIP_RELEASED } from "./receipt-subcontract-stock-evidence";
 import { treatmentReceiptLineSql } from "./treatment-receipt-access";
 import { readSupplierSubcontractControl } from "./receipt-subcontract-supplier.repository";
 import { validateStandalonePlanMeasurements } from "../domain/treatment-return-plan";
@@ -41,42 +42,55 @@ async function readReturnLine(tx: Queryable, receptionId: string, lineId: string
 export async function readReceiptReturnControl(receptionId: string, lineId: string, mayReceive: boolean, treatmentsOnly = false) {
   const line = await readReturnLine(pool, receptionId, lineId);
   const supplierControl = await readSupplierSubcontractControl(receptionId,lineId,mayReceive);
-  if (supplierControl) return { ...supplierControl, labels: await latestTreatmentLabels(pool,lineId) };
+  const scope = { receptionId, lineId };
+  if (supplierControl) return { ...supplierControl, ...await readReturnLabels(pool,scope,[],mayReceive) };
   const details = await readSubcontractReturnSources(pool, lineId);
   if (treatmentsOnly && !details.length && !(await pool.query(`SELECT 1 FROM public.reception_fournisseur_lignes l
     WHERE l.id=$1::uuid AND ${treatmentReceiptLineSql("l")}`, [lineId])).rowCount)
     throw new HttpError(404, "RECEIPT_LINE_NOT_FOUND", "Retour de traitement introuvable.");
   const stockEvents = (await pool.query<{ details: {
     originId?: string; originIds?: string[]; sourceIssueId?: string; destination: "FINISHED_STOCK" | "QUARANTINE" | "NEXT_OPERATION";
-    laneDistribution?: ReceiptLaneDistribution;
+    lotId?: string; movementId?: string; sourceLotId?: string;
     productionReceiptId?: string; quarantineLocationCode?: string; quarantineLocationId?: string;
   } }>(`SELECT details FROM public.reception_processing_events WHERE receipt_line_id=$1::uuid
       AND event_type IN ($2,$3,$4) ORDER BY created_at DESC,id`, [lineId, SUBCONTRACT_FINISHED_STOCK, SUBCONTRACT_QUARANTINE_STOCK, SUBCONTRACT_WIP_RELEASED])).rows;
-  const exits = (await pool.query<{ origin_id: string; quantity: number }>(`SELECT e.details->>'originId' AS origin_id,
-      sum((e.details->>'quantity')::numeric)::float8 AS quantity
-    FROM public.reception_processing_events e JOIN public.stock_movements m
-      ON m.id=(e.details->>'quarantineOutboundMovementId')::uuid AND m.status='POSTED'
-    WHERE e.receipt_line_id=$1::uuid AND e.event_type=$2 GROUP BY 1`, [lineId,SUBCONTRACT_CUSTOMER_RELEASE])).rows;
-  const sources = details.map(source => ({
-    issueSequence: source.issueSequence, issueQuantity: source.issueQuantity, transferred: source.transferred,
-    issueId: source.issueId, proofStatus: source.proofStatus, quantity: source.quantity, unit: source.unit, lotCode: source.lotCode,
-    proofs: source.proofs.map(proof => ({
-      controlId: proof.controlId, operationId: proof.operationId, mode: proof.mode,
-      confirmedAt: proof.confirmedAt, documentId: proof.documentId, measurements: proof.measurements,
-    })),
-    ...(source.recorded ? { recorded: {
-      verdict: source.recorded.verdict, appearance: source.recorded.appearance, nonConformityId: source.recorded.nonConformityId,
-      quantityGood: inspectedGoodQuantity(source), quantityIsolated: source.quantity - inspectedGoodQuantity(source),
-      disposition: source.recorded.disposition, comment: source.recorded.comment,
-      ...stockEvents.find(event => event.details.destination !== "QUARANTINE" && event.details.originIds?.includes(source.originId))?.details,
-      ...(source.recorded.planMeasurements?.length ? { planMeasurements: source.recorded.planMeasurements } : {}),
-      ...stockEvents.find(event => source.recorded?.verdict === "NON_CONFORME"
-        ? event.details.destination === "QUARANTINE" && event.details.sourceIssueId === source.issueId
-        : event.details.destination !== "QUARANTINE" && event.details.originIds?.includes(source.originId))?.details,
-      ...(source.recorded.verdict === "NON_CONFORME"
-        ? { quarantineRemainingQuantity: Math.max(0,source.quantity - inspectedGoodQuantity(source) - (exits.find(event=>event.origin_id===source.originId)?.quantity ?? 0)) } : {}),
-    } } : {}),
-  }));
+  const exits = stockEvents.some(event=>event.details.destination==="QUARANTINE") ? await readReturnExits(pool,lineId) : [];
+  const plans = await readReturnLabels(pool,scope,exits,mayReceive);
+  const sources = details.map(source => {
+    const good = inspectedGoodQuantity(source);
+    const isolated = source.quantity - good;
+    const quarantine = stockEvents.find(({details:event}) => event.destination==="QUARANTINE" &&
+      event.originId===source.originId && event.sourceIssueId===source.issueId && event.sourceLotId===line.lotId)?.details;
+    const original = stockEvents.find(({details:event}) => event.destination!=="QUARANTINE" &&
+      event.originIds?.includes(source.originId))?.details;
+    const {remaining,next} = remainingIsolation(exits,source.originId,source.issueId,quarantine?.lotId,isolated);
+    const nextOperationQuantity = (original?.destination==="NEXT_OPERATION" ? good : 0) + next;
+    const quarantineLabels = quarantine && remaining===isolated
+      ? plans.labelPlans.find(plan => plan.qualityStatus==="QUARANTAINE" &&
+          plan.lotId===quarantine.lotId && plan.movementId===quarantine.movementId) : undefined;
+    return {
+      ofNumber: source.ofNumber, phase: source.phase,
+      issueSequence: source.issueSequence, issueQuantity: source.issueQuantity, transferred: source.transferred,
+      issueId: source.issueId, proofStatus: source.proofStatus, quantity: source.quantity, unit: source.unit, lotCode: source.lotCode,
+      proofs: source.proofs.map(proof => ({
+        controlId: proof.controlId, operationId: proof.operationId, mode: proof.mode,
+        confirmedAt: proof.confirmedAt, documentId: proof.documentId, measurements: proof.measurements,
+      })),
+      ...(source.recorded ? { recorded: {
+        verdict: source.recorded.verdict, appearance: source.recorded.appearance, nonConformityId: source.recorded.nonConformityId,
+        quantityGood:good, quantityIsolated:isolated, disposition:source.recorded.disposition, comment:source.recorded.comment,
+        ...(source.recorded.planMeasurements?.length ? { planMeasurements: source.recorded.planMeasurements } : {}),
+        // Stock distributions are scoped to a movement, never duplicated on its sources.
+        ...(original ? {destination:original.destination, productionReceiptId:original.productionReceiptId} : {}),
+        ...(nextOperationQuantity>0 ? {nextOperationQuantity} : {}),
+        ...(source.recorded.verdict==="NON_CONFORME" ? {
+          destination:"QUARANTINE" as const, quarantineRemainingQuantity:remaining,
+          quarantineLocationCode:quarantine?.quarantineLocationCode, quarantineLocationId:quarantine?.quarantineLocationId,
+          ...(quarantineLabels ? {quarantineLabels} : {}),
+        } : {}),
+      } } : {}),
+    };
+  });
   const proofBlock = returnProofBlock(details);
   const pending = sources.some(source => !source.recorded);
   let formalQualityRequired: boolean | undefined;
@@ -97,9 +111,8 @@ export async function readReceiptReturnControl(receptionId: string, lineId: stri
   const last = details.find(item => !item.recorded);
   const bags = last && details.filter(item => !item.recorded).length === 1 && mayReceive
     ? await treatmentBags(pool,last.ofId,last.operationId) : undefined;
-  const labels = !pending && details.length ? await latestTreatmentLabels(pool,lineId) : undefined;
   return { version: line.version, ...(bags ? { bags:{ ...bags, previousGood:details.reduce((sum,item) => sum + inspectedGoodQuantity(item),0) } } : {}),
-    ...(labels ? { labels } : {}), ...(line.instructions?.length ? {instructions: line.instructions} : {}), canRecord: mayReceive && !proofBlock && ["OPEN","CLOSED"].includes(line.status) && pending,
+    ...plans, ...(line.instructions?.length ? {instructions: line.instructions} : {}), canRecord: mayReceive && !proofBlock && ["OPEN","CLOSED"].includes(line.status) && pending,
     reopenRequired: false, sources,
     ...(validationBlock ? { validationBlock } : {}),
     ...(formalQualityRequired === undefined ? {} : { formalQualityRequired }) };
@@ -129,7 +142,11 @@ export async function readReceiptReturnDocument(receptionId: string, lineId: str
 
 export async function recordReceiptReturnControl(receptionId: string, lineId: string, body: SubcontractReturnControlBody, actor: QualityActor) {
   const command = { ...body, receptionId, lineId };
-  return consumableCommand({}, commandType, command, actor, async tx => {
+  // A replay returns the stored command response without invoking this callback.
+  // Never send the same automatic print request again after a lost response.
+  let applied = false;
+  const response = await consumableCommand({}, commandType, command, actor, async tx => {
+    applied = true;
     const line = await readReturnLine(tx, receptionId, lineId, true);
     if (!["OPEN","CLOSED"].includes(line.status)) throw new HttpError(409, "RECEIPT_NOT_OPEN", "La réception annulée ne peut pas être contrôlée.");
     if (line.version !== body.expectedVersion) throw new HttpError(409, "RECEIPT_PROCESSING_CHANGED", "Relisez la ligne avant de confirmer le contrôle.");
@@ -246,4 +263,5 @@ export async function recordReceiptReturnControl(receptionId: string, lineId: st
       idempotencyKey: body.idempotencyKey, manualBags:body.manual_bags });
     return { ...result, formalQualityRequired: false, releasedQuantity: release.releasedQuantity, ...routing };
   }, { stockLaneTopology: true });
+  return applied ? response : { ...response, idempotent_replay: true };
 }
