@@ -140,7 +140,7 @@ export async function readOfDeliveryAffairs(tx: DbQueryer, ofId: number): Promis
     UNION SELECT $1::bigint, NULL::numeric, NULL::date
   ), deliveries AS (
     SELECT DISTINCT ON (a.id) a.id,a.qty_ordered,c.ar_sent_at,
-      COALESCE(l.delai_client,c.date_livraison_prevue,s.frozen_due,o.date_fin_prevue)::date AS delai_client,
+      COALESCE(l.delai_client,s.frozen_due,o.date_fin_prevue)::date AS delai_client,
       s.share, COALESCE((SELECT sum(res.qty_reserved-res.qty_consumed) FROM public.stock_reservations res
         WHERE res.commande_ligne_affaire_allocation_id=a.id AND res.status='ACTIVE'),0)
       + COALESCE((SELECT sum(b.quantite-b.qty_consumed) FROM public.bon_livraison_ligne_allocations b
