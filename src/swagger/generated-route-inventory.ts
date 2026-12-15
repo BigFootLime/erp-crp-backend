@@ -8,7 +8,7 @@ export type GeneratedRouteContract = {
   rbac: readonly string[];
 };
 
-export const GENERATED_ROUTE_SOURCE_SHA256 = "cb0243956c917cf389fa80febdb697bc0bfcc53b8b86aa05e16d4cf36e34cebd";
+export const GENERATED_ROUTE_SOURCE_SHA256 = "db26f5f2226df94ae6ae25d8ba4d48f9dd255f9c763d00217a6943ccaf8d991b";
 export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
