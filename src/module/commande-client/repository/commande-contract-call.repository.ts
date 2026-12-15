@@ -16,7 +16,7 @@ export type ContractCallContext={id:string;contract:ClientContract;actor:number;
 
 /** Caught only after the upload transaction confirms rollback and cleans this retry's fresh files. */
 export class ContractCallReplay extends Error {
-  constructor(readonly commandeId:number){super('CONTRACT_CALL_REPLAY');}
+  constructor(readonly commandeId:number, readonly lineIds?:number[]){super('CONTRACT_CALL_REPLAY');}
 }
 async function documentDigest(document:UploadedDocument) {
   const hash=createHash('sha256');
@@ -40,7 +40,12 @@ export async function prepareContractCall(tx:Queryer,input:CreateCommandeInput,a
     throw new HttpError(422,'CONTRACT_CALL_FIRM_REQUIRED','Un appel de contrat exige une commande ferme et son client');
   const files=[];
   for(const document of documents)files.push(await documentDigest(document));
-  const hash=createHash('sha256').update(JSON.stringify({input,files})).digest('hex');
+  // Response preferences and the PATCH guard are not part of the business request.
+  // Preserve the serialized key order and exact digest of existing calls.
+  const businessInput = { ...input };
+  delete businessInput.return_line_ids;
+  delete businessInput.expected_updated_at;
+  const hash=createHash('sha256').update(JSON.stringify({input:businessInput,files})).digest('hex');
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`contract-call:${actor}:${request.idempotency_key}`]);
   const replay=(await tx.query<{request_hash:string;commande_id:string}>(`SELECT request_hash,commande_id::text
     FROM public.client_contract_calls WHERE actor_user_id=$1 AND idempotency_key=$2::uuid`,[actor,request.idempotency_key])).rows[0];
@@ -48,7 +53,21 @@ export async function prepareContractCall(tx:Queryer,input:CreateCommandeInput,a
     if(replay.request_hash!==hash)throw new HttpError(409,'CONTRACT_CALL_KEY_CONFLICT','Cette tentative correspond à une autre commande');
     const id=Number(replay.commande_id);
     if(!Number.isSafeInteger(id)||id<=0)throw new Error('UNSAFE_CONTRACT_CALL_ORDER_ID');
-    throw new ContractCallReplay(id);
+    if (!input.return_line_ids) throw new ContractCallReplay(id);
+    const bindings = (await tx.query<{contract_line_id:string;commande_ligne_id:string}>(
+      `SELECT binding.contract_line_id::text, binding.commande_ligne_id::text
+         FROM public.client_contract_call_lines binding
+         JOIN public.client_contract_calls call ON call.id = binding.call_id
+        WHERE call.commande_id = $1::bigint AND call.actor_user_id = $2 AND call.idempotency_key = $3::uuid`,
+      [id, actor, request.idempotency_key]
+    )).rows;
+    const byContractLine = new Map(bindings.map(row => [row.contract_line_id, Number(row.commande_ligne_id)]));
+    const lineIds = input.lignes.map(line => byContractLine.get(line.client_contract_line_id ?? "") ?? 0);
+    if (bindings.length !== lineIds.length || new Set(lineIds).size !== lineIds.length ||
+        lineIds.some(lineId => !Number.isSafeInteger(lineId) || lineId <= 0)) {
+      throw new HttpError(409, "CONTRACT_CALL_LINE_MISMATCH", "Les lignes de cet appel ont changé. Rechargez la commande.");
+    }
+    throw new ContractCallReplay(id, lineIds);
   }
   const client=await readCrmClient(tx,input.client_id,true);
   if(!client||client.archived_at||client.blocked||client.status==='inactif')throw new HttpError(409,'CONTRACT_CALL_CLIENT_INACTIVE','Le client est inactif ou bloqué');
@@ -76,7 +95,7 @@ export async function prepareContractCall(tx:Queryer,input:CreateCommandeInput,a
   const allocations=await prepareForecastAllocations(tx,input,contract.id);
   return {id:randomUUID(),contract,actor,key:request.idempotency_key,hash,lines,allocations};
 }
-export async function recordContractCall(tx:Queryer,context:ContractCallContext|null,commandeId:string,input:CreateCommandeInput) {
+export async function recordContractCall(tx:Queryer,context:ContractCallContext|null,commandeId:string,input:CreateCommandeInput,lineIds:readonly number[]) {
   if(!context)return;
   await tx.query(`INSERT INTO public.client_contract_calls(id,contract_id,client_id,commande_id,contract_version,
     contract_snapshot,actor_user_id,idempotency_key,request_hash,customer_reference,order_date)
@@ -84,11 +103,12 @@ export async function recordContractCall(tx:Queryer,context:ContractCallContext|
   [context.id,context.contract.id,context.contract.client_id,commandeId,context.contract.version,JSON.stringify(context.contract),
     context.actor,context.key,context.hash,input.code_client,input.date_commande]);
   const saved=(await tx.query<{id:string;article_id:string;piece_technique_version_id:string}>(`SELECT id::text,article_id::text,piece_technique_version_id::text
-    FROM public.commande_ligne WHERE commande_id=$1::bigint ORDER BY id`,[commandeId])).rows;
-  if(saved.length!==context.lines.length)throw new Error('CONTRACT_CALL_LINE_COUNT_MISMATCH');
+    FROM public.commande_ligne WHERE commande_id=$1::bigint`,[commandeId])).rows;
+  if(saved.length!==context.lines.length || new Set(lineIds).size!==context.lines.length)throw new Error('CONTRACT_CALL_LINE_COUNT_MISMATCH');
+  const byId = new Map(saved.map(row => [row.id, row]));
   for(const selected of context.lines) {
-    const row=saved[selected.index],line=input.lignes[selected.index];
-    if(row.article_id!==selected.article.article_id||row.piece_technique_version_id!==selected.article.piece_technique_version_id)
+    const row=byId.get(String(lineIds[selected.index])),line=input.lignes[selected.index];
+    if(!row||row.article_id!==selected.article.article_id||row.piece_technique_version_id!==selected.article.piece_technique_version_id)
       throw new Error('CONTRACT_CALL_CANONICAL_LINE_MISMATCH');
     const binding=(await tx.query<{id:string}>(`INSERT INTO public.client_contract_call_lines(call_id,contract_id,contract_line_id,commande_ligne_id,article_id,
       piece_technique_version_id,unit_id,initial_qty,initial_due_date,article_snapshot,replenishment_qty)

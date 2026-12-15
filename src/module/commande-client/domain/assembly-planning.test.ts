@@ -63,6 +63,8 @@ describe("planAssemblyRequirements", () => {
   });
 
   it("uses OLD then NEW and creates a child OF only for the fabricated shortage", async () => {
+    let old = 2;
+    let recent = 3;
     generation.loadFabricationGenerationTree.mockResolvedValue([
       {
         key: ids.rootPiece,
@@ -119,8 +121,8 @@ describe("planAssemblyRequirements", () => {
         }
         if (text.includes("FROM public.v_stock_availability_225")) {
           return { rows: [
-            { article_id: ids.childArticle, piece_technique_version_id: ids.childVersion, stock_scope: "OLD", qty_available: 2 },
-            { article_id: ids.childArticle, piece_technique_version_id: ids.childVersion, stock_scope: "NEW", qty_available: 3 },
+            { article_id: ids.childArticle, piece_technique_version_id: ids.childVersion, stock_scope: "OLD", qty_available: old },
+            { article_id: ids.childArticle, piece_technique_version_id: ids.childVersion, stock_scope: "NEW", qty_available: recent },
           ] };
         }
         if (text.includes("FROM public.pieces_techniques_nomenclature line")) return { rows: [] };
@@ -150,6 +152,20 @@ describe("planAssemblyRequirements", () => {
       [ids.rootPiece]: 10,
       [`${ids.rootPiece}/${ids.childPiece}`]: 5,
     });
+
+    const again = () => planAssemblyRequirements(tx as never, {
+      root_article_id: ids.rootArticle, root_piece_technique_id: ids.rootPiece,
+      root_piece_technique_version_id: ids.rootVersion, quantity: 10, due_date: "2026-09-30",
+    });
+    recent = 8;
+    const covered = await again();
+    expect(covered.supply_plan_hash).not.toBe(plan.supply_plan_hash);
+    recent = 80;
+    const surplus = await again();
+    expect(surplus.components[0]).toMatchObject({ new_available_qty: 80, new_used_qty: 8 });
+    expect(surplus.supply_plan_hash).toBe(covered.supply_plan_hash);
+    old = 3;
+    expect((await again()).supply_plan_hash).not.toBe(covered.supply_plan_hash);
   });
 
   it("shares internal-contract capacity across order lines and plans only the uncovered remainder", async () => {
@@ -228,12 +244,35 @@ describe("planAssemblyRequirements", () => {
 });
 
 describe("computeCommandeSupplyPlanHash", () => {
+  const line = {
+    commande_ligne_id: 10, article_id: ids.rootArticle, piece_technique_id: ids.rootPiece,
+    piece_technique_version_id: ids.rootVersion, requested_qty: 5, old_used_qty: 2,
+    new_used_qty: 1, shortage_qty: 2, assembly_plan: null,
+  };
   it("binds the launch request to the exact per-line supply analysis", () => {
-    const first = computeCommandeSupplyPlanHash([{ commande_ligne_id: 10, assembly_plan: null }]);
-    const replay = computeCommandeSupplyPlanHash([{ commande_ligne_id: 10, assembly_plan: null }]);
-    const changed = computeCommandeSupplyPlanHash([{ commande_ligne_id: 11, assembly_plan: null }]);
+    const first = computeCommandeSupplyPlanHash([line]);
+    const replay = computeCommandeSupplyPlanHash([{ ...line }]);
+    const changed = computeCommandeSupplyPlanHash([{ ...line, commande_ligne_id: 11 }]);
 
     expect(first).toBe(replay);
     expect(first).not.toBe(changed);
+  });
+
+  it.each([
+    { requested_qty: 6 }, { old_used_qty: 3 }, { new_used_qty: 2 }, { shortage_qty: 1 },
+    { article_id: ids.childArticle }, { piece_technique_id: ids.childPiece },
+    { piece_technique_version_id: ids.childVersion }, { piece_technique_version_id: null },
+    { old_used_qty: 1, new_used_qty: 2 }, { new_used_qty: 3, shortage_qty: 0 },
+  ])("detects changes even without an assembly plan %j", (change) => {
+    expect(computeCommandeSupplyPlanHash([{ ...line, ...change }])).not.toBe(computeCommandeSupplyPlanHash([line]));
+  });
+
+  it("binds each allocation to its own line without hashing unused availability", () => {
+    const second = { ...line, commande_ligne_id: 11, old_used_qty: 0, shortage_qty: 4 };
+    const expected = computeCommandeSupplyPlanHash([line, second]);
+    const extra = { ...line, old_available_qty: 90, new_available_qty: 60, available_qty: 150 };
+    expect(computeCommandeSupplyPlanHash([extra, second])).toBe(expected);
+    expect(computeCommandeSupplyPlanHash([second, line])).not.toBe(expected);
+    expect(computeCommandeSupplyPlanHash([{ ...second, commande_ligne_id: 10 }, { ...line, commande_ligne_id: 11 }])).not.toBe(expected);
   });
 });

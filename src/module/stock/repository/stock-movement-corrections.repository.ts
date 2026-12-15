@@ -9,6 +9,7 @@ import { assemblyComponentWithdrawalOwnsMovement } from "./assembly-component-mo
 import { consumableWithdrawalOwnsMovement } from "./consumable-movement-guard";
 import { customerReturnOwnsMovement, returnCompensationBlocker } from "./customer-return-guard";
 import { previewCustomerReturnTransfer } from "./customer-return-transfer";
+import { readCustomerReturnImpacts } from "./customer-return-impact";
 import { previewMaterialBarCompensationTx } from "./material-bar-compensation.repository";
 import { assertMaterialBarPostingInputs, readMaterialBarPostingScope, readMaterialBarTracking } from "./material-bar-posting.repository";
 import {
@@ -56,19 +57,23 @@ export async function repoPreviewMovement(
   }
 
   let lotStatus: StockLotQualityStatus = null;
+  let customerReturn = false;
   if (lotId) {
-    const lot = await db.query<{ lot_status: StockLotQualityStatus }>(
+    const lot = await db.query<{ lot_status: StockLotQualityStatus; is_return: boolean }>(
       `
-        SELECT lot_status
-        FROM public.lots
-        WHERE id = $1::uuid
-          AND article_id = $2::uuid
+        SELECT l.lot_status, EXISTS (
+          SELECT 1 FROM public.delivery_customer_returns r WHERE r.lot_id=l.id
+        ) AS is_return
+        FROM public.lots l
+        WHERE l.id = $1::uuid
+          AND l.article_id = $2::uuid
       `,
       [lotId, articleId]
     );
     const row = lot.rows[0] ?? null;
     if (!row) throw new HttpError(409, "LOT_ARTICLE_MISMATCH", "Lot does not belong to article");
     lotStatus = row.lot_status ?? "LIBERE";
+    customerReturn = row.is_return;
   }
 
   const readState = async (locationId: string): Promise<LockedStockState> => {
@@ -109,6 +114,7 @@ export async function repoPreviewMovement(
   };
 
   const impacts: StockMovementImpactPreview["impacts"] = [];
+  const locations: Partial<Record<"SOURCE" | "DESTINATION", string>> = {};
   const blockers: StockMovementImpactPreview["blockers"] = [];
   const batchIds: string[] = [];
   const addImpact = async (
@@ -128,6 +134,7 @@ export async function repoPreviewMovement(
       emplacementId,
       side === "SOURCE" ? "src" : "dst"
     );
+    locations[side] = mapping.location_id;
     const state = await readState(mapping.location_id);
     if (state.stock_batch_id) batchIds.push(state.stock_batch_id);
     const before = calculateStockAvailability(state);
@@ -251,7 +258,13 @@ export async function repoPreviewMovement(
     qty_total: totalQty,
     can_post: blockers.length === 0,
     blockers,
-    impacts,
+    // Display only. The existing physical, material and quality guards above
+    // determine admission, including storage between protected locations.
+    impacts: customerReturn && lotId
+      ? await readCustomerReturnImpacts(db, {
+        lotId, locations, impacts, movementType: body.movement_type, qty: totalQty, blocked: blockers.length > 0,
+      })
+      : impacts,
   };
 }
 

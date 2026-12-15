@@ -29,7 +29,7 @@ function fixture(customer={status:"client",blocked:false,archived:false}) {
   const dependencies: CommandeCreationRepositoryDependencies<string, { id: string }> = {
     prepareContractCall: vi.fn(async () => "contract"), assertDevisDraftIsFresh: vi.fn(async () => undefined), toInt: (value: unknown) => Number(value),
     generateCommandeCode: vi.fn(async () => "CMD-41"), resolveIntercompanyDeliveryAddress: vi.fn(async () => ({ recipient_name: "Recipient", address_line_1: "1 rue", postal_code: "69000", city: "Lyon" })),
-    repoCreateDropshipPurchaseOrderTx: vi.fn(async () => undefined), insertCommandeLignes: vi.fn(async () => undefined), recordContractCall: vi.fn(async () => undefined),
+    repoCreateDropshipPurchaseOrderTx: vi.fn(async () => undefined), insertCommandeLignes: vi.fn(async () => [] as number[]), recordContractCall: vi.fn(async () => undefined),
     insertCommandeEcheances: vi.fn(async () => undefined), insertCommandeDocuments: vi.fn(async () => undefined), transitionLinkedDevisArticlesToValide: vi.fn(async () => undefined),
     repoEnsureCommandeWorkflowCheckpoints: vi.fn(async () => undefined), insertCommandeEvent: vi.fn(async () => undefined), notifyWorkflowRole: vi.fn(async () => []), enqueueAppNotificationCreated: vi.fn(async () => undefined), queueCommandeCreationPdf: vi.fn(async () => undefined),
   };
@@ -168,7 +168,7 @@ describe("commande creation mechanical seam proof", () => {
   const facade = readFileSync(repositoryPath, "utf8");
   const owner = readFileSync(ownerPath, "utf8");
 
-  it("preserves the two transaction bodies apart from the amount policy and locked eligibility check", () => {
+  it("preserves both transactions with the reviewed pricing, eligibility and returned line ids", () => {
     const shippingEvent="...(input.shipping_fee_ht != null ? {shipping_fee_ht:input.shipping_fee_ht,shipping_fee_tax_rate_percent:input.shipping_fee_tax_rate_percent} : {})";
     for (const name of ["repoCreateCommandeDraftTx", "repoCreateCommandeNativeTx"]) {
       const oldBody = sourceFunction(base, "base.ts", name).body;
@@ -186,7 +186,11 @@ describe("commande creation mechanical seam proof", () => {
         .replace('JSON.stringify(resolvedIntercompanyDeliveryAddress),', '$&\n      input.shipping_fee_ht ?? null, input.shipping_fee_tax_rate_percent ?? null,')
         .replace('statut: initialWorkflowStatus,\n        active_checkpoint:', 'statut: initialWorkflowStatus,\n        '+shippingEvent+',\n        active_checkpoint:')
         .replace('user_id: null,\n    });','user_id: input.shipping_fee_ht != null ? actorUserId : null,\n    });')
-        .replace("fulfilment_mode: input.fulfilment_mode,\n    });", 'fulfilment_mode: input.fulfilment_mode,\n      skip_sale_price_reference: orderType === "INTERNE",\n    });');
+        .replace("fulfilment_mode: input.fulfilment_mode,\n    });", 'fulfilment_mode: input.fulfilment_mode,\n      skip_sale_price_reference: orderType === "INTERNE",\n    });')
+        .replace("await insertCommandeLignes(", "const lineIds = await insertCommandeLignes(")
+        .replace("recordContractCall(client, contractCall, commandeId, input)", "recordContractCall(client, contractCall, commandeId, input, lineIds)")
+        .replace("recordContractCall(client,contractCall,commandeId,input)", "recordContractCall(client,contractCall,commandeId,input,lineIds)")
+        .replace("numero: numeroForInsert };", "numero: numeroForInsert, ...(input.return_line_ids ? { ligne_ids: lineIds } : {}) };");
       expect(normalizeNestedBody(newBody)).toBe(expected);
     }
   });
@@ -263,6 +267,11 @@ describe("commande creation mechanical seam proof", () => {
     // from the historical proof or replacing the reference fixture.
     const expectedStatements = statementTexts(
       base.replace("'PRET_LIVRAISON','LIVRE'", "'PRET_LIVRAISON','MIS_EN_STOCK','LIVRE'")
+        // The upload wrapper only adds the requested ordered receipt after a successful transaction.
+        .replace("let result: { id: number };", "let result: { id: number; ligne_ids?: number[] };")
+        .replace("        return { id: created.id };", "        if (created.ligne_ids) return { id: created.id, ligne_ids: created.ligne_ids };\n$&")
+        .replace("if(e instanceof ContractCallReplay)return {id:e.commandeId};",
+          "if (e instanceof ContractCallReplay) {\n      return e.lineIds ? { id: e.commandeId, ligne_ids: e.lineIds } : { id: e.commandeId };\n    }")
         // The creation receipt now imports the canonical PDF formatters and workflow labels.
         .replace('import { buildInternalCreationSnapshot } from "../../../shared/authoritative-documents/internal-creation-snapshot";',
           '$&\nimport { money, rate } from "../../../shared/pdf/format-fr";')

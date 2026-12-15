@@ -1769,7 +1769,8 @@ async function insertCommandeLignes(
   commandeId: string,
   lignes: CreateCommandeInput["lignes"],
   options: InsertCommandeLignesOptions
-) {
+): Promise<number[]> {
+  const lineIds: number[] = [];
   for (const [lineIndex, sourceLine] of lignes.entries()) {
     // An internal work request must neither set a catalogue price nor record a sale.
     const l = options.skip_sale_price_reference
@@ -2050,8 +2051,13 @@ async function insertCommandeLignes(
       ]
     );
 
-    const createdLineIdRaw = insertRes.rows[0]?.id;
-    const createdLineId = createdLineIdRaw ? toInt(createdLineIdRaw, "commande_ligne.id") : null;
+    // Both branches return exactly one id. Client order can differ from database id order.
+    const createdLineId = toInt(insertRes.rows[0]?.id, "commande_ligne.id");
+    if (insertRes.rows.length !== 1 || !Number.isSafeInteger(createdLineId) || createdLineId <= 0 ||
+        (requestedLineId !== null && createdLineId !== requestedLineId)) {
+      throw new Error("COMMANDE_LINE_WRITE_ID_MISMATCH");
+    }
+    lineIds.push(createdLineId);
 
     if (sourceArticleDevisId && createdLineId) {
       await client.query(
@@ -2077,6 +2083,7 @@ async function insertCommandeLignes(
     }
   }
   await syncCommandeAmounts(client, commandeId);
+  return lineIds;
 }
 
 async function prepareCommandeLineSync(
@@ -2432,7 +2439,7 @@ export async function repoCreateCommandeNativeTx(
   actorUserId: number | null,
   documents: UploadedDocument[] = [],
   movedDocuments: CommandeDocumentMove[] = [],
-): Promise<{ id: number; numero: string }> {
+): Promise<{ id: number; numero: string; ligne_ids?: number[] }> {
   return commandeCreationRepository.repoCreateCommandeNativeTx(client, input, actorUserId, documents, movedDocuments);
 }
 
@@ -2444,7 +2451,7 @@ export async function repoCreateCommande(
   const client = await pool.connect();
   let commandeIdForReconciliation: string | null = null;
   const movedDocuments: CommandeDocumentMove[] = [];
-  let result: { id: number };
+  let result: { id: number; ligne_ids?: number[] };
   try {
     result = await withUploadTransaction({
       client,
@@ -2454,6 +2461,7 @@ export async function repoCreateCommande(
 
         const created = await repoCreateCommandeNativeTx(client, input, actorUserId, documents, movedDocuments);
         commandeIdForReconciliation = String(created.id);
+        if (created.ligne_ids) return { id: created.id, ligne_ids: created.ligne_ids };
         return { id: created.id };
       },
       reconcile: async () => commandeIdForReconciliation
@@ -2461,7 +2469,9 @@ export async function repoCreateCommande(
         : "uncertain",
     });
   } catch (e) {
-    if(e instanceof ContractCallReplay)return {id:e.commandeId};
+    if (e instanceof ContractCallReplay) {
+      return e.lineIds ? { id: e.commandeId, ligne_ids: e.lineIds } : { id: e.commandeId };
+    }
     if (isObject(e)) {
       const code = typeof e.code === "string" ? e.code : null;
       const constraint = typeof e.constraint === "string" ? e.constraint : null;
@@ -2676,6 +2686,7 @@ export async function repoUpdateCommande(
 
     const existingRes = await client.query<{
       commentaire: string | null;
+      updated_at: string | null;
       shipping_fee_ht: number | null;
       shipping_fee_tax_rate_percent: number | null;
       delivery_prepayment_requirement: "NOT_REQUIRED" | "PROFORMA" | null;
@@ -2709,6 +2720,7 @@ export async function repoUpdateCommande(
         delivery_prepayment_requirement,
         shipping_fee_ht::float8 AS shipping_fee_ht,
         shipping_fee_tax_rate_percent::float8 AS shipping_fee_tax_rate_percent,
+        updated_at::text AS updated_at,
         commentaire
       FROM commande_client
       WHERE id = $1::bigint
@@ -2719,6 +2731,11 @@ export async function repoUpdateCommande(
     const existing = existingRes.rows[0] ?? null;
     if (!existing) {
       return null;
+    }
+    // Compare the opaque token under the header lock, before any changes to lines or documents.
+    if (input.expected_updated_at !== undefined && input.expected_updated_at !== existing.updated_at) {
+      throw new HttpError(409, "COMMANDE_PREVIEW_STALE",
+        "Cette commande a changé depuis sa lecture. Rechargez-la avant d’enregistrer vos modifications.");
     }
     if (isSupplierDropship(existing.fulfilment_mode)) {
       throw new HttpError(
@@ -2888,7 +2905,7 @@ export async function repoUpdateCommande(
     // their immutable traceability links while commercial fields are edited.
     const existingLineIds = await prepareCommandeLineSync(client, id, input.lignes);
     await client.query(`DELETE FROM commande_echeance WHERE commande_id = $1`, [id]);
-    await insertCommandeLignes(client, id, input.lignes, {
+    const lineIds = await insertCommandeLignes(client, id, input.lignes, {
       officialize_preparatory_data: input.officialize_preparatory_data ?? false,
       commande_id_int: toInt(id, "commande_id"),
       actor_user_id: actorUserId,
@@ -2914,7 +2931,7 @@ export async function repoUpdateCommande(
     await insertCommandeDocuments(client, id, documents, movedDocuments);
     await transitionLinkedDevisArticlesToValide(client, toInt(id, "commande_id"), devisIdForUpdate);
 
-    return { id: toInt(commandeId, "commande.id") };
+    return { id: toInt(commandeId, "commande.id"), ...(input.return_line_ids ? { ligne_ids: lineIds } : {}) };
       },
       reconcile: async () => reconcileCommandeUploadCommit(id, movedDocuments, "update"),
     });

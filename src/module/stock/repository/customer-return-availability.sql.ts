@@ -16,7 +16,23 @@ export const RETURN_AWARE_STOCK_SQL = `(
          ELSE COALESCE(eligible.free_qty,0) END AS qty_available,
     availability.qty_scrap_recorded, availability.updated_at
   FROM public.v_stock_availability_225 availability
-  LEFT JOIN public.delivery_customer_returns cr
+${returnCeilingSql(false)}
+)`;
+
+// Both queries use exactly the same release, hold, consumption and placement
+// rules. A preview substitutes the two in-memory sets of physical positions
+// and the proposed direct issue. No request parameter is interpolated.
+export const RETURN_MOVEMENT_CEILING_SQL = returnCeilingSql(true);
+
+function returnCeilingSql(preview: boolean): string {
+  const positions = preview ? `preview_positions b
+      LEFT JOIN public.emplacements e ON e.location_id=b.location_id` : `public.stock_batches b
+      JOIN public.stock_levels s ON s.id=b.stock_level_id
+      LEFT JOIN public.emplacements e ON e.location_id=s.location_id`;
+  const matchPosition = preview
+    ? "(p.id=availability.stock_batch_id OR (p.id IS NULL AND p.location_id=availability.location_id))"
+    : "p.id=availability.stock_batch_id";
+  return `  LEFT JOIN public.delivery_customer_returns cr
     ON cr.lot_id=availability.lot_id AND availability.lot_status='LIBERE' AND availability.qty_available>0
   LEFT JOIN LATERAL (
     -- Only a return with free physical stock needs this calculation. A missing
@@ -52,17 +68,15 @@ export const RETURN_AWARE_STOCK_SQL = `(
       -- A piece already outside quarantine has priority. Only a live reservation
       -- on that same batch can offset its physical presence. Break ties once by
       -- batch so a release held in two protected locations is never counted twice.
-      SELECT b.id, e.location_type,
+      SELECT b.id, ${preview ? "b.location_id, " : ""}e.location_type,
         SUM(CASE WHEN e.location_type='SCRAP' THEN 0
                  WHEN e.location_type='QUARANTINE' THEN GREATEST(0,b.qty_total-b.qty_reserved-b.qty_depreciated)
                  ELSE GREATEST(0,b.qty_total-LEAST(b.qty_reserved,COALESCE(h.active_hold,0))) END)
           OVER (ORDER BY CASE WHEN e.location_type IN ('QUARANTINE','SCRAP') THEN 1 ELSE 0 END,
                          b.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_qty
-      FROM public.stock_batches b
-      JOIN public.stock_levels s ON s.id=b.stock_level_id
-      LEFT JOIN public.emplacements e ON e.location_id=s.location_id
+      FROM ${positions}
       LEFT JOIN commitments h ON h.stock_batch_id=b.id
-      WHERE b.lot_id=cr.lot_id AND b.qty_total>0
+      WHERE b.lot_id=cr.lot_id AND b.qty_total>0${preview ? " AND b.applied=availability.applied" : ""}
     ), recheck AS (
       SELECT q.id,q.qty_released,q.validation_date FROM public.quality_control q
       WHERE q.lot_id=cr.lot_id AND q.source_type='LOT' AND q.source_id=cr.lot_id::text
@@ -92,7 +106,7 @@ export const RETURN_AWARE_STOCK_SQL = `(
       LEAST(cr.quantity,COALESCE(recheck.qty_released,0),COALESCE(applicable.qty_released,0))
       - GREATEST(COALESCE(applicable.qty_consumed,0),
           COALESCE((SELECT SUM(q.qty_consumed) FROM public.quality_control q WHERE q.lot_id=cr.lot_id),0))
-      - COALESCE((SELECT SUM(committed) FROM commitments),0) - COALESCE(p.prior_qty,0)
+      - COALESCE((SELECT SUM(committed) FROM commitments),0) - COALESCE(p.prior_qty,0)${preview ? " - availability.direct_issue" : ""}
     )) AS free_qty
     FROM positions p CROSS JOIN recheck CROSS JOIN applicable
     JOIN public.lots lot ON lot.id=cr.lot_id
@@ -102,7 +116,7 @@ export const RETURN_AWARE_STOCK_SQL = `(
       WHERE rd.quality_control_id=applicable.id
       ORDER BY rd.decided_at DESC,rd.id DESC LIMIT 1
     ) concession ON true
-    WHERE cr.lot_id IS NOT NULL AND p.id=availability.stock_batch_id AND p.location_type<>'SCRAP'
+    WHERE cr.lot_id IS NOT NULL AND ${matchPosition} AND p.location_type<>'SCRAP'
       AND (lot.expiry_at IS NULL OR lot.expiry_at::date >= (now() AT TIME ZONE 'Europe/Paris')::date)
       AND recheck.validation_date IS NOT NULL AND EXISTS (
         SELECT 1 FROM public.quality_release_decision d WHERE d.quality_control_id=recheck.id
@@ -118,5 +132,5 @@ export const RETURN_AWARE_STOCK_SQL = `(
           AND nc.status::text NOT IN ('CLOSED','CANCELLED')
           AND NOT EXISTS (SELECT 1 FROM public.non_conformity_dispositions d WHERE d.non_conformity_id=nc.id)
       )
-  ) eligible ON true
-)`;
+  ) eligible ON true`;
+}
