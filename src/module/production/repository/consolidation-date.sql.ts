@@ -14,7 +14,7 @@ export function consolidationDueDate(
         AND ${source}.affaire_id IN (demand.livraison_affaire_id, demand.production_affaire_id)
         AND part.quantity > COALESCE((SELECT sum(sent.quantity) FROM public.delivery_promise_shipments sent
           WHERE sent.part_id = part.id), 0)
-    ), line.delai_client, customer_order.date_livraison_prevue)::date
+    ), line.delai_client)::date
     FROM public.commande_ligne line
     JOIN public.commande_client customer_order ON customer_order.id = line.commande_id
     WHERE line.id = ${source}.commande_ligne_id AND customer_order.id = ${source}.commande_id
