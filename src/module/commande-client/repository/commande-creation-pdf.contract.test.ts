@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import ts from "typescript";
+import { money, rate } from "../../../shared/pdf/format-fr";
+import { buildInternalCreationSnapshot, type InternalCreationSnapshot } from "../../../shared/authoritative-documents/internal-creation-snapshot";
+import { COMMANDE_WORKFLOW_STATUS_LABELS } from "../workflow/commande-client-workflow.definition";
+import { internalCommandeComment } from "../domain/commande-public-comment";
 
 const source = fs.readFileSync(path.join(__dirname, "commande-client.repository.ts"), "utf8");
 const uploadTransactionSource = fs.readFileSync(path.join(__dirname, "../../../shared/uploads/upload-transaction.ts"), "utf8");
@@ -23,6 +28,48 @@ const generationSource = fs.readFileSync(path.join(__dirname, "../../production/
 const ofCreationPdfSource = fs.readFileSync(path.join(__dirname, "../../production/domain/of-creation-pdf.ts"), "utf8");
 
 describe("commande creation PDF transaction contract", () => {
+  it.each([
+    ["FERME", "STANDARD", "EUR", "Attente contrôle stock", "Ferme"],
+    ["CADRE", "STANDARD", "EUR", "Attente contrôle stock", "Cadre"],
+    ["INTERNE", "STANDARD", "EUR", "Attente lancement", "Interne"],
+    ["FERME", "SUPPLIER_DROPSHIP", "EUR", "Attente fournisseur", "Ferme"],
+    ["FERME", "STANDARD", "USD", "Attente contrôle stock", "Ferme"],
+  ])("formats the creation snapshot for %s / %s / %s without changing the order", async (order_type, fulfilment_mode, currency, status, type) => {
+    const header = { id: "21", numero: "CMD-21", updated_at: "2026-12-15", order_type, fulfilment_mode, currency,
+      total_ht: "117.33", total_ttc: "140.8", remise_globale: currency === "USD" ? "5.0000" : "0" };
+    const rows = [[header], [{ ordre: 1, total_ht: "117.33", quantite: 10, unite: "u", delai_interne: "2027-03-29" }],
+      [{ montant: "70.40", pourcentage: "50.000" }, { montant: null, pourcentage: null }], []];
+    const queued: InternalCreationSnapshot[] = [];
+    const body = functionBody(source, "queueCommandeCreationPdf");
+    const code = ts.transpileModule(`(async (tx, params) => ${body})(client, input)`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText;
+    await runInNewContext(code, {
+      client: { query: async () => ({ rows: rows.shift() }) }, input: { commandeId: header.id, actorUserId: null },
+      COMMANDE_WORKFLOW_STATUS_LABELS, internalCommandeComment, money, rate,
+      buildInternalCreationSnapshot: (data: Parameters<typeof buildInternalCreationSnapshot>[0]) =>
+        buildInternalCreationSnapshot(structuredClone(data)),
+      queueCreationPdfArchive: async (_tx: unknown, item: { sourceSnapshot: InternalCreationSnapshot }) => queued.push(item.sourceSnapshot),
+    });
+    expect(queued).toHaveLength(1);
+    const archive = queued[0]!;
+    const summary = Object.fromEntries(archive.summary.map(item => [item.label, item.value]));
+    expect(summary).toMatchObject({ "Statut initial": status, Type: type });
+    const line = archive.sections.find(s => s.title === "Lignes de commande")!.table!.rows[0];
+    if (order_type === "INTERNE") {
+      expect(line).toMatchObject({ date: "2027-03-29" });
+      expect(JSON.stringify(archive)).not.toMatch(/€|Total HT|Total TTC|Remise globale|Échéances/);
+    } else {
+      const symbol = currency === "EUR" ? "€" : currency;
+      expect(summary).toMatchObject({ "Total HT": `117,33 ${symbol}`, "Total TTC": `140,80 ${symbol}`, "Remise globale": currency === "USD" ? "5 %" : "0 %" });
+      expect(line).toMatchObject({ total: `117,33 ${symbol}` });
+      expect(archive.sections.find(s => s.title === "Échéances")!.table!.rows).toMatchObject([
+        { percent: "50 %", amount: `70,40 ${symbol}` }, { percent: null, amount: null },
+      ]);
+    }
+    expect(header.total_ttc).toBe("140.8");
+  });
+
   it("queues the sanitized internal snapshot before the create transaction returns", () => {
     // The moved transaction owner must queue the same snapshot before returning;
     // the outer facade still owns commit and the original snapshot serializer.
@@ -54,6 +101,8 @@ describe("commande creation PDF transaction contract", () => {
     const snapshot = source.slice(snapshotStart, source.indexOf("const header = headerRes.rows[0]", snapshotStart));
     expect(snapshot).toContain("LEFT JOIN public.clients c");
     expect(snapshot).toContain("LEFT JOIN public.adresse_facturation af");
+    expect(snapshot).toContain("cc.currency");
+    expect(snapshot).toContain("cc.fulfilment_mode");
     expect(snapshot).toContain("FOR UPDATE OF cc");
     expect(snapshot.match(/FOR UPDATE/g)).toHaveLength(1);
   });

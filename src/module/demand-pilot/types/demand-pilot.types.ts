@@ -8,6 +8,7 @@ export type DemandStatus =
   | "MATERIALIZED";
 export type DemandDiffType = "NEW" | "CHANGED" | "UNCHANGED" | "REMOVED";
 export type DemandRow = {
+  firm_bound?: boolean;
   id: string;
   import_id: string;
   client_id: string;

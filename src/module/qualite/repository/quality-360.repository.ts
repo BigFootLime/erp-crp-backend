@@ -3353,15 +3353,18 @@ export async function repoTransitionNc(params: {
       OPEN: nc.status === "CLOSED" ? "reopened_at = now(), reopened_by = $3, reopen_reason = $4, closed_at = NULL, closed_by = NULL" : "updated_at = now()",
     };
 
+    const extra = extras[params.body.target_status] ?? "updated_at = now()";
+    const values: unknown[] = [params.id, params.body.target_status, params.actor.user_id];
+    if (extra.includes("$4")) values.push(params.body.reason ?? null);
     await client.query(
       `
         UPDATE public.non_conformity
         SET status = $2::public.quality_nc_status,
-            ${extras[params.body.target_status] ?? "updated_at = now()"},
+            ${extra},
             updated_by = $3
         WHERE id = $1::uuid
       `,
-      [params.id, params.body.target_status, params.actor.user_id, params.body.reason ?? null]
+      values
     );
 
     await insertQualityEvent(client, {

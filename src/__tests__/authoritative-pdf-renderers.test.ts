@@ -194,6 +194,35 @@ describe("Wave-1 official PDF renderers", () => {
     expect(text).not.toContain("QARENDERV1");
   });
 
+  it("preserves v1 archives and prints unpadded exact quantities, rates and unit prices for new quotes", async () => {
+    const source = archive({
+      type: "CUSTOMER_QUOTE", number: "DEV-R73", status: "BROUILLON", issued_at: "2026-12-15T10:00:00Z",
+      valid_until: null, version: "1", customer: { code: "CLI-042", name: "Client Test" },
+      currency: "EUR", public_comment: null, issuer,
+      lines: [
+        { position: 1, reference: "P01", designation: "Profil témoin", quantity: "10.000000", unit: "pce", unit_price_ht: "12.350000", discount_pct: "5.0000", vat_pct: "20.0000", total_ht: "117.33", total_ttc: "140.80" },
+        { position: 2, reference: "P02", designation: "Finition", quantity: "12.500000", unit: "m", unit_price_ht: "0.025000", discount_pct: "0.0000", vat_pct: "5.5000", total_ht: "0.31", total_ttc: "0.33" },
+      ],
+      totals: { total_ht: "117.64", total_ttc: "141.13", global_discount_pct: "0.0000" },
+    })
+    async function render(version: string) {
+      return compactPdfText(pageTexts(await renderDevisOfficialPdf({ archive: { ...source, renderVersion: version + "+style-20261019" } })).join(" "))
+    }
+    const legacy = await render("devis-pdf-v1")
+    expect(legacy).toContain("10.000000")
+    expect(legacy).toContain("20,0000%")
+    const actual = await render("devis-pdf-v2")
+    expect(actual).not.toContain("10.000000")
+    expect(actual).toContain("10PCE")
+    expect(actual).toContain("12,5M")
+    expect(actual).toContain("0,025")
+    expect(actual).toContain("20%")
+    expect(actual).toContain("5,5%")
+    expect(actual).toContain("REMISE:5%")
+    expect(actual).not.toContain("REMISE:0")
+    expect(actual).toContain("141,13")
+  })
+
   it("repeats the table header instead of letting PDFKit split a discounted row", async () => {
     const lines = Array.from({ length: 42 }, (_, index) => ({
       position: index + 1,

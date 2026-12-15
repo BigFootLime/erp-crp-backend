@@ -155,7 +155,11 @@ async function buildSupplierPoCreationSnapshot(tx: DbQueryer, commandeId: string
       net_ht: line.net_ht == null ? null : String(line.net_ht), need_date: line.need_date == null ? null : String(line.need_date),
       lead_days: line.lead_days, stock_unit: line.stock_unit, conversion_factor: line.conversion_factor,
       quality_requirements: Array.isArray(line.quality_requirements) ? line.quality_requirements.map(item => ({
-        type: item?.type, valeur: item?.valeur, obligatoire: item?.obligatoire,
+        // Une case cochée sans précision reste une exigence à part entière.
+        // Le document figé doit être du JSON strict, y compris au stade brouillon.
+        type: typeof item?.type === "string" ? item.type : "AUTRE",
+        ...(typeof item?.valeur === "string" ? { valeur: item.valeur } : {}),
+        obligatoire: item?.obligatoire !== false,
       })) : [],
       expected_documents: Array.isArray(line.expected_documents) ? line.expected_documents : [],
       required_certificate: line.required_certificate ?? null,

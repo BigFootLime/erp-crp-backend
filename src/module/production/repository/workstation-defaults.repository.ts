@@ -19,6 +19,7 @@ export async function prepareOperationResources(tx:Query, operations:readonly Re
       WHERE of_id=$1 AND status::text<>'CANCELLED'
         AND (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE'))`,[ofId]);
   return operations.map(operation=>{
+    const label=operation.designation?.trim() || (operation.phase == null ? "Opération" : "Phase "+operation.phase);
     const assigned=assignments.find(row=>row.source_id===operation.id)
       ?? (allowHistoricalPhaseMatch ? assignments.find(row=>operation.phase!=null&&row.phase===operation.phase) : undefined);
     const choice = prepared[operation.id];
@@ -26,26 +27,26 @@ export async function prepareOperationResources(tx:Query, operations:readonly Re
       ? choice.poste_id : null;
     const posteId=preparedId??assigned?.poste_id??operation.poste_id;
     const machineId=assigned?.machine_id??operation.machine_id;
-    if(operation.type_operation==='SOUS_TRAITANCE')return {operation_id:operation.id,phase:operation.phase??null,label:operation.designation,resource:'Fournisseur de la prestation',source:'EXTERNAL',issue:null};
+    if(operation.type_operation==='SOUS_TRAITANCE')return {operation_id:operation.id,phase:operation.phase??null,label,resource:'Fournisseur de la prestation',source:'EXTERNAL',issue:null};
     const manual=isWorkstationType(operation.type_operation);
     const poste=posteId?setup.postes.find(row=>row.id===posteId&&row.is_active&&!row.archived_at):null;
     const isEligible = (machine: (typeof machines)[number]) =>
       (!operation.machine_ids?.length || operation.machine_ids.includes(machine.id))
       && (!operation.machine_family_code || machine.family === operation.machine_family_code.trim().toUpperCase());
     if(poste && ((manual&&!poste.machine_id) || machines.some(machine=>machine.id===poste.machine_id
-      && (!!operation.machine_ids?.length || !!operation.machine_family_code) && isEligible(machine))))return {operation_id:operation.id,phase:operation.phase??null,label:operation.designation,resource:poste.label,source:'ASSIGNED',issue:null};
+      && (!!operation.machine_ids?.length || !!operation.machine_family_code) && isEligible(machine))))return {operation_id:operation.id,phase:operation.phase??null,label,resource:poste.label,source:'ASSIGNED',issue:null};
     if(machineId){
       const machine=machines.find(row=>row.id===machineId);
       const qualified=machine&&isEligible(machine);
-      return {operation_id:operation.id,phase:operation.phase??null,label:operation.designation,resource:machine?.name??null,source:'ASSIGNED',
+      return {operation_id:operation.id,phase:operation.phase??null,label,resource:machine?.name??null,source:'ASSIGNED',
         issue:!machine?'La machine affectée est inactive, archivée ou retirée du planning.':!qualified?'La machine affectée ne correspond pas à la famille de cette opération.':null};
     }
-    if(manual&&!posteId){const usual=resolveDefaultPoste(operation.type_operation as keyof typeof WORKSTATION_LABELS,setup.defaults,setup.postes);if(usual)return {operation_id:operation.id,phase:operation.phase??null,label:operation.designation,resource:usual.label,source:'DEFAULT',issue:null};}
+    if(manual&&!posteId){const usual=resolveDefaultPoste(operation.type_operation as keyof typeof WORKSTATION_LABELS,setup.defaults,setup.postes);if(usual)return {operation_id:operation.id,phase:operation.phase??null,label,resource:usual.label,source:'DEFAULT',issue:null};}
     const eligible=machines.filter(machine => (!!operation.machine_ids?.length || !!operation.machine_family_code) && isEligible(machine));
     const manualPostes = isManualPreparationPosteType(operation.type_operation)
       ? listManualPreparationPostes(operation.type_operation, setup.defaults, setup.postes)
       : [];
-    return {operation_id:operation.id,phase:operation.phase??null,label:operation.designation,
+    return {operation_id:operation.id,phase:operation.phase??null,label,
       ...(manualPostes.length || operation.type_operation === 'AUTRE' ? {manual_postes:manualPostes.map(row=>({id:row.id,label:row.label}))} : {}),
       resource:eligible.length ? operation.machine_ids?.length ? eligible.map(machine=>machine.name).join(', ') : `${eligible.length} machine(s) compatible(s)` : null,source:'FAMILY',
       issue:posteId?'Le poste affecté est inactif, archivé ou incompatible avec cette opération.':eligible.length?null:manual?`Aucun poste de travail configuré pour ${WORKSTATION_LABELS[operation.type_operation as keyof typeof WORKSTATION_LABELS]}.`:'Aucune machine active qualifiée pour la famille de cette opération.'};

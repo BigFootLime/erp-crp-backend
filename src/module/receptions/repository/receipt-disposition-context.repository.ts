@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
-import type { ReceiptDispositionContext } from "../types/receipt-disposition.types";
+import { SUBCONTRACT_QUARANTINE_STOCK } from "./receipt-subcontract-stock-evidence";
+import type { ReceiptDispositionContext, SubcontractReceiptOrigin } from "../types/receipt-disposition.types";
 
 /** Shared with the write path: receiving-buffer pieces have not entered stock. */
 export const PRE_STOCK_RECEIPT_PREDICATE = `r.lot_id=$1::uuid AND r.processing_policy='PIECES_CONTROLE_EMBALLAGE'
@@ -33,4 +34,40 @@ export async function readReceiptDispositionContext(
       "La non-conformité est liée à plusieurs lignes de réception. Précisez son origine.",
     );
   return result.rows[0] ?? null;
+}
+
+/** Trace de l'isolement initial. N'autorise aucune sortie du tampon de réception. */
+export async function readSubcontractReceiptOrigin(
+  tx: Pick<PoolClient, "query">,
+  ncId: string,
+  lineId: string | null,
+  lotId: string | null,
+): Promise<SubcontractReceiptOrigin | null> {
+  if (!lineId || !lotId) return null;
+  const result = await tx.query<SubcontractReceiptOrigin>(
+    `SELECT r.id::text AS "receiptLineId", r.line_no AS "lineNumber", rf.reception_no AS "receiptNumber",
+           b.id::text AS "originId", issue.id::text AS "issueId", src.lot_code AS "issueLotCode",
+           tr.lot_code AS "returnLotCode", b.quantity::float8 AS "originQty",
+           COALESCE(nc.qty, CASE WHEN jsonb_typeof(e.details->'quantity')='number' THEN (e.details->>'quantity')::numeric END)::float8 AS "isolatedQty",
+           COALESCE(NULLIF(nc.unite,''),e.details->>'unit',r.stock_unit) AS unit,
+           (SELECT count(*)::int FROM public.subcontract_work_package_ledger prior
+            WHERE prior.package_id=issue.package_id AND prior.event_type='ISSUE'
+              AND (prior.created_at,prior.id)<=(issue.created_at,issue.id)) AS "issueSequence"
+    FROM public.non_conformity nc
+    JOIN public.reception_fournisseur_lignes r ON r.id=nc.reception_ligne_id
+    JOIN public.receptions_fournisseurs rf ON rf.id=r.reception_id
+    JOIN public.reception_processing_events e ON e.receipt_line_id=r.id
+      AND e.event_type='${SUBCONTRACT_QUARANTINE_STOCK}'
+      AND e.details->>'nonConformityId'=nc.id::text AND e.details->>'lotId'=nc.lot_id::text
+    JOIN public.reception_subcontract_origins b ON b.receipt_line_id=r.id AND b.id::text=e.details->>'originId'
+    JOIN public.subcontract_work_package_ledger issue ON issue.id=b.issue_event_id
+      AND issue.package_id=b.package_id AND issue.event_type='ISSUE' AND issue.id::text=e.details->>'sourceIssueId'
+    JOIN public.lots src ON src.id=issue.lot_id
+    JOIN public.lots tr ON tr.id=r.lot_id AND tr.id::text=e.details->>'sourceLotId'
+    WHERE nc.id=$1::uuid AND nc.reception_ligne_id=$2::uuid AND nc.lot_id=$3::uuid
+    LIMIT 2`,
+    [ncId, lineId, lotId],
+  );
+  const origin = result.rows[0];
+  return result.rows.length === 1 && origin && origin.isolatedQty > 0 && origin.isolatedQty <= origin.originQty ? origin : null;
 }

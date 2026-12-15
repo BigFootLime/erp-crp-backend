@@ -9,6 +9,12 @@ const text = (v: unknown) => (v == null ? null : String(v).trim() || null);
 const joined = (...v: unknown[]) =>
   v.map(text).filter(Boolean).join(" — ") || null;
 
+const documentRoles = new Map([
+  ["PLAN_CLIENT", "Plan client"], ["PLAN_FABRICATION", "Plan de fabrication"],
+  ["FICHE_AUTOCONTROLE", "Fiche d’autocontrôle"], ["PLAN_CONTROLE", "Plan de contrôle"],
+  ["FICHE_REGLAGE", "Fiche de réglage"], ["PROGRAMME_CN", "Programme CN"],
+]);
+
 export function buildOfTraveler(source: unknown) {
   const data = row(source),
     of = row(data.of),
@@ -47,7 +53,11 @@ export function buildOfTraveler(source: unknown) {
   const debitReferences = new Map(
     debits.map((d, i) => [text(d.id), `D${i + 1}`]),
   );
-  return buildInternalCreationSnapshot({
+  const evidence = list(row(snapshot.preparation_evidence).documents);
+  const version = row(snapshot.version);
+  const plan = text(version.plan_reference) ?? text(of.plan) ?? text(row(snapshot.piece).code);
+  const index = text(version.indice_externe) ?? text(version.indice) ?? text(of.indice);
+  const receipt = buildInternalCreationSnapshot({
     entityLabel: `${text(of.designation) ?? "Pièce non renseignée"}`,
     reference: text(of.numero)!,
     summary: [
@@ -289,17 +299,32 @@ export function buildOfTraveler(source: unknown) {
         table: {
           columns: [
             { key: "role", label: "Rôle" },
-            { key: "document", label: "Document GED" },
-            { key: "version", label: "Version GED" },
+            { key: "ref", label: "Référence du plan" },
+            { key: "title", label: "Fichier figé" },
+            { key: "proof", label: "Début SHA-256" },
           ],
-          rows: documents.map((d) => ({
-            role: d.role,
-            document: d.id,
-            version: d.version_id,
-            sha: d.sha256,
-          })),
+          rows: documents.map((d) => {
+            // The preparation name belongs to this file only if all frozen keys match.
+            const role = text(d.role);
+            const sha = typeof d.sha256 === "string" && /^[a-f0-9]{64}$/i.test(d.sha256) ? d.sha256 : null;
+            const match = role && sha && text(d.id) && text(d.version_id)
+              ? evidence.find(e => e.id === d.id && e.version_id === d.version_id && e.role === role && e.sha256 === sha)
+              : undefined;
+            const name = text(d.original_name) ?? text(match?.original_name) ?? text(d.name);
+            return {
+              role: role && (documentRoles.get(role) ?? role),
+              ref: role === "PLAN_CLIENT" ? joined(plan, index && `indice ${index}`) : null,
+              title: name?.split(/[\\/]/).pop(),
+              proof: sha?.slice(0, 12),
+            };
+          }),
         },
       },
     ],
   });
+  // Keep the full identifiers in the hashed archive, outside the printable cells.
+  if (!documents.length) return receipt;
+  return { ...receipt, ged_references: documents.map(d => ({
+    role: text(d.role), id: text(d.id), version_id: text(d.version_id), sha256: text(d.sha256),
+  })) };
 }

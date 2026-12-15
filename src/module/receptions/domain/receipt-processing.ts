@@ -105,3 +105,26 @@ export function receiptProcessingState(q: ReceiptQuantities, blocked: boolean) {
           : "TO_CONTROL";
   return { stage, queues };
 }
+
+/**
+ * A vendor return stays in the same list until the physical transfer.
+ * Clients prior to 2.1.74 index their display labels by stage, without a fallback.
+ * Their queue remains TO_CONTROL even after inspection.
+ */
+export function withTreatmentTransfer<T extends {
+  stage: ReceiptProcessingStage;
+  queues: { TO_CONTROL: number; TO_PACK: number; TO_STOCK: number };
+  subcontract: { linked: boolean } | null;
+  accepted: number;
+  stocked: number;
+  transferred?: number;
+}>(line: T, showTransferStage: boolean) {
+  if (line.stage !== "TO_CONTROL" || !line.subcontract?.linked || line.queues.TO_CONTROL > EPSILON) return line;
+  const quantity = line.accepted - line.stocked - (line.transferred ?? 0);
+  if (quantity <= EPSILON) return line;
+  return {
+    ...line,
+    stage: showTransferStage ? "TO_TRANSFER" as const : line.stage,
+    queues: { ...line.queues, TO_TRANSFER: quantity },
+  };
+}

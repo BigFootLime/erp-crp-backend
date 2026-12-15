@@ -476,26 +476,29 @@ export async function updateOperationOnRevision(
   const push = (fragment: string, value: unknown) => {
     values.push(value);
     sets.push(`${fragment} = $${values.length}`);
+    return `$${values.length}`;
   };
 
   if (args.designation !== undefined) push("designation", args.designation);
   if (args.family !== undefined) push("machine_family_code", args.family);
   if (args.machineId !== undefined) push("machine_id", args.machineId);
   if (args.programme !== undefined) push("numero_programme", args.programme);
-  if (args.tempsUnitaire !== undefined) push("tf_unit", args.tempsUnitaire);
-  if (args.preparation !== undefined) push("tp", args.preparation);
-  if (args.quantiteBase !== undefined) push("qte", args.quantiteBase);
-  if (args.coefficient !== undefined) push("coef", args.coefficient);
+  const unit = args.tempsUnitaire === undefined ? "tf_unit" : push("tf_unit", args.tempsUnitaire) + "::numeric(16,6)";
+  const setup = args.preparation === undefined ? "tp" : push("tp", args.preparation) + "::numeric(16,6)";
+  const quantity = args.quantiteBase === undefined ? "qte" : push("qte", args.quantiteBase) + "::numeric(12,3)";
+  const coefficient = args.coefficient === undefined ? "coef" : push("coef", args.coefficient) + "::numeric(10,3)";
 
   if (!sets.length) return;
 
-  // Les temps dérivés sont recalculés en base pour rester cohérents avec la
-  // formule métier, même si l'appelant ne les a pas fournis.
+  // PostgreSQL evaluates every SET expression on the old row. Reuse the bound values
+  // at column precision on this revision only. A text-only edit leaves the times intact.
+  if ([args.tempsUnitaire, args.preparation, args.quantiteBase, args.coefficient].some(value => value !== undefined)) {
+    const fabrication = `${unit} * ${quantity} * ${coefficient}`;
+    sets.push(`temps_fabrication_planned = ${fabrication}`, `temps_total_planned = ${setup} + ${fabrication}`);
+  }
   const res = await tx.query(
     `UPDATE public.of_operations
         SET ${sets.join(", ")},
-            temps_fabrication_planned = tf_unit * qte * coef,
-            temps_total_planned = tp + tf_unit * qte * coef,
             updated_at = now()
       WHERE of_id = $1 AND revision_id = $2::uuid AND phase = $3`,
     values
@@ -889,9 +892,14 @@ export async function transitionPlanningVersion(
   }
 ): Promise<void> {
   const stamps: string[] = [];
-  if (args.nextStatut === "SOUMIS") stamps.push("submitted_at = now()", `submitted_by = $5`);
+  const values: unknown[] = [args.ofId, args.versionId, args.expectedStatut, args.nextStatut];
+  if (args.nextStatut === "SOUMIS") {
+    stamps.push("submitted_at = now()", "submitted_by = $5");
+    values.push(args.userId);
+  }
   if (args.nextStatut === "VALIDE" || args.nextStatut === "REFUSE") {
-    stamps.push("decided_at = now()", `decided_by = $5`, `decision_comment = $6`);
+    stamps.push("decided_at = now()", "decided_by = $5", "decision_comment = $6");
+    values.push(args.userId, args.comment ?? null);
   }
   if (args.nextStatut === "ACTIF") stamps.push("activated_at = now()");
   if (args.nextStatut === "SUPERSEDE") stamps.push("superseded_at = now()");
@@ -900,7 +908,7 @@ export async function transitionPlanningVersion(
     `UPDATE public.of_planning_versions
         SET statut = $4${stamps.length ? ", " + stamps.join(", ") : ""}
       WHERE id = $2::uuid AND of_id = $1 AND statut = $3`,
-    [args.ofId, args.versionId, args.expectedStatut, args.nextStatut, args.userId, args.comment ?? null]
+    values
   );
 
   if (!res.rowCount) {

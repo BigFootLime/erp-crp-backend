@@ -71,6 +71,20 @@ describe("commande detail read owner", () => {
     expect(fixture.query).not.toHaveBeenCalled();
   });
 
+  it("explains an accepted urgency charge once, without changing the order or disclosing invoices", async () => {
+    const charge = { amount_ht: 8.5, amount_ttc: 10.2, currency: "EUR", total_with_charge_ttc: 58.2 };
+    const fixture = owner([[{ ...header, total_ht: 40, total_ttc: 48, urgency_charge: charge }]]);
+    const result = await fixture.owner.repoGetCommande("7", new Set());
+    const sql = String(fixture.query.mock.calls[0]?.[0]);
+    expect(sql).toContain("LEFT JOIN public.delivery_urgency_order_charges");
+    expect(sql).toMatch(/charge\.commande_id\s*=\s*cc\.id/);
+    expect(sql).toMatch(/charge\.client_id\s*=\s*cc\.client_id/);
+    expect(sql).toContain("total_with_charge_ttc");
+    expect(sql).not.toMatch(/facture_urgency_charges|client_urgency_fee_settings/);
+    expect(result?.commande).toMatchObject({ total_ht: 40, total_ttc: 48, urgency_charge: charge });
+    expect(fixture.query).toHaveBeenCalledTimes(1);
+  });
+
   it("returns a missing header before contract, legacy or optional queries", async () => {
     const fixture = owner([[]]);
     await expect(fixture.owner.repoGetCommande("7", new Set(["lignes", "client"]))).resolves.toBeNull();

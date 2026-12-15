@@ -6,6 +6,7 @@ import {
   assertStockingQuantity,
   processingPolicy,
   receiptProcessingState,
+  withTreatmentTransfer,
 } from "./receipt-processing";
 
 describe("receipt processing policy #1069", () => {
@@ -109,3 +110,24 @@ describe("partial processing quantities", () => {
     ).toBe("DONE");
   });
 });
+
+describe("traitement contrôlé et transfert physique", () => {
+  const state = {stage:"TO_CONTROL" as const, queues:{TO_PACK:0, TO_CONTROL:0, TO_STOCK:0},
+    accepted:4, stocked:0, transferred:0, subcontract:{linked:true} }
+  it.each([[0,4], [1,3], [3,1]])("annonce le reste après %i transférées", (transferred, remaining) => {
+    const {stage, queues} = withTreatmentTransfer({...state, transferred}, true)
+    expect(stage).toBe("TO_TRANSFER")
+    expect(queues).toEqual({TO_CONTROL:0,TO_PACK:0,TO_STOCK:0,TO_TRANSFER:remaining})
+  })
+  it("conserve l’étape lisible dans les anciens clients et déduit le stock final", () => {
+    const result = withTreatmentTransfer({...state, stocked:1}, false)
+    expect(result.stage).toBe("TO_CONTROL")
+    expect(result.queues).toMatchObject({TO_TRANSFER:3})
+    expect(state.queues).not.toHaveProperty("TO_TRANSFER")
+  })
+  it.each([{...state,stage:"DONE" as const}, {...state,stage:"BLOCKED" as const},
+    {...state,subcontract:null}, {...state,subcontract:{linked:false}}, {...state,accepted:0},
+    {...state,queues:{...state.queues,TO_CONTROL:1}}, {...state,transferred:4}, {...state,stocked:4}])(
+    "ne propose aucun transfert sans ligne prête", line => expect(withTreatmentTransfer(line,true)).toEqual(line)
+  )
+})

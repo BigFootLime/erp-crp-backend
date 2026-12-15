@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 import { beforeAll, beforeEach, afterAll, describe, expect, it } from 'vitest';
-import { ASSEMBLY_PURCHASED_REQUIREMENTS_SQL } from '../module/commande-client/domain/assembly-purchased-requirements.sql';
+import { ASSEMBLY_PURCHASED_REQUIREMENTS_SQL, EXISTING_ASSEMBLY_REQUIREMENTS_SQL } from '../module/commande-client/domain/assembly-purchased-requirements.sql';
 
 const url = process.env.CERP_ASSEMBLY_SCOPE_PG_URL;
 if (url && (process.env.CERP_E2E_ISOLATED !== '1' || new URL(url).pathname !== '/assembly_purchase_scope_1152')) {
@@ -19,8 +19,8 @@ describe.skipIf(!url)('assembly purchase version scope — real isolated Postgre
     await db.query('BEGIN');
     await db.query(`
       CREATE TABLE public.articles(id uuid PRIMARY KEY,code text,designation text);
-      CREATE TABLE public.pieces_techniques_achats(id uuid PRIMARY KEY,piece_technique_id uuid,piece_technique_version_id uuid,article_id uuid,nom text,quantite numeric);
-      CREATE TABLE public.pieces_techniques_nomenclature(id uuid PRIMARY KEY,parent_piece_technique_id uuid,parent_piece_technique_version_id uuid,child_article_id uuid,designation text,quantite numeric);
+      CREATE TABLE public.pieces_techniques_achats(id uuid PRIMARY KEY,piece_technique_id uuid,piece_technique_version_id uuid,article_id uuid,nom text,quantite numeric,type_achat text NOT NULL DEFAULT 'COMPOSANT_CATALOGUE');
+      CREATE TABLE public.pieces_techniques_nomenclature(id uuid PRIMARY KEY,parent_piece_technique_id uuid,parent_piece_technique_version_id uuid,child_article_id uuid,designation text,quantite numeric,child_piece_technique_id uuid);
     `);
     await db.query("INSERT INTO public.articles VALUES($1,'RAW','Raw stock'),($2,'TR','Treatment')", [id(101),id(102)]);
     await db.query('SAVEPOINT empty_requirements');
@@ -28,16 +28,33 @@ describe.skipIf(!url)('assembly purchase version scope — real isolated Postgre
   beforeEach(async () => { await db.query('ROLLBACK TO SAVEPOINT empty_requirements'); });
   afterAll(async () => { await db.query('ROLLBACK'); await db.end(); });
 
-  it('counts only current-version material and treatment, excluding two obsolete versions and legacy purchases', async () => {
+  it('keeps prior current-version material and treatment visible for reconciliation, excluding two obsolete versions and legacy purchases', async () => {
     await purchase(201,1,11,110.5); await purchase(202,1,11,1,102);
     await purchase(203,1,12,110.5); await purchase(204,1,12,1,102);
     await purchase(205,1,13,1,102); await purchase(206,1,null,110);
-    const result = (await read()).rows;
+    await db.query("UPDATE public.pieces_techniques_achats SET type_achat=CASE article_id WHEN $1::uuid THEN 'MATIERE' ELSE 'TRAITEMENT' END",[id(101)]);
+    const result = (await db.query<RequirementRow>(EXISTING_ASSEMBLY_REQUIREMENTS_SQL, [[id(1)],[id(11)]])).rows;
+    expect((await read()).rows).toHaveLength(0);
     expect(result.map(r => r.source_line_id)).toEqual([id(201),id(202)]);
     expect(result.map(r => r.quantity_per_parent * 4)).toEqual([442,4]);
     expect(result.every(r => r.parent_piece_technique_version_id === id(11))).toBe(true);
   });
-  it('keeps the legacy-only material of another piece without importing its old-version purchases', async () => {
+  it('leaves the raw bar to cutting, preserving purchases and explicit BOM stock independently', async () => {
+    await purchase(201,1,11,25); await purchase(202,1,11,2); await purchase(203,1,11,3);
+    await purchase(204,1,null,100);
+    await db.query("UPDATE public.pieces_techniques_achats SET type_achat=CASE id WHEN $1::uuid THEN 'MATIERE' WHEN $2::uuid THEN 'VISSERIE' ELSE 'COMPOSANT_CATALOGUE' END", [id(201),id(202)]);
+    await db.query('INSERT INTO public.pieces_techniques_nomenclature VALUES($1,$2,$3,$4,$5,$6)', [id(301),id(1),id(11),id(101),'Explicit component',1]);
+    expect((await read()).rows.map(r => [r.source_kind,r.source_line_id])).toEqual([['BOM',id(301)],['PURCHASE',id(202)],['PURCHASE',id(203)]]);
+  });
+  it.each(['MATIERE','TRAITEMENT','SOUS_TRAITANCE','CONSOMMABLE','CERTIFICAT','DIVERS'])(
+    'does not block production on a non-component purchase (%s), even when a legacy component has the same article',
+    async (kind) => {
+      await purchase(201,1,11,4); await purchase(202,1,null,100);
+      await db.query('UPDATE public.pieces_techniques_achats SET type_achat=$1 WHERE id=$2',[kind,id(201)]);
+      expect((await read()).rows).toHaveLength(0);
+    },
+  );
+  it('keeps the legacy-only component of another piece without importing its old-version purchases', async () => {
     await purchase(201,1,12,999); await purchase(202,1,null,1);
     expect((await read()).rows.map(r => [r.source_line_id,r.quantity_per_parent])).toEqual([[id(202),1]]);
   });

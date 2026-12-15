@@ -3,7 +3,7 @@ import { SUBCONTRACT_QUARANTINE_STOCK } from "../../receptions/repository/receip
 
 type Edge = { predecessor: string; successor: string };
 type Transfer = { operation_id: string; successor_operation_id: string; subcontract_origin_id: string; effective: number };
-type Scope = { nc_id: string; operation_id: string; origin_id: string };
+type Scope = { nc_id: string; operation_id: string; origin_id: string; other_origin_ids?: string[] };
 
 // A supplier NC remains open on the segregated lot. It can only be scoped
 // away from operations reached by an effective release of the good pieces.
@@ -17,7 +17,8 @@ export function allowedAfterSorting(
     if (matches.length !== 1) return new Set();
     const scope = matches[0];
     const reachable = new Set(transfers.filter(row => row.operation_id === scope.operation_id &&
-      row.subcontract_origin_id === scope.origin_id && row.effective > 0 &&
+      row.effective > 0 && (row.subcontract_origin_id === scope.origin_id ||
+        scope.other_origin_ids?.includes(row.subcontract_origin_id)) &&
       dependencies.some(edge => edge.predecessor === row.operation_id && edge.successor === row.successor_operation_id))
       .map(row => row.successor_operation_id));
     // Set iteration visits newly discovered successors, even with a non-linear route.
@@ -37,8 +38,14 @@ export async function allowedAfterSortingTx(
   tx: Pick<PoolClient, "query">, ofId: number, openIds: string[], transfers: Transfer[], dependencies: Edge[],
 ) {
   if (!openIds.length || !transfers.some(transfer => transfer.effective > 0)) return new Set<string>();
+  // Transfers are capped by the quantity actually released for each return.
+  // A wholly rejected return cannot supply one, but another verified return
+  // on this same package can. Do not waive any OF or operation hold.
   const { rows } = await tx.query<Scope>(`
-    SELECT nc.id::text AS nc_id, nc.of_operation_id::text AS operation_id, origin.id::text AS origin_id
+    SELECT nc.id::text AS nc_id, nc.of_operation_id::text AS operation_id, origin.id::text AS origin_id,
+           ARRAY(SELECT other.id::text FROM public.reception_subcontract_origins other
+                 WHERE other.package_id=origin.package_id AND other.id<>origin.id
+                   AND other.id=ANY($4::uuid[])) AS other_origin_ids
       FROM public.non_conformity nc
       JOIN public.reception_processing_events e ON e.receipt_line_id=nc.reception_ligne_id
         AND e.event_type=$3 AND e.details->>'nonConformityId'=nc.id::text
@@ -49,7 +56,7 @@ export async function allowedAfterSortingTx(
         AND line.lot_id::text=e.details->>'sourceLotId' AND line.lot_id<>nc.lot_id
       JOIN public.reception_subcontract_origins origin ON origin.receipt_line_id=line.id
         AND origin.id::text=e.details->>'originId' AND origin.issue_event_id::text=e.details->>'sourceIssueId'
-        AND origin.quantity>nc.qty AND e.details->'quantityGood'=to_jsonb(origin.quantity-nc.qty)
+        AND origin.quantity>=nc.qty AND e.details->'quantityGood'=to_jsonb(origin.quantity-nc.qty)
       JOIN public.subcontract_work_packages p ON p.id=origin.package_id AND p.of_operation_id=nc.of_operation_id
       JOIN public.commande_fournisseur_ligne purchase ON purchase.id=p.supplier_order_line_id
       JOIN public.commande_fournisseur cf ON cf.id=purchase.commande_id AND cf.fournisseur_id=nc.fournisseur_id
@@ -69,10 +76,12 @@ export async function allowedAfterSortingTx(
             AND verified.details->>'nonConformityId'=nc.id::text AND verified.details->>'proofStatus' IN ('VERIFIED','NOT_APPLICABLE')
             AND verified.details->>'movementId'=m.id::text AND verified.details->>'verdict'='NON_CONFORME'
             AND verified.details->>'sourceIssueId'=origin.issue_event_id::text
-            AND verified.details->'goodAppearanceConfirmed'='true'::jsonb
+            AND (verified.details->'goodAppearanceConfirmed'='true'::jsonb
+              OR (origin.quantity=nc.qty AND verified.details->'goodAppearanceConfirmed'='false'::jsonb))
             AND verified.details->'quantityGood'=e.details->'quantityGood'
             AND verified.details->'quantityIsolated'=e.details->'quantityIsolated')
-  `, [ofId, openIds, SUBCONTRACT_QUARANTINE_STOCK]);
+  `, [ofId, openIds, SUBCONTRACT_QUARANTINE_STOCK,
+    transfers.filter(row => row.effective > 0).map(row => row.subcontract_origin_id)]);
   return allowedAfterSorting(openIds, rows, transfers, dependencies);
 }
 

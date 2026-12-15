@@ -31,9 +31,9 @@ describe.skipIf(!url)('assembly BOM scope — real isolated PostgreSQL', () => {
       VALUES(1,$1,$2,NULL,NULL,4,1,0,1),(2,$3,$4,1,$5,4,1,1,1),(3,$6,$7,1,$8,4,1,1,1)`,
     [id(1),id(11),id(2),id(12),id(31),id(3),id(13),id(32)]);
     await db.query(`INSERT INTO public.of_component_requirements
-      (id,consuming_of_id,component_of_id,structure_path,required_qty,shortage_qty)
-      VALUES($1,1,2,$2,4,4),($3,1,3,$4,4,4)`,
-    [id(41),`workbench/1/${id(31)}`,id(42),`workbench/1/${id(32)}`]);
+      (id,consuming_of_id,component_of_id,structure_path,required_qty,shortage_qty,component_article_id,component_piece_technique_id,component_piece_technique_version_id,parent_piece_technique_version_id)
+      VALUES($1,1,2,$2,4,4,$5,$6,$7,$11),($3,1,3,$4,4,4,$8,$9,$10,$11)`,
+    [id(41),`workbench/1/${id(31)}`,id(42),`workbench/1/${id(32)}`,id(102),id(2),id(12),id(103),id(3),id(13),id(11)]);
   }
   const states = async () => ({
     children: (await db.query('SELECT id::int,statut,quantite_lancee::float8 AS qty FROM public.ordres_fabrication WHERE parent_of_id=1 ORDER BY id')).rows,
@@ -45,11 +45,15 @@ describe.skipIf(!url)('assembly BOM scope — real isolated PostgreSQL', () => {
     await db.query(`
       CREATE TABLE public.articles(id uuid PRIMARY KEY,code text,designation text);
       CREATE TABLE public.pieces_techniques(id uuid PRIMARY KEY,article_id uuid,code_piece text,designation text,version_number int DEFAULT 1,deleted_at timestamptz);
-      CREATE TABLE public.piece_technique_versions(id uuid PRIMARY KEY,piece_technique_id uuid,statut text DEFAULT 'APPLICABLE',date_effet date,version_interne int DEFAULT 1,is_current boolean DEFAULT true,created_at timestamptz DEFAULT now(),assembly_supply_strategy text DEFAULT 'MAKE_TO_ORDER');
+      CREATE TABLE public.piece_technique_versions(id uuid PRIMARY KEY,piece_technique_id uuid,statut text DEFAULT 'APPLICABLE',date_effet date,version_interne int DEFAULT 1,is_current boolean DEFAULT true,created_at timestamptz DEFAULT now(),manufacturing_mode text,assembly_supply_strategy text DEFAULT 'MAKE_TO_ORDER');
       CREATE TABLE public.pieces_techniques_nomenclature(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),parent_piece_technique_id uuid,parent_piece_technique_version_id uuid,child_piece_technique_id uuid,child_piece_technique_version_id uuid,child_article_id uuid,quantite numeric,rang int,repere text,designation text,UNIQUE(parent_piece_technique_id,rang));
-      CREATE TABLE public.pieces_techniques_achats(id uuid,piece_technique_id uuid,piece_technique_version_id uuid,article_id uuid,nom text,quantite numeric);
-      CREATE TABLE public.ordres_fabrication(id bigint PRIMARY KEY,piece_technique_id uuid,piece_technique_version_id uuid,technical_preparation jsonb DEFAULT '{}',client_id text,commande_id bigint,commande_ligne_id bigint,affaire_id bigint,root_of_id bigint,generation_level int,quantity_cumulative numeric,quantite_lancee numeric,statut text DEFAULT 'BROUILLON',technical_snapshot_sha256 text,parent_of_id bigint,source_bom_line_id uuid,updated_at timestamptz DEFAULT now(),updated_by int,technical_readiness text,technical_submitted_at timestamptz,technical_submitted_by int);
-      CREATE TABLE public.of_component_requirements(id uuid PRIMARY KEY,consuming_of_id bigint,component_of_id bigint,status text DEFAULT 'OPEN',structure_path text,required_qty numeric,shortage_qty numeric,old_reserved_qty numeric DEFAULT 0,new_reserved_qty numeric DEFAULT 0,updated_at timestamptz DEFAULT now());
+      CREATE TABLE public.pieces_techniques_achats(id uuid,piece_technique_id uuid,piece_technique_version_id uuid,article_id uuid,nom text,quantite numeric,type_achat text);
+      CREATE TABLE public.ordres_fabrication(id bigint PRIMARY KEY,piece_technique_id uuid,piece_technique_version_id uuid,technical_preparation jsonb DEFAULT '{}',client_id text,commande_id bigint,commande_ligne_id bigint,affaire_id bigint,root_of_id bigint,generation_level int,quantity_cumulative numeric,quantite_lancee numeric,statut text DEFAULT 'BROUILLON',technical_snapshot_sha256 text,parent_of_id bigint,source_bom_line_id uuid,updated_at timestamptz DEFAULT now(),updated_by int,technical_readiness text,technical_submitted_at timestamptz,technical_submitted_by int,structure_path text,article_id uuid);
+      CREATE TABLE public.of_component_requirements(id uuid PRIMARY KEY,consuming_of_id bigint,component_of_id bigint,status text DEFAULT 'OPEN',structure_path text,required_qty numeric,shortage_qty numeric,old_reserved_qty numeric DEFAULT 0,new_reserved_qty numeric DEFAULT 0,updated_at timestamptz DEFAULT now(),
+         component_kind text DEFAULT 'FABRICATED',component_piece_technique_id uuid,component_piece_technique_version_id uuid,
+         component_article_id uuid,parent_piece_technique_version_id uuid,quantity_per_parent numeric DEFAULT 1,
+         action text DEFAULT 'CREATE_CHILD_OF',purchase_requirement jsonb);
+      CREATE TABLE public.of_stock_reuse_decisions(of_id bigint,reservation_id uuid,disposition text,quantity numeric);
       CREATE TABLE public.stock_reservations(id uuid,of_id bigint,of_component_requirement_id uuid,status text,qty_reserved numeric,lot_id uuid);
       CREATE TABLE public.of_receipts(of_id bigint,lot_id uuid);
     `);
