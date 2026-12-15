@@ -293,6 +293,10 @@ describe("commande creation mechanical seam proof", () => {
     const physicalComponents = normalizeReturnPosition(facade, "candidate", 10);
     const actualStatements = statementTexts(normalizeReturnPosition(physicalComponents, "allocation", 8));
     const reviewed: Array<[string,string|null,string]> = [
+      // Account for held return stock in both the stock-level and the delivery-batch queries.
+      ["import { RETURN_AWARE_STOCK_SQL } from \"../../stock/repository/customer-return-availability.sql\";",null,"ffd7b46745bf0e6529ffc3ab293e8062a7fc681860892379f9a1cfa7b0b0ca03"],
+      ["async function loadAvailableQtyByArticle","f1a6548e9157e26a5a25edf82c8300adb48f8fc3db78bb00f9e504b49706201a","659a4642d0e2ecbba256928d70bcc0695c2a554d56229dcac4be0e0db73454c4"],
+      ["async function loadScopedDeliveryStockCandidates","ee4dcfb6cca60d1bd7ae5a0cbea4d685fc07a207e07f73794fa13b0ba4ec945b","c9f440da442f054d469da72a3e05620cb14eedd43cb1760cfa9cd53f0181b9e5"],
       ["import { deliveryStrategy, describeDelivery, planDeliveryGroups } from \"../domain/commande-delivery-groups\";", null, "965356a94abc45a091af57768de4aaa2d9e962074215ed76d15a2e363b15c9b8"],
       ["async function listCommandeToAffaireMappings", "eee7ff1632d32bcd9370ca0576774300958279c4c68ced20fc07c32efff89acd", "21fdce06fdd1edd687fbf836649f8081f692283b6e708bf0d7f183367147fc98"],
       ["async function readLaunchDeliveries", null, "42a846fa787e5fb97143d8eb903bca4d7681ec3a15380c249a56457ea5eba348"],

@@ -1,3 +1,4 @@
+import { RETURN_AWARE_STOCK_SQL } from "../../stock/repository/customer-return-availability.sql";
 import crypto from "node:crypto";
 import { ASSEMBLY_PURCHASED_REQUIREMENTS_SQL } from "./assembly-purchased-requirements.sql";
 
@@ -114,7 +115,7 @@ async function ensureAvailability(
             CASE WHEN lot.origin_stock_scope = 'OLD' THEN 'OLD'
                  ELSE COALESCE(lot.source_scope, lot.stock_scope, warehouse.stock_scope, 'NEW') END AS stock_scope,
             COALESCE(sum(availability.qty_available), 0)::float8 AS qty_available
-       FROM public.v_stock_availability_225 availability
+       FROM ${RETURN_AWARE_STOCK_SQL} availability
        JOIN public.warehouses warehouse ON warehouse.id = availability.warehouse_id
        JOIN public.lots lot ON lot.id = availability.lot_id
       WHERE availability.article_id = ANY($1::uuid[])

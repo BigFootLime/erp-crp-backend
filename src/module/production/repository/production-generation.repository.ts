@@ -4,6 +4,7 @@
 // commande #168 : aucun second moteur.
 
 import { applicableBomScopeSql } from "../../pieces-techniques/repository/bom-version-scope.sql";
+import { RETURN_AWARE_PREVIEW_LEVELS_SQL } from "../../stock/repository/customer-return-preview.sql";
 import crypto from "node:crypto";
 
 import pool from "../../../config/database";
@@ -250,10 +251,10 @@ export async function repoPreviewOfGeneration(params: {
     if (articleIds.length > 0) {
       const stockRes = await client.query<{ article_id: string; available: number }>(
         `
-          SELECT article_id::text AS article_id, COALESCE(SUM(qty_total - qty_reserved), 0)::float8 AS available
-          FROM public.stock_levels
-          WHERE article_id = ANY($1::uuid[])
-          GROUP BY article_id
+          SELECT sl.article_id::text AS article_id, COALESCE(SUM(sl.usable_qty), 0)::float8 AS available
+          FROM ${RETURN_AWARE_PREVIEW_LEVELS_SQL} sl
+          WHERE sl.article_id = ANY($1::uuid[])
+          GROUP BY sl.article_id
         `,
         [articleIds]
       );

@@ -1,3 +1,4 @@
+import { RETURN_AWARE_STOCK_SQL } from "../../stock/repository/customer-return-availability.sql";
 import crypto from "node:crypto"
 import type { PoolClient } from "pg"
 
@@ -126,7 +127,7 @@ async function readStockContexts(
          SELECT SUM(v.qty_on_hand) AS qty_on_hand,
                 SUM(v.qty_reserved) AS qty_reserved,
                 SUM(v.qty_available) AS qty_available
-         FROM public.v_stock_availability_225 v
+         FROM ${RETURN_AWARE_STOCK_SQL} v
          WHERE v.stock_level_id = sl.id
        ) av ON TRUE
        WHERE ${where.join(" AND ")}

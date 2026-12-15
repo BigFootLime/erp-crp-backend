@@ -1,3 +1,4 @@
+import { RETURN_AWARE_STOCK_SQL } from "./customer-return-availability.sql";
 import { pieceClientCodeSql } from "./stock-article-projection";
 import { tableColumnExists } from "./stock-schema.repository";
 import { resolveNewSubcontractIdentity, syncSubcontractDefinitionTx } from "./article-subcontract-definition.repository";
@@ -475,7 +476,7 @@ function articleSortColumn(sortBy: ListArticlesQueryDTO["sortBy"]): string {
     case "qty_available":
       return "COALESCE(bs.qty_available, 0)";
     case "available_lots_count":
-      return "COALESCE(lots_available.available_lots_count, 0)";
+      return "COALESCE(bs.available_lots_count, 0)";
     case "updated_at":
     default:
       return "a.updated_at";
@@ -747,7 +748,7 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       COALESCE(bs.qty_available, 0)::float8 AS qty_available,
       COALESCE(bs.qty_reserved, 0)::float8 AS qty_reserved,
       COALESCE(bs.qty_total, 0)::float8 AS qty_total,
-      COALESCE(lots_available.available_lots_count, 0)::int AS available_lots_count,
+      COALESCE(bs.available_lots_count, 0)::int AS available_lots_count,
       COALESCE(bs.locations_count, 0)::int AS locations_count,
       a.updated_at::text AS updated_at,
       a.created_at::text AS created_at
@@ -783,18 +784,13 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       SELECT
         article_id::text AS article_id,
         COUNT(*)::int AS locations_count,
+        COUNT(DISTINCT lot_id) FILTER (WHERE qty_available > 0)::int AS available_lots_count,
         COALESCE(SUM(qty_available), 0)::float8 AS qty_available,
         COALESCE(SUM(qty_reserved), 0)::float8 AS qty_reserved,
         COALESCE(SUM(qty_total), 0)::float8 AS qty_total
-      FROM public.v_stock_availability_225
+      FROM ${RETURN_AWARE_STOCK_SQL} stock_by_article
       GROUP BY article_id
     ) bs ON bs.article_id = a.id::text
-    LEFT JOIN (
-      SELECT article_id::text AS article_id, COUNT(DISTINCT lot_id)::int AS available_lots_count
-      FROM public.v_stock_availability_225
-      WHERE lot_id IS NOT NULL AND qty_available > 0
-      GROUP BY article_id
-    ) lots_available ON lots_available.article_id = a.id::text
     LEFT JOIN LATERAL (
       SELECT array_agg(acl.category_code ORDER BY acl.is_primary DESC, acl.category_code ASC)::text[] AS categories
       FROM public.article_category_link acl
@@ -963,7 +959,7 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
          COALESCE(bs.qty_available, 0)::float8 AS qty_available,
          COALESCE(bs.qty_reserved, 0)::float8 AS qty_reserved,
          COALESCE(bs.qty_total, 0)::float8 AS qty_total,
-         COALESCE(lots_available.available_lots_count, 0)::int AS available_lots_count,
+         COALESCE(bs.available_lots_count, 0)::int AS available_lots_count,
          COALESCE(bs.locations_count, 0)::int AS locations_count,
          a.updated_at::text AS updated_at,
          a.created_at::text AS created_at
@@ -995,18 +991,13 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
          SELECT
            article_id::text AS article_id,
            COUNT(*)::int AS locations_count,
+           COUNT(DISTINCT lot_id) FILTER (WHERE qty_available > 0)::int AS available_lots_count,
            COALESCE(SUM(qty_available), 0)::float8 AS qty_available,
            COALESCE(SUM(qty_reserved), 0)::float8 AS qty_reserved,
            COALESCE(SUM(qty_total), 0)::float8 AS qty_total
-        FROM public.v_stock_availability_225
+        FROM ${RETURN_AWARE_STOCK_SQL} stock_by_article
         GROUP BY article_id
       ) bs ON bs.article_id = a.id::text
-      LEFT JOIN (
-        SELECT article_id::text AS article_id, COUNT(DISTINCT lot_id)::int AS available_lots_count
-        FROM public.v_stock_availability_225
-        WHERE lot_id IS NOT NULL AND qty_available > 0
-        GROUP BY article_id
-      ) lots_available ON lots_available.article_id = a.id::text
       LEFT JOIN LATERAL (
         SELECT array_agg(acl.category_code ORDER BY acl.is_primary DESC, acl.category_code ASC)::text[] AS categories
         FROM public.article_category_link acl
@@ -1314,7 +1305,7 @@ export async function repoListAvailableArticleLots(
   if (!exists.rows[0]?.ok) return null;
   const offset = (filters.page - 1) * filters.limit;
   const base = `
-    FROM public.v_stock_availability_225 v
+    FROM ${RETURN_AWARE_STOCK_SQL} v
     JOIN public.lots l ON l.id = v.lot_id
     LEFT JOIN public.emplacements e ON e.location_id = v.location_id
     LEFT JOIN public.magasins m ON m.id = e.magasin_id
