@@ -50,10 +50,11 @@ export async function saveTreatmentEstimate(input: TreatmentEstimateInput) {
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
       `treatment-estimate:${input.actorId}:${input.idempotencyKey}`,
     ]);
+    // The per-command advisory lock serializes retries. The journal is append-only.
     const replay = (
       await tx.query<{ request_hash: string; result: Record<string, unknown> }>(
         `SELECT request_hash,result FROM public.supplier_internal_treatment_estimate_commands
-         WHERE actor_id=$1 AND idempotency_key=$2 FOR UPDATE`,
+         WHERE actor_id=$1 AND idempotency_key=$2`,
         [input.actorId, input.idempotencyKey],
       )
     ).rows[0];

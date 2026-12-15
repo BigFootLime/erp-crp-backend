@@ -8,7 +8,7 @@ export type GeneratedRouteContract = {
   rbac: readonly string[];
 };
 
-export const GENERATED_ROUTE_SOURCE_SHA256 = "db26f5f2226df94ae6ae25d8ba4d48f9dd255f9c763d00217a6943ccaf8d991b";
+export const GENERATED_ROUTE_SOURCE_SHA256 = "fd1d546e074093c09e0546e9cc6dd0c6b1e8ae32d26624157c2370068d9708c2";
 export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
@@ -28269,7 +28269,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/subcontract-work-packages/{id}/cancel",
-    "source": "src/module/subcontract/subcontract.routes.ts:265",
+    "source": "src/module/subcontract/subcontract.routes.ts:274",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28285,7 +28285,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/subcontract-work-packages/{id}/close",
-    "source": "src/module/subcontract/subcontract.routes.ts:264",
+    "source": "src/module/subcontract/subcontract.routes.ts:273",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28317,7 +28317,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/subcontract-work-packages/{id}/issues",
-    "source": "src/module/subcontract/subcontract.routes.ts:241",
+    "source": "src/module/subcontract/subcontract.routes.ts:250",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28333,7 +28333,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/subcontract-work-packages/{id}/returns",
-    "source": "src/module/subcontract/subcontract.routes.ts:242",
+    "source": "src/module/subcontract/subcontract.routes.ts:251",
     "middleware": [
       "anonymous",
       "authenticateToken",

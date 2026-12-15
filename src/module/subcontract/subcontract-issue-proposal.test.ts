@@ -29,7 +29,7 @@ function fixture() {
     // This must never reach the DTO or be used as evidence.
     inventory: [{ lot: "foreign", available: 500, price: "SECRET_PRICE" }],
   } as unknown as IssueEvidence;
-  const context = { attached: true, material_origin_id: "mp" as string | null, supplier_material: false, line_qty: 5,
+  const context = { operation_status: "RUNNING", attached: true, material_origin_id: "mp" as string | null, supplier_material: false, line_qty: 5,
     of_id: 71, of_number: "OF-71", phase: 30, label: "Pliage", type: "SOUS_TRAITANCE", statut_ligne: "ACTIVE", order_status: "ENVOYEE" };
   const operation = { ...op, blockers: [] as { message: string }[] };
   const rows: IssueUsage[] = [];
@@ -175,6 +175,14 @@ describe("départ de la phase de gamme", () => {
     f.data.transfers[0].effective = 3;
     f.data.external[0].ofId = 82;
     expect((await f.read()).origins).toEqual([]);
+  });
+  it("signale une phase déjà clôturée sans départ au lieu de proposer un double envoi", async () => {
+    const f = fixture();
+    f.context.operation_status = "DONE";
+    f.operation.canStart = false;
+    expect(await f.read()).toMatchObject({ suggested_qty: 0, blocker: {
+      code: "OPERATION_NOT_READY", message: expect.stringContaining("sans départ enregistré"),
+    } });
   });
   it("respecte les contrôles qualité, sans perte de la lecture du dossier", async () => {
     const f = fixture();

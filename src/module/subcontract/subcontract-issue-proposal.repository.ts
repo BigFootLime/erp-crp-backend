@@ -15,6 +15,7 @@ type IssuePackage = {
   id: string; of_operation_id: string; supplier_order_line_id: string; qty_planned: number | string; unit: string; status: string;
 };
 type IssueContext = {
+  operation_status: string;
   flat_fee_max_qty?: number;
   of_id: number; of_number: string; phase: number; label: string;
   type: string; statut_ligne: string; order_status: string;
@@ -80,7 +81,7 @@ export async function readIssueProposalTx(
   tx: PoolClient, p: IssuePackage, writing: boolean, flowInstalled: boolean,
 ): Promise<IssueProposal> {
   const row = (await tx.query<IssueContext>(`
-    SELECT op.of_id::int, o.numero AS of_number, op.phase::int, op.designation AS label,
+    SELECT op.of_id::int, o.numero AS of_number, op.phase::int, op.designation AS label, op.status AS operation_status,
       l.type, l.statut_ligne, cf.statut AS order_status,
       GREATEST(0,l.quantite-COALESCE(l.qty_annulee,0))::float8 AS line_qty,
       CASE WHEN l.quantite=1 AND $3::boolean THEN public.subcontract_flat_fee_limit(l.id,op.id)::float8
@@ -135,6 +136,9 @@ export async function readIssueProposalTx(
     }
     if (proposal.remaining_qty < 1)
       return blockIssue(proposal, "SUBCONTRACT_OVER_ISSUE", "La quantité du dossier a déjà été envoyée.");
+    if (row.operation_status === "DONE" && proposal.issued_qty === 0)
+      return blockIssue(proposal, "OPERATION_NOT_READY",
+        "Phase clôturée sur l’OF sans départ enregistré. Vérifiez les quantités déclarées sur la phase avant de corriger le dossier. Aucun nouvel envoi possible.");
     if (!operation.canStart) return blockIssue(proposal, "OPERATION_NOT_READY",
       operation.blockers[0]?.message ?? "Vérifiez les prérequis de cette phase avant le départ.");
     if (!evidence.upstream.length) return blockIssue(proposal, "SUBCONTRACT_PREDECESSOR_REQUIRED",

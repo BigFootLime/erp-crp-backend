@@ -2988,6 +2988,11 @@ export async function repoConvertDevisToCommande(
     const created = await repoCreateCommande(input, []);
     createdId = created.id;
   } catch (err) {
+    const { code, constraint } = getPgErrorInfo(err);
+    if (code === "23505" && constraint === "pieces_techniques_code_piece_uniq") {
+      throw new HttpError(409, "DEVIS_PIECE_REFERENCE_CONFLICT",
+        "Une pièce technique porte déjà cette référence. Vérifiez la pièce et le client avant de corriger la référence ou de rattacher la pièce existante.");
+    }
     if (err instanceof HttpError && err.code === "DEVIS_ALREADY_CONVERTED") {
       // Course concurrente : une autre transaction a converti ce devis pendant la nôtre.
       const winner = await findExisting();

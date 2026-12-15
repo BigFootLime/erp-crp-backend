@@ -79,6 +79,13 @@ async function main() {
     const previous = (await database.query("SELECT key,enabled FROM public.app_feature_flags WHERE key IN ('PRODUCTION_WORKBENCH','PRODUCTION_CONSOLIDATION','PRODUCTION_MATERIAL_WORKFLOW') ORDER BY key")).rows;
     const { evaluateOfPreparation, repoSavePreparationDecisions } = require("../../src/module/production/repository/production-preparation.repository.ts");
     const fixture = await seedProductionWorkbenchFixture();
+    // This synthetic work order consumes a bar. Its one operation must be
+    // cutting before the preparation is validated and frozen.
+    const cutting = await database.query(
+      "UPDATE public.pieces_techniques_operations SET type_operation='DECOUPE',designation='Découpe' WHERE gamme_id=$1 AND phase=10 AND type_operation='FRAISAGE'",
+      [fixture.gamme],
+    );
+    if (cutting.rowCount !== 1) throw Error("Expected one synthetic cutting operation");
     const settings = (await database.query("SELECT workshop_calendar_id FROM public.planning_central_settings WHERE singleton")).rows[0];
     if (!settings) throw Error("Workbench fixture requires isolated planning settings");
     const previousWorkshopCalendarId = settings.workshop_calendar_id;
