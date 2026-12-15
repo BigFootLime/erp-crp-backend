@@ -4828,6 +4828,7 @@ export async function persistAndReserveAssemblyComponents(
         await assertOperationalLotQualityEligibility({
           client: db,
           lotId: candidate.lot_id,
+          stockBatchId: candidate.stock_batch_id,
           qty: quantity,
           purpose: "RESERVE",
         });
@@ -5147,6 +5148,7 @@ export async function reserveCommandeStockForLaterDelivery(
       await assertOperationalLotQualityEligibility({
         client: db,
         lotId: allocation.lot_id,
+        stockBatchId: allocation.stock_batch_id,
         qty: allocation.quantity,
         purpose: "RESERVE",
       });

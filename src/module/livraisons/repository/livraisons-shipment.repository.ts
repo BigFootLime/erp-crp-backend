@@ -917,6 +917,7 @@ export async function prepareLivraisonInTransaction(
       await assertOperationalLotQualityEligibility({
         client,
         lotId: group.lot_id,
+          stockBatchId: group.stock_batch_id,
         qty: group.quantity,
         unit: group.unite,
         purpose: "RESERVE",

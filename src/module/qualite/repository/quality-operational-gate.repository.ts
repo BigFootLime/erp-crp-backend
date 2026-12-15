@@ -9,6 +9,7 @@ import type { PoolClient } from "pg";
 import { readSubcontractFinishedLotEvidence } from "../../receptions/repository/receipt-subcontract-stock-evidence";
 
 import { HttpError } from "../../../utils/httpError";
+import { assertCustomerReturnPosition } from "./customer-return-position";
 import {
   assertQualityEligibility,
   evaluateQualityEligibility,
@@ -54,6 +55,7 @@ async function inspectOperationalLotQualityEligibility(params: {
   client: Queryable;
   lotId: string;
   qty: number;
+  stockBatchId?: string | null;
   /** Physical movement/reservation unit when the caller has one. */
   unit?: string | null;
   purpose: QualityEligibilityPurpose;
@@ -351,6 +353,11 @@ async function inspectOperationalLotQualityEligibility(params: {
     qty_requested: target.qty_requested + alreadyCommittedQty,
   };
   const eligibility=evaluateQualityEligibility(evaluationTarget,params.purpose,at);
+  if (eligibility.allowed && lot.customer_return_quantity != null && params.qty > 0 && params.stockBatchId !== undefined) {
+    await assertCustomerReturnPosition(params.client, {
+      lotId: params.lotId, qty: params.qty, operation: "WITHDRAW", stockBatchId: params.stockBatchId,
+    }, { target, already_committed_qty: alreadyCommittedQty });
+  }
   return {
     eligibility,
     evaluationTarget,
@@ -374,7 +381,7 @@ async function inspectOperationalLotQualityEligibility(params: {
 export async function readOperationalLotQualityEligibility(params:{client:Queryable;lotId:string;qty:number;unit?:string|null;purpose:QualityEligibilityPurpose}){
   return inspectOperationalLotQualityEligibility({...params,lockRows:false});
 }
-export async function assertOperationalLotQualityEligibility(params:{client:Queryable;lotId:string;qty:number;unit?:string|null;purpose:QualityEligibilityPurpose}):Promise<OperationalQualityDecision>{
+export async function assertOperationalLotQualityEligibility(params:{client:Queryable;lotId:string;qty:number;stockBatchId?:string|null;unit?:string|null;purpose:QualityEligibilityPurpose}):Promise<OperationalQualityDecision>{
   const decision=await inspectOperationalLotQualityEligibility({...params,lockRows:true});
   assertQualityEligibility(decision.evaluationTarget,params.purpose,new Date(decision.evaluated_at));
   return {purpose:decision.purpose,target:decision.target,already_committed_qty:decision.already_committed_qty,evaluated_at:decision.evaluated_at,evidence:decision.evidence};

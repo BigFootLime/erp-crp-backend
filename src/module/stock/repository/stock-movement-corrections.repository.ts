@@ -8,6 +8,7 @@ import type { CompensateMovementBodyDTO, CreateMovementBodyDTO, CreateMovementLi
 import { assemblyComponentWithdrawalOwnsMovement } from "./assembly-component-movement-guard";
 import { consumableWithdrawalOwnsMovement } from "./consumable-movement-guard";
 import { customerReturnOwnsMovement, returnCompensationBlocker } from "./customer-return-guard";
+import { previewCustomerReturnTransfer } from "./customer-return-transfer";
 import { previewMaterialBarCompensationTx } from "./material-bar-compensation.repository";
 import { assertMaterialBarPostingInputs, readMaterialBarPostingScope, readMaterialBarTracking } from "./material-bar-posting.repository";
 import {
@@ -167,6 +168,7 @@ export async function repoPreviewMovement(
       before,
       after: calculateStockAvailability(afterInput),
     });
+    return mapping.location_type;
   };
 
   if (body.movement_type === "IN") {
@@ -183,8 +185,16 @@ export async function repoPreviewMovement(
     ) {
       throw new HttpError(400, "INVALID_MOVEMENT", "TRANSFER requires source and destination");
     }
-    await addImpact("SOURCE", first.src_magasin_id, first.src_emplacement_id, "OUT");
-    await addImpact("DESTINATION", first.dst_magasin_id, first.dst_emplacement_id, "IN");
+    const source = await addImpact("SOURCE", first.src_magasin_id, first.src_emplacement_id, "OUT");
+    const destination = await addImpact("DESTINATION", first.dst_magasin_id, first.dst_emplacement_id, "IN");
+    if (!blockers.length) {
+      try {
+        await previewCustomerReturnTransfer(db, { lotId, unit: first.unite ?? null, qty: totalQty, source, destination });
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        blockers.push({ code: error.code, message: error.message });
+      }
+    }
   } else if (body.movement_type === "ADJUST" || body.movement_type === "ADJUSTMENT") {
     if (first.direction === "IN") {
       if (!first.dst_magasin_id || !first.dst_emplacement_id) {
@@ -206,7 +216,7 @@ export async function repoPreviewMovement(
     if (!first.src_magasin_id || !first.src_emplacement_id) {
       throw new HttpError(400, "INVALID_MOVEMENT", `${body.movement_type} requires source`);
     }
-    await addImpact(
+    const source = await addImpact(
       "SOURCE",
       first.src_magasin_id,
       first.src_emplacement_id,
@@ -214,6 +224,14 @@ export async function repoPreviewMovement(
         ? "DEPRECIATE"
         : "OUT"
     );
+    if (body.movement_type === "OUT" && !blockers.length) {
+      try {
+        await previewCustomerReturnTransfer(db, { lotId, unit: first.unite ?? null, qty: totalQty, source, destination: "OUT" });
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        blockers.push({ code: error.code, message: error.message });
+      }
+    }
   }
 
   try {
