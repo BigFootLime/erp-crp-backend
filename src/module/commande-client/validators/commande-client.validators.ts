@@ -170,6 +170,8 @@ z.object({
     expected_version:z.number().int().positive().max(2147483646),idempotency_key:z.string().guid().transform(value=>value.toLowerCase())}).strict().optional().nullable(),
   creation_flow_version: commandeCreationFlowVersionSchema.optional().default(1),
   save_intent: z.enum(["DRAFT", "VALIDATE"]).optional().default("VALIDATE"),
+  return_line_ids: z.boolean().optional(),
+  expected_updated_at: z.string().min(1).max(128).optional(),
   numero: z.string().trim().min(1).optional(),
   client_id: z.string().trim().min(1).optional().nullable(),
   devis_id: z.coerce.number().int().positive().optional().nullable(),

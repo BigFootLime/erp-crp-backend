@@ -278,6 +278,8 @@ export type CreateCommandeInput = {
   source_devis_version_id?: number | null;
   creation_flow_version?: CommandeCreationFlowVersion;
   save_intent?: "DRAFT" | "VALIDATE";
+  return_line_ids?: boolean;
+  expected_updated_at?: string;
   officialize_preparatory_data?: boolean;
   date_commande?: string;
   contact_id?: string | null;

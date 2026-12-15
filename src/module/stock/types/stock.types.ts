@@ -392,6 +392,13 @@ export type StockLotListItem = {
   article_id: string;
   article_code: string;
   article_designation: string;
+  unit_code: string | null;
+  quantity_on_hand: number;
+  quantity_reserved: number;
+  qty_available: number;
+  qty_quarantine: number;
+  qty_blocked: number;
+  qty_depreciated: number;
   lot_code: string;
   lot_status: "LIBERE" | "EN_ATTENTE" | "QUARANTAINE" | "BLOQUE";
   lot_status_note: string | null;
@@ -409,9 +416,6 @@ export type StockLotDetail = StockLotListItem & {
   client_proprietaire_id?: string | null;
   owner_client_name?: string | null;
   material_properties?: Record<string, unknown>;
-  unit_code?: string;
-  quantity_on_hand?: number;
-  quantity_reserved?: number;
 };
 
 export type StockLotGenealogyEdge = {

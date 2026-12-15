@@ -33,8 +33,8 @@ export type CommandeCreationRepositoryDependencies<ContractCall, DocumentMove> =
   generateCommandeCode: (client: PoolClient, options: { client_code: string; date?: Date }) => Promise<string>;
   resolveIntercompanyDeliveryAddress: (client: PoolClient, input: CreateCommandeInput) => Promise<unknown>;
   repoCreateDropshipPurchaseOrderTx: (client: PoolClient, params: DropshipPurchaseOrderParams) => Promise<unknown>;
-  insertCommandeLignes: (client: PoolClient, commandeId: string, lignes: CreateCommandeInput["lignes"], options: InsertLinesOptions) => Promise<unknown>;
-  recordContractCall: (client: PoolClient, contractCall: ContractCall, commandeId: string, input: CreateCommandeInput) => Promise<unknown>;
+  insertCommandeLignes: (client: PoolClient, commandeId: string, lignes: CreateCommandeInput["lignes"], options: InsertLinesOptions) => Promise<number[]>;
+  recordContractCall: (client: PoolClient, contractCall: ContractCall, commandeId: string, input: CreateCommandeInput, lineIds: readonly number[]) => Promise<unknown>;
   insertCommandeEcheances: (client: PoolClient, commandeId: string, echeances: NonNullable<CreateCommandeInput["echeances"]>) => Promise<unknown>;
   insertCommandeDocuments: (client: PoolClient, commandeId: string, documents: UploadedDocument[], movedDocuments: DocumentMove[]) => Promise<unknown>;
   transitionLinkedDevisArticlesToValide: (client: PoolClient, commandeId: number, devisId: number | null | undefined) => Promise<unknown>;
@@ -90,8 +90,8 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
       ]);
     const commandeId = inserted.rows[0]?.id;
     if (!commandeId) throw new Error("Failed to create commande");
-    await insertCommandeLignes(client, commandeId, input.lignes, { officialize_preparatory_data: input.officialize_preparatory_data ?? false, commande_id_int: commandeIdInt, actor_user_id: actorUserId, creation_flow_version: input.creation_flow_version ?? 1, save_intent: "DRAFT", skip_sale_price_reference: orderType === "INTERNE" });
-    await recordContractCall(client, contractCall, commandeId, input);
+    const lineIds = await insertCommandeLignes(client, commandeId, input.lignes, { officialize_preparatory_data: input.officialize_preparatory_data ?? false, commande_id_int: commandeIdInt, actor_user_id: actorUserId, creation_flow_version: input.creation_flow_version ?? 1, save_intent: "DRAFT", skip_sale_price_reference: orderType === "INTERNE" });
+    await recordContractCall(client, contractCall, commandeId, input, lineIds);
     await insertCommandeEcheances(client, commandeId, input.echeances ?? []);
     await transitionLinkedDevisArticlesToValide(client, commandeIdInt, input.devis_id ?? null);
     await repoEnsureCommandeWorkflowCheckpoints(client, commandeIdInt, initialWorkflowStatus);
@@ -106,7 +106,7 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
     actorUserId: number | null,
     documents: UploadedDocument[] = [],
     movedDocuments: DocumentMove[] = [],
-  ): Promise<{ id: number; numero: string }> {
+  ): Promise<{ id: number; numero: string; ligne_ids?: number[] }> {
     let notifications: AppNotification[] = [];
       const contractCall=await prepareContractCall(client,input,actorUserId,documents);
 
@@ -219,7 +219,7 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
       const commandeId = ins.rows[0]?.id;
       if (!commandeId) throw new Error("Failed to create commande");
 
-      await insertCommandeLignes(client, commandeId, input.lignes, {
+      const lineIds = await insertCommandeLignes(client, commandeId, input.lignes, {
         officialize_preparatory_data: input.officialize_preparatory_data ?? false,
         commande_id_int: commandeIdInt,
         actor_user_id: actorUserId,
@@ -239,7 +239,7 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
           audit: { user_id: actorUserId, role: null, ip: null, user_agent: null, device_type: null, os: null, browser: null, path: null, page_key: "commandes", client_session_id: null },
         });
       }
-      await recordContractCall(client,contractCall,commandeId,input);
+      await recordContractCall(client,contractCall,commandeId,input,lineIds);
       await insertCommandeEcheances(client, commandeId, input.echeances ?? []);
       await insertCommandeDocuments(client, commandeId, documents, movedDocuments);
       await transitionLinkedDevisArticlesToValide(client, commandeIdInt, input.devis_id ?? null);
@@ -298,7 +298,7 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
         actorUserId: null,
       });
 
-      return { id: toInt(commandeId, "commande.id"), numero: numeroForInsert };
+      return { id: toInt(commandeId, "commande.id"), numero: numeroForInsert, ...(input.return_line_ids ? { ligne_ids: lineIds } : {}) };
   }
 
   return { repoCreateCommandeDraftTx, repoCreateCommandeNativeTx };
