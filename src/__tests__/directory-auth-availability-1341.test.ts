@@ -87,7 +87,7 @@ describe("directory authentication availability boundary (#1341)", () => {
 
     expect(response.status).toBe(401);
     expect(response.body.code).toBe("MFA_REQUIRED");
-    expect(console.warn).toHaveBeenCalledWith(JSON.stringify({ type: "directory_auth_failure", reason: "directory_session_rejected", status: 401 }));
+    expect(console.warn).toHaveBeenCalledWith(JSON.stringify({ type: "directory_auth_failure", reason: "directory_session_rejected", status: 401, rejection: "DIRECTORY_SESSION_STALE" }));
   });
 
   it("accepts a valid JWT after the directory validates it", async () => {

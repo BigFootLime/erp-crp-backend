@@ -4,11 +4,13 @@ import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  guardQuery: vi.fn(),
   connect: vi.fn(),
   query: vi.fn(),
 }));
 
 vi.mock("../config/database", () => ({
+  realtimeGuardPool: { query: mocks.guardQuery },
   default: {
     connect: mocks.connect,
     query: mocks.query,
@@ -386,6 +388,18 @@ describe("shared realtime control plane", () => {
       sequenceDefaultRemoved: true,
       constraintsValid: false,
     });
+  });
+
+  it("checks triggers independently of a busy pool without accepting missing checks", async () => {
+    const control = new PostgresRealtimeControlPlane();
+    mocks.guardQuery.mockResolvedValueOnce({ rows: [{ expected_count: 11, installed_count: 11 }] })
+      .mockResolvedValueOnce({ rows: [{ expected_count: 11, installed_count: 10 }] })
+      .mockRejectedValueOnce(new Error("guard unavailable"));
+    await expect(control.privilegedBackstopStatus()).resolves.toMatchObject({ installed: true });
+    await expect(control.privilegedBackstopStatus()).resolves.toMatchObject({ installed: false });
+    await expect(control.privilegedBackstopStatus()).rejects.toThrow("guard unavailable");
+    expect(mocks.query).not.toHaveBeenCalled();
+    expect(mocks.connect).not.toHaveBeenCalled();
   });
 
   it("invalidates every session epoch and the shared authorization epoch before backstop recovery", async () => {

@@ -7,6 +7,8 @@ export type Paginated<T> = {
 };
 
 export type HistoricalStockImport = {
+  article_code?: string;
+  stock_date?: string;
   article_id: string; lot_id: string; lot_code: string; movement_id: string;
   stock_trace_code: string; qr_payload: string; replayed: boolean;
   stock_batch_id?: string;

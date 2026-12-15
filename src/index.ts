@@ -3,7 +3,7 @@ import { assertDeploymentSecurity } from "./config/deployment-security";
 import crypto from "node:crypto";
 import { createServer } from "http";
 
-import pool from "./config/database";
+import pool, { realtimeGuardPool } from "./config/database";
 import { assertManagedDatabaseAtStartup, connectedTestInfo } from "./config/managed-database";
 import {initializeSharedDirectorySite} from './shared-directory/site-runtime';
 import { assertCompanyRuntimeAtStartup } from './module/entreprises/runtime/company-runtime.service';
@@ -120,7 +120,7 @@ async function start(): Promise<void> {
     httpServer,
     stopRealtime: shutdownRealtimeSocketServer,
     stopMaintenance: [backgroundLifecycle.stop],
-    closeDatabase: () => pool.end(),
+    closeDatabase: async () => { await Promise.all([pool.end(), realtimeGuardPool.end()]); },
     log: (type, fields) => logger.error(type, fields),
   }, shutdownTimeoutMs);
 

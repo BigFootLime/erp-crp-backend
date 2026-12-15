@@ -71,7 +71,7 @@ describe("company policy projection fixed runtime scope", () => {
     });
     const tx = { query: q };
     await synchronizeCompanyPolicy(
-      { connect: vi.fn(async () => tx) } as any,
+      { query: vi.fn(async () => ({rows:[]})), connect: vi.fn(async () => tx) } as any,
       { businessCompanyPolicy: vi.fn(async () => value) } as any,
       {
         session: "dir_" + "a".repeat(64),
@@ -161,7 +161,7 @@ describe("company policy projection fixed runtime scope", () => {
     const release = vi.fn();
     await expect(
       synchronizeCompanyPolicy(
-        { connect: vi.fn(async () => ({ query: q, release })) } as any,
+        { query: vi.fn(async () => ({rows:[]})), connect: vi.fn(async () => ({ query: q, release })) } as any,
         { businessCompanyPolicy: vi.fn(async () => value) } as any,
         {
           session: "dir_" + "a".repeat(64),
@@ -180,3 +180,14 @@ describe("company policy projection fixed runtime scope", () => {
     );
   });
 });
+
+it("validates each signed policy but skips the write transaction on exact matches", async () => {
+  const snapshot = policy()
+  const directory = {businessCompanyPolicy:vi.fn(async () => snapshot)}
+  const db = {query:vi.fn(async () => ({rows:[{matched:true}]})),connect:vi.fn()}
+  const params = {session:"dir_"+"a".repeat(64),profileId:profile,userId:7,site:snapshot.target_site,authorityId:authority,expectedCompanyId:company,expectedEnvironment:"cerp_test" as const}
+  await Promise.all(Array.from({length:8},()=>synchronizeCompanyPolicy(db as any,directory as any,params)))
+  expect(directory.businessCompanyPolicy).toHaveBeenCalledTimes(8)
+  expect(db.connect).not.toHaveBeenCalled()
+  expect(db.query).toHaveBeenCalledWith(expect.stringContaining("u.status='Active'"),[7,profile,company,"cerp_test",snapshot.target_site,1,1,1,snapshot.policy_hash])
+})
