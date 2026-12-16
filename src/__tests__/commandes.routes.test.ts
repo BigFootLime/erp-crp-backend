@@ -345,7 +345,7 @@ describe("/api/v1/commandes", () => {
       .mockResolvedValueOnce({
         rows: [{ sale_price_reference: 100, sale_price_currency: "EUR", sale_price_source: "CUSTOMER_ORDER" }],
       }) // lock reference sale price
-      .mockResolvedValueOnce({ rows: [] }) // INSERT commande_ligne
+      .mockResolvedValueOnce({ rows: [{ id: "12301" }] }) // INSERT commande_ligne
       .mockResolvedValueOnce({ rows: [] }) // INSERT documents_clients
       .mockResolvedValueOnce({ rows: [] }) // INSERT commande_documents
       .mockResolvedValueOnce({ rows: [] }); // COMMIT
@@ -1561,7 +1561,7 @@ describe("/api/v1/commandes", () => {
       .mockResolvedValueOnce({
         rows: [{ sale_price_reference: 100, sale_price_currency: "EUR", sale_price_source: "CUSTOMER_ORDER" }],
       }) // lock reference sale price
-      .mockResolvedValueOnce({ rows: [] }) // insert lignes
+      .mockResolvedValueOnce({ rows: [{ id: "45601" }] }) // insert lignes
       .mockResolvedValueOnce({ rows: [] }) // insert historique
       .mockResolvedValueOnce({ rows: [] }); // COMMIT
 

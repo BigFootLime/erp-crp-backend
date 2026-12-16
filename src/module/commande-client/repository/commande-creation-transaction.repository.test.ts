@@ -165,8 +165,8 @@ describe("commande creation mechanical seam proof", () => {
   const repositoryPath = path.join(process.cwd(), "src/module/commande-client/repository/commande-client.repository.ts");
   const ownerPath = path.join(process.cwd(), "src/module/commande-client/repository/commande-creation-transaction.repository.ts");
   const base = readHistoricalRepositoryFixture("commandeClientBeforeCreation");
-  const facade = readFileSync(repositoryPath, "utf8");
-  const owner = readFileSync(ownerPath, "utf8");
+  const facade = readFileSync(repositoryPath, "utf8").replace(/\r\n/g, "\n");
+  const owner = readFileSync(ownerPath, "utf8").replace(/\r\n/g, "\n");
 
   it("preserves both transactions with the reviewed pricing, eligibility and returned line ids", () => {
     const shippingEvent="...(input.shipping_fee_ht != null ? {shipping_fee_ht:input.shipping_fee_ht,shipping_fee_tax_rate_percent:input.shipping_fee_tax_rate_percent} : {})";
