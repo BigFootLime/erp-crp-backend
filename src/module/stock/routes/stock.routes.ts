@@ -50,6 +50,7 @@ import {
   listStockUnits,
   listStockArticleFamilies,
   getStockArticlesKpis,
+  getStockArticleMaterialFacets,
   getStockLot,
   getStockLotGenealogy,
   getStockMagasin,
@@ -189,6 +190,7 @@ router.post("/matiere-sous-etats", requireMatiereReferentialAccess, createStockM
 router.patch("/matiere-sous-etats/:id", requireMatiereReferentialAccess, updateStockMatiereSousEtat);
 router.get("/articles", requireStockCapability("read"), listStockArticles);
 router.get("/articles/kpis", requireStockCapability("read"), getStockArticlesKpis);
+router.get("/articles/material-facets", requireStockCapability("read"), getStockArticleMaterialFacets);
 router.get("/articles/code-preview", requireStockCapability("read"), previewStockArticleCode);
 // #164 — Aperçu AUTORITAIRE de la référence matière : même générateur que la création.
 router.post("/articles/material-code-preview", requireStockCapability("read"), previewMaterialArticleCode);

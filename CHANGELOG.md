@@ -1,5 +1,10 @@
 # Changelog
 
+## À livrer
+
+- Stock · La recherche des articles et l’export CSV reconnaissent les nuances et leurs normes, les états, les procédés et les dimensions en mm. Les huit filtres de colonne se combinent avant pagination.
+- `GET /stock/articles/material-facets` fournit les valeurs distinctes des fiches matière avec le droit de lecture du stock. La liste et l’export acceptent `nuance_id`, `etat_id`, `sous_etat_id`, `largeur_mm`, `epaisseur_mm`, `longueur_mm`, `hauteur_mm` et `diametre_mm`. Déployer l’API avant le Web. Aucune migration.
+
 ## 2.1.80 · 16 décembre 2026
 
 - Contrôle des réceptions concurrentes et des justificatifs. Correction des valeurs client, des prix à zéro et des dates de projet.
