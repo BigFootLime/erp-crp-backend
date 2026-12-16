@@ -8,7 +8,7 @@ export type IssueOrigin = {
   lot_id: string; lot_code: string; kind: "MATERIAL" | "TREATMENT";
   available_qty: number; phase: number; label: string;
 };
-type IssueBlocker = { code: string; message: string };
+type IssueBlocker = { code: string; message: string; control_operation?: IssuePhase };
 export type IssueProposal = {
   of_id: number; of_number: string; operation_id: string; phase: number; label: string;
   predecessors: IssuePhase[]; validated_qty: number; issued_qty: number; remaining_qty: number;

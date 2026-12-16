@@ -258,7 +258,7 @@ export async function seedArticleSheetSalePriceTx(
   tx: Queryable,
   input: { article_id: string; price: number; actor_user_id: number }
 ): Promise<void> {
-  if (!Number.isFinite(input.price) || input.price <= 0) return;
+  if (!Number.isFinite(input.price) || input.price < 0) return;
   await persistPriceChange(tx, {
     article_id: input.article_id,
     previous_price: null,

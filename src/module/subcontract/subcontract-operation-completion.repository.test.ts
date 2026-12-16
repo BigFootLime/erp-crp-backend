@@ -16,8 +16,24 @@ describe('external completion preserves revision and legacy scopes',()=>{
     expect(query.mock.calls.some(([sql])=>/\b(INSERT|UPDATE|DELETE)\b/.test(sql.replace('FOR UPDATE','')))).toBe(false);
   });
   it('requires explicit review instead of overwriting compensated legacy output',async()=>{
-    const query=vi.fn().mockResolvedValueOnce({rows:[base]}).mockResolvedValueOnce({rows:[]}).mockResolvedValueOnce({rows:[{id:'legacy'}]});
+    const query=vi.fn().mockResolvedValueOnce({rows:[base]}).mockResolvedValueOnce({rows:[]}).mockResolvedValueOnce({rows:[{id:'legacy'}]})
+      .mockResolvedValueOnce({rows:[{installed:true}]}).mockResolvedValueOnce({rows:[{reviewed:false}]});
     expect(await syncClosedSubcontractOperationTx({query} as unknown as PoolClient,'operation',1)).toBe(false);
-    expect(query).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenCalledTimes(5);
+    expect(query.mock.calls[4]).toEqual([expect.stringContaining('subcontract_local_output_reviewed'),['operation']]);
+  });
+  it('refuses to complete a legacy declaration before the review function is installed',async()=>{
+    const query=vi.fn().mockResolvedValueOnce({rows:[base]}).mockResolvedValueOnce({rows:[]}).mockResolvedValueOnce({rows:[{id:'legacy'}]})
+      .mockResolvedValueOnce({rows:[{installed:false}]});
+    expect(await syncClosedSubcontractOperationTx({query} as unknown as PoolClient,'operation',1)).toBe(false);
+    expect(query).toHaveBeenCalledTimes(4);
+    expect(query.mock.calls[3][0]).toContain('to_regprocedure');
+  });
+  it('still requires dispatch and receipt evidence when the erroneous quantity was fully reviewed',async()=>{
+    const query=vi.fn().mockResolvedValueOnce({rows:[base]}).mockResolvedValueOnce({rows:[]}).mockResolvedValueOnce({rows:[{id:'legacy'}]})
+      .mockResolvedValueOnce({rows:[{installed:true}]}).mockResolvedValueOnce({rows:[{reviewed:true}]}).mockResolvedValueOnce({rows:[{id:'undispatched'}]});
+    expect(await syncClosedSubcontractOperationTx({query} as unknown as PoolClient,'operation',1)).toBe(false);
+    expect(query).toHaveBeenCalledTimes(6);
+    expect(query.mock.calls[5][0]).toContain('subcontract_work_package_ledger');
   });
 });

@@ -28,8 +28,13 @@ async function inspectCompletion(tx: Db, operationId: string, inspectOnly: boole
     WHERE op.id=$1::uuid ${inspectOnly ? "" : "FOR UPDATE OF op,o"}`,[operationId,inspectOnly])).rows[0];
   if (!operation || !operation.active || operation.kind !== 'SOUS_TRAITANCE' || ['CANCELLED','BLOCKED'].includes(operation.status)) return null;
   if ((await tx.query('SELECT 1 FROM public.subcontract_operation_completions WHERE operation_id=$1::uuid',[operationId])).rows.length) return null;
-  // Even compensated legacy declarations need explicit review; don't rewrite history.
-  if ((await tx.query('SELECT 1 FROM public.production_quantity_declarations WHERE operation_id=$1::uuid LIMIT 1',[operationId])).rows.length) return null;
+  // A net zero, a generic compensation or a deployment without the audited
+  // review guard cannot substitute for explicit proof of a void local output.
+  if ((await tx.query('SELECT 1 FROM public.production_quantity_declarations WHERE operation_id=$1::uuid LIMIT 1',[operationId])).rows.length) {
+    const installed=await tx.query("SELECT to_regprocedure('public.subcontract_local_output_reviewed(uuid)') IS NOT NULL AS installed");
+    if (!installed.rows[0]?.installed || !(await tx.query("SELECT public.subcontract_local_output_reviewed($1::uuid) AS reviewed",[operationId])).rows[0]?.reviewed)
+      return null;
+  }
   if ((await tx.query(`SELECT 1 FROM public.subcontract_work_packages p
       WHERE p.of_operation_id=$1::uuid AND p.status='CANCELLED' AND EXISTS(
         SELECT 1 FROM public.subcontract_work_package_ledger e WHERE e.package_id=p.id) LIMIT 1`,[operationId])).rows.length) return null;

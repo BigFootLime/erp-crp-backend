@@ -8,7 +8,7 @@ vi.mock("./subcontract-issue-proposal.repository", () => ({ readIssueProposalTx:
 vi.mock("./subcontract-flow.repository", () => ({ subcontractFlowInstalled: async () => true }));
 vi.mock("./subcontract-audit.repository", () => ({ appendSubcontractAudit: f.audit }));
 vi.mock("./subcontract-autocontrol.repository", () => ({
-  bindSubcontractIssueAutocontrol: f.bind, getPaperSubcontractAttestationOptions: async () => undefined,
+  bindSubcontractIssueAutocontrol: f.bind, readSubcontractDepartureReview: async (tx: unknown, issue_proposal: unknown) => ({ issue_proposal }),
   hashPaperSubcontractAttestations: () => null, readPaperSubcontractIssueHash: async () => null,
 }));
 vi.mock("../production/controllers/production.controller", () => ({ buildAuditContext: () => ({ user_id: 7 }) }));
@@ -48,7 +48,7 @@ beforeEach(() => {
   f.proposal.mockResolvedValue(proposal);
   f.bind.mockResolvedValue([]);
   f.query.mockImplementation(async (stmt: string) => {
-    if (stmt.startsWith("SELECT p.*")) return { rows: [{ ...pack }] };
+    if (stmt.startsWith("SELECT p.*")) return { rows: [{ ...pack, ledger: [] }] };
     if (stmt.startsWith("SELECT id,package_id")) return { rows: replay ? [event] : [] };
     if (stmt.startsWith("SELECT lot_status")) return { rows: [{ lot_status: quality }] };
     if (stmt.startsWith("INSERT INTO public.subcontract_work_package_ledger")) return { rows: [{ id: event.id }] };

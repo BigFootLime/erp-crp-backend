@@ -12,7 +12,8 @@ import path from "node:path"
 import db from "../../../config/database"
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction"
 import { generateStockLotCode } from "../../../shared/codes/stock-lot-code.service"
-import { transferSecureUploadToDestination } from "../../../shared/uploads/secure-upload"
+import { assertSafeUploadName, transferSecureUploadToDestination } from "../../../shared/uploads/secure-upload"
+import { multipartFilename } from "../../../shared/uploads/multipart-filename"
 import { classifyUploadReconciliation, withUploadTransaction } from "../../../shared/uploads/upload-transaction"
 import { ensureDocumentStoragePath } from "../../../utils/cerpStorage"
 import { HttpError } from "../../../utils/httpError"
@@ -97,6 +98,12 @@ function receptionSortColumn(sortBy: ListReceptionsQueryDTO["sortBy"]): string {
 
 function normalizeLikeQuery(raw: string): string {
   return `%${raw.trim()}%`
+}
+
+function receiptDisplayName(original: string): string {
+  const decoded = multipartFilename(original)
+  if (decoded === original) return original
+  try { return assertSafeUploadName(decoded) } catch { return original }
 }
 
 function safeDocExtension(originalName: string): string {
@@ -348,7 +355,9 @@ function mapDocumentRow(r: DocumentRow): ReceptionFournisseurDocument {
     reception_line_id: r.reception_line_id,
     document_type: r.document_type,
     commentaire: r.commentaire,
-    original_name: r.original_name,
+    // Previous BL certificates may have been stored with a Latin-1 display name.
+    // The stored filename, document identity and bytes are never changed here.
+    original_name: receiptDisplayName(r.original_name),
     stored_name: r.stored_name,
     storage_path: r.storage_path,
     mime_type: r.mime_type,
