@@ -1,3 +1,4 @@
+import {canReviewLocalOutput, type LocalOutputReview} from "../../subcontract/subcontract-local-output.repository";
 // Service du suivi et pointage de production (#274).
 //
 // Rôle : appliquer les règles qui dépendent de l'IDENTITÉ de l'appelant avant
@@ -411,7 +412,9 @@ export async function svcCorrectExecution(params: {
   });
 }
 
-export async function svcCompensateQuantity(params:{actor:Actor;id:string;reason:string;idempotencyKey:string;audit:AuditContext}){
+export async function svcCompensateQuantity(params:{actor:Actor;id:string;reason:string;idempotencyKey:string;audit:AuditContext;review?:LocalOutputReview}){
+  if (params.review && (!canReviewLocalOutput(params.actor.role) || params.actor.id!==params.audit.user_id))
+    throw new HttpError(403,'FORBIDDEN','La réouverture nécessite les droits de correction des quantités et de gestion du dossier de sous-traitance.');
   assertProductionExecutionCapability(params.actor.role,'correct');
   return repoCompensateQuantity(params);
 }

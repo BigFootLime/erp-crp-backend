@@ -1,3 +1,5 @@
+import { AUTOCONTROL_CONFIRMED } from "../qualite/domain/autocontrol-proof";
+import { blockIssue, type IssuePhase, type IssueProposal } from "./subcontract-issue-proposal";
 import { returnedLotForMachiningTx } from "./subcontract-machining-lot.repository";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../utils/httpError";
@@ -54,12 +56,49 @@ export async function getPaperSubcontractAttestationOptions(tx: Db, operationId:
   )).rows[0] ?? {};
   if (!of_id) return undefined;
   const { paper } = await getMachiningProofRoute(tx, of_id, operationId);
+  return paperOptions(tx, of_id, paper);
+}
+
+async function paperOptions(tx: Db, of_id: number, paper: IssuePhase[]) {
   if (!paper.length) return undefined;
   return {
     of_id,
     operations: paper.map(({ id, phase, label }) => ({ id, phase, label })),
     documents: await listWorkshopPaperScans(tx, of_id),
   };
+}
+
+// Only rule out departures that have no usable confirmation at all. The
+// write transaction still checks the exact origin, signatures and quantities
+// under lock, including the case of several selectable material lots.
+export async function previewMachiningControls(tx: Db, proposal: IssueProposal, planned: readonly IssuePhase[]): Promise<IssueProposal> {
+  if (proposal.blocker || proposal.available_qty <= 0 || !planned.length) return proposal;
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT DISTINCT qc.operation_id::text AS id
+       FROM public.quality_control qc
+       JOIN public.quality_event_log e
+         ON e.entity_type='CONTROL' AND e.entity_id=qc.id AND e.event_type=$3
+      WHERE qc.of_id=$1 AND qc.operation_id=ANY($2::uuid[])
+        AND qc.source_type='OF_OPERATION' AND qc.source_id=qc.operation_id::text
+        AND qc.status <> 'CANCELLED'
+        AND (qc.validation_date IS NULL OR qc.verdict='CONFORME')
+        AND (NOT $4::boolean OR e.new_values->>'lotId' IS NULL)`,
+    [proposal.of_id, planned.map(op => op.id), AUTOCONTROL_CONFIRMED, proposal.source_kind === "WIP"],
+  );
+  const confirmed = new Set(rows.map(row => row.id));
+  const missing = planned.find(op => !confirmed.has(op.id));
+  if (!missing) return proposal;
+  const message = `Validez l’autocontrôle de la phase ${missing.phase} avant le départ des pièces.`;
+  const blocked = blockIssue(proposal, "SUBCONTRACT_AUTOCONTROL_REQUIRED", message);
+  const { id, phase, label } = missing;
+  return { ...blocked, blocker: { code: "SUBCONTRACT_AUTOCONTROL_REQUIRED", message, control_operation: { id, phase, label } } };
+}
+
+export async function readSubcontractDepartureReview(tx: Db, proposal: IssueProposal) {
+  const { planned, paper } = await getMachiningProofRoute(tx, proposal.of_id, proposal.operation_id);
+  const issue_proposal = await previewMachiningControls(tx, proposal, planned);
+  const paper_attestation = await paperOptions(tx, proposal.of_id, paper);
+  return { issue_proposal, paper_attestation };
 }
 
 export function hashPaperSubcontractAttestations(attestations: readonly PaperDepartureAttestation[]) {

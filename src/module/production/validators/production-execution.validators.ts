@@ -309,6 +309,15 @@ export const correctExecutionSchema = z.object({
 });
 export type CorrectExecutionBodyDTO = z.infer<typeof correctExecutionSchema>["body"];
 
+export const reviewSubcontractOutputSchema = z.object({
+  body:z.object({
+    reason:z.string().trim().min(10).max(500),
+    review:z.object({
+      package_id:z.string().uuid(),operation_id:z.string().uuid(),of_id:z.number().int().positive(),
+      phase:z.number().int().nonnegative(),row_version:z.number().int().positive(),qty_good:z.number().int().positive(),
+    }).strict(),
+  }).strict(),
+});
 export const compensateQuantitySchema = z.object({body:z.object({reason})});
 
 export const cancelExecutionSchema = z.object({

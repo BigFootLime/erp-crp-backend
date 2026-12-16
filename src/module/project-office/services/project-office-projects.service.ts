@@ -28,7 +28,14 @@ export async function listProjects(
   return repoListProjects(actor.id, opts);
 }
 
+function assertProjectDates(start: string | null | undefined, target: string | null | undefined): void {
+  if (start && target && target < start) {
+    throw new HttpError(400, "PO_PROJECT_BAD_DATES", "La date cible ne peut pas précéder la date de début.");
+  }
+}
+
 export async function createProject(actor: Actor, input: CreateProjectDTO, audit: AuditContext): Promise<ProjectRow> {
+  assertProjectDates(input.start_date, input.target_date);
   try {
     return await withTransaction(async (tx) => {
       const project = await repoCreateProject(tx, {
@@ -74,6 +81,10 @@ export async function patchProject(actor: Actor, projectId: string, patch: Patch
   await requireProjectAccess(actor, projectId, "manage");
   const before = await repoGetProjectById(projectId);
   if (!before) throw new HttpError(404, "PO_PROJECT_NOT_FOUND", "Projet introuvable.");
+  assertProjectDates(
+    patch.start_date === undefined ? before.start_date : patch.start_date,
+    patch.target_date === undefined ? before.target_date : patch.target_date
+  );
   const updated = await withTransaction(async (tx) => {
     const row = await repoPatchProject(tx, projectId, patch);
     if (!row) throw new HttpError(404, "PO_PROJECT_NOT_FOUND", "Projet introuvable.");

@@ -65,6 +65,15 @@ describe("autorisation par opération et quantité",()=>{
   it('refuse un montage dont la nomenclature ou les composants ne sont pas prêts',()=>expect(evaluateOperationReadiness({...base,materials:[],componentsMissing:true})).toMatchObject({canStart:false,blockers:[expect.objectContaining({code:'COMPONENTS_MISSING'})]}));
   it("signale la phase précédente en cours sans bloquer les 20 pièces disponibles",()=>expect(evaluateOperationReadiness({...base,materials:[],predecessors:[{id:"cut",label:"Découpe",good:20,done:false,transferred:0,partial:true,minimum:1}]})).toMatchObject({canStart:true,availableQuantity:20,warnings:[expect.objectContaining({code:'PREDECESSOR_PARTIAL:cut'})]}));
   it("retranche l’avancement de la quantité bonne disponible en amont",()=>expect(evaluateOperationReadiness({...base,processedQuantity:5,materials:[],predecessors:[{id:"cut",label:"Découpe",good:30,done:false,transferred:20,partial:true,minimum:1}]})).toMatchObject({canStart:true,availableQuantity:25}));
+  it("annonce le reste déclarable de la phase, même après un premier passage partiel", () => {
+    const amont = { id: "p", label: "Fraisage", done: false, good: 1, transferred: 0, partial: false, minimum: 1 };
+    const facts = { ...base, materials: [], predecessors: [{ ...amont, id: "autre", good: 7 }, amont] };
+    expect(evaluateOperationReadiness(facts).warnings[0]?.message).toContain("Une pièce disponible");
+    const result = evaluateOperationReadiness({ ...facts, processedQuantity: 1 });
+    expect(result).toMatchObject({ canStart: true, availableQuantity: 0, declarableQuantity: 0 });
+    expect(result.warnings).toHaveLength(2);
+    for (const warning of result.warnings) expect(warning.message).toContain("Aucune pièce supplémentaire");
+  });
   it('permet le réglage avec une alerte mais aucune déclaration sans pièce disponible',()=>{
     const readiness=evaluateOperationReadiness({...base,materials:[],predecessors:[{id:'cut',label:'Découpe',good:0,done:false,transferred:0,partial:false,minimum:100}]});
     expect(readiness).toMatchObject({canStart:true,availableQuantity:0,warnings:[expect.objectContaining({code:'PREDECESSOR_PARTIAL:cut'})]});

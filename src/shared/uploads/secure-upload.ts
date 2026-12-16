@@ -1,4 +1,5 @@
 /// <reference lib="es2021.weakref" />
+import { multipartFilename } from "./multipart-filename";
 import { createHash, randomUUID } from "node:crypto";
 import nodeFs, { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
@@ -2132,6 +2133,7 @@ export function createSecureUpload(usage: UploadUsage, options: SecureUploadOpti
       },
       fileFilter: (_req, file, callback) => {
         try {
+          file.originalname = multipartFilename(file.originalname);
           assertPreflight(file, policy);
           callback(null, true);
         } catch (error) {

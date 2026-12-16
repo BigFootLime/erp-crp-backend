@@ -26,6 +26,7 @@ import {
   submitExecutionSchema,
   validateExecutionSchema,
   compensateQuantitySchema,
+  reviewSubcontractOutputSchema,
 } from "../validators/production-execution.validators";
 import {
   svcCancelExecution,
@@ -286,6 +287,14 @@ export const correctExecution = asyncHandler(async (req, res) => {
       audit: buildAuditContext(req),
     })
   );
+});
+
+// A separate route ensures an older server can never interpret the explicit
+// review as a generic compensation and omit the atomic reopening.
+export const reviewSubcontractOutput = asyncHandler(async(req,res)=>{
+  const {body}=reviewSubcontractOutputSchema.parse({body:req.body});
+  res.status(201).json(await svcCompensateQuantity({actor:requireActor(req),id:executionId(req),reason:body.reason,
+    review:body.review,idempotencyKey:idempotencyKey(req),audit:buildAuditContext(req)}));
 });
 
 export const compensateQuantity = asyncHandler(async(req,res)=>{

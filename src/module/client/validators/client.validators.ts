@@ -315,6 +315,7 @@ export const clientPatchSchema = clientCreateBaseSchema.partial().extend({
   // enrichment that does not mention the type must not turn an existing
   // individual into a professional.
   customer_type: z.enum(["PROFESSIONAL", "INDIVIDUAL"]).optional(),
+  encours_max: clientCreateBaseSchema.shape.encours_max.nullable(),
   payment_mode_ids: z.array(z.string().guid("Le mode de règlement est invalide")).optional(),
   quality_levels: z.array(z.enum(QUALITY_LEVELS)).optional(),
   contacts: z.array(normalizedContactSchema).transform((contacts) => contacts.filter(isDefined)).optional(),

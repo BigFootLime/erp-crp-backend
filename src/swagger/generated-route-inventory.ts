@@ -8,7 +8,7 @@ export type GeneratedRouteContract = {
   rbac: readonly string[];
 };
 
-export const GENERATED_ROUTE_SOURCE_SHA256 = "fd1d546e074093c09e0546e9cc6dd0c6b1e8ae32d26624157c2370068d9708c2";
+export const GENERATED_ROUTE_SOURCE_SHA256 = "8ce863ed097c31b18783e7ab75758e490e6091664826cc4b5f8f545c420291c2";
 export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
@@ -18010,7 +18010,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/execution/{id}/cancel",
-    "source": "src/module/production/routes/production-execution.routes.ts:138",
+    "source": "src/module/production/routes/production-execution.routes.ts:139",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -18346,7 +18346,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/execution/quantities/{id}/compensate",
-    "source": "src/module/production/routes/production-execution.routes.ts:137",
+    "source": "src/module/production/routes/production-execution.routes.ts:138",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -18355,6 +18355,26 @@ export const GENERATED_ROUTE_INVENTORY = [
       "requireIdempotencyKey",
       "requireProductionExecutionCapability(correct)",
       "compensateQuantity"
+    ],
+    "authenticated": true,
+    "rbac": [
+      "moduleAccessGate",
+      "requireIdempotencyKey",
+      "requireProductionExecutionCapability(correct)"
+    ]
+  },
+  {
+    "method": "post",
+    "path": "/production/execution/quantities/{id}/review-subcontract-output",
+    "source": "src/module/production/routes/production-execution.routes.ts:137",
+    "middleware": [
+      "anonymous",
+      "authenticateToken",
+      "moduleAccessGate",
+      "authenticateToken",
+      "requireIdempotencyKey",
+      "requireProductionExecutionCapability(correct)",
+      "reviewSubcontractOutput"
     ],
     "authenticated": true,
     "rbac": [
@@ -28221,7 +28241,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/subcontract-work-packages",
-    "source": "src/module/subcontract/subcontract.routes.ts:53",
+    "source": "src/module/subcontract/subcontract.routes.ts:54",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28237,7 +28257,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/subcontract-work-packages",
-    "source": "src/module/subcontract/subcontract.routes.ts:90",
+    "source": "src/module/subcontract/subcontract.routes.ts:95",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28253,7 +28273,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/subcontract-work-packages/{id}",
-    "source": "src/module/subcontract/subcontract.routes.ts:66",
+    "source": "src/module/subcontract/subcontract.routes.ts:67",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28269,7 +28289,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/subcontract-work-packages/{id}/cancel",
-    "source": "src/module/subcontract/subcontract.routes.ts:274",
+    "source": "src/module/subcontract/subcontract.routes.ts:279",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28285,7 +28305,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/subcontract-work-packages/{id}/close",
-    "source": "src/module/subcontract/subcontract.routes.ts:273",
+    "source": "src/module/subcontract/subcontract.routes.ts:278",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28301,7 +28321,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/subcontract-work-packages/{id}/flow",
-    "source": "src/module/subcontract/subcontract.routes.ts:64",
+    "source": "src/module/subcontract/subcontract.routes.ts:65",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28317,7 +28337,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/subcontract-work-packages/{id}/issues",
-    "source": "src/module/subcontract/subcontract.routes.ts:250",
+    "source": "src/module/subcontract/subcontract.routes.ts:255",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28333,7 +28353,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/subcontract-work-packages/{id}/returns",
-    "source": "src/module/subcontract/subcontract.routes.ts:251",
+    "source": "src/module/subcontract/subcontract.routes.ts:256",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28349,7 +28369,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/subcontract-work-packages/{id}/transfers",
-    "source": "src/module/subcontract/subcontract.routes.ts:65",
+    "source": "src/module/subcontract/subcontract.routes.ts:66",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28365,7 +28385,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/subcontract-work-packages/creation-options",
-    "source": "src/module/subcontract/subcontract.routes.ts:63",
+    "source": "src/module/subcontract/subcontract.routes.ts:64",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28381,7 +28401,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/subcontract-work-packages/ofs/{ofId}/procurement",
-    "source": "src/module/subcontract/subcontract.routes.ts:60",
+    "source": "src/module/subcontract/subcontract.routes.ts:61",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28397,7 +28417,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/subcontract-work-packages/ofs/{ofId}/procurement",
-    "source": "src/module/subcontract/subcontract.routes.ts:61",
+    "source": "src/module/subcontract/subcontract.routes.ts:62",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -28413,7 +28433,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/subcontract-work-packages/ofs/{ofId}/procurement/prepare-purchases",
-    "source": "src/module/subcontract/subcontract.routes.ts:62",
+    "source": "src/module/subcontract/subcontract.routes.ts:63",
     "middleware": [
       "anonymous",
       "authenticateToken",

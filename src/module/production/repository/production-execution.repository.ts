@@ -1,3 +1,4 @@
+import {reopenReviewedOperation, requireLocalOutputReview, type LocalOutputReview} from "../../subcontract/subcontract-local-output.repository";
 import { readSeriesPhases, individualOperationConflict, type SeriesPhase } from "./machining-series.repository"
 import { previewCutClosure } from "../domain/blank-coverage";
 import {assertAssemblyFinish} from "../domain/assembly-output"
@@ -70,26 +71,37 @@ import type {
 type DbQueryer = Pick<PoolClient, "query">;
 
 /** Compensation changes only the declaration ledger, never downstream stock or quality decisions. */
-export async function repoCompensateQuantity(params:{id:string;reason:string;idempotencyKey:string;audit:AuditContext}){
+export async function repoCompensateQuantity(params:{id:string;reason:string;idempotencyKey:string;audit:AuditContext;review?:LocalOutputReview}){
   const client=await pool.connect();
   try{
     await client.query('BEGIN');
+    if (params.review) await client.query('SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE');
     const replay=await reserveIdempotencyKey<{id:string}>(client,{key:params.idempotencyKey,scope:'compensate-quantity',
-      payload:{id:params.id,reason:params.reason},user_id:params.audit.user_id});
+      payload:{id:params.id,reason:params.reason,...(params.review ? {review:params.review} : {})},user_id:params.audit.user_id});
     if(replay.replayed){await client.query('COMMIT');return replay.body;}
     const hint=(await client.query<{of_id:number;operation_id:string|null}>(
       'SELECT of_id,operation_id FROM public.production_quantity_declarations WHERE id=$1::uuid',[params.id])).rows[0];
     if(!hint)throw new HttpError(404,'PRODUCTION_QUANTITY_NOT_FOUND','Déclaration introuvable.');
+    if(params.review){
+      if (params.review.operation_id!==hint.operation_id || params.review.of_id!==Number(hint.of_id))
+        throw new HttpError(409,'SUBCONTRACT_REVIEW_CHANGED','La déclaration ne correspond plus à la phase choisie.');
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[hint.operation_id]);
+    }
     const material=await lockMaterialExecutionTx(client,Number(hint.of_id));
     await client.query('SELECT id FROM public.ordres_fabrication WHERE id=$1 FOR UPDATE',[hint.of_id]);
     const split = await readSymmetricOfMemberTx(client, Number(hint.of_id));
     if (split?.member_role === "COMMON" && split.released_quantity !== null)
       throw new HttpError(409, "SYMMETRIC_SPLIT_SOURCE_LOCKED", "Les deux références utilisent déjà les quantités de cet OF commun.");
     if(hint.operation_id)await client.query('SELECT id FROM public.of_operations WHERE id=$1 FOR UPDATE',[hint.operation_id]);
+    // The journal is append-only. Concurrent corrections serialize on the OF row
+    // above, with production_quantity_declarations_compensates_uniq as a backstop.
     const original=(await client.query<{id:string;pointage_id:string|null;compensates_id:string|null;non_conformity_id:string|null}>(
-      'SELECT id,pointage_id,compensates_id,non_conformity_id FROM public.production_quantity_declarations WHERE id=$1 FOR UPDATE',[params.id])).rows[0];
+      'SELECT id,pointage_id,compensates_id,non_conformity_id FROM public.production_quantity_declarations WHERE id=$1 AND of_id=$2 AND operation_id IS NOT DISTINCT FROM $3::uuid',
+      [params.id,hint.of_id,hint.operation_id])).rows[0];
+    if(!original)throw new HttpError(409,'PRODUCTION_QUANTITY_CHANGED','La déclaration a changé. Actualisez le dossier.');
     if(original.compensates_id || (await client.query('SELECT 1 FROM public.production_quantity_declarations WHERE compensates_id=$1',[params.id])).rowCount)
       throw new HttpError(409,'PRODUCTION_QUANTITY_ALREADY_COMPENSATED','Cette déclaration est déjà compensée.');
+    const review=params.review ? await requireLocalOutputReview(client,params.id,params.review) : undefined;
     const downstream=await client.query(`SELECT 1 WHERE
       EXISTS(SELECT 1 FROM public.of_receipts WHERE of_id=$1)
       OR EXISTS(SELECT 1 FROM public.production_material_debits WHERE declaration_id=$3::uuid)
@@ -114,14 +126,19 @@ export async function repoCompensateQuantity(params:{id:string;reason:string;ide
       SELECT pointage_id,of_id,operation_id,-qty_good,-qty_scrap,-qty_rework,-qty_pending_control,unite,
         id,$2,$2,$3,$4 FROM public.production_quantity_declarations WHERE id=$1 RETURNING id`,
       [params.id,params.reason,params.idempotencyKey,params.audit.user_id]);
-    if(material)await syncMaterialOfQuantitiesTx(client,Number(hint.of_id),params.audit.user_id);
-    else await client.query(`UPDATE public.ordres_fabrication o SET quantite_bonne=o.quantite_bonne-d.qty_good,
+    // A reviewed intermediate supplier declaration has no output on the OF.
+    // In particular it must never subtract intermediate goods from the header.
+    if(!review && material)await syncMaterialOfQuantitiesTx(client,Number(hint.of_id),params.audit.user_id);
+    else if(!review)await client.query(`UPDATE public.ordres_fabrication o SET quantite_bonne=o.quantite_bonne-d.qty_good,
       quantite_rebut=o.quantite_rebut-d.qty_scrap,updated_at=now(),updated_by=$2
       FROM public.production_quantity_declarations d WHERE d.id=$1 AND o.id=d.of_id`,[params.id,params.audit.user_id]);
     await insertAuditLog(client,params.audit,{action:'production.execution.compensate-quantity',
-      entity_type:'production_quantity_declarations',entity_id:params.id,details:{compensation_id:inserted.rows[0].id,reason:params.reason}});
+      entity_type:'production_quantity_declarations',entity_id:params.id,details:{compensation_id:inserted.rows[0].id,reason:params.reason,...review}});
     if(original.pointage_id)await insertExecutionEvent(client,{pointage_id:original.pointage_id,event_type:'DECLARE_QUANTITY',
-      user_id:params.audit.user_id,new_values:{compensates:params.id,declaration_id:inserted.rows[0].id},note:params.reason});
+      user_id:params.audit.user_id,new_values:{compensates:params.id,declaration_id:inserted.rows[0].id,...review},note:params.reason});
+    if (review) {
+      await reopenReviewedOperation(client,review);
+    }
     await syncProvisionalSubcontractDraftsTx(client,Number(hint.of_id),params.audit);
     await storeIdempotentResponse(client,params.idempotencyKey,inserted.rows[0]);
     await client.query('COMMIT');return inserted.rows[0];

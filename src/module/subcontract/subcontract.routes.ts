@@ -1,3 +1,4 @@
+import {canReviewLocalOutput,reviewableLocalOutput} from "./subcontract-local-output.repository";
 import { assertReceiptProcessingClosed } from "../receptions/repository/receipt-processing-guard";
 import { readIssueProposalTx } from "./subcontract-issue-proposal.repository";
 import { resolveIssueOrigin } from "./subcontract-issue-proposal";
@@ -17,7 +18,7 @@ import { appendSubcontractAudit } from './subcontract-audit.repository';
 import { ACTIVE_SUBCONTRACT_ORDER_STATES, isSubcontractPackageEligible } from "./subcontract-package-policy";
 import { syncClosedSubcontractOperationTx } from "./subcontract-operation-completion.repository";
 import { buildAuditContext } from "../production/controllers/production.controller";
-import { bindSubcontractIssueAutocontrol, getPaperSubcontractAttestationOptions, hashPaperSubcontractAttestations, readPaperSubcontractIssueHash } from "./subcontract-autocontrol.repository";
+import { bindSubcontractIssueAutocontrol, readSubcontractDepartureReview, hashPaperSubcontractAttestations, readPaperSubcontractIssueHash } from "./subcontract-autocontrol.repository";
 import {
   createSubcontractWorkPackageSchema,
   finaliseSubcontractWorkPackageSchema,
@@ -78,8 +79,12 @@ router.get("/:id", access(false), async (req, res, next) => { try {
     const row = r.rows[0];
     if (!row) throw new HttpError(404, "SUBCONTRACT_PACKAGE_NOT_FOUND", "Dossier sous-traitance introuvable.");
     if (row.status === "SENT" && id(row.of_operation_id)) {
-      row.paper_attestation = await getPaperSubcontractAttestationOptions(tx, row.of_operation_id);
-      row.issue_proposal = await readIssueProposalTx(tx, row, false, await subcontractFlowInstalled(tx));
+      const proposal = await readIssueProposalTx(tx, row, false, await subcontractFlowInstalled(tx));
+      Object.assign(row, await readSubcontractDepartureReview(tx, proposal));
+      if (!row.ledger.length && proposal.blocker?.code==='OPERATION_NOT_READY' && canReviewLocalOutput(req.user?.role)) {
+        const review=await reviewableLocalOutput(tx,packageId);
+        if (review) row.local_output_review=review;
+      }
     }
     await tx.query("COMMIT");
     res.json(row);

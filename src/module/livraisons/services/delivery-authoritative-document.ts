@@ -67,6 +67,23 @@ async function loadIssuerSnapshot(tx: Queryable, at: string | null): Promise<Leg
 export async function loadDeliveryAuthoritativeSnapshot(tx: Queryable, deliveryId: string): Promise<DeliverySnapshot> {
   type HeaderRow = Omit<DeliverySnapshot, "lines" | "issuer" | "is_intercompany_dropship"> & { delivery_client_id: string };
   const header = await tx.query<HeaderRow>(`
+    WITH draft_origins AS (
+      -- Les lignes du BL manuel précèdent l’allocation des lots. Ne retenir que les origines non ambiguës du client.
+      SELECT chosen.id, parent.commande_id, parent.affaire_id, command.numero,
+        CASE WHEN count(DISTINCT affair.id) = 1 THEN min(affair.reference) END AS reference
+      FROM public.bon_livraison parent
+      JOIN public.bon_livraison_ligne chosen ON chosen.bon_livraison_id = parent.id
+      JOIN public.commande_ligne line ON line.id = chosen.commande_ligne_id
+      JOIN public.commande_client command ON command.id = line.commande_id AND command.client_id = parent.client_id
+      JOIN public.commande_ligne_affaire_allocation source ON source.commande_ligne_id = line.id AND source.commande_id = command.id
+      JOIN public.affaire affair ON affair.id = source.livraison_affaire_id
+      WHERE parent.id = $1::uuid AND parent.statut = 'DRAFT' AND source.qty_ordered > 0
+        AND command.order_type <> 'INTERNE' AND affair.statut::text NOT IN ('ANNULE', 'ANNULEE', 'CANCELLED')
+        AND (parent.commande_id IS NULL OR parent.commande_id = command.id)
+        AND (parent.affaire_id IS NULL OR parent.affaire_id = affair.id)
+        AND NOT EXISTS (SELECT 1 FROM public.bon_livraison_ligne_allocations linked WHERE linked.bon_livraison_ligne_id = chosen.id)
+      GROUP BY chosen.id, parent.commande_id, parent.affaire_id, command.numero
+    )
     SELECT bl.numero, bl.statut::text, bl.client_id::text AS delivery_client_id, c.company_name AS client_name, cc.numero AS commande_numero,
       a.reference AS affaire_reference,
       ARRAY(
@@ -83,6 +100,8 @@ export async function loadDeliveryAuthoritativeSnapshot(tx: Queryable, deliveryI
           WHERE scope_line.bon_livraison_id = bl.id
           UNION
           SELECT cc.numero WHERE cc.numero IS NOT NULL
+          UNION
+          SELECT numero FROM draft_origins WHERE commande_id IS NULL AND numero IS NOT NULL
         ) commande_scope
         ORDER BY reference
       ) AS commande_numeros,
@@ -100,6 +119,8 @@ export async function loadDeliveryAuthoritativeSnapshot(tx: Queryable, deliveryI
           WHERE scope_line.bon_livraison_id = bl.id
           UNION
           SELECT a.reference WHERE a.reference IS NOT NULL
+          UNION
+          SELECT reference FROM draft_origins WHERE affaire_id IS NULL AND reference IS NOT NULL
         ) affaire_scope
         ORDER BY reference
       ) AS affaire_references,
