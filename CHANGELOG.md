@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.80 · 16 décembre 2026
+
+- Contrôle des réceptions concurrentes et des justificatifs. Correction des valeurs client, des prix à zéro et des dates de projet.
+- Compensation tracée des quantités déclarées en atelier avant un départ de sous-traitance. La clôture reste conditionnée au retour fournisseur.
+- Migration 20261216_subcontract_reviewed_local_output avant activation de la revue. Conserver la fonction après la première compensation validée.
+
 ## 2.1.79 · 16 décembre 2026
 
 - Estimation des achats avec journal en ajout seul, cohérence des éditions de bons fournisseurs, diagnostic des départs de sous-traitance, filtre des réservations de livraison et conflits de références de devis.
