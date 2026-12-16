@@ -102,8 +102,17 @@ export const docIdParamSchema = z.object({
   }),
 });
 
+const articleFacet = positiveInt.max(2147483647).optional();
 export const listArticlesQuerySchema = z.object({
   q: z.string().trim().optional(),
+  nuance_id: articleFacet,
+  etat_id: articleFacet,
+  sous_etat_id: articleFacet,
+  largeur_mm: articleFacet,
+  epaisseur_mm: articleFacet,
+  longueur_mm: articleFacet,
+  hauteur_mm: articleFacet,
+  diametre_mm: articleFacet,
   client_id: z.string().trim().regex(/^[0-9]{3}$/).optional(),
   client_code: z.string().trim().min(1).max(40).optional(),
   article_type: articleTypeSchema.optional(),

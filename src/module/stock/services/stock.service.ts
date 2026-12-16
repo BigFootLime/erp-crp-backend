@@ -111,6 +111,7 @@ import {
   repoListMatiereNuances,
   repoListMatiereSousEtats,
   repoGetArticlesKpis,
+  repoGetArticleMaterialFacets,
   repoGetLot,
   repoGetMovement,
   repoGetArticleDocumentForDownload,
@@ -265,6 +266,10 @@ export async function listAvailableArticleLotsSVC(
   filters: { page: number; limit: number }
 ): Promise<{ items: StockAvailableLotItem[]; total: number } | null> {
   return repoListAvailableArticleLots(id, filters);
+}
+
+export async function getStockArticleMaterialFacetsSVC() {
+  return repoGetArticleMaterialFacets();
 }
 
 export async function getStockArticlesKpisSVC(): Promise<StockArticleKpis> {

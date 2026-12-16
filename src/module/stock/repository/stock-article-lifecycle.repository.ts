@@ -1,5 +1,8 @@
 import { RETURN_AWARE_STOCK_SQL } from "./customer-return-availability.sql";
 import { pieceClientCodeSql } from "./stock-article-projection";
+import {
+  articleMaterialJoins, materialColumns, materialKeys, materialSearchSql, materialSearchTerms,
+} from "./stock-article-material-search.repository";
 import { tableColumnExists } from "./stock-schema.repository";
 import { resolveNewSubcontractIdentity, syncSubcontractDefinitionTx } from "./article-subcontract-definition.repository";
 import { syncArticleSupplierConditionsTx } from "./article-supplier-conditions.repository";
@@ -576,9 +579,11 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
     return `$${values.length}`;
   };
 
-  if (filters.q && filters.q.trim().length > 0) {
-    const q = normalizeLikeQuery(filters.q);
-    const p = push(q);
+  const search = filters.q?.trim();
+  const searchParam = search && push(normalizeLikeQuery(search));
+  const clientParam = filters.client_code && push(filters.client_code);
+  if (search && searchParam) {
+    const p = searchParam;
     where.push(`(
       a.code ILIKE ${p}
       OR a.internal_reference ILIKE ${p}
@@ -587,6 +592,7 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
         WHERE acl.article_id=a.id AND concat_ws(' ',cl.client_code,cl.company_name,cl.client_id) ILIKE ${p})
       OR a.designation ILIKE ${p}
       OR a.family_code ILIKE ${p}
+      OR ${materialSearchSql(push(materialSearchTerms(search)))}
       OR COALESCE(pt.code_piece, '') ILIKE ${p}
       OR COALESCE(pt.designation, '') ILIKE ${p}
       OR COALESCE(pt.designation_2, '') ILIKE ${p}
@@ -614,11 +620,15 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       )
     )`);
   }
-  if (filters.client_code) {
-    const p = push(filters.client_code);
+  if (clientParam) {
+    const p = clientParam;
     where.push(`(LOWER(TRIM(${pieceClientCodeSql()}))=LOWER(TRIM(${p}))
       OR EXISTS(SELECT 1 FROM public.article_client_links acl JOIN public.clients cl ON cl.client_id=acl.client_id
       WHERE acl.article_id=a.id AND LOWER(TRIM(cl.client_code))=LOWER(TRIM(${p}))))`);
+  }
+  const materialFilters = materialKeys.filter(key => filters[key] !== undefined);
+  for (const key of materialFilters) {
+    where.push(`${materialColumns[key]} = ${push(filters[key])}`);
   }
   if (filters.article_type) {
     where.push(
@@ -666,6 +676,7 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       FROM public.articles a
       LEFT JOIN public.pieces_techniques pt ON pt.id = a.piece_technique_id
       LEFT JOIN public.clients piece_client ON piece_client.client_id = pt.client_id
+      ${search || materialFilters.length ? articleMaterialJoins : ""}
       ${whereSql}
     `,
     values
@@ -689,13 +700,8 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       material_nuance.code::text AS material_nuance_code,
       material_etat.code::text AS material_etat_code,
       material_sous_etat.code::text AS material_sous_etat_code,
-      COALESCE(
-        article_material.longueur_brut_mm,
-        article_material.longueur_coupe_mm,
-        article_material.longueur_mm,
-        article_material.longueur_unitaire_mm
-      )::float8 AS material_longueur_mm,
-      article_material.largeur_mm::float8 AS material_largeur_mm,
+      ${materialColumns.longueur_mm}::float8 AS material_longueur_mm,
+      ${materialColumns.largeur_mm}::float8 AS material_largeur_mm,
       article_material.hauteur_mm::float8 AS material_hauteur_mm,
       article_material.epaisseur_mm::float8 AS material_epaisseur_mm,
       article_material.diametre_mm::float8 AS material_diametre_mm,
@@ -756,14 +762,7 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
     LEFT JOIN public.pieces_techniques pt
       ON pt.id = a.piece_technique_id
     LEFT JOIN public.clients piece_client ON piece_client.client_id = pt.client_id
-    LEFT JOIN public.articles_matiere article_material
-      ON article_material.article_id = a.id
-    LEFT JOIN public.stock_nuances material_nuance
-      ON material_nuance.id = article_material.nuance_id
-    LEFT JOIN public.stock_etats material_etat
-      ON material_etat.id = article_material.etat_id
-    LEFT JOIN public.stock_sous_etats material_sous_etat
-      ON material_sous_etat.id = article_material.sous_etat_id
+    ${articleMaterialJoins}
     LEFT JOIN LATERAL (
       SELECT v.id, v.indice, v.statut, v.plan_reference, v.date_application::text AS date_application,
              v.manufacturing_mode, v.assembly_supply_strategy
@@ -854,7 +853,17 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       material_epaisseur_mm,
       material_diametre_mm,
     };
-    return { ...article, old_material_definition: oldMaterialDefinitionFromProjection(projection) };
+    const material = material_article_category === "matiere" || material_article_category === "MATIERE_PREMIERE" ? {
+      nuance_code: material_nuance_code,
+      etat_code: material_etat_code,
+      sous_etat_code: material_sous_etat_code,
+      longueur_mm: material_longueur_mm,
+      largeur_mm: material_largeur_mm,
+      hauteur_mm: material_hauteur_mm,
+      epaisseur_mm: material_epaisseur_mm,
+      diametre_mm: material_diametre_mm,
+    } : null;
+    return { ...article, material, old_material_definition: oldMaterialDefinitionFromProjection(projection) };
   });
   return { items, total };
 }
