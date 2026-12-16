@@ -101,6 +101,7 @@ export {
 } from "./stock-inventory-sessions.repository";
 
 export { repoListArticleDocuments } from "./stock-document-reads.repository";
+export { repoGetArticleMaterialFacets } from "./stock-article-material-search.repository";
 
 export {
   assertCanonicalArticleUnit,

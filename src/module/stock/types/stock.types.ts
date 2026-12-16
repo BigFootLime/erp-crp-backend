@@ -222,6 +222,16 @@ export type ArticleOpenSupplierOrder = {
 };
 
 export type StockArticleListItem = {
+  material?: {
+    nuance_code: string | null;
+    etat_code: string | null;
+    sous_etat_code: string | null;
+    largeur_mm: number | null;
+    epaisseur_mm: number | null;
+    longueur_mm: number | null;
+    hauteur_mm: number | null;
+    diametre_mm: number | null;
+  } | null;
   traceability?: import("../validators/traceability").MaterialTraceability | null;
   internal_reference?: string | null;
   commercial_scope?: 'CLIENTS' | 'CRP' | null;

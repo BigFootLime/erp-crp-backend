@@ -125,6 +125,7 @@ import {
   getStockArticleDocumentForDownloadSVC,
   getStockArticleSVC,
   getStockArticlesKpisSVC,
+  getStockArticleMaterialFacetsSVC,
   listStockArticleCategoriesSVC,
   listStockUnitsSVC,
   listStockArticleFamiliesSVC,
@@ -644,6 +645,14 @@ export const getStockAnalytics: RequestHandler = async (req, res, next) => {
     const filters: ListAnalyticsQueryDTO = listAnalyticsQuerySchema.parse(req.query);
     const out = await getStockAnalyticsSVC(filters);
     res.json(out);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getStockArticleMaterialFacets: RequestHandler = async (_req, res, next) => {
+  try {
+    res.json(await getStockArticleMaterialFacetsSVC());
   } catch (err) {
     next(err);
   }
