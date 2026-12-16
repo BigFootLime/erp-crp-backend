@@ -10,6 +10,15 @@ const base = {
 };
 
 describe("client professional and individual identity", () => {
+  it("preserves explicit clears and validates credit limits on PATCH", () => {
+    const parsed = clientPatchSchema.parse({ encours_max: null, observations: "", website_url: "" });
+    expect(parsed.encours_max).toBeNull();
+    expect(Object.keys(parsed)).toEqual(expect.arrayContaining(["observations", "website_url"]));
+    expect(clientPatchSchema.parse({ encours_max: 0 }).encours_max).toBe(0);
+    expect(clientPatchSchema.parse({ observations: "note" })).not.toHaveProperty("encours_max");
+    expect(clientPatchSchema.safeParse({ encours_max: -1 }).success).toBe(false);
+    expect(createClientSchema.safeParse({ ...base, company_name: "Essai", encours_max: null }).success).toBe(false);
+  });
   it("keeps omitted historical/API creates professional and requires a company name", () => {
     expect(createClientSchema.safeParse({ ...base, company_name: "Atelier Exemple" }).success).toBe(true);
     expect(createClientSchema.safeParse({ ...base }).success).toBe(false);

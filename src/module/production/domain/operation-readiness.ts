@@ -76,6 +76,7 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
       block("FULL_MATERIAL_REQUIRED", message, "Couvrir le manque matière", "matiere");
     }
   }
+  const partialPredecessors: OperationReadinessFacts["predecessors"] = [];
   for (const p of f.predecessors) {
     // An explicit released transfer is required for an unfinished predecessor.
     // A good quantity declaration alone never means the batch was transferred.
@@ -84,9 +85,7 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
     // An unfinished routing step is an acknowledged warning. Physical quantity
     // ceilings and external quality release still govern actual declarations.
     const lossExplained = p.accountedForByScrap && available > 0 && available === p.good && p.requireTransfer !== true;
-    if (!p.done || (available < f.targetQuantity && !lossExplained)) warnings.push({code:`PREDECESSOR_PARTIAL:${p.id}`,
-      message:`${p.label} ${p.done ? 'est terminée avec une quantité partielle' : 'est encore en cours'} : ${available} pièces disponibles. Vous pouvez démarrer ; seules les pièces disponibles pourront être déclarées.`,
-      action:'Consulter l’étape précédente',target:'operations'});
+    if (!p.done || (available < f.targetQuantity && !lossExplained)) partialPredecessors.push(p);
     if (p.requireTransfer && available <= 0) {
       if (p.requireTransfer === "conversion") block("PHYSICAL_CONVERSION_TRANSFER_REQUIRED",
         `${p.label} : aucun lot complet n’est encore transféré.`, "Vérifier le transfert à cette phase", "operations");
@@ -96,6 +95,15 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
   }
   const declarableQuantity = Math.max(0, Math.floor(ceiling - f.processedQuantity));
   const availableQuantity = Math.min(remaining, declarableQuantity);
+  // Use the effective ceiling after all predecessors and quantities already processed.
+  const notice = declarableQuantity === 0 ? "Aucune pièce supplémentaire à déclarer sur cette phase."
+    : declarableQuantity === 1 ? "Une pièce disponible à déclarer sur cette phase."
+    : declarableQuantity + " pièces disponibles à déclarer sur cette phase.";
+  for (const p of partialPredecessors) warnings.push({
+    code: "PREDECESSOR_PARTIAL:" + p.id,
+    message: p.label + (p.done ? " est terminée avec une quantité partielle. " : " est encore en cours. ") + notice,
+    action: "Consulter l’étape précédente", target: "operations",
+  });
   const canContinue = remaining > 0 || (f.status === "RUNNING" && declarableQuantity > 0);
   if (!canContinue) block("QUANTITY_COMPLETE", "Toute la quantité de cette opération est déjà déclarée.", "Vérifier puis terminer l’opération", "operations");
   else if (!declarableQuantity && !blockers.length && f.materials.some(m => m.shortfallAccepted)

@@ -9,6 +9,7 @@ vi.mock("../module/project-office/repository/project-office.repository", async (
     insertProjectActivity: vi.fn(async () => undefined),
     repoGetProjectAccess: vi.fn(),
     repoCreateProject: vi.fn(),
+    repoPatchProject: vi.fn(),
     repoGetProjectById: vi.fn(),
     repoUserExists: vi.fn(),
     repoUpsertMember: vi.fn(),
@@ -80,6 +81,23 @@ const ownerAccess = { project_id: P, visibility: "PRIVATE" as const, owner_id: 4
 beforeEach(() => vi.clearAllMocks());
 
 describe("Projets", () => {
+  it("refuse les dates inversées avant écriture pour une création comme pour une modification partielle", async () => {
+    const project = { code: "CAL1", name: "Calendrier", visibility: "PRIVATE", status: "DRAFT", start_date: "2027-01-15", target_date: "2027-01-21" } as const;
+    const invalid = { status: 400, code: "PO_PROJECT_BAD_DATES" };
+    await expect(projectsSvc.createProject(OWNER, { ...project, target_date: "2027-01-12" }, AUDIT)).rejects.toMatchObject(invalid);
+    base.repoGetProjectAccess.mockResolvedValue(ownerAccess);
+    const stored = { ...project, id: P, description: null, owner_id: 42, created_at: "t", updated_at: "t" };
+    base.repoGetProjectById.mockResolvedValue(stored);
+    await expect(projectsSvc.patchProject(OWNER, P, { target_date: "2027-01-12" }, AUDIT)).rejects.toMatchObject(invalid);
+    await expect(projectsSvc.patchProject(OWNER, P, { start_date: "2027-01-23" }, AUDIT)).rejects.toMatchObject(invalid);
+    expect(base.repoCreateProject).not.toHaveBeenCalled();
+    expect(base.repoPatchProject).not.toHaveBeenCalled();
+    expect(base.insertAuditLog).not.toHaveBeenCalled();
+    base.repoPatchProject.mockResolvedValue({ ...stored, start_date: null });
+    await projectsSvc.patchProject(OWNER, P, { start_date: null, target_date: "2027-01-12" }, AUDIT);
+    expect(base.repoPatchProject).toHaveBeenCalledOnce();
+  });
+
   it("createProject : owner = acteur (jamais du body), activité + audit écrits", async () => {
     base.repoCreateProject.mockImplementation(async (_tx, i) => ({
       id: P, code: i.code, name: i.name, description: null, owner_id: i.owner_id,

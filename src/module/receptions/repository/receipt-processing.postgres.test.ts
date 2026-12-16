@@ -902,7 +902,11 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     await pool.query(`INSERT INTO public.commande_fournisseur(id,code,fournisseur_id,statut) VALUES($1,$2,$3,'ENVOYEE')`,[orderId,`BCF-GROUPED-${orderId}`,supplierId]);
     await pool.query(`INSERT INTO public.commande_fournisseur_ligne(id,commande_id,type,designation,quantite,article_id,unite,unite_stock,coef_conversion,receipt_stock_managed,receipt_quality_required,receipt_processing_policy)
       VALUES($1,$2,'MATIERE','Rond fixture 1250',4,$3,'barre','mm',3000,true,false,'STANDARD')`,[orderLineId,orderId,f.id]);
-    const draft=await prepareGroupedReceipt({idempotencyKey:randomUUID(),supplierId,reference:'BL-GROUPED-1250',date:'2026-10-13'},audit());
+    const prepareRequest={idempotencyKey:randomUUID(),supplierId,reference:'BL-GROUPED-1250',date:'2026-10-13'};
+    const draft=await prepareGroupedReceipt(prepareRequest,audit());
+    expect(await prepareGroupedReceipt(prepareRequest,audit())).toEqual(draft);
+    await expect(prepareGroupedReceipt({...prepareRequest,idempotencyKey:randomUUID(),reference:' bl-grouped-1250 '},audit()))
+      .rejects.toMatchObject({status:409,code:'RECEIPT_DRAFT_EXISTS',details:{id:draft.id,number:draft.number}});
     const sourceDocument=(await pool.query('SELECT storage_path FROM public.reception_fournisseur_documents WHERE reception_id=$1',[f.receipt])).rows[0];
     const documentName=`fixture-grouped1250-${draft.id}.txt`,documentPath=path.join(getDocumentStoragePath('receptions'),documentName);
     await fs.writeFile(documentPath,await fs.readFile(sourceDocument.storage_path),{flag:'wx'});createdFiles.push(documentPath);

@@ -17,7 +17,7 @@ import { roleHasCommandeFournisseurCapability } from '../../commande-fournisseur
 import { groupedMaterialBarPortions } from '../domain/grouped-material-bars';
 import type { MaterialBarLabelGroup, OnReceiptApplied } from '../domain/receipt-bar-labels';
 import { bindReceiptSubcontractTx, readReceiptSubcontract } from "./receipt-subcontract.repository";
-import { assertTreatmentReceiptDraft, TREATMENT_RECEIPT_PREPARE } from "./treatment-receipt-access";
+import { assertTreatmentReceiptDraft, TREATMENT_RECEIPT_PREPARE, treatmentReceiptDraftSql } from "./treatment-receipt-access";
 
 export async function prepareGroupedReceipt(body:PrepareGroupedReceipt,audit:AuditContext,treatmentsOnly=false){
   return consumableCommand({},treatmentsOnly ? TREATMENT_RECEIPT_PREPARE : 'RECEIPT_PREPARE',body,audit,async tx=>{
@@ -27,6 +27,25 @@ export async function prepareGroupedReceipt(body:PrepareGroupedReceipt,audit:Aud
       JOIN public.commande_fournisseur c ON c.id=l.commande_id WHERE c.fournisseur_id=$1::uuid AND l.statut_ligne='ACTIVE'
         AND c.statut IN('ENVOYEE','ACCUSE_RECU','PARTIELLEMENT_RECUE','RECUE') AND ${expectedTreatmentReturnSql} LIMIT 1`, [body.supplierId])).rowCount)
       throw new HttpError(403,'TREATMENT_RECEIPT_NOT_EXPECTED','Aucun retour expédié de ce fournisseur n’est attendu.');
+    // A second tab has another idempotency key. Serialize the physical BL
+    // before allocating a number. Only offer this operator's own resumable draft.
+    await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended(
+      concat_ws(':','supplier-receipt-draft',$1::uuid,$2::date,lower(btrim($3::text))),0))`,
+      [body.supplierId,body.date,body.reference]);
+    const existing=(await tx.query<{id:string;number:string}>(`
+      SELECT r.id,r.reception_no AS number FROM public.receptions_fournisseurs r
+      WHERE r.fournisseur_id=$1::uuid AND r.reception_date=$2::date
+        AND lower(btrim(r.supplier_reference))=lower(btrim($3::text))
+        AND r.created_by=$4 AND r.status='OPEN' AND r.confirmation_state='DRAFT'
+        AND NOT EXISTS(SELECT 1 FROM public.reception_fournisseur_lignes l WHERE l.reception_id=r.id)
+        AND ${treatmentsOnly ? treatmentReceiptDraftSql('r','$4') : `EXISTS(
+          SELECT 1 FROM public.consumable_commands command WHERE command.actor_id=$4
+          AND command.command_type IN('RECEIPT_PREPARE','${TREATMENT_RECEIPT_PREPARE}')
+          AND command.response->>'id'=r.id::text)`}
+      ORDER BY r.created_at DESC,r.id LIMIT 1 FOR UPDATE OF r`,
+      [body.supplierId,body.date,body.reference,audit.user_id])).rows[0];
+    if(existing)throw new HttpError(409,'RECEIPT_DRAFT_EXISTS',
+      'Vous avez déjà un pointage ouvert pour ce BL à cette date. Reprenez-le ou vérifiez la référence.',existing);
     const receipt=await repoCreateReception({fournisseur_id:body.supplierId,supplier_reference:body.reference,reception_date:body.date},audit,tx);
     await tx.query("UPDATE public.receptions_fournisseurs SET confirmation_state='DRAFT' WHERE id=$1::uuid",[receipt.id]);
     return {id:receipt.id,number:receipt.reception_no,state:'DRAFT' as const};
