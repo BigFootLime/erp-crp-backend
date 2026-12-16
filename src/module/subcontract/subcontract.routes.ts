@@ -122,7 +122,16 @@ router.post("/", access(true), async (req: any, res, next) => { try {
             SELECT 1 FROM public.authoritative_pdf_archives a WHERE a.entity_type='commande-fournisseur'
               AND a.document_kind='SUPPLIER_PURCHASE_ORDER' AND a.ged_document_id=p.ged_evidence_document_id))
         RETURNING p.*`, [prior.id,planned,req.user.id,expected])).rows[0];
-      if (!changed) throw flatFeeUnavailable();
+      if (!changed) {
+        const conflict = await c.query(`SELECT 1 FROM public.authoritative_pdf_archives a
+          JOIN public.commande_fournisseur_ligne l ON l.id=$1::uuid
+          WHERE a.ged_document_id=$2::uuid AND a.entity_type='commande-fournisseur'
+            AND a.document_kind='SUPPLIER_PURCHASE_ORDER' AND a.entity_id<>l.commande_id::text
+          LIMIT 1`, [line, prior.ged_evidence_document_id]);
+        if (conflict.rows.length) throw new HttpError(409, "SUBCONTRACT_EVIDENCE_MISMATCH",
+          "Le justificatif du dossier appartient à un autre bon fournisseur. Faites vérifier le rattachement au bon approuvé avant le départ. Aucun forfait enregistré.");
+        throw flatFeeUnavailable();
+      }
       await audit(c,req.user.id,"SUBCONTRACT_FLAT_FEE_CONFIRMED",prior.id,{
         line,operation,evidence:prior.ged_evidence_document_id,unit:packageUnit,previous_version:expected,
         previous_billing_mode:prior.billing_mode,billing_mode:billing,commercial_quantity:1,qty_planned:planned,

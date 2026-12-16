@@ -151,15 +151,23 @@ describe("passage explicite d’une prestation à un forfait", () => {
   const confirmed = { ...old, billing_mode: "FLAT_FEE", qty_planned: "100.000", row_version: 5 };
   const request = { supplier_order_line_id: line, of_operation_id: op, unit: "u", qty_planned: 100,
     billing_mode: "FLAT_FEE", expected_row_version: 4 };
-  function arrange(previous: typeof old | null, eligible = true) {
+  function arrange(previous: typeof old | null, eligible = true, conflict = false) {
     const fallback = f.query.getMockImplementation()!;
     f.query.mockImplementation(async (stmt: string) => {
       if (stmt.startsWith("SELECT * FROM public.subcontract_work_packages")) return { rows: previous ? [previous] : [] };
+      if (stmt.startsWith("SELECT 1 FROM public.authoritative_pdf_archives")) return { rows: conflict ? [{}] : [] };
       if (stmt.startsWith("SELECT 1 FROM public.subcontract_purchase_origins")) return { rowCount: 0, rows: [] };
       if (/^(INSERT INTO|UPDATE) public.subcontract_work_packages/.test(stmt)) return { rows: eligible ? [confirmed] : [] };
       return fallback(stmt);
     });
   }
+  it("distingue la preuve d’un autre bon et ne change ni forfait ni stock", async () => {
+    arrange(old, false, true);
+    const { next } = await invoke("/", request);
+    expect(next.mock.calls[0][0]).toMatchObject({ code: "SUBCONTRACT_EVIDENCE_MISMATCH" });
+    expect(sql().at(-1)).toBe("ROLLBACK");
+    expect(f.audit).not.toHaveBeenCalled();
+  });
   it("convertit sans départ, sans prix modifié et sans ressaisie de la preuve", async () => {
     arrange(old);
     const { next, res } = await invoke("/", request);

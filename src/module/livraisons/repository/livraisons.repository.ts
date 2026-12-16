@@ -2241,6 +2241,24 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
     return `$${values.length}`
   }
   if (filters.commande_id) where.push(`a.commande_id = ${push(filters.commande_id)}::bigint`)
+  if (filters.delivery_lane_only) {
+    // Limit the ready-to-ship panel before COUNT and pagination. The manual
+    // preparation cart still supports an explicit stock recovery workflow.
+    where.push(`r.bon_livraison_ligne_id IS NULL AND l.lot_status = 'LIBERE'
+      AND (r.expires_at IS NULL OR r.expires_at > now())
+      AND EXISTS (
+        SELECT 1 FROM public.stock_lane_locations lane
+        JOIN public.emplacements slot ON slot.location_id=lane.location_id
+        JOIN public.magasins store ON store.id=slot.magasin_id
+        JOIN public.stock_levels level ON level.location_id=lane.location_id AND level.id=r.stock_level_id
+        JOIN public.stock_batches batch ON batch.stock_level_id=level.id AND batch.id=r.stock_batch_id
+        WHERE lane.location_id=r.location_id AND lane.lane='DELIVERY'
+          AND slot.is_active AND store.is_active AND slot.allow_outbound AND NOT slot.is_scrap
+          AND slot.location_type='STORAGE' AND level.article_id=r.article_id AND batch.lot_id=r.lot_id
+          AND LEAST(batch.qty_total,batch.qty_reserved,level.qty_total,level.qty_reserved)
+            >= r.qty_reserved-r.qty_consumed-r.qty_prepared
+      )`)
+  }
   if (filters.manual_commande_ligne_id) {
     // Match the untouched order holds that a manual line can reuse in full.
     // The allocation and READY transaction check the lot and quantity again under lock.

@@ -257,6 +257,16 @@ describe.skipIf(!isolated)(
         expect(affairs.items).toMatchObject([{
           can_prepare: true, available_qty: 1, preparable_reservation_ids: [result.reservation_id],
         }]);
+        const readyScope = { ...scope, delivery_lane_only: true };
+        expect((await repoListPreparationCart(readyScope)).items).toMatchObject([
+          { reservation_id: result.reservation_id, deliverable_qty: 1 },
+        ]);
+        await pool.query("UPDATE public.emplacements SET allow_outbound=false WHERE location_id=$1", [locationIds.get("DELIVERY")]);
+        try {
+          expect((await repoListPreparationCart(readyScope)).total).toBe(0);
+        } finally {
+          await pool.query("UPDATE public.emplacements SET allow_outbound=true WHERE location_id=$1", [locationIds.get("DELIVERY")]);
+        }
         const cart = await repoListPreparationCart(scope);
         expect(cart.items).toMatchObject([{ reservation_id: result.reservation_id, deliverable_qty: 1 }]);
         // Legacy affairs can retain their launch status after technical validation.

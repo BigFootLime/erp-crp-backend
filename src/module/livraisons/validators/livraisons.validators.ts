@@ -223,6 +223,7 @@ export type LivraisonProofBodyDTO = z.infer<typeof livraisonProofBodySchema>
 /* -------------------------------------------------------------------------- */
 
 export const preparationCartQuerySchema = z.object({
+  delivery_lane_only: z.enum(["true", "false"]).transform(value => value === "true").optional(),
   reservation_ids: z.preprocess(value => typeof value === "string" ? value.split(",") : value,
     z.array(z.string().guid()).min(1).max(200).optional()),
   include_contract_scope: z.enum(["true", "false"]).transform(value => value === "true").optional(),

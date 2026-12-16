@@ -296,6 +296,11 @@ export async function archiveClaimedAuthoritativePdf(
     sha256: stored.sha256, size_bytes: stored.size_bytes, mime_type: "application/pdf",
     storage_key: stored.storage_key, created_by: item.archive.actorUserId,
   });
+  // A queued draft can finish after the approved PDF. Serialize publication
+  // per purchase order and compare business versions, never processing dates.
+  const supplierOrder = item.archive.documentKind === "SUPPLIER_PURCHASE_ORDER";
+  if (supplierOrder) await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+    ["supplier-order-pdf:" + item.archive.entityId]);
   const existingDocumentId = await repoFindLatestGedDocumentForAuthoritativePdf(tx, item.archive.entityType, item.archive.entityId, item.archive.documentKind);
   const gedPolicy = authoritativePdfGedPolicy(item.archive.documentKind);
   const gedEntityType = authoritativePdfGedEntityType(item.archive.entityType);
@@ -316,9 +321,20 @@ export async function archiveClaimedAuthoritativePdf(
     documentId = created.document_id;
     versionId = created.version_id;
   }
-  await repoObsoletePreviousApplicable(tx, documentId, versionId);
-  await repoSetVersionStatus(tx, versionId, "APPLICABLE", item.archive.actorUserId);
-  await repoSetCurrentVersion(tx, documentId, versionId);
+  const superseded = supplierOrder && existingDocumentId && (await tx.query(
+    `SELECT 1 FROM public.authoritative_pdf_archives
+      WHERE entity_type=$1 AND entity_id=$2 AND document_kind=$3
+        AND ged_document_id=$4::uuid AND archived_at IS NOT NULL AND document_version>$5
+      LIMIT 1`,
+    [item.archive.entityType, item.archive.entityId, item.archive.documentKind, documentId, item.archive.documentVersion],
+  )).rows.length > 0;
+  if (superseded) {
+    await repoSetVersionStatus(tx, versionId, "OBSOLETE", item.archive.actorUserId);
+  } else {
+    await repoObsoletePreviousApplicable(tx, documentId, versionId);
+    await repoSetVersionStatus(tx, versionId, "APPLICABLE", item.archive.actorUserId);
+    await repoSetCurrentVersion(tx, documentId, versionId);
+  }
   await repoAddLink(tx, { document_id: documentId, entity_type: gedEntityType, entity_id: item.archive.entityId, link_role: gedPolicy.linkRole, created_by: item.archive.actorUserId });
   await repoLogAccess(tx, { document_id: documentId, version_id: versionId, event_type: gedPolicy.eventType, actor_id: item.archive.actorUserId, details: { entity_type: gedEntityType, archive_entity_type: item.archive.entityType, entity_id: item.archive.entityId, document_kind: item.archive.documentKind, document_version: item.archive.documentVersion, source_revision: item.archive.sourceRevision, snapshot_sha256: item.archive.snapshotSha256, pdf_sha256: sha256, render_version: item.archive.renderVersion } });
   await repoMarkAuthoritativePdfArchived(tx, { archiveId: item.archive.id, outboxId: item.outboxId, claimToken: item.claimToken, pdfSha256: sha256, pdfSizeBytes: exact.length, gedDocumentId: documentId, gedVersionId: versionId, actorUserId: item.archive.actorUserId });
