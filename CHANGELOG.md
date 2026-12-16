@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.79 · 16 décembre 2026
+
+- Estimation des achats avec journal en ajout seul, cohérence des éditions de bons fournisseurs, diagnostic des départs de sous-traitance, filtre des réservations de livraison et conflits de références de devis.
+
 ## Non publié
 
 - Lot C04. Lecture des anciens dossiers OF, correction du calcul des durées lors d’une révision et des transitions de planning et de non-conformité. La reprise reste limitée aux pièces libérées et transférées.
