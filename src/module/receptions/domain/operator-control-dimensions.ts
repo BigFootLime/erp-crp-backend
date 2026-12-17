@@ -63,12 +63,13 @@ export function requiredOperatorState(state: string | null, requirements: unknow
     typeof condition.valeur === "string" && normalizeOperatorGrade(condition.valeur) === normalizeOperatorGrade(state)) ? state : null;
 }
 
-export function applyOperatorRequirements(dimensions: OperatorDimension[], grade: string | null, requirements: unknown, state?: string | null) {
+export function applyOperatorRequirements(dimensions: OperatorDimension[], grade: string | null, requirements: unknown, state?: string | null, materialDocumentsPresent = false) {
   if (!Array.isArray(requirements)) return null;
   const byLabel = new Map(dimensions.map(dimension => [dimension.label, dimension]));
   for (const condition of requirements) {
     if (!condition || typeof condition !== "object") return null;
     if (condition.obligatoire === false) continue;
+    if (materialDocumentsPresent && condition.type === "CERTIFICAT_MATIERE") continue;
     if (condition.type !== "SPECIFICATION" || typeof condition.valeur !== "string") return null;
     const specification = condition.valeur.trim();
     if ([grade, state].some(expected => expected && normalizeOperatorGrade(specification) === normalizeOperatorGrade(expected))) continue;

@@ -183,6 +183,8 @@ export const stockProcessing = asyncHandler(async (req, res) => {
   if (!posting) throw new HttpError(404, "RECEIPT_LINE_NOT_FOUND", "Ligne de réception introuvable.");
   res.json({
     ...await repo.getProcessingLine(receptionId, lineId),
+    stockMovementId: posting.stock_movement_id,
+    stockMovementNo: posting.movement_no,
     idempotent_replay: posting.idempotent_replay,
     ...(posting.materialBarLabels ? { materialBarLabels: posting.materialBarLabels } : {}),
   });
