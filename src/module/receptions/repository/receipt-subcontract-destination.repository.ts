@@ -15,7 +15,7 @@ import { evaluateDerogationUsage, type DerogationState } from "../../qualite/dom
 import { qualityRequestHash } from "../../qualite/domain/quality-policy";
 import { getActiveStockLaneDestinationsTx } from "../../stock/repository/stock-lane-routing.repository";
 import { repoCreateMovement, repoPostMovement } from "../../stock/repository/stock-movement-core.repository";
-import { readSubcontractSuccessors } from "../../subcontract/subcontract-flow.service";
+import { autoTransferConformingSubcontractReturn, readSubcontractSuccessors } from "../../subcontract/subcontract-flow.service";
 import { readSubcontractReturnSources } from "../../subcontract/subcontract-return-proof.repository";
 import { closeDeliveredTreatments } from "../../subcontract/subcontract-operation-completion.repository";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
@@ -103,12 +103,18 @@ export async function routeConformingSubcontractReturn(tx: PoolClient, input: Re
   manualBags?: OfReceiptBodyDTO["manual_bags"];
 }) {
   const operation = await readOperation(tx, input.ofId, input.operationId);
-  if (!operation.final || (await readSubcontractSuccessors(tx, input.operationId)).length) {
+  const successors = await readSubcontractSuccessors(tx, input.operationId);
+  if (!operation.final || successors.length) {
     if (input.manualBags?.length) throw new HttpError(409,"SUBCONTRACT_WIP_NO_PACKAGING","Ce retour poursuit sa gamme sans mise en stock finale.");
     const result = { destination: "NEXT_OPERATION" as const };
     if (!input.acceptedLot) await processingEvent(tx, input.lineId, input.actor, SUBCONTRACT_WIP_RELEASED, {
       ...result, originIds: input.sources.map(origin => origin.originId), quantity: input.quantity,
     });
+    if (successors.length === 1 && !input.acceptedLot && !input.supplierMaterial) {
+      await autoTransferConformingSubcontractReturn(tx, { operationId: input.operationId, lineId: input.lineId,
+        originIds: input.sources.map(origin => origin.originId), successorId: successors[0].id, actor: input.actor.user_id });
+      await closeTreatmentReception(tx, input.receptionId, input.actor);
+    }
     return result;
   }
   if (!["EN_COURS", "EN_PAUSE"].includes(operation.status) || ["BLOCKED", "DONE"].includes(operation.operation_status))

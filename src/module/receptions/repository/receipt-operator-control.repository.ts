@@ -12,7 +12,8 @@ import { normalizeOperatorGrade } from "../domain/operator-control-dimensions";
 import { convertedStockQuantity } from "../domain/receipt-unit-conversion";
 import type { OperatorControlBody } from "../validators/receipt-processing.validators";
 import type { MaterialBarLabelGroup, OnReceiptApplied } from "../domain/receipt-bar-labels";
-import { insertAuditLog, lockStockReceiptCommand, repoCreateStockReceiptLocked, type AuditContext } from "./receptions.repository";
+import { insertAuditLog, lockAutomaticMaterialReceiptTx, lockStockReceiptCommand, postAutomaticMaterialReceiptTx,
+  repoCreateStockReceiptLocked, type AuditContext } from "./receptions.repository";
 import { processingEvent, readProcessingLine } from "./receipt-processing.repository";
 import { assertReceiptReleaseAvailable } from "./receipt-quality-release.repository";
 
@@ -44,6 +45,10 @@ export async function recordReceiptOperatorControl(
     const stockKey = normalizeIdempotencyKey(`operator-control:${idempotencyKey}`);
     const materialInstalled = body.stock ? await lockMaterialReceiptRecipientsTx(tx, lineId) : false;
     if (body.stock) await lockStockReceiptCommand(tx, audit, stockKey);
+    const automatic = body.verdict === "CONFORME" && body.inspection && !body.stock
+      ? await tx.query<{lot_id: string}>("SELECT lot_id::text FROM public.reception_fournisseur_lignes WHERE id=$1::uuid AND reception_id=$2::uuid", [lineId, receptionId]) : null;
+    const automaticReceipt = automatic?.rows[0]?.lot_id
+      ? await lockAutomaticMaterialReceiptTx(tx, lineId, automatic.rows[0].lot_id) : null;
     const locked = (await tx.query<{ lotId: string | null; supplierId: string; status: string }>(
       `SELECT l.lot_id::text AS "lotId",r.fournisseur_id::text AS "supplierId",r.status
        FROM public.reception_fournisseur_lignes l JOIN public.receptions_fournisseurs r ON r.id=l.reception_id
@@ -212,6 +217,9 @@ export async function recordReceiptOperatorControl(
       if (!stock) throw new HttpError(409, "RECEIPT_STOCK_NOT_POSTED", "La mise en stock n’a pas pu être enregistrée.");
       result.stockMovementId = stock.stock_movement_id;
       if (!stock.idempotent_replay && stock.materialBarLabels) labels = stock.materialBarLabels;
+    } else if (automaticReceipt) {
+      const movement = await postAutomaticMaterialReceiptTx(tx, automaticReceipt, audit, decisionId);
+      if (movement) result.stockMovementId = movement;
     }
     await processingEvent(tx, lineId, audit, "OPERATOR_CONTROL_RECORDED", { ...evidence, ...result, proofSha256 });
     await saveReceipt({ client: tx, actor: audit, idempotencyKey: idem.idempotencyKey, requestHash: idem.requestHash, commandType,

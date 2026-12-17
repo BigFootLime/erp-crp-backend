@@ -3,6 +3,7 @@ export type SubcontractReturn = {
   issueQuantity?: number;
   issueLot?: string;
   isolated?: number;
+  nonconformingInspection?: true;
   id: string;
   packageId: string;
   operationId: string;

@@ -154,6 +154,7 @@ export async function readSubcontractFlows(
     return {
       id: row.id,
       ...departures.get(row.id),
+      ...(nonconforming ? { nonconformingInspection: true as const } : {}),
       ...(nonconforming && !unchecked ? { isolated: Math.max(0, row.qty - (sortedGood.get(row.id) ?? 0) - (conceded.get(row.id) ?? 0)) } : {}),
       packageId: row.package_id,
       operationId: row.of_operation_id,
