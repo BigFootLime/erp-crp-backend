@@ -2,6 +2,8 @@
 
 ## À livrer
 
+- Planning · En l’absence de couleur attribuée, Clayens VS apparaît en vert, Petercem en bleu et Exens Solutions en violet. Les préférences enregistrées restent prioritaires. Aucune migration.
+
 - Stock · La recherche des articles et l’export CSV reconnaissent les nuances et leurs normes, les états, les procédés et les dimensions en mm. Les huit filtres de colonne se combinent avant pagination.
 - `GET /stock/articles/material-facets` fournit les valeurs distinctes des fiches matière avec le droit de lecture du stock. La liste et l’export acceptent `nuance_id`, `etat_id`, `sous_etat_id`, `largeur_mm`, `epaisseur_mm`, `longueur_mm`, `hauteur_mm` et `diametre_mm`. Déployer l’API avant le Web. Aucune migration.
 
