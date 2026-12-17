@@ -12,6 +12,7 @@ import {
   assertRateSupersedes,
   buildOperationDesignation,
   collectPublicationBlockers,
+  collectGammePublicationBlockers,
   computeLabourCost,
   computeOperationTimes,
   freezeRate,
@@ -421,10 +422,20 @@ describe("Méthodes — publication d'une gamme", () => {
         [
           { id: "op1", phase: 10, designation: "Tournage ébauche", machine_family_code: "T", numero_programme: "O1234" },
           { id: "op2", phase: 20, designation: "Découpe barre", machine_family_code: "DECOUPE", numero_programme: null },
+          { id: "op3", phase: 30, designation: "Contrôle", machine_family_code: null, numero_programme: null, type_operation: "CONTROLE" },
         ],
         families
       )
     ).not.toThrow()
+  })
+
+  it("demande une phase Contrôle avant publication sans modifier les phases existantes", () => {
+    const operations = [{ id: "op1", phase: 10, designation: "Découpe", machine_family_code: null, numero_programme: null, type_operation: "DECOUPE" }]
+    expect(collectGammePublicationBlockers(operations, families)).toEqual([
+      expect.objectContaining({ code: "GAMME_CONTROL_REQUIRED", message: "Ajoutez une phase Contrôle à la gamme avant de la valider." }),
+    ])
+    expectHttpError(() => assertGammePublishable(operations, families), "GAMME_NOT_PUBLISHABLE")
+    expect(operations).toHaveLength(1)
   })
 })
 

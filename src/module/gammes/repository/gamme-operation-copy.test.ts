@@ -22,6 +22,8 @@ describe("shared operation copy for technical and routing revisions", () => {
       expect(operationInsert[0]).toContain(`o."${field}"`)
     const finishInsert = query.mock.calls.find(([sql]) => sql.includes("INSERT INTO public.gamme_operation_finitions"))!
     expect(finishInsert[1]).toEqual(["old-op-20", "target", "new-op-20", 12])
+    const controlOptionsInsert = query.mock.calls.find(([sql]) => sql.includes("jsonb_build_object('control_options'"))!
+    expect(controlOptionsInsert[1]).toEqual(["old-op-20", "new-op-20", 12])
     expect(query.mock.calls.some(([sql]) => /UPDATE public.pieces_techniques_operations|DELETE FROM/.test(sql))).toBe(false)
     expect(query.mock.calls[0][1]?.[1]).toEqual(expect.arrayContaining(["id", "gamme_id", "created_at", "updated_at", "created_by", "updated_by"]))
   })

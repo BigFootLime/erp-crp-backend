@@ -123,9 +123,9 @@ export async function changeWorkshopSettings(target:Target, input:WorkshopDecisi
     if(selected.length!==ids.size || selected.some(row=>row.blocker)) throw stale()
     const values=settings.values
     const params=[JSON.stringify(settings),input.reason,audit.user_id]
-    await tx.query(`INSERT INTO public.workshop_operation_settings(settings,reason,updated_by,piece_operation_id)
+    await tx.query(`INSERT INTO public.workshop_operation_settings AS existing(settings,reason,updated_by,piece_operation_id)
       VALUES($1::jsonb,$2,$3,$4::uuid) ON CONFLICT(piece_operation_id) DO UPDATE SET
-      settings=EXCLUDED.settings,reason=EXCLUDED.reason,updated_by=EXCLUDED.updated_by,updated_at=clock_timestamp()`,
+      settings=existing.settings || EXCLUDED.settings,reason=EXCLUDED.reason,updated_by=EXCLUDED.updated_by,updated_at=clock_timestamp()`,
       [...params,target.operationId])
     for(const phase of selected) {
       if(preview.only_packaging) {
