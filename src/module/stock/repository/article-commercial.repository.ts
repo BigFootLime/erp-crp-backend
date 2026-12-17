@@ -25,7 +25,10 @@ async function replaceArticleClientLinksTx(tx: PoolClient, id: string, clients: 
 export async function syncArticleCommercialTx(
   tx: PoolClient,
   id: string,
-  patch: ArticleCommercialPatch,
+  patch: ArticleCommercialPatch & {
+    supplier_conditions?: readonly unknown[];
+    confirm_sale_price_overwrite?: boolean;
+  },
   actor: number | null,
   creating = false,
 ) {
@@ -58,6 +61,17 @@ export async function syncArticleCommercialTx(
   const finished =
     current.article_category === "fabrique" ||
     current.categories.includes("piece_finie_fabriquee");
+  // Legacy finishes can carry a technical customer link. Editing just the
+  // supplier catalogue must neither requalify it nor rewrite it as a sale.
+  if (
+    !creating && !finished && current.article_category === "traitement" &&
+    scope === "CLIENTS" && clients.length > 0 && current.tool_id === null &&
+    Array.isArray(patch.supplier_conditions) &&
+    !patch.confirm_sale_price_overwrite &&
+    Object.keys(patch).every(key =>
+      ["expected_row_version", "supplier_conditions", "confirm_sale_price_overwrite"].includes(key)
+    )
+  ) return;
   assertArticleCommercial({
     finished,
     scope,
