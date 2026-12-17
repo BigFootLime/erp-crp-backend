@@ -7,6 +7,19 @@ import type { AuditContext } from "./planning.repository";
 const audit = { user_id: 1, role: "PLANIFICATEUR", ip: null, user_agent: null, device_type: null, os: null, browser: null, path: null, page_key: null, client_session_id: null } satisfies AuditContext;
 describe("Workshop-wide client colors", () => {
   beforeEach(() => { vi.clearAllMocks(); mocks.audit.mockResolvedValue({ id: "audit" }); });
+  it("uses workshop defaults only where no shared assignment exists", async () => {
+    mocks.query.mockResolvedValue({ rows: [
+      { client_id: "001", company_name: " CLAYENS  VS ", client_color: null },
+      { client_id: "013", company_name: "Petercem", client_color: null },
+      { client_id: "003", company_name: "EXENS SOLUTIONS", client_color: null },
+      { client_id: "other", company_name: "CLAYENS VS", client_color: "#FFEDD5" },
+    ] });
+    expect(await repoListPlanningClientColors()).toEqual({
+      "id:001": "#DCFCE7", "id:013": "#DBEAFE", "id:003": "#EDE9FE", "id:other": "#FFEDD5",
+    });
+    expect(mocks.query).toHaveBeenCalledTimes(1);
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
   it("reads the common assignment, without querying any user's preferences", async () => {
     mocks.query.mockResolvedValue({ rows: [{ client_id: "003", company_name: "CRP", client_color: "#FCE7F3" }] });
     expect(await repoListPlanningClientColors()).toEqual({ "id:003": "#FCE7F3" });

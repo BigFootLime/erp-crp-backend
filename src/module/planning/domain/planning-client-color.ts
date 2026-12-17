@@ -23,6 +23,9 @@ export function resolvePlanningClientColor(clientId: string | null, clientName: 
   const saved = planningClientPastel(assigned);
   if (saved) return saved;
   const name = (clientName ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (name === "clayens vs") return PLANNING_CLIENT_PALETTE[8];
+  if (name === "petercem") return PLANNING_CLIENT_PALETTE[0];
+  if (name === "exens solutions") return PLANNING_CLIENT_PALETTE[3];
   if (name === "vision systems") return PLANNING_CLIENT_PALETTE[0];
   if (name === "crp") return PLANNING_CLIENT_PALETTE[1];
   const key = clientId?.trim() ? `id:${clientId.trim()}` : `name:${(clientName ?? "").trim().toLowerCase()}`;
