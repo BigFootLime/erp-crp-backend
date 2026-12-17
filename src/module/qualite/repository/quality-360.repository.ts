@@ -1158,6 +1158,8 @@ export async function repoOfOperationExecutionContext(ofId: number, operationId:
 }
 
 export type ExecutionDetail = {
+  reception_ligne_id?: string | null;
+  receipt_stock_movement_id?: string;
   of_id: number | null;
   operation_id: string | null;
   capture_mode: "PAPER" | "DIGITAL";
@@ -1363,6 +1365,7 @@ function buildExecutionDetail(row: ExecutionRow, measurements: ExecutionDetail["
     trigger_type: row.trigger_type,
     source_type: row.source_type,
     source_id: row.source_id,
+    reception_ligne_id: row.reception_ligne_id,
     plan: row.plan_id ? { id: row.plan_id, code: row.plan_code ?? "", version: row.plan_version ?? 1 } : null,
     plan_snapshot_sha256: row.plan_snapshot_sha256,
     snapshot_integrity: integrity,
@@ -1694,6 +1697,7 @@ export async function repoListExecutions(
   if (filters.source_id) push("qc.source_id = $?", filters.source_id);
   if (filters.plan_id) push("qc.plan_id = $?::uuid", filters.plan_id);
   if (filters.lot_id) push("qc.lot_id = $?::uuid", filters.lot_id);
+  if (filters.reception_ligne_id) push("qc.reception_ligne_id = $?::uuid", filters.reception_ligne_id);
 
   const whereSql = clauses.join(" AND ");
   const totalRes = await pool.query<{ total: number }>(
@@ -2469,7 +2473,11 @@ export async function repoDecideExecution(params: {
     });
     if (idem.replay) {
       const replayed = await selectExecutionRow(client, params.id);
-      return buildExecutionDetail(replayed!, await selectMeasurements(client, params.id));
+      const movement = idem.replay.receipt_stock_movement_id;
+      return {
+        ...buildExecutionDetail(replayed!, await selectMeasurements(client, params.id)),
+        ...(typeof movement === "string" ? { receipt_stock_movement_id: movement } : {}),
+      };
     }
 
     assertOptimisticVersion({
@@ -2703,7 +2711,8 @@ export async function repoDecideExecution(params: {
       aggregateType: "RELEASE",
       aggregateId: decisionId,
       requestPayload: { id: params.id, ...params.body },
-      resultPayload: { control_id: params.id, decision_id: decisionId },
+      resultPayload: { control_id: params.id, decision_id: decisionId,
+        ...(automaticMovementId ? { receipt_stock_movement_id: automaticMovementId } : {}) },
       correlationId: before.correlation_id,
     });
 
@@ -2711,7 +2720,10 @@ export async function repoDecideExecution(params: {
       await reconcileOrdersForQualityEvidence(client, before, params.actor.user_id);
     }
     const after = await selectExecutionRow(client, params.id);
-    return buildExecutionDetail(after!, await selectMeasurements(client, params.id));
+    return {
+      ...buildExecutionDetail(after!, await selectMeasurements(client, params.id)),
+      ...(automaticMovementId ? { receipt_stock_movement_id: automaticMovementId } : {}),
+    };
   });
 }
 

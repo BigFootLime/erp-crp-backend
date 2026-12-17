@@ -51,6 +51,7 @@ export type ProcessingLine = {
   stockManaged: boolean;
   qualityRequired: boolean;
   operatorControl?: {
+    materialDocumentsRequired?: boolean;
     kind: "MP";
     reopenRequired: boolean;
     dimensions: OperatorDimension[];
@@ -149,7 +150,7 @@ export async function readProcessingLine(
         | "blocking"
         | "accepted"
         | "controlId"
-      > & { operatorKind: "MP" | null; operatorRequirements?: unknown; acceptedConcession: number; originType: string }
+      > & { operatorKind: "MP" | null; operatorRequirements?: unknown; materialCertificateExpected: boolean; acceptedConcession: number; originType: string }
     >(
       `
     SELECT l.id::text,l.reception_id::text AS "receptionId",r.reception_no AS "receptionNumber",r.status AS "receiptStatus",r.origin_type AS "originType",
@@ -157,6 +158,8 @@ export async function readProcessingLine(
       l.receipt_tool_id AS "toolId",l.stock_managed AS "stockManaged",l.receipt_quality_required AS "qualityRequired",
       ${receiptOperatorKindSql} AS "operatorKind",
       coalesce(cl.exigences_qualite,'[]'::jsonb) AS "operatorRequirements",
+      EXISTS (SELECT 1 FROM unnest(cl.documents_attendus) AS expected(document)
+        WHERE upper(trim(document)) IN ('CCPU','CERTIFICAT_MATIERE')) AS "materialCertificateExpected",
       (COALESCE(d.disposed,0)+${disposedSubcontractQuarantineSql("l.id")})::float8 AS disposed,COALESCE(d.open_nc,0)::integer AS "openNc",
       CASE WHEN COALESCE(d.open_nc,0)>0 THEN (
         SELECT COALESCE(sum(LEAST(bal.isolated, nc.qty)),0)::float8 FROM public.non_conformity nc
@@ -267,14 +270,20 @@ export async function readProcessingLine(
   ).rows;
   const transferred=await receiptTransferred(tx,lineId);
   const finished = row.treatmentFinished ?? 0;
-  const { operatorKind, operatorRequirements, acceptedConcession, ...line } = row;
+  const { operatorKind, operatorRequirements, materialCertificateExpected, acceptedConcession, ...line } = row;
   accepted = Math.min(row.received, Math.max(accepted, acceptedConcession));
   const material = row.flowContext?.material;
   const grade = material?.grade?.trim() || null;
   const materialState = requiredOperatorState(material?.state?.trim() || null, operatorRequirements);
-  const dimensions = operatorKind ? applyOperatorRequirements(operatorMaterialDimensions(material), grade, operatorRequirements, materialState) : null;
+  const materialDocumentsRequired = !!operatorKind && (materialCertificateExpected || (Array.isArray(operatorRequirements) &&
+    operatorRequirements.some(requirement => requirement?.type === "CERTIFICAT_MATIERE" && requirement.obligatoire !== false)));
+  const operatorMissingDocuments = materialDocumentsRequired
+    ? await readMissingReceiptDocuments(tx, row.receptionId, lineId, "material") : undefined;
+  const materialDocumentsPresent = operatorMissingDocuments?.length === 0;
+  const dimensions = operatorKind && (!materialDocumentsRequired || materialDocumentsPresent)
+    ? applyOperatorRequirements(operatorMaterialDimensions(material), grade, operatorRequirements, materialState, materialDocumentsPresent) : null;
   const operatorEligible = operatorKind && dimensions && !row.reconciliationRequired && !subcontract && !row.stocked && !row.packed && !row.disposed && !transferred;
-  if (formalQualityMessage && !operatorEligible && !subcontract) blocking.unshift(formalQualityMessage);
+  if (formalQualityMessage && !operatorEligible && !subcontract && !operatorMissingDocuments?.length) blocking.unshift(formalQualityMessage);
   const progress = receiptProcessingState(
     { ...row, accepted,packed:row.packed+transferred+finished,stocked:row.stocked+transferred+finished },
     blocking.length > 0,
@@ -315,15 +324,16 @@ export async function readProcessingLine(
   }
   const documentKind = row.flowContext?.treatment ? "treatment"
     : row.flowContext?.material && row.stockManaged && row.originType === "SUPPLIER" ? "material" : null;
-  const missingReceiptDocuments = documentKind && row.receiptStatus === "OPEN" && progress.stage !== "DONE"
+  const missingReceiptDocuments = operatorMissingDocuments ?? (documentKind && row.receiptStatus === "OPEN" && progress.stage !== "DONE"
     ? await readMissingReceiptDocuments(tx, row.receptionId, lineId, documentKind)
-    : [];
+    : []);
   return {
     ...line,
     ...(missingReceiptDocuments.length ? { missingReceiptDocuments } : {}),
     ...(operatorEligible
       ? { operatorControl: {
           kind: operatorKind, reopenRequired: row.receiptStatus === "CLOSED",
+          ...(materialDocumentsRequired ? { materialDocumentsRequired: true } : {}),
           dimensions, ...(grade ? { grade } : {}), ...(materialState ? { materialState } : {}),
           ...(row.policy === "STANDARD" && row.stockManaged && row.stockUnit && row.received > 0 ? {
             stockTogether: true,

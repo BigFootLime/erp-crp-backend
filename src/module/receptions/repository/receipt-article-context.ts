@@ -38,7 +38,7 @@ export const receiptOperatorKindSql = `CASE WHEN a.article_category='matiere' AN
   AND NOT EXISTS (SELECT 1 FROM public.article_subcontract_definition sd WHERE sd.article_id=a.id)
   AND NOT EXISTS (SELECT 1 FROM public.articles_traitement tr WHERE tr.article_id=a.id)
   AND NOT EXISTS (SELECT 1 FROM unnest(cl.documents_attendus) AS expected(document)
-    WHERE upper(trim(document)) NOT IN ('','BL','BON_LIVRAISON'))
+    WHERE upper(trim(document)) NOT IN ('','BL','BON_LIVRAISON','CCPU','CERTIFICAT_MATIERE'))
   AND NOT EXISTS (SELECT 1 FROM public.quality_control qc WHERE (qc.lot_id=lot.id OR (qc.source_type='LOT' AND qc.source_id=lot.id::text))
     AND qc.status::text <> 'CANCELLED')
   AND NOT EXISTS (SELECT 1 FROM public.non_conformity nc WHERE nc.lot_id=lot.id AND nc.status::text NOT IN ('CLOSED','CANCELLED'))
