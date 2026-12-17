@@ -1,5 +1,5 @@
 import { isManualRework } from "../../production/domain/manual-rework";
-import { pieceOperationSource, operationPackagingSql, saveDraftPackaging } from "./workshop-settings.sql"
+import { defaultControlOptions, pieceOperationSource, operationPackagingSql, saveDraftControlOptions, saveDraftPackaging } from "./workshop-settings.sql"
 import type { PackagingPolicy } from "../../stock/domain/finished-packaging"
 // Opérations de gamme — création, modification, suppression, numérotation,
 // réordonnancement et publication.
@@ -31,6 +31,7 @@ import {
   assertFamilySelectable,
   assertProgramNumberRequirement,
   collectPublicationBlockers,
+  collectGammePublicationBlockers,
   computeLabourCost,
   computeOperationTimes,
   hoursToMinutes,
@@ -48,7 +49,7 @@ import {
 } from "../../methodes/domain/methodes-policy";
 import { repoResolveCostCenterRate } from "../../methodes/repository/methodes.repository";
 import type { AuditContext } from "../../pieces-techniques/repository/pieces-techniques.repository";
-import type { OperationTypeDTO, ReorderOperationsBodyDTO } from "../validators/gammes.validators";
+import type { ControlOptions, OperationTypeDTO, ReorderOperationsBodyDTO } from "../validators/gammes.validators";
 
 /* -------------------------------------------------------------------------- */
 /* Colonnes et DTO                                                            */
@@ -96,6 +97,7 @@ const OP_JOIN_COLS = `
 
 export type GammeOperationDTO = {
   packaging_policy?: PackagingPolicy | null;
+  control_options?: ControlOptions;
   workshop_override?: boolean;
   workshop_revision?: string;
   machine_ids: string[] | null;
@@ -226,6 +228,7 @@ function mapOperation(row: Record<string, unknown>, at: string): GammeOperationD
     machine_family_code: (row.machine_family_code as string | null) ?? null,
     machine_family_libelle: (row.machine_family_libelle as string | null) ?? null,
     packaging_policy: (row.packaging_policy as PackagingPolicy | null) ?? null,
+    ...(row.type_operation === "CONTROLE" ? { control_options: (row.control_options as ControlOptions | null) ?? defaultControlOptions } : {}),
     workshop_override: row.workshop_override === true,
     workshop_revision: row.workshop_revision as string | undefined,
     famille_programme_requis: Boolean(row.famille_programme_requis),
@@ -402,7 +405,8 @@ export async function repoListGammeOperations(gammeId: string): Promise<GammeOpe
   const gamme = await db.query(`SELECT 1 FROM public.gammes WHERE id = $1`, [gammeId]);
   if (gamme.rowCount === 0) throw new HttpError(404, "NOT_FOUND", "Gamme introuvable");
   const res = await db.query(
-    `SELECT ${OP_COLS}, ${OP_JOIN_COLS}, (${operationPackagingSql("o")})->'packaging_policy' AS packaging_policy, o_workshop.settings ? 'values' AS workshop_override,
+    `SELECT ${OP_COLS}, ${OP_JOIN_COLS}, (${operationPackagingSql("o")})->'packaging_policy' AS packaging_policy,
+            o_workshop.settings->'control_options' AS control_options, o_workshop.settings ? 'values' AS workshop_override,
        concat(o_source.updated_at::text,'/',o_workshop.updated_at::text) AS workshop_revision
        FROM ${pieceOperationSource("o")}
         ${OP_JOINS}
@@ -472,6 +476,7 @@ export async function repoNextPhase(gammeId: string, afterOperationId: string | 
 
 export type OperationWriteInput = {
   packaging_policy?: PackagingPolicy | null;
+  control_options?: ControlOptions;
   machine_ids?: string[];
   programmation_minutes?: number | null;
   amelioration_continue?: string | null;
@@ -786,7 +791,9 @@ async function resolveOperation(
 
 async function reloadOperation(operationId: string): Promise<GammeOperationDTO> {
   const res = await db.query(
-    `SELECT ${OP_COLS}, ${OP_JOIN_COLS}, (${operationPackagingSql("o")})->'packaging_policy' AS packaging_policy FROM ${pieceOperationSource("o")} ${OP_JOINS} WHERE o_source.id = $1`,
+    `SELECT ${OP_COLS}, ${OP_JOIN_COLS}, (${operationPackagingSql("o")})->'packaging_policy' AS packaging_policy,
+            o_workshop.settings->'control_options' AS control_options
+       FROM ${pieceOperationSource("o")} ${OP_JOINS} WHERE o_source.id = $1`,
     [operationId]
   );
   const row = res.rows[0];
@@ -874,6 +881,7 @@ export async function repoCreateGammeOperation(
     );
     createdId = res.rows[0].id;
     await saveDraftPackaging(client,createdId,input.type_operation ?? null,input.packaging_policy,audit.user_id);
+    await saveDraftControlOptions(client, createdId, input.type_operation ?? null, input.control_options, audit.user_id);
     if (insertion) {
       const order = insertion.rows.map(row => row.id);
       order.splice(position + 1, 0, createdId);
@@ -1031,6 +1039,7 @@ export async function repoUpdateGammeOperation(
       ]
     );
     await saveDraftPackaging(client,operationId,input.type_operation !== undefined ? input.type_operation : existing.type_operation,input.packaging_policy,audit.user_id);
+    await saveDraftControlOptions(client, operationId, input.type_operation === undefined ? existing.type_operation : input.type_operation, input.control_options, audit.user_id);
     await insertAudit(client, audit, "gammes.operations.update", "gamme_operation", operationId, {
       gamme_id: gammeId,
       phase_avant: existing.phase,
@@ -1237,7 +1246,7 @@ export async function repoReorderGammeOperations(
 
 export type PublicationReadiness = {
   publiable: boolean;
-  blockers: ReturnType<typeof collectPublicationBlockers>;
+  blockers: ReturnType<typeof collectGammePublicationBlockers>;
 };
 
 export async function repoGammePublicationReadiness(gammeId: string): Promise<PublicationReadiness> {
@@ -1250,7 +1259,7 @@ export async function repoGammePublicationReadiness(gammeId: string): Promise<Pu
     [gammeId]
   );
   const families = await loadFamilyMap(db);
-  const blockers = collectPublicationBlockers(
+  const blockers = collectGammePublicationBlockers(
     operations.rows.map((row) => ({
       id: String(row.id),
       phase: row.phase === null ? null : Number(row.phase),
@@ -1274,7 +1283,7 @@ export async function readGammePublicationBlockersTx(tx: Pick<PoolClient, "query
   const operations = await tx.query(`SELECT id::text,phase,designation,machine_family_code,numero_programme,
     type_operation,conversion_input_qty IS NOT NULL AS has_physical_conversion
     FROM public.pieces_techniques_operations WHERE gamme_id=$1`, [gammeId]);
-  return collectPublicationBlockers(operations.rows.map(row => ({
+  return collectGammePublicationBlockers(operations.rows.map(row => ({
     id: String(row.id), phase: row.phase == null ? null : Number(row.phase), designation: row.designation,
     machine_family_code: row.machine_family_code, numero_programme: row.numero_programme,
     type_operation: row.type_operation, has_physical_conversion: row.has_physical_conversion,

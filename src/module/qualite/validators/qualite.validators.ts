@@ -193,6 +193,7 @@ export const createNonConformitySchema = z.object({
       bon_livraison_id: uuid.optional().nullable(),
       reception_ligne_id: uuid.optional().nullable(),
       fournisseur_id: uuid.optional().nullable(),
+      origin: z.enum(["PRODUCTION", "CUSTOMER_CLAIM", "SUPPLIER"]).optional(),
       description: z.string().trim().min(1).max(10000),
       severity: nonConformitySeveritySchema.optional(),
       status: nonConformityStatusSchema.optional(),
