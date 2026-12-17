@@ -41,7 +41,7 @@ async function inspectCompletion(tx: Db, operationId: string, inspectOnly: boole
   const predecessors=await readSubcontractPredecessorsTx(tx,operationId);
   const target=provisionalServiceQuantity(operation.target,predecessors);
   if(predecessors.length&&!target.final)return null;
-  const evidence = completedSubcontractEvidence(target.quantity,await readSubcontractFlows(tx,[operationId]));
+  const evidence = completedSubcontractEvidence(target.quantity, await readSubcontractFlows(tx, [operationId]), inspectOnly);
   if (!evidence) return null;
   if (evidence.isolatedQuantity) {
     // Older databases can still record the receipt. Leave the phase pending
@@ -89,8 +89,8 @@ export async function readSortedTreatmentBalances(tx:Db, ofId:number, includeHis
   return { balances, pending:operations.filter(op => op.status !== "DONE") };
 }
 
-/** Caller owns the transaction and planning revision lock. Only the complete,
- * transferred or explicitly isolated population can finish here. Local
+/** Caller owns the transaction and planning revision lock. Only the complete
+ * conforming population can finish here. Local
  * declarations are never created, replaced, or silently counted twice. */
 export async function syncClosedSubcontractOperationTx(tx: Db, operationId: string, actor: number) {
   const result = await inspectCompletion(tx,operationId,false);
@@ -146,7 +146,9 @@ export async function closeDeliveredTreatments(tx: Db, lineId: string, operation
       COALESCE(sum(qty) FILTER(WHERE event_type='RETURN'),0) AS returned FROM public.subcontract_work_package_ledger
       WHERE package_id=p.id) cust
     WHERE p.of_operation_id=$2::uuid AND p.status='SENT' AND cust.issued=cust.returned AND cust.issued>=p.qty_planned
-      AND EXISTS(SELECT 1 FROM public.reception_subcontract_origins origin WHERE origin.package_id=p.id AND origin.receipt_line_id=$1::uuid)
+      AND EXISTS(SELECT 1 FROM public.reception_subcontract_origins origin
+        JOIN public.subcontract_work_packages source ON source.id=origin.package_id
+        WHERE source.of_operation_id=p.of_operation_id AND origin.receipt_line_id=$1::uuid)
     ORDER BY p.id FOR UPDATE OF p`, [lineId, operationId])).rows;
   for (const p of packages) {
     try { await assertReceiptProcessingClosed(tx, { orderLineId: p.order_line_id, closeTreatment:true }); }

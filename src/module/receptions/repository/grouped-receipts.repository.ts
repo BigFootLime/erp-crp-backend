@@ -14,7 +14,8 @@ import {postToolReceiptTx} from './receipt-tool-stock.repository';
 import type { PrepareGroupedReceipt,ConfirmGroupedReceipt } from '../validators/grouped-receipts.validators';
 import { RECEIPT_EVIDENCE_POLICY } from '../validators/grouped-receipts.validators';
 import { roleHasCommandeFournisseurCapability } from '../../commande-fournisseur/domain/commande-fournisseur-rbac';
-import { groupedMaterialBarPortions } from '../domain/grouped-material-bars';
+import { groupedMaterialBarPortions, RECEIPT_MATERIAL_BARS_CONFIRMED } from '../domain/grouped-material-bars';
+import { processingEvent } from './receipt-processing.repository';
 import type { MaterialBarLabelGroup, OnReceiptApplied } from '../domain/receipt-bar-labels';
 import { bindReceiptSubcontractTx, readReceiptSubcontract } from "./receipt-subcontract.repository";
 import { assertTreatmentReceiptDraft, TREATMENT_RECEIPT_PREPARE, treatmentReceiptDraftSql } from "./treatment-receipt-access";
@@ -125,6 +126,9 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
         const traceability = (choice.packs[index] ?? choice).traceability
         if (traceability) await tx.query('UPDATE public.reception_fournisseur_lignes SET traceability=$2::jsonb WHERE id=$1::uuid',[created.id,traceability])
         if(choice.destination)await tx.query('UPDATE public.reception_fournisseur_lignes SET destination_magasin_id=$2::uuid,destination_emplacement_id=$3 WHERE id=$1::uuid',[created.id,choice.destination.magasinId,choice.destination.emplacementId]);
+        if (expected.qualityRequired && portion.materialBars) {
+          await processingEvent(tx, created.id, audit, RECEIPT_MATERIAL_BARS_CONFIRMED, { groups: portion.materialBars });
+        }
         let lotId:string|null=null,lotCode:string|null=null;
         if(expected.stockManaged||expected.qualityRequired||expected.lotTracking){
           const lot=await repoCreateLotForLine(receiptId,created.id,{traceability,supplier_lot_code:portion.supplierLotCode},audit,tx);

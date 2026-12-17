@@ -23,6 +23,11 @@ describe('canonical external completion proof',()=>{
   it('does not turn a completed partial batch into an entire operation',()=>{
     expect(completedSubcontractEvidence(20,[flow(18,'a')])).toBeNull();
   });
+  it('only closes the 100-piece job after the last conforming piece',()=>{
+    expect(completedSubcontractEvidence(100,[flow(99,'first')])).toBeNull();
+    expect(completedSubcontractEvidence(100,[flow(99,'first'),flow(1,'last')])).toMatchObject({quantity:100});
+    expect(completedSubcontractEvidence(63,[flow(63,'all')])).toMatchObject({quantity:63});
+  });
   it('uses the posted stock output of a terminal operation as its single completion evidence',()=>{
     const a=flow(45,'a'),b=flow(55,'b');
     a.transferred=0; a.returns[0]={...a.returns[0],transferred:0,stockedAsOutput:45};
@@ -67,32 +72,38 @@ describe('retour trié et isolement au contrôle',()=>{
     return a;
   }
   it('ne crédite que le libéré et conserve les deux provenances',()=>{
-    expect(completedSubcontractEvidence(9,[sorted(),flow(5,'b')])).toMatchObject({
+    expect(completedSubcontractEvidence(9,[sorted(),flow(5,'b')],true)).toMatchObject({
       quantity:8,receivedQuantity:9,isolatedQuantity:1,completionKind:'SORTED_RETURN_V1',
       returns:[{quantity:4,released:3,isolated:1},{quantity:5,released:5}],
     });
   });
   it('peut justifier une sortie nulle sans convertir les isolées en rebuts',()=>{
-    expect(completedSubcontractEvidence(4,[sorted(0)])).toMatchObject({quantity:0,isolatedQuantity:4});
+    expect(completedSubcontractEvidence(4,[sorted(0)],true)).toMatchObject({quantity:0,isolatedQuantity:4});
+  });
+  it('garde la phase ouverte après un retour trié ou accepté par dérogation',()=>{
+    expect(completedSubcontractEvidence(4,[sorted()])).toBeNull();
+    const derogation=flow(4,'a');
+    derogation.returns[0].nonconformingInspection=true;
+    expect(completedSubcontractEvidence(4,[derogation])).toBeNull();
   });
   it('vérifie la quantité réellement stockée si le traitement est terminal',()=>{
     const a=sorted();
     a.transferred=0; a.returns[0]={...a.returns[0],transferred:0,stockedAsOutput:3};
-    expect(completedSubcontractEvidence(4,[a])).toMatchObject({quantity:3,isolatedQuantity:1});
+    expect(completedSubcontractEvidence(4,[a],true)).toMatchObject({quantity:3,isolatedQuantity:1});
     a.returns[0].stockedAsOutput=4;
-    expect(completedSubcontractEvidence(4,[a])).toBeNull();
+    expect(completedSubcontractEvidence(4,[a],true)).toBeNull();
   });
   it.each([0,2,-1])('refuse un solde expliqué par %s pièce(s) isolée(s) au lieu d’une',isolated=>{
     const a=sorted();
     a.returns[0].isolated=isolated;
-    expect(completedSubcontractEvidence(4,[a])).toBeNull();
+    expect(completedSubcontractEvidence(4,[a],true)).toBeNull();
   });
   it('refuse un transfert incomplet et une réserve qualité',()=>{
     const a=sorted();
     a.transferred=2; a.returns[0].transferred=2;
-    expect(completedSubcontractEvidence(4,[a])).toBeNull();
+    expect(completedSubcontractEvidence(4,[a],true)).toBeNull();
     a.transferred=3; a.returns[0].transferred=3;
     a.returns[0].blockers.push('QUALITY_BLOCKED');
-    expect(completedSubcontractEvidence(4,[a])).toBeNull();
+    expect(completedSubcontractEvidence(4,[a],true)).toBeNull();
   });
 });

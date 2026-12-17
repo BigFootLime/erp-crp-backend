@@ -36,6 +36,46 @@ export async function readSubcontractSuccessors(
   ).rows;
 }
 
+async function releaseSubcontractOriginTx(tx: PoolClient, input: {
+  operationId: string; successorId: string; originId: string; lotId: string; receiptLineId: string;
+  quantity: number; alreadyTransferred: number; unit: string; actor: number;
+}) {
+  await assertSubcontractOriginQuality(tx, { originId: input.originId, lotId: input.lotId,
+    receiptLineId: input.receiptLineId, quantity: input.alreadyTransferred + input.quantity, unit: input.unit });
+  await tx.query(`INSERT INTO public.production_transfer_batches(operation_id,successor_operation_id,quantity,released_quantity,subcontract_origin_id,created_by)
+    VALUES($1,$2,$3,$3,$4,$5)`, [input.operationId, input.successorId, input.quantity, input.originId, input.actor]);
+}
+
+/** Use the verified destination only when the active routing has one successor. */
+export async function autoTransferConformingSubcontractReturn(tx: PoolClient, input: {
+  operationId: string; lineId: string; originIds: string[]; successorId: string; actor: number;
+}) {
+  const enabled = await tx.query<{ value_text: string }>("SELECT value_text FROM public.erp_settings WHERE key='subcontract.flow_enabled'");
+  if (enabled.rows[0]?.value_text === "false") return 0;
+  const successor = await tx.query("SELECT id FROM public.of_operations WHERE id=$1::uuid AND status::text NOT IN('DONE','CANCELLED') FOR UPDATE", [input.successorId]);
+  if (!successor.rows.length) return 0;
+  const selected = new Set(input.originIds);
+  let quantity = 0;
+  for (const flow of await readSubcontractFlows(tx, [input.operationId])) {
+    if (flow.status !== "SENT") continue;
+    for (const origin of flow.returns) {
+      if (origin.receiptLineId !== input.lineId || !selected.has(origin.id) || origin.transferable <= 0) continue;
+      await assertSubcontractReturnVerified(tx, input.lineId, origin.id);
+      await releaseSubcontractOriginTx(tx, { operationId: input.operationId, successorId: input.successorId,
+        originId: origin.id, lotId: origin.lotId, receiptLineId: input.lineId, quantity: origin.transferable,
+        alreadyTransferred: origin.transferred, unit: flow.unit, actor: input.actor });
+      await appendSubcontractAudit(tx, input.actor, "TRANSFER_RELEASE", flow.packageId, {
+        return_id: origin.id, successor_operation_id: input.successorId, action: "RELEASE", quantity: origin.transferable,
+        reason: "Mise à disposition après validation du retour conforme",
+      });
+      quantity += origin.transferable;
+    }
+  }
+  if (quantity > 0) await closeDeliveredTreatments(tx, input.lineId, input.operationId, input.actor,
+    "Retour conforme affecté à la phase suivante");
+  return quantity;
+}
+
 export async function getSubcontractFlow(packageId: string) {
   const tx = await pool.connect();
   try {
@@ -208,22 +248,11 @@ export async function transferSubcontractReturn(
             "SUBCONTRACT_TRANSFER_QUANTITY_EXCEEDED",
             "La quantité dépasse le retour conforme encore disponible.",
           );
-        // Lock and re-evaluate the actual receipt decision; a newer quarantine cannot race this transfer.
-        await assertSubcontractOriginQuality(tx, {originId: input.return_id, lotId: source.lot_id,
-          receiptLineId: source.receipt_line_id, quantity: returned.transferred + input.quantity, unit: p.unit});
         // A threshold gates downstream execution, not the accumulation of lots.
         // Several individually smaller returns may together reach that threshold.
-        await tx.query(
-          `INSERT INTO public.production_transfer_batches(operation_id,successor_operation_id,quantity,released_quantity,subcontract_origin_id,created_by)
-        VALUES($1,$2,$3,$3,$4,$5)`,
-          [
-            p.of_operation_id,
-            successor.id,
-            input.quantity,
-            input.return_id,
-            audit.user_id,
-          ],
-        );
+        await releaseSubcontractOriginTx(tx, { operationId: p.of_operation_id, successorId: successor.id,
+          originId: input.return_id, lotId: source.lot_id, receiptLineId: source.receipt_line_id, quantity: input.quantity,
+          alreadyTransferred: returned.transferred, unit: p.unit, actor: audit.user_id });
       } else {
         const downstream = (
           await tx.query(

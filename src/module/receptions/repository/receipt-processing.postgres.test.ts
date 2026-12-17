@@ -1,4 +1,5 @@
 import { repoDeclareQuantity } from "../../production/repository/production-execution.repository";
+import { consumableCommand } from "../../production/repository/consumable-command.repository";
 import { declareQuantitySchema } from "../../production/validators/production-execution.validators";
 import {repoGetLot} from '../../stock/repository/stock-lots.repository'
 import fs from "node:fs/promises";
@@ -30,6 +31,7 @@ import { beforeAll, afterAll, describe, it, expect } from "vitest";
 import pool from "../../../config/database";
 import {
   packReceipt,
+  processingEvent,
   receiptAllowedActions,
   readProcessingLine,
   listProcessingLines,
@@ -50,8 +52,9 @@ import { bindSubcontractIssueAutocontrol, getPaperSubcontractAttestationOptions,
 import { readReceiptReturnControl, readReceiptReturnDocument, recordReceiptReturnControl } from "./receipt-return-control.repository";
 import { writeBlob } from "../../ged/services/ged-vault.service";
 import { qualitySha256 } from "../../qualite/domain/quality-policy";
-import { repoGetExecution, repoRecordAutocontrolCapture, repoRecordMeasurements } from "../../qualite/repository/quality-360.repository";
-import { measurementInputSchema } from "../../qualite/validators/quality-360.validators";
+import { repoCreateExecution, repoCreatePlan, repoDecideExecution, repoGetExecution, repoPreviewExecution,
+  repoPreviewVerdict, repoRecordAutocontrolCapture, repoRecordMeasurements, repoTransitionPlan } from "../../qualite/repository/quality-360.repository";
+import { createPlanSchema, measurementInputSchema } from "../../qualite/validators/quality-360.validators";
 import {
   getSubcontractFlow,
   transferSubcontractReturn,
@@ -70,6 +73,7 @@ import {
   lockReceiptReleaseScope,
   assertReceiptReleaseAvailable,
 } from "./receipt-quality-release.repository";
+import { RECEIPT_MATERIAL_BARS_CONFIRMED } from "../domain/grouped-material-bars";
 
 // Full migrated schema, opt-in and restricted to the dedicated local rehearsal.
 const externalEnabled =
@@ -248,6 +252,17 @@ const body = (qty: number) => ({
   dst_magasin_id: warehouse,
   dst_emplacement_id: place,
 });
+async function attachTreatmentCertificate(receipt: string, line: string) {
+  const certificateName = `certificat-traitement-${line}.pdf`;
+  const certificatePath = path.join(getDocumentStoragePath("receptions"), certificateName);
+  const bytes = Buffer.from("%PDF-1.4\n% Certificat de traitement de recette\n%%EOF");
+  await fs.writeFile(certificatePath, bytes, { flag: "wx" });
+  createdFiles.push(certificatePath);
+  await pool.query(`INSERT INTO public.reception_fournisseur_documents(reception_id,reception_line_id,document_type,label,
+    original_name,stored_name,storage_path,mime_type,size_bytes,sha256,created_by)
+    VALUES($1,$2,'AUTRE','CERTIFICAT_TRAITEMENT',$3,$3,$4,'application/pdf',$5,$6,$7)`,
+  [receipt, line, certificateName, certificatePath, bytes.length, createHash("sha256").update(bytes).digest("hex"), user]);
+}
 async function attachOperatorOrder(f: Awaited<ReturnType<typeof fixture>>, requirements: {type: string; obligatoire: boolean; valeur?: string}[]) {
   const order = randomUUID(), orderLine = randomUUID();
   await pool.query(`INSERT INTO public.commande_fournisseur(id,code,fournisseur_id,statut)
@@ -548,6 +563,60 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     expect((await pool.query(
       "SELECT count(*)::int AS n FROM public.reception_fournisseur_stock_receipts WHERE reception_line_id=$1", [f.line],
     )).rows[0].n).toBe(1);
+  });
+
+  it.each([false,true])("posts supplier material on formal quality approval only with its BL and certificate, and replays once (bars: %s)", async tracked => {
+    const f = await fixture(0, "PIECE", "MP");
+    await attachOperatorOrder(f, []);
+    const receiptKey = randomUUID();
+    await consumableCommand({}, "RECEIPT_CONFIRM", { idempotencyKey: receiptKey }, audit(), async tx => {
+      await tx.query(`UPDATE public.receptions_fournisseurs SET confirmation_state='CONFIRMED',confirmation_key=$2,
+        confirmed_at=now(),confirmed_by=$3 WHERE id=$1`, [f.receipt, receiptKey, user]);
+      return { id: f.receipt };
+    });
+    await pool.query(`UPDATE public.reception_fournisseur_lignes SET destination_magasin_id=$2,destination_emplacement_id=$3
+      WHERE id=$1`, [f.line, warehouse, place]);
+    if (tracked) {
+      await pool.query(`INSERT INTO public.articles_matiere(article_id,family_code,barre_a_decouper,longueur_barre_source_mm,diametre_mm)
+        VALUES($1,'RO',true,3020,20)`, [f.id]);
+      await processingEvent(pool, f.line, audit(), RECEIPT_MATERIAL_BARS_CONFIRMED, { groups: [{ lengthMm: 3020, count: 2 }] });
+    }
+    const actor = { ...audit(), role: "Directeur", request_id: "m16-reception-matiere" };
+    const approver = (await pool.query("SELECT id FROM public.users WHERE username='KEENAN'")).rows[0].id;
+    const sampling = { rule: "LOT" };
+    const draft = await repoCreatePlan({ actor, idempotencyKey: randomUUID(), body: createPlanSchema.shape.body.parse({
+      label: "Contrôle du lot matière de recette", trigger_type: "RECEPTION", article_id: f.id, sampling,
+      characteristics: [{ characteristic_key: "ASPECT", position: 1, label: "Aspect conforme", characteristic_type: "VISUAL",
+        value_kind: "BOOLEAN", criticality: "MAJOR", expected_boolean: true, trigger: "RECEPTION", sampling }],
+    }) });
+    const review = await repoTransitionPlan({ id: draft.plan.id, actor, body: { expected_updated_at: new Date(draft.plan.updated_at).toISOString(), target_status: "IN_REVIEW" } });
+    await repoTransitionPlan({ id: draft.plan.id, actor, body: { expected_updated_at: new Date(review!.plan.updated_at).toISOString(), target_status: "PUBLISHED" } });
+    const source = { source_type: "LOT" as const, source_id: f.lot, lot_id: f.lot, article_id: f.id,
+      trigger: "RECEPTION" as const, reception_ligne_id: f.line, population: 6040, unite: "mm" };
+    const preview = await repoPreviewExecution(source);
+    const execution = await repoCreateExecution({ actor, body: { ...source, preview_sha256: preview.snapshot_sha256 }, idempotencyKey: randomUUID() });
+    const measured = await repoRecordMeasurements({ id: execution.id, actor, body: {
+      expected_updated_at: new Date(execution.updated_at).toISOString(), measurements: [measurementInputSchema.parse({ characteristic_key: "ASPECT", sample_no: 1, value_boolean: true })],
+    } });
+    const verdict = await repoPreviewVerdict(execution.id);
+    const confirmation = { id: execution.id, actor: { ...actor, user_id: approver }, idempotencyKey: randomUUID(), body: {
+      expected_updated_at: new Date(measured!.updated_at).toISOString(), preview_sha256: verdict!.preview_sha256,
+      object_type: "LOT" as const, object_id: f.lot, decision: "FULL" as const, qty: 6040, unite: "mm",
+      justification: "Contrôle conforme du lot matière fictif.",
+    } };
+    const document = (await pool.query(`UPDATE public.reception_fournisseur_documents SET removed_at=now()
+      WHERE reception_line_id=$1 AND document_type='CERTIFICAT_MATIERE' RETURNING id`, [f.line])).rows[0];
+    await expect(repoDecideExecution(confirmation)).rejects.toMatchObject({ code: "MATERIAL_RECEIPT_DOCUMENTS_REQUIRED" });
+    expect(await readProcessingLine(pool, f.line)).toMatchObject({ stocked: 0, lotStatus: "QUARANTAINE" });
+    await pool.query("UPDATE public.reception_fournisseur_documents SET removed_at=NULL WHERE id=$1", [document.id]);
+    await repoDecideExecution(confirmation);
+    await repoDecideExecution(confirmation);
+    expect(await readProcessingLine(pool, f.line)).toMatchObject({ stocked: 6040, stage: "DONE" });
+    expect((await pool.query(`SELECT r.qty::float8 AS qty,m.status FROM public.reception_fournisseur_stock_receipts r
+      JOIN public.stock_movements m ON m.id=r.stock_movement_id WHERE r.reception_line_id=$1`, [f.line])).rows)
+      .toEqual([{ qty: 6040, status: "POSTED" }]);
+    if (tracked) expect((await pool.query(`SELECT b.initial_length_mm::float8 AS length FROM public.stock_material_bars b
+      JOIN public.stock_batches s ON s.id=b.stock_batch_id WHERE s.lot_id=$1`, [f.lot])).rows).toEqual([{ length: 3020 }, { length: 3020 }]);
   });
 
   it("reopens a legacy material dossier, checks its catalog state and posts stock and closure once", async () => {
@@ -1141,9 +1210,10 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     await expect(repoRemoveDocument({ entity_type: "CONTROL", entity_id: control, doc_id: pinnedDocument, audit: actor }))
       .rejects.toMatchObject({ code: "AUTOCONTROL_SCAN_IN_USE" });
   });
-  it.skipIf(!returnControlEnabled).each(["operator release", "published empty plan", "formal quality", "nonconformity", "nonconformity with plan"] as const)(
+  it.skipIf(!returnControlEnabled).each(["operator release", "partial then balance", "published empty plan", "formal quality", "nonconformity", "nonconformity with plan"] as const)(
     "keeps the pinned GED evidence and handles the handwritten return with %s", async (outcome) => {
     const f = await subcontractFixture(false, undefined, 0);
+    const partial = outcome === "partial then balance";
     const actor = { ...audit(), role: "Directeur", request_id: null };
     const machining = randomUUID(), operationSource = randomUUID(), documentId = randomUUID(), versionId = randomUUID(),
       uploadId = randomUUID(), blobId = randomUUID();
@@ -1232,8 +1302,11 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       await revisedQuantity.query("ROLLBACK");
       revisedQuantity.release();
     }
+    const firstQty = partial ? 99 : 100;
+    if (partial) await pool.query("UPDATE public.reception_fournisseur_lignes SET qty_received=99 WHERE id=$1", [f.line]);
     await bindReceiptSubcontract(f.receipt, f.line, { idempotencyKey: randomUUID(), expectedVersion: 1,
-      origins: [{ issueEventId: f.issueEventId, quantity: 100 }] }, actor);
+      origins: [{ issueEventId: f.issueEventId, quantity: firstQty }] }, actor);
+    if (partial || outcome === "nonconformity with plan") await attachTreatmentCertificate(f.receipt, f.line);
     await pool.query("UPDATE public.ged_document_versions SET status='OBSOLETE',obsoleted_at=now() WHERE id=$1", [versionId]);
     await pool.query("UPDATE public.ged_documents SET current_version_id=NULL,archived_at=now(),archived_by=$2 WHERE id=$1", [documentId, user]);
     expect(await getPaperSubcontractAttestationOptions(pool, f.operationId)).toMatchObject({ documents: [] });
@@ -1308,36 +1381,60 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
         });
         const released = await recordReceiptReturnControl(f.receipt,f.line,command(15.05),actor);
         expect(released).toMatchObject({destination:"NEXT_OPERATION",releasedQuantity:100});
-        await expect(recordReceiptReturnControl(f.receipt,f.line,command(15.05),actor)).resolves.toEqual(released);
+        await expect(recordReceiptReturnControl(f.receipt,f.line,command(15.05),actor)).resolves.toEqual({ ...released, idempotent_replay: true });
         expect((await readReceiptReturnControl(f.receipt,f.line,true)).sources[0].recorded?.planMeasurements)
           .toMatchObject([{characteristicKey:"epaisseur-retour",sampleNo:1,value:15.05}]);
         return;
       }
       const result = await recording;
-      expect(result).toMatchObject({ verdict: "CONFORME", formalQualityRequired: false, releasedQuantity: 100 });
-      expect(await recordReceiptReturnControl(f.receipt, f.line, conforming, actor)).toEqual(result);
+      expect(result).toMatchObject({ verdict: "CONFORME", formalQualityRequired: false, releasedQuantity: firstQty });
+      expect(await recordReceiptReturnControl(f.receipt, f.line, conforming, actor)).toEqual({ ...result, idempotent_replay: true });
       expect(await readReceiptReturnControl(f.receipt, f.line, true)).toMatchObject({
         canRecord: false, formalQualityRequired: false, sources: [{ recorded: { verdict: "CONFORME" } }],
       });
       const status = (await pool.query("SELECT lot_status FROM public.lots WHERE id=$1", [f.lot])).rows[0].lot_status;
       expect(status).toBe("LIBERE");
       const flow = (await getSubcontractFlow(f.packageId)).flow!;
-      const transfer = transferSubcontractReturn(f.packageId, {
+      expect(flow.transferred).toBe(firstQty);
+      if (partial) {
+        expect(flow).toMatchObject({ issued: 100, returned: 99, custody: 1, status: "SENT" });
+        expect((await pool.query("SELECT status FROM public.of_operations WHERE id=$1", [f.operationId])).rows[0].status).not.toBe("DONE");
+        await pool.query(`INSERT INTO public.production_quantity_declarations(of_id,operation_id,qty_good,unite,declared_by)
+          VALUES($1,$2,100,'u',$3)`, [f.ofId, machining, user]);
+        await pool.query("UPDATE public.of_operations SET status='DONE',started_at=now(),ended_at=now() WHERE id=$1", [machining]);
+        const balance = await fixture(0);
+        await pool.query(`UPDATE public.receptions_fournisseurs r SET fournisseur_id=source.fournisseur_id
+          FROM public.receptions_fournisseurs source WHERE r.id=$1 AND source.id=$2`, [balance.receipt, f.receipt]);
+        await pool.query("UPDATE public.lots SET article_id=$2 WHERE id=$1", [balance.lot, f.id]);
+        await pool.query(`UPDATE public.reception_fournisseur_lignes l SET article_id=source.article_id,qty_received=1,
+          commande_fournisseur_ligne_id=source.commande_fournisseur_ligne_id,processing_policy=source.processing_policy
+          FROM public.reception_fournisseur_lignes source WHERE l.id=$1 AND source.id=$2`, [balance.line, f.line]);
+        await attachTreatmentCertificate(balance.receipt, balance.line);
+        await bindReceiptSubcontract(balance.receipt, balance.line, { idempotencyKey: randomUUID(), expectedVersion: 1,
+          origins: [{ issueEventId: f.issueEventId, quantity: 1 }] }, actor);
+        const remaining = await readReceiptReturnControl(balance.receipt, balance.line, true);
+        await recordReceiptReturnControl(balance.receipt, balance.line, { ...conforming,
+          idempotencyKey: randomUUID(), expectedVersion: remaining.version }, actor);
+        expect((await getSubcontractFlow(f.packageId)).flow).toMatchObject({ returned: 100, custody: 0, transferred: 100, status: "CLOSED" });
+        expect((await pool.query(`SELECT op.status,q.qty_good::float8 AS good FROM public.of_operations op
+          JOIN public.subcontract_operation_completions q ON q.operation_id=op.id WHERE op.id=$1`, [f.operationId])).rows)
+          .toEqual([{ status: "DONE", good: 100 }]);
+        return;
+      }
+      await expect(transferSubcontractReturn(f.packageId, {
         return_id: flow.returns[0].id, successor_operation_id: next, quantity: 10, expected_version: flow.version,
         action: "RELEASE", reason: "Reprise des pièces validées au retour",
-      }, actor, randomUUID());
-        await expect(transfer).resolves.toMatchObject({ quantity: 10 });
-        expect((await getSubcontractFlow(f.packageId)).flow!.transferred).toBe(10);
+      }, actor, randomUUID())).rejects.toMatchObject({ code: "SUBCONTRACT_TRANSFER_QUANTITY_EXCEEDED" });
         const control = (await pool.query("SELECT of_id,operation_id,source_type,trigger_type,qty_released::int AS released " +
           "FROM public.quality_control WHERE reception_ligne_id=$1", [f.line])).rows[0];
         expect(control).toMatchObject({ of_id: String(f.ofId), operation_id: f.operationId, source_type: "LOT", trigger_type: "RECEPTION", released: 100 });
         const line = await readProcessingLine(pool, f.line);
         await expect(packReceipt(f.receipt, f.line, { idempotencyKey: randomUUID(), expectedVersion: line.version,
-          quantity: 20, packaging: "Bac", packageCount: 1 }, actor)).rejects.toMatchObject({ code: "SUBCONTRACT_MATERIAL_STOCK_FORBIDDEN" });
+          quantity: 20, packaging: "Bac", packageCount: 1 }, actor)).rejects.toMatchObject({ code: "RECEIPT_NOT_OPEN" });
         await expect(repoCreateStockReceipt(f.receipt, f.line, body(20), actor, randomUUID()))
-          .rejects.toMatchObject({ code: "SUBCONTRACT_MATERIAL_STOCK_FORBIDDEN" });
-        expect(await readProcessingLine(pool, f.line)).toMatchObject({ accepted: 100, transferred: 10, stocked: 0 });
-        expect((await getSubcontractFlow(f.packageId)).flow!.returns[0].transferable).toBe(90);
+          .rejects.toMatchObject({ code: "RECEIPT_NOT_OPEN" });
+        expect(await readProcessingLine(pool, f.line)).toMatchObject({ accepted: 100, transferred: 100, stocked: 0 });
+        expect((await getSubcontractFlow(f.packageId)).flow!.returns[0].transferable).toBe(0);
       return;
     }
     const input = { idempotencyKey: randomUUID(), expectedVersion: state.version, sourceIssueId: f.issueEventId, appearance: "NOK" as const,

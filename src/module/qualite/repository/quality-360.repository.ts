@@ -17,6 +17,7 @@ import { isOfQualitySource, readFrozenQualityPlanId, readQualityOfIdentity, qual
 import {applyMaterialLotDecision} from "./quality-material-lot-decision";
 import { readReturnedLotEligibility } from "./customer-return-eligibility";
 import { lockReceiptReleaseScope, assertReceiptReleaseAvailable } from "../../receptions/repository/receipt-quality-release.repository";
+import { lockAutomaticMaterialReceiptTx, postAutomaticMaterialReceiptTx } from "../../receptions/repository/receptions.repository";
 import { releaseCustomerAcceptedSubcontractReturn, routeQualityReleasedSubcontractReturn } from "../../receptions/repository/receipt-subcontract-destination.repository";
 
 import pool from "../../../config/database";
@@ -2448,6 +2449,9 @@ export async function repoDecideExecution(params: {
   return withTransaction(async (client) => {
     // Stock writes lock the lot before its control. Keep the same order here.
     const scope=await selectExecutionRow(client,params.id);
+    const automaticReceipt = scope?.reception_ligne_id && scope.lot_id && scope.trigger_type === "RECEPTION"
+      && params.body.decision === "FULL"
+      ? await lockAutomaticMaterialReceiptTx(client, scope.reception_ligne_id, scope.lot_id) : null;
     if (scope?.reception_ligne_id && (await client.query(
       "SELECT 1 FROM public.reception_subcontract_origins WHERE receipt_line_id=$1::uuid LIMIT 1", [scope.reception_ligne_id])).rowCount)
       await client.query("SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE");
@@ -2643,9 +2647,13 @@ export async function repoDecideExecution(params: {
     }
 
     if(before.lot_id)await reconcileReleasedConsolidationLot(client,before.lot_id,params.actor.user_id);
+    let automaticMovementId: string | null = null;
     if (materialLotDecision?.after === "LIBERE" && before.lot_id && before.reception_ligne_id && requestedVerdict === "CONFORME") {
       await routeQualityReleasedSubcontractReturn(client, { lineId: before.reception_ligne_id, lotId: before.lot_id,
         quantity: outcome.ledger.released, unit: params.body.unite, actor: params.actor, idempotencyKey: decisionId });
+      if (automaticReceipt && computation.verdict === "CONFORME" && !derogation) {
+        automaticMovementId = await postAutomaticMaterialReceiptTx(client, automaticReceipt, params.actor, decisionId);
+      }
     }
 
     await insertQualityEvent(client, {
@@ -2663,6 +2671,7 @@ export async function repoDecideExecution(params: {
         derogation_id: derogation?.id ?? null,
         delivery_lot_released: deliveryLotReleased,
         material_lot_decision: materialLotDecision,
+        ...(automaticMovementId ? { receipt_stock_movement_id: automaticMovementId } : {}),
         self_approval_by_superadmin: selfApprovalBySuperadmin,
         approval_policy: "quality-767-justified-self-release",
       },

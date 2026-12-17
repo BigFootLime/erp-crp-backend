@@ -34,11 +34,12 @@ describe('grouped physical-bar receipts',()=>{
         expect(()=>groupedMaterialBarPortions(line,ambiguous)).toThrow(/Répartissez/);
         expect(confirmGroupedReceiptSchema.safeParse({idempotencyKey:id,lines:[ambiguous]}).success).toBe(false);
     });
-    it('receives quality-controlled bars physically first and defers geometry to accepted stock',()=>{
+    it('accepts physical bar counts at intake for later quality-controlled stock posting',()=>{
         const controlled={...line,qualityRequired:true};
         expect(groupedMaterialBarProposal(controlled,2)).toMatchObject({required:false,groups:null});
         expect(groupedMaterialBarPortions(controlled,choice())[0].quantity).toBe(2);
-        expect(()=>groupedMaterialBarPortions(controlled,choice({materialBars:[{lengthMm:3000,count:2}]}))).toThrow(/matière acceptée/);
+        expect(groupedMaterialBarPortions(controlled,choice({materialBars:[{lengthMm:3000,count:2}]}))[0].materialBars)
+            .toEqual([{lengthMm:3000,count:2}]);
     });
     it('preserves unit receipts and piece packaging without bar fields',()=>{
         const pieces={...line,stockUnit:'u',coefficient:1,processingPolicy:'PIECES_CONTROLE_EMBALLAGE' as const};

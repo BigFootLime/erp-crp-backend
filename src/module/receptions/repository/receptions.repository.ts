@@ -51,6 +51,8 @@ import { enqueueReceptionChanged, receptionRealtimeActionFromAudit } from "./rec
 import { postPieceReceiptStockTx } from './receipt-processing-stock.repository'
 import { lockMaterialBarReceiptLotTx, prepareMaterialBarReceiptTx, applyMaterialBarReceiptTx } from '../../stock/repository/material-bar-receipt.repository'
 import { receivedMaterialBarLengths } from '../../stock/domain/material-bar-receipt'
+import { receivedMaterialBarsSchema } from '../../stock/validators/material-bars.validators'
+import { RECEIPT_MATERIAL_BARS_CONFIRMED } from '../domain/grouped-material-bars'
 import type { ReceiptEffects } from '../domain/receipt-bar-labels'
 import {readProcessingLine} from './receipt-processing.repository'
 import { assertReceiptProcessingClosed } from './receipt-processing-guard'
@@ -2114,6 +2116,46 @@ export async function repoCreateStockReceiptLocked(
       batchId: received.batch.id, bars: received.createdBars, lotStatus: lockedLotStatus,
     }] } : {}),
   }
+}
+
+/** Stock only the destination and physical quantities confirmed at intake. */
+export async function lockAutomaticMaterialReceiptTx(tx: PoolClient, lineId: string, lotId: string) {
+  const query = `SELECT r.id::text AS receipt_id,l.qty_received::float8 AS quantity,l.unite AS unit,
+      l.destination_magasin_id::text AS magasin,l.destination_emplacement_id AS emplacement,bars.groups
+    FROM public.reception_fournisseur_lignes l
+    JOIN public.receptions_fournisseurs r ON r.id=l.reception_id
+    JOIN public.articles a ON a.id=l.article_id
+    LEFT JOIN public.articles_matiere m ON m.article_id=a.id
+    LEFT JOIN LATERAL(SELECT e.details->'groups' AS groups FROM public.reception_processing_events e
+      WHERE e.receipt_line_id=l.id AND e.event_type=$3 ORDER BY e.created_at DESC,e.id DESC LIMIT 1) bars ON true
+    WHERE l.id=$1::uuid AND l.lot_id=$2::uuid AND r.origin_type='SUPPLIER'
+      AND r.status='OPEN' AND r.confirmation_state='CONFIRMED' AND l.stock_managed
+      AND l.processing_policy='STANDARD' AND NOT l.processing_reconciliation_required
+      AND a.article_category='matiere' AND l.destination_magasin_id IS NOT NULL AND l.destination_emplacement_id IS NOT NULL
+      AND (NOT COALESCE(m.barre_a_decouper,false) OR bars.groups IS NOT NULL)
+      AND NOT EXISTS(SELECT 1 FROM public.reception_subcontract_origins o WHERE o.receipt_line_id=l.id)`;
+  type Destination = { receipt_id: string; quantity: number; unit: string | null; magasin: string; emplacement: number; groups: unknown };
+  const params = [lineId, lotId, RECEIPT_MATERIAL_BARS_CONFIRMED];
+  if (!(await tx.query<Destination>(query, params)).rows.length) return null;
+  const materialInstalled = await lockMaterialReceiptRecipientsTx(tx, lineId);
+  const line = (await tx.query<Destination>(`${query} FOR UPDATE OF l,r`, params)).rows[0];
+  return line ? { ...line, lineId, materialInstalled } : null;
+}
+
+export async function postAutomaticMaterialReceiptTx(tx: PoolClient,
+  line: NonNullable<Awaited<ReturnType<typeof lockAutomaticMaterialReceiptTx>>>, audit: AuditContext, decisionId: string) {
+  const remaining = line.quantity - await sumReceiptedQty(tx, line.lineId);
+  if (remaining <= 1e-9) return null;
+  // A partial historical stock posting needs its remaining physical bars to be selected explicitly.
+  if (line.groups && remaining < line.quantity - 1e-9) return null;
+  const materialBars = line.groups ? receivedMaterialBarsSchema.parse(line.groups) : undefined;
+  const result = await repoCreateStockReceiptLocked(tx, line.materialInstalled, line.receipt_id, line.lineId, {
+    qty: remaining, unite: line.unit ?? undefined, dst_magasin_id: line.magasin, dst_emplacement_id: line.emplacement,
+    material_bars: materialBars,
+    notes: "Mise en stock après validation du contrôle qualité de réception",
+  }, audit, `quality-receipt:${decisionId}`);
+  if (!result) throw new HttpError(409, "RECEIPT_STOCK_NOT_POSTED", "La mise en stock après contrôle n’a pas pu être enregistrée.");
+  return result.stock_movement_id;
 }
 
 export async function repoCreateStockReceipt(
