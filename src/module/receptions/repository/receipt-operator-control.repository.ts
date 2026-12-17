@@ -16,6 +16,7 @@ import { insertAuditLog, lockAutomaticMaterialReceiptTx, lockStockReceiptCommand
   repoCreateStockReceiptLocked, type AuditContext } from "./receptions.repository";
 import { processingEvent, readProcessingLine } from "./receipt-processing.repository";
 import { assertReceiptReleaseAvailable } from "./receipt-quality-release.repository";
+import { assertMaterialReceiptDocuments } from "./receipt-subcontract-documents";
 
 const commandType = "receptions.operator-control";
 
@@ -71,6 +72,9 @@ export async function recordReceiptOperatorControl(
 
     const population = convertedStockQuantity(line.received, line.coefficient);
     const conforming = body.verdict === "CONFORME";
+    if (conforming && line.operatorControl.materialDocumentsRequired && !body.stock && !automaticReceipt) {
+      await assertMaterialReceiptDocuments(tx, receptionId, lineId);
+    }
     if ((body.inspection || body.stock) && !line.operatorControl.stockTogether) {
       throw new HttpError(409, "RECEIPT_CONTROL_STOCK_UNAVAILABLE", "Cette ligne doit suivre son circuit de réception habituel.");
     }

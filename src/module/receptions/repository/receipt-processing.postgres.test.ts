@@ -52,9 +52,9 @@ import { bindSubcontractIssueAutocontrol, getPaperSubcontractAttestationOptions,
 import { readReceiptReturnControl, readReceiptReturnDocument, recordReceiptReturnControl } from "./receipt-return-control.repository";
 import { writeBlob } from "../../ged/services/ged-vault.service";
 import { qualitySha256 } from "../../qualite/domain/quality-policy";
-import { repoCreateExecution, repoCreatePlan, repoDecideExecution, repoGetExecution, repoPreviewExecution,
+import { repoCreateExecution, repoCreatePlan, repoDecideExecution, repoGetExecution, repoListExecutions, repoPreviewExecution,
   repoPreviewVerdict, repoRecordAutocontrolCapture, repoRecordMeasurements, repoTransitionPlan } from "../../qualite/repository/quality-360.repository";
-import { createPlanSchema, measurementInputSchema } from "../../qualite/validators/quality-360.validators";
+import { createPlanSchema, listExecutionsQuerySchema, measurementInputSchema } from "../../qualite/validators/quality-360.validators";
 import {
   getSubcontractFlow,
   transferSubcontractReturn,
@@ -595,6 +595,11 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       trigger: "RECEPTION" as const, reception_ligne_id: f.line, population: 6040, unite: "mm" };
     const preview = await repoPreviewExecution(source);
     const execution = await repoCreateExecution({ actor, body: { ...source, preview_sha256: preview.snapshot_sha256 }, idempotencyKey: randomUUID() });
+    const receiptExecutions = (line: string) => repoListExecutions(listExecutionsQuerySchema.parse({
+      lot_id: f.lot, reception_ligne_id: line, status: "IN_PROGRESS",
+    }));
+    expect((await receiptExecutions(f.line)).items.map(item => item.id)).toEqual([execution.id]);
+    expect(await receiptExecutions(randomUUID())).toMatchObject({ items: [], total: 0 });
     const measured = await repoRecordMeasurements({ id: execution.id, actor, body: {
       expected_updated_at: new Date(execution.updated_at).toISOString(), measurements: [measurementInputSchema.parse({ characteristic_key: "ASPECT", sample_no: 1, value_boolean: true })],
     } });
@@ -609,8 +614,10 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     await expect(repoDecideExecution(confirmation)).rejects.toMatchObject({ code: "MATERIAL_RECEIPT_DOCUMENTS_REQUIRED" });
     expect(await readProcessingLine(pool, f.line)).toMatchObject({ stocked: 0, lotStatus: "QUARANTAINE" });
     await pool.query("UPDATE public.reception_fournisseur_documents SET removed_at=NULL WHERE id=$1", [document.id]);
-    await repoDecideExecution(confirmation);
-    await repoDecideExecution(confirmation);
+    const stockConfirmed = await repoDecideExecution(confirmation);
+    expect(stockConfirmed?.receipt_stock_movement_id).toMatch(/^[a-f0-9-]{36}$/);
+    expect((await repoDecideExecution(confirmation))?.receipt_stock_movement_id)
+      .toBe(stockConfirmed?.receipt_stock_movement_id);
     expect(await readProcessingLine(pool, f.line)).toMatchObject({ stocked: 6040, stage: "DONE" });
     expect((await pool.query(`SELECT r.qty::float8 AS qty,m.status FROM public.reception_fournisseur_stock_receipts r
       JOIN public.stock_movements m ON m.id=r.stock_movement_id WHERE r.reception_line_id=$1`, [f.line])).rows)
@@ -799,9 +806,14 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     await expect(recordReceiptOperatorControl(f.receipt, f.line, request, audit())).rejects.toMatchObject({ code: "RECEIPT_NOT_OPEN" });
     await pool.query(`UPDATE public.receptions_fournisseurs SET status='OPEN' WHERE id=$1`, [f.receipt]);
     const orderLine = await attachOperatorOrder(f, [{ type: "CERTIFICAT_MATIERE", obligatoire: true }]);
+    const document = (await pool.query(`UPDATE public.reception_fournisseur_documents SET removed_at=now()
+      WHERE reception_line_id=$1 AND document_type='CERTIFICAT_MATIERE' RETURNING id`, [f.line])).rows[0];
     const certificate = await readProcessingLine(pool, f.line, f.receipt);
     expect(certificate.operatorControl).toBeUndefined();
+    expect(certificate.missingReceiptDocuments).toEqual(["CERTIFICAT_MATIERE"]);
     await expect(recordReceiptOperatorControl(f.receipt, f.line, { ...request, expectedVersion: certificate.version }, audit())).rejects.toMatchObject({ code: "RECEIPT_OPERATOR_CONTROL_UNAVAILABLE" });
+    await pool.query("UPDATE public.reception_fournisseur_documents SET removed_at=NULL WHERE id=$1", [document.id]);
+    expect((await readProcessingLine(pool, f.line, f.receipt)).operatorControl).toMatchObject({ kind: "MP", materialDocumentsRequired: true });
     await pool.query(`UPDATE public.commande_fournisseur_ligne SET exigences_qualite='[{"type":"SPECIFICATION","valeur":"Contrôle dureté","obligatoire":true}]' WHERE id=$1`, [orderLine]);
     expect((await readProcessingLine(pool, f.line, f.receipt)).operatorControl).toBeUndefined();
     await pool.query("UPDATE public.commande_fournisseur_ligne SET exigences_qualite='[]' WHERE id=$1", [orderLine]);

@@ -385,6 +385,7 @@ export const decideExecutionSchema = z.object({
 export type DecideExecutionBodyDTO = z.infer<typeof decideExecutionSchema>["body"];
 
 export const listExecutionsQuerySchema = paginationSchema.extend({
+  reception_ligne_id: optionalUuid,
   q: z.string().trim().max(120).optional(),
   status: z.enum(["PLANNED", "IN_PROGRESS", "VALIDATED", "REJECTED", "CANCELLED"]).optional(),
   verdict: z.enum(QUALITY_VERDICTS).optional(),
