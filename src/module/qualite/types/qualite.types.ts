@@ -192,6 +192,7 @@ export type NonConformityListItem = {
 };
 
 export type NonConformityDetail = NonConformityListItem & {
+  origin?: string | null;
   qty?: number | null;
   unite?: string | null;
   reception_ligne_id?: string | null;

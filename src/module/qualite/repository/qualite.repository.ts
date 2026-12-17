@@ -2009,6 +2009,7 @@ type NcSnapshot = {
   non_conformity: {
     id: string;
     reference: string;
+    origin: string | null;
     affaire_id: number | null;
     of_id: number | null;
     piece_technique_id: string | null;
@@ -2039,6 +2040,7 @@ async function selectNcSnapshot(q: DbQueryer, id: string): Promise<NcSnapshot | 
   type Row = {
     id: string;
     reference: string;
+    origin: string | null;
     affaire_id: string | null;
     of_id: string | null;
     piece_technique_id: string | null;
@@ -2060,6 +2062,7 @@ async function selectNcSnapshot(q: DbQueryer, id: string): Promise<NcSnapshot | 
       SELECT
         id::text AS id,
         reference,
+        origin,
         affaire_id::text AS affaire_id,
         of_id::text AS of_id,
         piece_technique_id::text AS piece_technique_id,
@@ -2087,6 +2090,7 @@ async function selectNcSnapshot(q: DbQueryer, id: string): Promise<NcSnapshot | 
     non_conformity: {
       id: r.id,
       reference: r.reference,
+      origin: r.origin,
       affaire_id: toNullableInt(r.affaire_id, "non_conformity.affaire_id"),
       of_id: toNullableInt(r.of_id, "non_conformity.of_id"),
       piece_technique_id: r.piece_technique_id,
@@ -2203,6 +2207,7 @@ export async function repoGetNonConformity(id: string): Promise<NonConformityDet
   type Row = {
     id: string;
     reference: string;
+    origin: string | null;
     description: string;
     severity: NonConformityDetail["severity"];
     status: NonConformityDetail["status"];
@@ -2266,6 +2271,7 @@ export async function repoGetNonConformity(id: string): Promise<NonConformityDet
       SELECT
         nc.id::text AS id,
         nc.reference,
+        nc.origin,
         nc.description,
         nc.severity::text AS severity,
         nc.status::text AS status,
@@ -2414,6 +2420,7 @@ export async function repoGetNonConformity(id: string): Promise<NonConformityDet
   return {
     qty: r.qty,
     unite: r.unite,
+    origin: r.origin,
     reception_ligne_id: r.reception_ligne_id,
     subcontract_receipt_origin: receiptOrigin,
     receipt_disposition_context: receiptDispositionContext,
@@ -2530,14 +2537,14 @@ export async function repoCreateNonConformityTx(tx: PoolClient, params: { body: 
           closed_at,
           closed_by,
           created_by,
-        updated_by, qty, unite
+        updated_by, qty, unite, origin
       )
       VALUES (
           COALESCE($1, public.quality_generate_nc_reference()),
           $2::bigint,$3::bigint,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8,
           $9::uuid,$10::uuid,$11::uuid,$12::uuid,
           $13,$14::quality_nc_severity,$15::quality_nc_status,$16,$17::timestamptz,
-          $18,$19,$20,$21,$22::date,NULL,NULL,$23,$24,$25,$26
+          $18,$19,$20,$21,$22::date,NULL,NULL,$23,$24,$25,$26,$27
         )
         RETURNING id::text AS id, reference
       `,
@@ -2567,6 +2574,7 @@ export async function repoCreateNonConformityTx(tx: PoolClient, params: { body: 
         audit.user_id,
         audit.user_id,
       params.isolatedQuantity?.qty ?? null, params.isolatedQuantity?.unit ?? null,
+      body.origin ?? null,
     ]
     );
     const id = ins.rows[0]?.id;
@@ -2603,7 +2611,7 @@ export async function repoCreateNonConformityTx(tx: PoolClient, params: { body: 
       action: "qualite.non-conformities.create",
       entity_type: "non_conformity",
       entity_id: id,
-      details: { reference: body.reference ?? null, severity: body.severity ?? "MINOR" },
+      details: { reference: body.reference ?? null, severity: body.severity ?? "MINOR", origin: body.origin ?? null },
     });
 
     return id;

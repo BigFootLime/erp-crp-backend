@@ -113,6 +113,9 @@ async function readGammeNamingContext(
 }
 
 export async function repoCreateGamme(versionId: string, body: CreateGammeBodyDTO, audit: AuditContext): Promise<GammeRow> {
+  if (body.statut === "APPLICABLE") {
+    throw new HttpError(422, "GAMME_PUBLICATION_REQUIRED", "Créez la gamme, ajoutez ses phases, puis utilisez Publier la gamme.")
+  }
   const client = await db.connect()
   try {
     await client.query("BEGIN")
@@ -240,7 +243,17 @@ const copiedOps = await tx.query<{ new_id: string; old_id: string }>(
 
 // Liens de finition : chaque ligne suit SON opération dupliquée. Une
 // finition orpheline serait pire qu'absente.
-for (const pair of copiedOps.rows) if (pair.old_id) operationIds?.set(pair.old_id, pair.new_id)
+for (const pair of copiedOps.rows) {
+  if (!pair.old_id) continue
+  operationIds?.set(pair.old_id, pair.new_id)
+  await tx.query(
+    `INSERT INTO public.workshop_operation_settings(piece_operation_id,settings,reason,updated_by)
+     SELECT $2::uuid,jsonb_build_object('control_options',settings->'control_options'),reason,$3
+       FROM public.workshop_operation_settings
+      WHERE piece_operation_id=$1::uuid AND settings ? 'control_options'`,
+    [pair.old_id, pair.new_id, userId],
+  )
+}
 const finitionsTable = await tx.query<{ present: boolean }>(
   `SELECT to_regclass('public.gamme_operation_finitions') IS NOT NULL AS present`
 )
@@ -414,8 +427,8 @@ export async function repoUpdateGamme(gammeId: string, body: UpdateGammeBodyDTO,
   const client = await db.connect()
   try {
     await client.query("BEGIN")
-    const cur = await client.query<{ piece_technique_version_id: string; updated_at: string }>(
-      `SELECT piece_technique_version_id::text AS piece_technique_version_id, updated_at::text AS updated_at
+    const cur = await client.query<{ piece_technique_version_id: string; statut: GammeStatutDTO; updated_at: string }>(
+      `SELECT piece_technique_version_id::text AS piece_technique_version_id, statut, updated_at::text AS updated_at
        FROM public.gammes WHERE id = $1 FOR UPDATE`,
       [gammeId]
     )
@@ -426,6 +439,9 @@ export async function repoUpdateGamme(gammeId: string, body: UpdateGammeBodyDTO,
     }
     if (body.expected_updated_at && body.expected_updated_at !== current.updated_at) {
       throw new HttpError(409, "CONCURRENT_MODIFICATION", "La gamme a été modifiée entre-temps")
+    }
+    if (body.statut === "APPLICABLE" && current.statut !== "APPLICABLE") {
+      throw new HttpError(422, "GAMME_PUBLICATION_REQUIRED", "Utilisez Publier la gamme pour vérifier les phases avant validation.")
     }
     if (body.is_current === true) {
       await client.query(

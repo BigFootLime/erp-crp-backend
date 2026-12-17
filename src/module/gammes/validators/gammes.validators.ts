@@ -11,6 +11,12 @@ const uuid = z.string().guid()
 export const gammeStatutSchema = z.enum(["BROUILLON", "EN_VALIDATION", "APPLICABLE", "OBSOLETE"])
 export type GammeStatutDTO = z.infer<typeof gammeStatutSchema>
 
+const controlOptionsSchema = z.object({
+  visual: z.boolean(),
+  self_inspection_sheet: z.boolean(),
+}).strict()
+export type ControlOptions = z.infer<typeof controlOptionsSchema>
+
 // `DECOUPE` rejoint les types d'opération (débit / découpe matière). Aucun type
 // existant n'est retiré : les gammes déjà saisies restent lisibles.
 export const operationTypeSchema = z.enum([
@@ -135,6 +141,7 @@ const operationCore = z
     prix: z.coerce.number().min(0).optional().nullable(),
     consignes: z.string().max(4000).optional().nullable(),
     packaging_policy: packagingPolicySchema.optional().nullable(),
+    control_options: controlOptionsSchema.optional(),
   })
   .merge(rejectedInputs)
 

@@ -723,12 +723,28 @@ export function assertGammePublishable(
   operations: readonly PublishableOperation[],
   families: ReadonlyMap<string, MachineFamilyRef>
 ): void {
-  const blockers = collectPublicationBlockers(operations, families);
+  const blockers = collectGammePublicationBlockers(operations, families);
   if (blockers.length > 0) {
     throw new HttpError(422, "GAMME_NOT_PUBLISHABLE", "Cette gamme ne peut pas être publiée en l'état.", {
       blockers,
     });
   }
+}
+
+export function collectGammePublicationBlockers(
+  operations: readonly PublishableOperation[],
+  families: ReadonlyMap<string, MachineFamilyRef>,
+): PublicationBlocker[] {
+  const blockers = collectPublicationBlockers(operations, families);
+  if (operations.length > 0 && !operations.some(operation => operation.type_operation === "CONTROLE")) {
+    blockers.push({
+      operation_id: "",
+      phase: null,
+      code: "GAMME_CONTROL_REQUIRED",
+      message: "Ajoutez une phase Contrôle à la gamme avant de la valider.",
+    });
+  }
+  return blockers;
 }
 
 /* -------------------------------------------------------------------------- */
