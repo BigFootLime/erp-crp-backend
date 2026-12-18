@@ -292,6 +292,11 @@ export function buildMaterialArticleCode(input: MaterialCodeInput): MaterialCode
   // not collide with the same geometry purchased for CRP or another customer.
   const clientSegment = normalizeSegment(input.client_code);
   const dimensionsSegment = buildMaterialDimensionsSegment(profile, input.dimensions);
+  // Ø est un repère de lecture. Le code identifiant reste le même pour les articles existants.
+  const displayDimensions = dimensionsSegment && (profile === "RO" || profile === "TUBE") &&
+    toPositiveInt(input.dimensions?.diametre_mm) !== null
+    ? "Ø" + dimensionsSegment
+    : dimensionsSegment;
 
   const segments = [
     MATERIAL_CODE_PREFIX,
@@ -309,7 +314,7 @@ export function buildMaterialArticleCode(input: MaterialCodeInput): MaterialCode
     nuance,
     etat,
     sousEtat || null,
-    dimensionsSegment ? `${dimensionsSegment} mm` : null,
+    displayDimensions ? `${displayDimensions} mm` : null,
   ]
     .filter((value): value is string => Boolean(value))
     .join(" ");
