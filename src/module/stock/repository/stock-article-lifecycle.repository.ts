@@ -591,6 +591,10 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       OR EXISTS(SELECT 1 FROM public.article_client_links acl JOIN public.clients cl ON cl.client_id=acl.client_id
         WHERE acl.article_id=a.id AND concat_ws(' ',cl.client_code,cl.company_name,cl.client_id) ILIKE ${p})
       OR a.designation ILIKE ${p}
+      OR (article_material.diametre_mm > 0
+        AND translate(a.designation, 'Øø', '') ILIKE translate(${p}, 'Øø', '')
+        AND (${p} !~ '[Øø]' OR concat('Ø', article_material.diametre_mm) ILIKE
+          (substring(${p} from '[Øø][0-9]+') || '%')))
       OR a.family_code ILIKE ${p}
       OR ${materialSearchSql(push(materialSearchTerms(search)))}
       OR COALESCE(pt.code_piece, '') ILIKE ${p}

@@ -102,6 +102,17 @@ describe("Référence matière — code et désignation canonique", () => {
     expect(out.designation).toBe("PLAT/TOLE S235 BRUT 100x10x3000 mm");
   });
 
+  it("identifie le diamètre extérieur uniquement quand il existe", () => {
+    const tube = { profile: "TUBE" as const, nuance_code: "316L" };
+    const result = buildMaterialArticleCode({ ...tube, dimensions: { diametre_mm: 42, epaisseur_mm: 3 } });
+    expect(result.code).toBe("MP-TUBE-316L-42x3");
+    expect(result.designation).toBe("TUBE 316L Ø42x3 mm");
+    expect(buildMaterialArticleCode({ ...tube, dimensions: { epaisseur_mm: 3 } }).designation).toBe("TUBE 316L 3 mm");
+    expect(result.segments.join("-")).toBe(result.code);
+    expect(buildMaterialArticleCode({ ...tube, dimensions: { epaisseur_mm: 3 } }).code).toBe("MP-TUBE-316L-3");
+    expect(buildMaterialArticleCode({ profile: "RO", nuance_code: "316L", dimensions: { longueur_mm: 35 } }).code).toBe("MP-RO-316L-35");
+  });
+
   it("insère le sous-état quand il est choisi", () => {
     const out = buildMaterialArticleCode({
       profile: "RO",
@@ -135,10 +146,10 @@ describe("Référence matière — code et désignation canonique", () => {
   });
 
   it.each([
-    { etat_code: null, sous_etat_code: null, code: "MP-RO-316L-20x3000", designation: "ROND 316L 20x3000 mm" },
-    { etat_code: "H9", sous_etat_code: null, code: "MP-RO-316L-H9-20x3000", designation: "ROND 316L H9 20x3000 mm" },
-    { etat_code: null, sous_etat_code: "LAMINE", code: "MP-RO-316L-LAMINE-20x3000", designation: "ROND 316L LAMINE 20x3000 mm" },
-    { etat_code: "H9", sous_etat_code: "LAMINE", code: "MP-RO-316L-H9-LAMINE-20x3000", designation: "ROND 316L H9 LAMINE 20x3000 mm" },
+    { etat_code: null, sous_etat_code: null, code: "MP-RO-316L-20x3000", designation: "ROND 316L Ø20x3000 mm" },
+    { etat_code: "H9", sous_etat_code: null, code: "MP-RO-316L-H9-20x3000", designation: "ROND 316L H9 Ø20x3000 mm" },
+    { etat_code: null, sous_etat_code: "LAMINE", code: "MP-RO-316L-LAMINE-20x3000", designation: "ROND 316L LAMINE Ø20x3000 mm" },
+    { etat_code: "H9", sous_etat_code: "LAMINE", code: "MP-RO-316L-H9-LAMINE-20x3000", designation: "ROND 316L H9 LAMINE Ø20x3000 mm" },
   ])("omet uniquement les segments absents : $code", ({ etat_code, sous_etat_code, code, designation }) => {
     const result = buildMaterialArticleCode({ profile: "RO", nuance_code: "316L", etat_code, sous_etat_code,
       dimensions: { diametre_mm: 20, longueur_brut_mm: 3000 } });
