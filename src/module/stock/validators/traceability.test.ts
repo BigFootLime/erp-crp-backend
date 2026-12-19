@@ -6,6 +6,11 @@ import { confirmFinishBodySchema, stockArticleFinishConfirmBodySchema } from "..
 describe("Déclaration de traçabilité", () => {
   const material = { family_code: "PL", article_category: "matiere" };
   const valid = { certificate_reference: " C-001 ", heat_number: " XXXX01 " };
+  it("crée la fiche MP sans déclarer une absence sur les lots à recevoir", () => {
+    expect(createArticleSchema.parse({ body: material }).body.traceability).toBeUndefined();
+    expect(articleTraceability("matiere")).toBeNull();
+    expect(() => requireTraceability(undefined, true)).toThrow();
+  });
   it("normalise les références sans supprimer les zéros", () => {
     const parsed = createArticleSchema.parse({ body: { ...material, traceability: valid } });
     expect(parsed.body.traceability).toEqual({ certificate_reference: "C-001", heat_number: "XXXX01" });
@@ -21,7 +26,7 @@ describe("Déclaration de traçabilité", () => {
     { ...valid, heat_number: "  " }, { ...valid, certificate_reference: "X".repeat(121) },
     { no_certificate: true }, { no_heat_number: true }, { ...valid, extra: true },
   ])("refuse les déclarations ambiguës ou incomplètes %o", (traceability) => {
-    expect(createArticleSchema.safeParse({ body: { ...material, traceability } }).success).toBe(false);
+    expect(createArticleSchema.safeParse({ body: { ...material, traceability } }).success).toBe(traceability === undefined);
     expect(() => requireTraceability(traceability, true)).toThrow(expect.objectContaining({ status: 422 }));
   });
   it("n'applique aucune donnée de coulée aux procédés", () => {

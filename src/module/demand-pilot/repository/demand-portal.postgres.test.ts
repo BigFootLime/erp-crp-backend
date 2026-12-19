@@ -1,7 +1,7 @@
 import { randomUUID, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { repoPath } from "../../../__tests__/helpers/repo-paths";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import express from "express";
 import pool from "../../../config/database";
@@ -15,6 +15,11 @@ import { industrialTx } from "../../planning/services/industrial-runs.service";
 import { saveArticleMapping } from "./demand-mapping.repository";
 import { bindCarco, getCarco, submitCarco } from "../services/carco-review.service";
 import { configureStockLane } from "../../stock/repository/stock-lanes.repository";
+import { processDemandReceivedEmail } from "../services/demand-received-email.worker";
+import { sendTransactionalEmail } from "../../../shared/email/resend.service";
+vi.mock("../../../shared/email/resend.service", () => ({
+  sendTransactionalEmail: vi.fn().mockResolvedValue({ ok: true, id:"fake-demand-message" }),
+}));
 const url = new URL(process.env.DATABASE_URL ?? "postgres://localhost/off");
 const isolated =
   process.env.CERP_E2E_ISOLATED === "1" &&
@@ -140,8 +145,22 @@ describe.skipIf(!isolated)(
         [actor],
       );
       const importKey = randomUUID();
-      const created = await post("/manual", { rows: [row] }, importKey).expect(201);
-      await post("/manual", { rows: [row] }, importKey).expect(200);
+      const created = await (async () => {
+        vi.stubEnv("CERP_CLIENT_DEMAND_EMAILS","1");
+        vi.stubEnv("RESEND_API_KEY","fixture-no-network");
+        vi.stubEnv("RESEND_FROM","fixture@example.invalid");
+        try {
+          const saved = await post("/manual", { rows: [row] }, importKey).expect(201);
+          await post("/manual", { rows: [row] }, importKey).expect(200);
+          expect(await processDemandReceivedEmail()).toBe(true);
+          expect(sendTransactionalEmail).toHaveBeenCalledTimes(1);
+          expect(sendTransactionalEmail).toHaveBeenCalledWith(expect.objectContaining({
+            subject:"Nouvelles échéances client à examiner dans CERP",
+            idempotencyKey:expect.stringMatching(/^client-demand-notification:/),
+          }));
+          return saved;
+        } finally { vi.unstubAllEnvs(); }
+      })();
       const notifications = await pool.query(
         "SELECT action_url,module_key FROM public.app_notifications WHERE dedupe_key=$1",
         ["CLIENT_DEMAND_RECEIVED:demand:" + created.body.import_id],

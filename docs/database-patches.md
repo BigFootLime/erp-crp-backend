@@ -1,5 +1,15 @@
 # Database Patches
 
+## Retour de barre après débit
+
+Le patch `20261219_material_bar_transfer_identity.sql` précède la mise à disposition du retour matière. Le déclencheur de protection de l’identité compare en texte les références documentaires des écritures de transfert avec l’identifiant UUID du mouvement. Il conserve les trois contrôles de rapprochement. Aucun changement de données, de droits, de colonne ou d’index.
+
+Avant application, disposer d’une sauvegarde restaurable et exécuter `support/20261219_material_bar_transfer_identity.preflight.sql`. Vérifier l’empreinte de la fonction, le type de la référence, l’activation du déclencheur, la taille et le plan de lecture du registre sur copie représentative. Le rapprochement peut lire de nombreuses lignes sans index adapté. Programmer au calme. Le remplacement de la fonction est transactionnel, avec attente de verrou limitée à 3 s et durée par instruction à 15 s. En cas de dérive, interrompre et examiner la définition locale.
+
+Après application, lancer `support/20261219_material_bar_transfer_identity.verify.sql`. Tester hors production le transfert, le rejet d’une mesure divergente et le rejeu sans doublon. En cas de repli, retirer d’abord le nouveau parcours et suspendre les transferts concernés. Le script `support/20261219_material_bar_transfer_identity.rollback.sql` restaure la définition précédente, y compris son incompatibilité texte/UUID éventuelle. Il ne contre-passe aucun mouvement comptabilisé. Préférer garder le correctif compatible avec les lecteurs précédents si seul le Web doit revenir en arrière.
+
+Les routes GET et POST `/stock/material-bars/return` demandent lecture, création et validation de mouvement selon les habilitations Stock. Le GET prend le code. Le POST reprend code, barId, batchId et expectedVersion, ajoute measuredMm, destinationId et idempotencyKey. Seul un reliquat complet, disponible et mesuré à l’identique, peut changer d’emplacement dans le même périmètre. Conserver la clé lors d’une relance identique. Un conflit nécessite une relecture. Le mouvement porte le motif RETOUR_MATIERE.
+
 ## Départ de sous-traitance depuis une phase de gamme
 
 Le patch `20261215_subcontract_wip_dispatch.sql` précède la nouvelle API. Il conserve les clés de lots existantes et autorise un départ sans lot uniquement avec une opération source réelle. Le retour physique conserve son lot en quarantaine. Le registre continue d’interdire toute modification et toute suppression des événements. Il n’y a ni création de stock, ni reprise des lignes historiques, ni extension de droits.

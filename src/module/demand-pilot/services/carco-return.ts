@@ -5,7 +5,7 @@ import { getCarco } from "./carco-review.service";
 
 function cell(value: unknown) {
   let text = String(value ?? "");
-  if (/^[\s\u0000-\u001f]*[=+@-]/.test(text)) text = "'" + text;
+  if (typeof value !== "number" && /^[\s\u0000-\u001f]*[=+@-]/.test(text)) text = "'" + text;
   return '"' + text.replace(/"/g, '""') + '"';
 }
 /** Human-reviewed return file. One row per external schedule, even when CRP splits the promise. */
@@ -134,6 +134,8 @@ export async function exportCarco(
       "STATUT_CRP",
       "MOTIFS_CRP",
       "DEMANDE_CRP",
+      "ECART_JOURS_CALENDAIRES",
+      "CONTROLE_DELAI",
     ],
   ];
   for (const { candidate: c, diagnostics, resolved, source } of review.lines) {
@@ -152,6 +154,11 @@ export async function exportCarco(
               resolved.contract_line_id,
             ]),
           );
+    // A positive gap means the CRP commitment is later than the customer need.
+    const delta = promised?.agreed_date && c.need_date
+      ? (Date.parse(promised.agreed_date) - Date.parse(c.need_date)) / 86_400_000
+      : NaN;
+    const comparable = Number.isInteger(delta);
     rows.push([
       c.external_order_key,
       c.external_line_key,
@@ -175,6 +182,9 @@ export async function exportCarco(
       Array.from(new Set(errors.map((error) => error.code))).join(" / "),
       decisionByLine.get(JSON.stringify([c.external_order_key, c.external_line_key, c.external_schedule_key]))
         ?? (errors.length ? "A_QUALIFIER" : "RECUE"),
+      comparable ? delta : null,
+      comparable ? (delta > 0 ? "RETARD" : delta < 0 ? "AVANCE" : "CONFORME")
+        : promised && !promised.agreed_date ? "FRACTIONNE" : "A_VERIFIER",
     ]);
   }
   return "\ufeff" + rows.map((row) => row.map(cell).join(";")).join("\r\n");

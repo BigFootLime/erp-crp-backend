@@ -228,7 +228,8 @@ describe("Source-backed production preparation", () => {
       decisions:{treatment:complete().decisions.treatment,subcontract:complete().decisions.subcontract}};
     const items = evaluatePreparation(f);
     expect(isPreparationReady(items)).toBe(false);
-    expect(preparationWarnings(items).map(i=>i.key)).toEqual(["documents","quality","programming","stock_compatibility","self_inspection"]);
+    expect(items.find(i => i.key === "documents")).toMatchObject({ label: "Documents", required: false, status: "MISSING" });
+    expect(preparationWarnings(items).map(i=>i.key)).toEqual(["quality","programming","stock_compatibility","self_inspection"]);
     expect(items.filter(i=>i.required).map(i=>i.key)).toEqual(["plan","material","routing"]);
     expect(isPreparationReady(evaluatePreparation({...f,routing_count:1,invalid_operations:0}))).toBe(true);
   });

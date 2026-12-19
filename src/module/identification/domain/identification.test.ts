@@ -58,6 +58,8 @@ describe("SOL-30 identification contract", () => {
   });
 
   it('accepts material bars for consumption and quality but not finished-goods shipment', () => {
+    expect(FLOW_ENTITY_TYPES.TRANSFER).toContain('STOCK_MATERIAL_BAR');
+    expect(forbiddenStatusReason('STOCK_MATERIAL_BAR','BLOQUE','TRANSFER')).toMatch(/Barre/);
     expect(FLOW_ENTITY_TYPES.CONSUME).toContain('STOCK_MATERIAL_BAR');
     expect(FLOW_ENTITY_TYPES.QUALITY_CONTROL).toContain('STOCK_MATERIAL_BAR');
     expect(FLOW_ENTITY_TYPES.SHIP).not.toContain('STOCK_MATERIAL_BAR');
