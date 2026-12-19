@@ -418,13 +418,14 @@ export type ListCommandesParams = {
   date_to?: string;
   page: number;
   page_size: number;
-  sort: "created_at" | "date_besoin" | "date_promesse" | "code" | "total_ttc" | "updated_at";
+  sort: "created_at" | "date_besoin" | "date_accuse" | "date_promesse" | "code" | "total_ttc" | "updated_at";
   dir: "asc" | "desc";
 };
 
 const SORT_COLUMNS: Record<ListCommandesParams["sort"], string> = {
   created_at: "cf.created_at",
   date_besoin: "cf.date_besoin",
+  date_accuse: "cf.date_accuse",
   date_promesse: "cf.date_promesse",
   code: "cf.code",
   total_ttc: "cf.total_ttc",
@@ -475,7 +476,7 @@ export async function repoListCommandesFournisseurs(
 
   const listSql = `
     SELECT cf.id, cf.code, cf.statut, cf.origine, cf.devise,
-           cf.date_besoin::text, cf.date_promesse::text, cf.date_envoi::text,
+           cf.date_besoin::text, cf.date_accuse::text, cf.date_promesse::text, cf.date_envoi::text,
            cf.version_document, cf.created_at::text, cf.updated_at::text,
            cf.total_ht::text, cf.total_ttc::text,
            f.id AS f_id, COALESCE(f.code, f.code_fournisseur) AS f_code,
@@ -514,6 +515,7 @@ export async function repoListCommandesFournisseurs(
     fournisseur: { id: r.f_id, code: r.f_code, nom: r.f_nom, status: r.f_status, actif: r.f_actif },
     devise: r.devise,
     date_besoin: r.date_besoin,
+    date_accuse: r.date_accuse,
     date_promesse: r.date_promesse,
     date_envoi: r.date_envoi,
     en_retard: Boolean(r.en_retard),

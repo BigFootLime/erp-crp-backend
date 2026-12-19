@@ -69,6 +69,10 @@ export type CommandeListItem = Pick<
   | "statut"
   | "total_ht"
 > & {
+  created_at?: string;
+  arc_date_envoi?: string | null;
+  dates_besoin?: string[];
+  dates_livraison?: string[];
   client?: ClientLite | null;
 };
 

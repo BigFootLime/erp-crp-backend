@@ -7,7 +7,7 @@ import { authenticateToken, authorizeRole } from "../../auth/middlewares/auth.mi
 import { SUPPLIER_WRITE_ROLES } from "../../fournisseurs/fournisseurs.permissions";
 import { createSecureUpload } from "../../../shared/uploads/secure-upload";
 import { HttpError } from "../../../utils/httpError";
-import { getMaterialBarInventory, putMaterialBarInventory } from '../controllers/material-bars.controller';
+import { getReturnBar, returnMaterialBar, getMaterialBarInventory, putMaterialBarInventory } from '../controllers/material-bars.controller';
 import {
   attachStockArticleDocuments,
   attachStockMovementDocuments,
@@ -168,6 +168,8 @@ router.post(
   createStockIntelligencePolicy
 );
 router.get("/positions", requireStockCapability("read"), listConsolidatedInventory);
+router.get('/material-bars/return', requireStockCapability('read'), requireStockCapability('movement_create'), requireStockCapability('movement_post'), getReturnBar);
+router.post('/material-bars/return', requireStockCapability('read'), requireStockCapability('movement_create'), requireStockCapability('movement_post'), returnMaterialBar);
 router.get('/material-bars/batches/:batchId', requireStockCapability('read'), getMaterialBarInventory);
 router.put('/material-bars/batches/:batchId', requireStockCapability('inventory_approve'), putMaterialBarInventory);
 router.get("/inventory", requireStockCapability("read"), listConsolidatedInventory);

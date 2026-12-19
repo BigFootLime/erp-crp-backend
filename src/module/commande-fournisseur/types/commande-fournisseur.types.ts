@@ -38,6 +38,7 @@ export type CommandeFournisseurListItem = {
   origine: CommandeFournisseurOrigine;
   fournisseur: FournisseurMini;
   devise: string;
+  date_accuse?: string | null;
   date_besoin: string | null;
   date_promesse: string | null;
   date_envoi: string | null;

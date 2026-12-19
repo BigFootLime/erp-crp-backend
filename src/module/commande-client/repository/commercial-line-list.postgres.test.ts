@@ -60,6 +60,10 @@ describe.skipIf(!isolated)("commercial list projections on PostgreSQL", () => {
                ($1,'REF-03','Bride',NULL), ($1,'REF-04','Moyeu',NULL), ($2,'REF-LEG','Pièce historique',NULL)
         RETURNING id::text`, [split, legacy, version]);
 
+      await tx.query("UPDATE public.commande_ligne SET delai_client=CASE WHEN code_piece='REF-02' THEN DATE '2030-02-14' ELSE DATE '2030-02-07' END WHERE commande_id=$1", [split]);
+      await tx.query(`INSERT INTO public.bon_livraison(numero, commande_id, client_id, statut, date_livraison)
+        VALUES ($1,$4,$5,'DELIVERED','2030-02-08'),($2,$4,$5,'DELIVERED','2030-02-15'),($3,$4,$5,'DRAFT',NULL)`,
+        [prefix+"-L1",prefix+"-L2",prefix+"-L3",split,firstClient]);
       const affaires = await tx.query<{ id: string }>(`INSERT INTO public.affaire
         (reference, client_id, commande_id, type_affaire, statut, date_ouverture, updated_at)
         VALUES ($1,$7,$4,'livraison','OUVERTE','2030-01-02','2030-01-02'),
@@ -119,6 +123,8 @@ describe.skipIf(!isolated)("commercial list projections on PostgreSQL", () => {
     expect(pages.map(page => page.total)).toEqual([3, 3, 3]);
     const items = pages.map(page => page.items[0]);
     expect(items.map(item => item.numero)).toEqual([`${prefix}-A`, `${prefix}-B`, `${prefix}-C`]);
+    expect(items[0]).toMatchObject({ dates_besoin: ["2030-02-07","2030-02-14"], dates_livraison: ["2030-02-08","2030-02-15"], arc_date_envoi: null });
+    expect(items[2]).toMatchObject({ dates_besoin: [], dates_livraison: [] });
     expect(items[0].line_summary).toEqual({
       total: 4,
       items: [

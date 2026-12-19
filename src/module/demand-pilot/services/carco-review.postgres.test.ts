@@ -139,7 +139,11 @@ describe.skipIf(!isolated)(
       )).rows).toEqual([{ status: "REVIEW", need_date: "2030-05-03" }]);
       expect((await pool.query("SELECT due_date::text FROM public.delivery_promise_parts WHERE root_id=$1", [promise.id])).rows)
         .toEqual([{ due_date: "2030-05-17" }]);
-      expect(await exportCarco(arScope, id)).toContain('"2030-05-18";"2030-05-17";"AR_ENGAGE"');
+      const response = await exportCarco(arScope, id);
+      expect(response).toContain('"ECART_JOURS_CALENDAIRES";"CONTROLE_DELAI"');
+      expect(response).toContain('"14";"RETARD"');
+      expect(response).toContain('"";"A_VERIFIER"');
+      expect(response).toContain('"2030-05-18";"2030-05-17";"AR_ENGAGE"');
     });
     it("keeps ambiguous lines, compares successive versions, submits only the RAL and replays without duplicates", async () => {
       const lines = [

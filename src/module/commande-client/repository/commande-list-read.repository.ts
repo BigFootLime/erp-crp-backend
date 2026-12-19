@@ -136,6 +136,8 @@ export function createCommandeListReadRepository(deps: {
         cc.order_type,
         EXISTS(SELECT 1 FROM public.client_contract_calls call WHERE call.commande_id=cc.id) AS has_contract_call,
         cc.date_commande::text AS date_commande,
+        cc.created_at::text AS created_at,
+        COALESCE(cc.ar_sent_at,cc.arc_date_envoi)::text AS arc_date_envoi,
         cc.total_ht::float8 AS total_ht,
         cc.total_ttc::float8 AS total_ttc,
         cc.updated_at::text AS updated_at,
@@ -163,7 +165,24 @@ export function createCommandeListReadRepository(deps: {
       LIMIT $${values.length + 1}
       OFFSET $${values.length + 2}
       )
-      SELECT page.*, commercial_lines.line_summary
+      SELECT page.*, commercial_lines.line_summary,
+        ARRAY(SELECT DISTINCT l.delai_client::date::text FROM public.commande_ligne l
+              WHERE l.commande_id=page.id::bigint AND l.delai_client IS NOT NULL ORDER BY 1) AS dates_besoin,
+        ARRAY(SELECT DISTINCT bl.date_livraison::date::text
+              FROM (
+                SELECT b.id FROM public.bon_livraison b WHERE b.commande_id=page.id::bigint
+                UNION
+                SELECT ligne.bon_livraison_id FROM public.commande_ligne_affaire_allocation a
+                JOIN public.bon_livraison_ligne_allocations x ON x.commande_ligne_affaire_allocation_id=a.id
+                JOIN public.bon_livraison_ligne ligne ON ligne.id=x.bon_livraison_ligne_id
+                WHERE a.commande_id=page.id::bigint
+                UNION
+                SELECT ligne.bon_livraison_id FROM public.commande_ligne l
+                JOIN public.bon_livraison_ligne ligne ON ligne.commande_ligne_id=l.id
+                WHERE l.commande_id=page.id::bigint
+              ) refs JOIN public.bon_livraison bl ON bl.id=refs.id
+              WHERE bl.client_id=page.client_id AND bl.statut='DELIVERED'
+                AND bl.date_livraison IS NOT NULL ORDER BY 1) AS dates_livraison
       FROM page
       ${COMMANDE_LINE_SUMMARY_JOIN_SQL}
       ORDER BY page.list_order ${orderDir}, page.id::bigint ${orderDir}

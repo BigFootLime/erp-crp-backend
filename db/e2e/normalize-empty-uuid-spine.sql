@@ -104,7 +104,11 @@ $$;
 ALTER TABLE public.stock_movements
   ALTER COLUMN movement_type TYPE public.movement_type
   USING movement_type::text::public.movement_type;
+-- The physical bar transfer guard checks the legacy document columns
+-- during migration, before historical-runtime-contract.sql is replayed.
 ALTER TABLE public.stock_movements
+  ADD COLUMN IF NOT EXISTS doc_type text,
+  ADD COLUMN IF NOT EXISTS doc_id text,
   ADD COLUMN IF NOT EXISTS article_id uuid,
   ADD COLUMN IF NOT EXISTS stock_level_id uuid,
   ADD COLUMN IF NOT EXISTS stock_batch_id uuid,
