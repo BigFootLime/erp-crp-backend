@@ -462,7 +462,7 @@ export const createArticleSchema = z.object({
       lot_tracking: body.lot_tracking ?? (body.article_category === "traitement" || (body.article_category === "matiere" && body.stock_managed)),
     }))
     .superRefine((body, ctx) => {
-      if (body.article_category === "matiere" || body.article_category === "traitement") {
+      if ((body.article_category === "matiere" && body.traceability) || body.article_category === "traitement") {
         const message = traceabilityError(body.traceability, body.article_category === "matiere");
         if (message) ctx.addIssue({ code: "custom", message, path: ["traceability"] });
       } else if (body.traceability) {

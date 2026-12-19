@@ -132,6 +132,7 @@ export const listCommandesQuerySchema = z.object({
         .enum([
           "created_at",
           "date_besoin",
+          "date_accuse",
           "date_promesse",
           "code",
           "total_ttc",

@@ -84,7 +84,7 @@ export async function applyMaterialBarMovementTx(tx: Db, prepared: PreparedMater
   if (plan.kind === 'TRANSFER') {
     const legs = (await tx.query<LedgerMovement>(`SELECT id::text,stock_batch_id::text AS "batchId",article_id::text AS "articleId",
       qty::float8 AS quantity,status,movement_type::text AS type FROM public.stock_movements
-      WHERE doc_type='STOCK_TRANSFER_INTERNAL' AND doc_id=$1::uuid ORDER BY id FOR UPDATE`, [movement.id])).rows;
+      WHERE doc_type='STOCK_TRANSFER_INTERNAL' AND doc_id::text=$1::text ORDER BY id FOR UPDATE`, [movement.id])).rows;
     if (legs.length !== 2 || !destination || !legs.some(m => m.type === 'OUT' && m.batchId === source.batch.id)
       || !legs.some(m => m.type === 'IN' && m.batchId === destination.batch.id)
       || legs.some(m => m.status !== 'POSTED' || m.articleId !== movement.articleId || m.quantity !== movement.quantity))

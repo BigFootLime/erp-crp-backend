@@ -2,6 +2,9 @@
 
 ## À livrer
 
+- Portail et commandes · Le suivi par site ajoute plan, dates d’origine, fenêtres de fabrication, phase et état de livraison. Les listes internes exposent les dates de saisie, de besoin, d’AR et de livraison selon le type de commande. Le CSV de réponse CARCO ajoute un écart en jours et un contrôle de délai.
+- Matière · Le retour d’une barre déplace son reliquat tracé par un transfert de stock. Appliquer le patch 20261219_material_bar_transfer_identity avant activation. La création MP accepte l’absence de numéros de lot de réception. La préparation OF conserve les exigences documentaires des versions historiques.
+
 - Planning · En l’absence de couleur attribuée, Clayens VS apparaît en vert, Petercem en bleu et Exens Solutions en violet. Les préférences enregistrées restent prioritaires. Aucune migration.
 
 - Stock · La recherche des articles et l’export CSV reconnaissent les nuances et leurs normes, les états, les procédés et les dimensions en mm. Les huit filtres de colonne se combinent avant pagination.

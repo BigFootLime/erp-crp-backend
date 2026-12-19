@@ -224,7 +224,7 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
     items[items.length - 1].status = "NOT_REQUIRED";
   add(
     "documents",
-    "Documents requis",
+    legacy ? "Documents requis" : "Documents",
     f.required_documents_missing === 0,
     "Exigences documentaires de la révision.",
   );
@@ -355,7 +355,7 @@ export function isPreparationReady(items: readonly PreparationItem[]): boolean {
 }
 
 export function preparationWarnings(items: readonly PreparationItem[]): PreparationItem[] {
-  return items.filter((item) => !item.required && item.status === "MISSING");
+  return items.filter((item) => item.key !== "documents" && !item.required && item.status === "MISSING");
 }
 
 export function planningUrgency(params: {

@@ -24,6 +24,8 @@ describe.skipIf(!dedicatedFixture)("portal piece tracking on order-line schema v
     expect(scope).toEqual({ name: "cerp_test", cluster: "cerp_portal_piece_tracking_fixture", tables: 0 });
 
     await pool.query(`
+      CREATE TABLE public.clients(client_id varchar(3) PRIMARY KEY,company_name text,planning_color_hex text);
+      INSERT INTO public.clients VALUES ('T01','CLAYENS VS','#EDE9FE'),('T02','Autre client','#DBEAFE');
       CREATE TABLE public.client_portal_orders_v(id text PRIMARY KEY, client_id varchar(3), statut text);
       CREATE TABLE public.commande_client(
         id bigint PRIMARY KEY, client_id varchar(3), numero text, code_client text,
@@ -46,6 +48,13 @@ describe.skipIf(!dedicatedFixture)("portal piece tracking on order-line schema v
       );
       CREATE TABLE public.production_consolidation_allocations(source_of_id bigint, state text);
       CREATE TABLE public.delivery_promise_roots(id uuid, line_id bigint, commande_id bigint);
+      ALTER TABLE public.commande_client ADD COLUMN date_commande date DEFAULT '2026-10-12';
+      ALTER TABLE public.commande_ligne ADD COLUMN piece_technique_version_id uuid;
+      ALTER TABLE public.ordres_fabrication ADD COLUMN date_lancement_reelle date, ADD COLUMN date_lancement_prevue date DEFAULT CURRENT_DATE;
+      ALTER TABLE public.delivery_promise_roots ADD COLUMN initial_due_date date;
+      CREATE TABLE public.piece_technique_versions(id uuid PRIMARY KEY,plan_reference text);
+      CREATE TABLE public.of_operations(id uuid,of_id bigint,status text,phase int,source_piece_operation_id uuid);
+      CREATE TABLE public.pieces_techniques_operations(id uuid,type_operation text);
       CREATE TABLE public.delivery_promise_site_evidence(root_id uuid, delivery_address_id uuid);
       CREATE TABLE public.delivery_promise_parts(id uuid, root_id uuid, due_date date, quantity numeric, retired_at timestamptz);
       CREATE TABLE public.delivery_promise_shipments(part_id uuid, quantity numeric);
@@ -73,7 +82,14 @@ describe.skipIf(!dedicatedFixture)("portal piece tracking on order-line schema v
           (30,2,'P-002-SITE','Seconde pièce hors site','u',8,CURRENT_DATE+14),
           (40,3,'P-002-CLIENT','Seconde pièce autre client','u',8,CURRENT_DATE+14);
         INSERT INTO public.ordres_fabrication VALUES
-          (100,1,20,'T01',NULL,'PLANIFIE',0,8,CURRENT_DATE+3);
+          (100,1,20,'T01',NULL,'PLANIFIE',0,8,CURRENT_DATE+3),
+          (101,1,10,'T01',NULL,'EN_COURS',0,5,CURRENT_DATE+4);
+        INSERT INTO public.piece_technique_versions VALUES(gen_random_uuid(),'PLAN-77');
+        UPDATE public.commande_ligne SET piece_technique_version_id=(SELECT id FROM public.piece_technique_versions) WHERE id=10;
+        INSERT INTO public.pieces_techniques_operations VALUES(gen_random_uuid(),'TOURNAGE');
+        INSERT INTO public.of_operations SELECT gen_random_uuid(),101,'RUNNING',10,id FROM public.pieces_techniques_operations;
+        INSERT INTO public.delivery_promise_roots VALUES(gen_random_uuid(),10,1,'2026-12-01');
+        INSERT INTO public.delivery_promise_site_evidence SELECT id,'6b9baff9-2e01-4f88-9e71-4f11b2271111' FROM public.delivery_promise_roots;
       `);
       await db.query("COMMIT");
     } catch (error) {
@@ -92,6 +108,13 @@ describe.skipIf(!dedicatedFixture)("portal piece tracking on order-line schema v
     expect(full.data.map((line: { part_number: string; line_number: number }) => [line.part_number, line.line_number]))
       .toEqual([["P-002", 2], ["P-001", 1]]);
     expect(full.data[0]).toMatchObject({ stage: "PLANNED", ordered_quantity: "8", customer_order: "F-CLIENT" });
+    expect(full.data[0].locked).toBe(false);
+    expect(full.meta.client_color).toBe("#EDE9FE");
+    expect(full.data[0].started).toBe(false);
+    const { rows: [period] } = await pool.query('SELECT CURRENT_DATE::text AS start,(CURRENT_DATE+3)::text AS "end"');
+    expect(full.data[0].workshop_periods).toEqual([period]);
+    const plan = await repoTrackPortalPieces(identity, { q: "plan-77", page: 1, pageSize: 20 });
+    expect(plan.data).toEqual([expect.objectContaining({ order_date: "2026-10-12", initial_dates: ["2026-12-01"], locked: true, active_phase: "MACHINING", stage: "IN_PRODUCTION" })]);
     expect(full.data[0].estimated_workshop_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 
     const filtered = await repoTrackPortalPieces(identity, { q: "seconde", page: 1, pageSize: 20 });
@@ -101,6 +124,26 @@ describe.skipIf(!dedicatedFixture)("portal piece tracking on order-line schema v
     const next = await repoTrackPortalPieces(identity, { q: "", page: 2, pageSize: 1 });
     expect(next.pagination.total).toBe(2);
     expect(next.data).toEqual([expect.objectContaining({ part_number: "P-001", line_number: 1 })]);
+  });
+
+  it("uses the workshop colour and reports assembly without exposing internal identities", async () => {
+    await pool.query("UPDATE public.clients SET planning_color_hex=NULL WHERE client_id='T01'");
+    await pool.query("UPDATE public.pieces_techniques_operations SET type_operation='MONTAGE'");
+    const result = await repoTrackPortalPieces(identity, {q:"PLAN-77",page:1,pageSize:20});
+    expect(result.meta.client_color).toBe("#DCFCE7");
+    expect(result.data[0]).toMatchObject({stage:"IN_PRODUCTION",started:true,active_phase:"ASSEMBLY"});
+    expect(result.data[0]).not.toHaveProperty("of_id");
+    expect(result.data[0]).not.toHaveProperty("machine_id");
+  });
+
+  it("separates dispatch from final delivery and never shows an old machining phase on delivered lines", async () => {
+    await pool.query(`WITH bl AS (
+      INSERT INTO public.bon_livraison VALUES(gen_random_uuid(),'T01',$1,'SHIPPED') RETURNING id
+    ) INSERT INTO public.bon_livraison_ligne SELECT gen_random_uuid(),10,id,5 FROM bl`, [allowed]);
+    const read = async () => (await repoTrackPortalPieces(identity, {q:"PLAN-77",page:1,pageSize:20})).data[0];
+    expect(await read()).toMatchObject({stage:"SHIPPED",delivered:false,active_phase:null,locked:true});
+    await pool.query("UPDATE public.bon_livraison SET statut='DELIVERED' WHERE client_id='T01'");
+    expect(await read()).toMatchObject({stage:"SHIPPED",delivered:true,workshop_periods:[],active_phase:null,locked:true});
   });
 
   it("preserves explicit line positions and timestamps when the schema supplies them", async () => {
