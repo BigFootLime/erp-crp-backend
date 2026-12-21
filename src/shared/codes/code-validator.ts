@@ -50,7 +50,7 @@ export const CODE_FORMATS = {
     hintText: "Format attendu: BCF-2026-0001",
   },
   article: {
-    regex: /^(ART-[A-Z0-9]+-\d{6}|ART-FAB-(?!.*-V1$)[A-Z0-9]+(?:-[A-Z0-9]+){2,}(?:-V(?:[2-9]|[1-9]\d+))?|ART-\d{4})$/,
+    regex: /^(ART-[A-Z0-9]+-\d{6}|ART-FAB-[A-Z0-9]+(?:-[A-Z0-9]+){2,}(?:-V(?:[2-9]|[1-9]\d+))?|ART-\d{4})$/,
     example: "ART-FAB-001-170-25464-001-A",
     hintText: "Formats attendus : ART-USI-000042 ou ART-FAB-001-170-25464-001-A[-Vn]",
   },

@@ -4,7 +4,7 @@ import { applicableBomScopeSql } from "./bom-version-scope.sql";
 /** One SQL statement gives a coherent view of the selected technical revision. */
 export const TECHNICAL_SHEET_SOURCE_SQL = `
 SELECT jsonb_build_object(
-  'piece', jsonb_build_object('id',p.id,'code',p.code_piece,'designation',p.designation,
+  'piece', jsonb_build_object('id',p.id,'code',coalesce(v.code_metier,p.code_piece),'designation',p.designation,
     'designation_2',p.designation_2,'client_code',c.client_code,'client_name',COALESCE(c.company_name,p.client_name),
     'critical',p.piece_critique,'quality_levels',p.quality_levels),
   'version',to_jsonb(v),
@@ -24,7 +24,7 @@ SELECT jsonb_build_object(
   'nomenclature',COALESCE((SELECT jsonb_agg(jsonb_build_object(
     'repere',n.repere,'reference',COALESCE(cv.code_metier,child.code_piece,a.code),
     'designation',COALESCE(child.designation,a.designation),'indice',cv.indice,
-    'version',cv.version_interne,'qty',n.quantite,'scope',CASE WHEN n.parent_piece_technique_version_id IS NULL THEN 'Héritée' ELSE 'Version' END)
+    'version',cv.plan_version,'qty',n.quantite,'scope',CASE WHEN n.parent_piece_technique_version_id IS NULL THEN 'Héritée' ELSE 'Version' END)
     ORDER BY n.rang,n.id)
     FROM public.pieces_techniques_nomenclature n
     LEFT JOIN public.pieces_techniques child ON child.id=n.child_piece_technique_id

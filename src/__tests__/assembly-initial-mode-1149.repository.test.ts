@@ -86,14 +86,14 @@ describe("#1149 — mode initial et correction du brouillon", () => {
 
   it.each([false, true])("déduit le mode du parent si l’API de premier indice ne le précise pas (ensemble=%s)", async (isAssembly) => {
     ensemble = isAssembly
-    await repoCreateVersion("piece", { indice: "A", plan_reference: "PLAN" }, audit)
+    await repoCreateVersion("piece", { indice: "A", plan_reference: "PLAN", sans_version:true }, audit)
     const insert = mocks.query.mock.calls.find(([sql]) => sql.includes("INSERT INTO public.piece_technique_versions"))!
     expect(insert[1][12]).toBe(isAssembly ? "ASSEMBLY" : "SIMPLE")
   })
 
   it("respecte une décision de fabrication explicitement fournie par l’API", async () => {
     ensemble = true
-    await repoCreateVersion("piece", { indice: "B", plan_reference: "PLAN", manufacturing_mode: "SIMPLE" }, audit)
+    await repoCreateVersion("piece", { indice: "B", plan_reference: "PLAN", plan_version:"02B", manufacturing_mode: "SIMPLE" }, audit)
     const insert = mocks.query.mock.calls.find(([sql]) => sql.includes("INSERT INTO public.piece_technique_versions"))!
     expect(insert[1][12]).toBe("SIMPLE")
   })

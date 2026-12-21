@@ -61,7 +61,7 @@ export function buildTechnicalSheet(source: unknown) {
     summary: [
       { label: "Référence plan", value: version.plan_reference },
       { label: "Indice client", value: version.indice },
-      { label: "Version interne", value: version.version_interne },
+      { label: "Version du plan", value: version.plan_version },
       { label: "Statut technique", value: version.statut },
       { label: "Code client", value: piece.client_code },
       { label: "Pièce critique", value: piece.critical ? "Oui" : "Non" },

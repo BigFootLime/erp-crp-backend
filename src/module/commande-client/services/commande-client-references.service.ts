@@ -108,8 +108,8 @@ export async function getCommandeReferencePiece(pieceId: string) {
 /** Canonical piece versions used to reconcile the selected article version. */
 export async function listCommandeReferencePieceVersions(pieceId: string) {
   const rows = await listVersionsSVC(pieceId);
-  return rows.map(({ id, piece_technique_id, indice, indice_externe_original, version_interne, updated_at, statut, is_current, plan_reference, date_application, manufacturing_mode, assembly_supply_strategy }) => ({
-    id, piece_technique_id, indice, indice_externe_original, version_interne, updated_at, statut, is_current, plan_reference, date_application, manufacturing_mode, assembly_supply_strategy,
+  return rows.map(({ id, piece_technique_id, indice, indice_externe_original, plan_version,sans_version, updated_at, statut, is_current, plan_reference, date_application, manufacturing_mode, assembly_supply_strategy }) => ({
+    id, piece_technique_id, indice, indice_externe_original, plan_version,sans_version, updated_at, statut, is_current, plan_reference, date_application, manufacturing_mode, assembly_supply_strategy,
   }));
 }
 

@@ -1,0 +1,109 @@
+import {describe,it,expect} from 'vitest'
+import {checkOrderPlans,readAllowances,type Position} from '../../commande-client/domain/plan-allocation'
+import {assertPlanShipment} from '../../livraisons/repository/livraisons-shipment.repository'
+import pool from '../../../config/database'
+import {repoCreateNextVersion,publishVersionTx} from './versions.repository'
+import {planBalance,saveReview} from './client-plans.repository'
+
+const url=new URL(process.env.DATABASE_URL||'postgres://localhost/off')
+const enabled=process.env.CERP_PLAN_TEST==='1'&&url.hostname==='127.0.0.1'&&url.pathname==='/cerp_test'&&url.username==='cerp_e2e'
+const source='23000000-0000-4000-8000-000000000001'
+const piece='21000000-0000-4000-8000-000000000001'
+const audit={user_id:1,ip:null,user_agent:null,device_type:null,os:null,browser:null,path:null,page_key:null,client_session_id:null}
+
+describe.skipIf(!enabled)('Publication du plan client sur la base isolée',()=>{
+ it("demande l’impact sans indice et ne génère pas de version fictive",async()=>{
+   const tx=await pool.connect()
+   try {
+     await tx.query("BEGIN")
+     await tx.query("SET LOCAL ROLE cerp_app")
+     const input={indice:"NA",sans_indice:true,sans_version:true,client_requirement_confirmed:true as const,raison_changement:"Essai plan sans indice"}
+     await expect(repoCreateNextVersion(piece,source,input,audit,tx)).rejects.toThrow(/impact/)
+     const first=await repoCreateNextVersion(piece,source,{...input,technical_impact:true},audit,tx)
+     expect(first.code_metier).not.toMatch(/-V[0-9]/)
+     await tx.query(`INSERT INTO public.ged_document_links(document_id,entity_type,entity_id,link_role,created_by)
+       SELECT document_id,'PIECE_TECHNIQUE_VERSION',$1,'PLAN_CLIENT',1 FROM public.ged_document_links WHERE entity_id='901' AND link_role='PORTAL_SOL29' LIMIT 1`,[first.id])
+     const balance=await planBalance(tx,piece,first.id)
+     await saveReview(tx,piece,first.id,{action:"review",lines:{},jobs:{},fingerprint:balance.fingerprint},1)
+     await publishVersionTx(tx,piece,first.id,{date_application:null,commentaire_validation:null},audit)
+     for(const impact of [true,false]){
+       const next=await repoCreateNextVersion(piece,first.id,{...input,technical_impact:impact,sans_version:false,plan_version:impact?"02":"1"},audit,tx)
+       expect(next.change_level).toBe(impact?"MAJOR":"MINOR")
+     }
+   } finally {await tx.query("ROLLBACK");tx.release()}
+ },20000)
+ for(const indice of ['A','B']) it("conserve l’identité et les codes historiques · "+indice,async()=>{
+  const tx=await pool.connect()
+  try{
+   await tx.query('BEGIN')
+   await tx.query("SET LOCAL ROLE cerp_app")
+   const plan=await repoCreateNextVersion(piece,source,{indice,plan_version:'02BT',sans_version:false,client_requirement_confirmed:true,raison_changement:"Nouveau fichier client"},audit,tx)
+   expect(plan.change_level).toBe(indice==='A'?'MINOR':'MAJOR')
+   await expect(repoCreateNextVersion(piece,source,{indice,plan_version:'02BT',sans_version:false,client_requirement_confirmed:true,raison_changement:"Double clic"},audit,tx)).rejects.toThrow(/brouillon/)
+   expect(plan.version_interne).toBeNull()
+   expect(plan.plan_version).toBe('02BT')
+   const publish=()=>publishVersionTx(tx,piece,plan.id,{date_application:null,commentaire_validation:null},audit)
+   await expect(publish()).rejects.toThrow(/Importez/)
+   await tx.query(`INSERT INTO public.ged_document_links(document_id,entity_type,entity_id,link_role,created_by)
+     SELECT document_id,'PIECE_TECHNIQUE_VERSION',$1,'PLAN_CLIENT',1 FROM public.ged_document_links WHERE entity_id='901' AND link_role='PORTAL_SOL29' LIMIT 1`,[plan.id])
+   if(indice==='B'){
+     await expect(publish()).rejects.toThrow(/bilan/)
+     const article="22000000-0000-4000-8000-000000000001"
+     const order=9290001
+     const lot=(await tx.query("INSERT INTO public.lots(lot_code,article_id,piece_technique_version_id,lot_status) VALUES('PLAN-LOT',$1,$2,'LIBERE') RETURNING id",[article,source])).rows[0].id
+     const level=(await tx.query("INSERT INTO public.stock_levels(article_id,warehouse_id,location_id,unit_id,qty_total) SELECT $1,warehouse_id,location_id,unit_id,60 FROM public.stock_levels LIMIT 1 RETURNING id",[article])).rows[0].id
+     const batch=(await tx.query("INSERT INTO public.stock_batches(stock_level_id,batch_code,qty_total,lot_id) VALUES($1,'PLAN-LOT',60,$2) RETURNING id",[level,lot])).rows[0].id
+     const line=(await tx.query("INSERT INTO public.commande_ligne(commande_id,article_id,piece_technique_id,piece_technique_version_id,quantite) VALUES($1,$2,$3,$4,70) RETURNING id",[order,article,piece,source])).rows[0].id
+     const jobs=await tx.query(`INSERT INTO public.ordres_fabrication(numero,piece_technique_id,technical_preparation)
+       SELECT 'OF-PLAN-'||n,$1,jsonb_build_object('selected_version_id',$2::text) FROM generate_series(1,4) n RETURNING id::text`,[piece,source])
+     const [ongoing,paused,restarted,stopped]=jobs.rows.map(j=>j.id)
+     const balance=await planBalance(tx,piece,plan.id)
+     const checked=await saveReview(tx,piece,plan.id,{action:"review",lines:{[line]:"switch"},jobs:{[ongoing]:"continue",[paused]:"pause",[restarted]:"restart",[stopped]:"stop"},fingerprint:balance.fingerprint},1)
+     const agreed=await saveReview(tx,piece,plan.id,{action:"agree",date:"2026-01-01",note:"Accord fictif",proof:null,included:[ongoing],orders:{[order]:40},ceiling:50,fingerprint:checked.fingerprint},1)
+     expect(agreed.agreements).toHaveLength(1)
+     const grant=agreed.agreements[0].id
+     expect(balance.lots[0]?.qty).toBe(60)
+     await publish()
+     expect((await tx.query("SELECT decision FROM public.plan_of_actions WHERE of_id=$1",[paused])).rows[0].decision).toBe("pause")
+     expect((await tx.query("SELECT technical_preparation->>'selected_version_id' AS piece_technique_version_id FROM public.ordres_fabrication WHERE id=$1",[restarted])).rows[0].piece_technique_version_id).toBe(plan.id)
+     await tx.query("INSERT INTO public.of_output_lots(of_id,lot_id,qty_ok,created_by,updated_by) VALUES($1,$2,5,1,1)",[ongoing,lot])
+     expect((await tx.query("SELECT qty::int FROM public.plan_lot_limits WHERE agreement_id=$1 AND lot_id=$2",[grant,lot])).rows[0].qty).toBe(65)
+     const pos:Position={article_id:article,lot_id:lot,stock_batch_id:null,qty_available:60,compatible_version_ids:[source],stock_scope:"NEW"}
+     await readAllowances(tx,order,[pos],true)
+     expect(pos.allowances?.find(x=>x.target_id===plan.id)?.order_left).toBe(40)
+     const reserve=(await tx.query(`INSERT INTO public.stock_reservations(article_id,location_id,lot_id,commande_ligne_id,qty_reserved,source_type,source_id,status,created_by,updated_by)
+       VALUES($1,'10000000-0000-4000-8000-000000000001',$2,$3,30,'COMMANDE',$4,'ACTIVE',1,1) RETURNING id`,[article,lot,line,String(order)])).rows[0].id
+     await tx.query("INSERT INTO public.plan_reservations(reservation_id,agreement_id,order_id,lot_id) VALUES($1,$2,$3,$4)",[reserve,grant,order,lot])
+     await readAllowances(tx,order,[pos])
+     expect(pos.allowances?.[0]?.order_left).toBe(10)
+     const reserved=await planBalance(tx,piece,plan.id)
+     await expect(saveReview(tx,piece,plan.id,{action:"agree",id:grant,revision:1,date:"2026-01-01",note:"Réduction",proof:null,included:[],orders:{[order]:20},ceiling:50,fingerprint:reserved.fingerprint},1)).rejects.toThrow(/déjà réservées/)
+     await tx.query("SAVEPOINT cancellation")
+     await tx.query("UPDATE public.stock_reservations SET status='RELEASED',released_by=1,released_at=now(),release_reason='Essai' WHERE id=$1",[reserve])
+     await readAllowances(tx,order,[pos])
+     expect(pos.allowances?.[0]?.order_left).toBe(40)
+     await readAllowances(tx,9290002,[pos])
+     expect(pos.allowances).toEqual([])
+     await tx.query("ROLLBACK TO cancellation")
+     const bl=(await tx.query("INSERT INTO public.bon_livraison(numero,client_id,commande_id) VALUES('E2E-PLAN','901',$1) RETURNING id",[order])).rows[0].id
+     const shipmentLine=(await tx.query("INSERT INTO public.bon_livraison_ligne(bon_livraison_id,commande_ligne_id,quantite,designation,ordre) VALUES($1,$2,30,'Pièce fictive',1) RETURNING id",[bl,line])).rows[0].id
+     await tx.query("INSERT INTO public.bon_livraison_ligne_allocations(bon_livraison_ligne_id,article_id,lot_id,reservation_id,quantite,stock_level_id,stock_batch_id,location_id,magasin_id,emplacement_id) VALUES($1,$2,$3,$4,30,$5,$6,'10000000-0000-4000-8000-000000000001','25000000-0000-4000-8000-000000000001',900001)",[shipmentLine,article,lot,reserve,level,batch])
+     await checkOrderPlans(tx,order)
+     await assertPlanShipment(tx,bl)
+     const current=await planBalance(tx,piece,plan.id)
+     const removed=await saveReview(tx,piece,plan.id,{action:"revoke",id:agreed.agreements[0].id,revision:1,fingerprint:current.fingerprint},1)
+     expect(removed.agreements[0].revoked_at).toBeTruthy()
+     expect(removed.affected[0].qty).toBe(30)
+     await expect(checkOrderPlans(tx,order)).rejects.toThrow(/remplacer/)
+     await expect(assertPlanShipment(tx,bl)).rejects.toThrow(/non autorisé/)
+     await readAllowances(tx,order,[pos])
+     expect(pos.allowances).toEqual([])
+   } else await publish()
+   const row=(await tx.query("SELECT p.code_piece,a.code FROM public.pieces_techniques p JOIN public.articles a ON a.id=p.article_id WHERE p.id=$1",[piece])).rows[0]
+   expect(row.code).toBe("ART-FAB-"+row.code_piece)
+   expect(row.code).toMatch(/-V02BT$/)
+   expect((await tx.query("SELECT count(*)::int AS n FROM public.plan_code_history WHERE owner_id=$1",[piece])).rows[0].n).toBe(2)
+   expect((await tx.query("SELECT 1 FROM public.v_technical_stock_compatibility_832 WHERE stock_version_id=$1 AND target_version_id=$2",[source,plan.id])).rowCount).toBe(indice==="A"?1:0)
+  }finally{await tx.query("ROLLBACK");tx.release()}
+ },20000)
+})

@@ -51,7 +51,7 @@ const catalogSql = `SELECT a.id::text,COALESCE(a.root_article_id,a.id)::text AS 
  FROM public.stock_levels s LEFT JOIN public.units u ON u.id=s.unit_id WHERE s.article_id=a.id) sl ON true
  LEFT JOIN LATERAL(SELECT id FROM public.piece_technique_versions v WHERE v.piece_technique_id=a.piece_technique_id
  AND v.statut='APPLICABLE' AND(v.date_application IS NULL OR v.date_application<=CURRENT_DATE)
- ORDER BY v.date_application DESC NULLS LAST,v.version_interne DESC,v.created_at DESC,v.id LIMIT 1)v ON true
+ ORDER BY v.date_application DESC NULLS LAST,v.created_at DESC,v.id LIMIT 1)v ON true
  WHERE a.id=ANY($1::uuid[]) ORDER BY a.id`;
 
 async function catalog(db: Db, seed: string[]) {

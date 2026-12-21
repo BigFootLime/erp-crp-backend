@@ -32,11 +32,16 @@ async function readPackagingTx(tx: Db, lotId: string) {
         lotStatus: string | null;
         physical: number;
         index: string | null;
-        internalVersion: number | null;
-    }>(`SELECT l.id::text,l.lot_code AS label,l.lot_status AS "lotStatus",a.code AS "articleCode",a.designation AS "articleDesignation",
+        planVersion: string|null;
+        planApproval:string|null;
+    }>(`SELECT l.id::text,l.lot_code AS label,l.lot_status AS "lotStatus",COALESCE('ART-FAB-'||v.code_metier,a.code) AS "articleCode",a.designation AS "articleDesignation",
     COALESCE(l.origin_stock_scope,l.source_scope,l.stock_scope,'NEW') AS scope,
     COALESCE((SELECT sum(b.qty_total) FROM public.stock_batches b WHERE b.lot_id=l.id),0)::float8 AS physical,
-    v.indice_externe_original AS index,v.version_interne::int AS "internalVersion"
+    v.indice_externe_original AS index,v.plan_version AS "planVersion",
+    (SELECT string_agg(DISTINCT o.numero,', ') FROM public.plan_reservations p
+     JOIN public.stock_reservations sr ON sr.id=p.reservation_id AND sr.status='ACTIVE'
+     JOIN public.plan_agreements a ON a.id=p.agreement_id AND a.revoked_at IS NULL
+     JOIN public.commande_client o ON o.id=p.order_id WHERE p.lot_id=l.id) AS "planApproval"
     FROM public.lots l JOIN public.articles a ON a.id=l.article_id LEFT JOIN public.piece_technique_versions v ON v.id=l.piece_technique_version_id WHERE l.id=$1::uuid`, [lotId])).rows[0];
     if (!lot)
         throw new HttpError(404, 'LOT_NOT_FOUND', 'Lot introuvable.');

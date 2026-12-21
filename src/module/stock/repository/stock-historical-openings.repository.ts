@@ -217,8 +217,8 @@ async function ensureHistoricalPieceTechniqueTx(client: PoolClient, input: { cli
     [id, c.client_id, audit.user_id, input.designation, code, c.client_code, c.company_name]
   );
   await client.query(
-    `INSERT INTO public.piece_technique_versions (piece_technique_id, indice, plan_reference, indice_externe_original, indice_externe_normalise, version_interne, code_metier, statut, is_current, raison_changement, motif_modification, created_by, updated_by)
-     VALUES ($1::uuid,$2,$3,$4,$2,1,$5,'BROUILLON',false,'Reprise historique OLD','Reprise historique OLD',$6,$6)`,
+    `INSERT INTO public.piece_technique_versions (piece_technique_id, indice, plan_reference, indice_externe_original, indice_externe_normalise, code_metier, statut, is_current, raison_changement, motif_modification, created_by, updated_by)
+     VALUES ($1::uuid,$2,$3,$4,$2,$5,'BROUILLON',false,'Reprise historique OLD','Reprise historique OLD',$6,$6)`,
     [id, indice, input.reference, input.indice ?? null, code, audit.user_id]
   );
   await client.query(`INSERT INTO public.pieces_techniques_historique (piece_technique_id, user_id, ancien_statut, nouveau_statut, commentaire) VALUES ($1::uuid,$2,NULL,'DRAFT','Création par reprise historique OLD')`, [id, audit.user_id]);
@@ -335,7 +335,6 @@ export async function repoCreateHistoricalImportTx(client: PoolClient, body: His
              CASE WHEN version.statut='APPLICABLE' AND version.date_effet<=CURRENT_DATE THEN version.date_effet END DESC NULLS LAST,` : ""}
              (version.statut = 'APPLICABLE') DESC,
              version.is_current DESC,
-             version.version_interne DESC,
              version.created_at DESC
            LIMIT 1`,
           [articleId]

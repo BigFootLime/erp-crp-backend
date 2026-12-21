@@ -586,6 +586,7 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
     const p = searchParam;
     where.push(`(
       a.code ILIKE ${p}
+      OR EXISTS(SELECT 1 FROM public.plan_code_history h WHERE h.kind='article' AND h.owner_id=a.id AND h.code ILIKE ${p})
       OR a.internal_reference ILIKE ${p}
       OR a.commercial_scope ILIKE ${p}
       OR EXISTS(SELECT 1 FROM public.article_client_links acl JOIN public.clients cl ON cl.client_id=acl.client_id
@@ -748,7 +749,7 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       a.archive_reason,
       CASE WHEN av.id IS NULL THEN NULL ELSE jsonb_build_object(
         'id', av.id::text,
-        'indice', av.indice,
+        'indice', av.indice,'indice_externe_original',av.indice_externe_original, 'plan_version', av.plan_version, 'sans_version', av.sans_version,
         'statut', av.statut,
         'plan_reference', av.plan_reference,
         'date_application', av.date_application,
@@ -768,7 +769,7 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
     LEFT JOIN public.clients piece_client ON piece_client.client_id = pt.client_id
     ${articleMaterialJoins}
     LEFT JOIN LATERAL (
-      SELECT v.id, v.indice, v.statut, v.plan_reference, v.date_application::text AS date_application,
+      SELECT v.id, v.indice, v.indice_externe_original, v.plan_version, v.sans_version, v.statut, v.plan_reference, v.date_application::text AS date_application,
              v.manufacturing_mode, v.assembly_supply_strategy
       FROM public.piece_technique_versions v
       WHERE v.piece_technique_id = a.piece_technique_id
@@ -780,7 +781,7 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       SELECT v.indice, v.plan_reference
       FROM public.piece_technique_versions v
       WHERE v.piece_technique_id = a.piece_technique_id
-      ORDER BY v.is_current DESC, v.version_interne DESC, v.created_at DESC
+      ORDER BY v.is_current DESC, v.created_at DESC
       LIMIT 1
     ) latest_version ON TRUE
     LEFT JOIN (
@@ -924,7 +925,7 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
          a.archive_reason,
          CASE WHEN av.id IS NULL THEN NULL ELSE jsonb_build_object(
            'id', av.id::text,
-           'indice', av.indice,
+           'indice', av.indice, 'indice_externe_original',av.indice_externe_original, 'plan_version',av.plan_version,'sans_version',av.sans_version,
            'statut', av.statut,
            'plan_reference', av.plan_reference,
            'date_application', av.date_application,
@@ -985,7 +986,7 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
        LEFT JOIN public.articles_achat aa
          ON aa.article_id = a.id
        LEFT JOIN LATERAL (
-         SELECT v.id, v.indice, v.statut, v.plan_reference, v.date_application::text AS date_application,
+         SELECT v.id, v.indice, v.indice_externe_original, v.plan_version, v.sans_version, v.statut, v.plan_reference, v.date_application::text AS date_application,
                 v.manufacturing_mode, v.assembly_supply_strategy
          FROM public.piece_technique_versions v
          WHERE v.piece_technique_id = a.piece_technique_id
@@ -997,7 +998,7 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
          SELECT v.indice, v.plan_reference
          FROM public.piece_technique_versions v
          WHERE v.piece_technique_id = a.piece_technique_id
-         ORDER BY v.is_current DESC, v.version_interne DESC, v.created_at DESC
+         ORDER BY v.is_current DESC, v.created_at DESC
          LIMIT 1
        ) latest_version ON TRUE
        LEFT JOIN (
@@ -2206,7 +2207,7 @@ export async function repoListArticleVersions(
   const rows = await db.query<ArticleTechnicalVersion>(
     `SELECT
        id::text AS id,
-       indice,
+       indice,plan_version,sans_version,indice_externe_original,
        statut,
        plan_reference,
        date_application::text AS date_application,

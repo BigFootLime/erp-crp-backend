@@ -785,6 +785,33 @@ export async function readShipmentPolicy(client: Queryable, bonLivraisonId: stri
   return { snapshot, qualityRelease, preview }
 }
 
+export async function assertPlanShipment(tx:PoolClient,id:string){
+  await tx.query(`SELECT a.id FROM public.plan_agreements a JOIN public.plan_reservations u ON u.agreement_id=a.id
+    JOIN public.bon_livraison_ligne_allocations x ON x.reservation_id=u.reservation_id
+    JOIN public.bon_livraison_ligne l ON l.id=x.bon_livraison_ligne_id WHERE l.bon_livraison_id=$1 ORDER BY a.id FOR SHARE OF a`,[id])
+  const blocked=await tx.query(`SELECT 1 FROM public.bon_livraison_ligne l
+    JOIN public.bon_livraison b ON b.id=l.bon_livraison_id
+    JOIN public.bon_livraison_ligne_allocations x ON x.bon_livraison_ligne_id=l.id
+    LEFT JOIN public.stock_reservations sr ON sr.id=x.reservation_id
+    LEFT JOIN public.commande_ligne cl ON cl.id=COALESCE(l.commande_ligne_id,sr.commande_ligne_id)
+    LEFT JOIN public.lots lot ON lot.id=x.lot_id
+    LEFT JOIN public.plan_reservations u ON u.reservation_id=x.reservation_id
+    LEFT JOIN public.plan_agreements a ON a.id=u.agreement_id
+    WHERE b.id=$1 AND (
+      (u.reservation_id IS NOT NULL AND (a.revoked_at IS NOT NULL OR a.client_id<>b.client_id
+        OR u.order_id IS DISTINCT FROM cl.commande_id OR u.lot_id IS DISTINCT FROM x.lot_id
+        OR NOT EXISTS(SELECT 1 FROM public.v_technical_stock_compatibility_832 c WHERE c.stock_version_id=a.target_id AND c.target_version_id=cl.piece_technique_version_id)))
+      OR EXISTS(SELECT 1 FROM public.plan_reviews r JOIN public.piece_technique_versions t ON t.id=r.target_id
+        WHERE t.statut IN ('APPLICABLE','OBSOLETE') AND r.decisions->'lines'->>cl.id::text='hold' AND NOT EXISTS(SELECT 1 FROM public.plan_reviews later JOIN public.piece_technique_versions v ON v.id=later.target_id WHERE later.decisions->'lines' ? cl.id::text AND v.statut IN ('APPLICABLE','OBSOLETE') AND v.created_at>t.created_at))
+      OR (u.reservation_id IS NULL AND EXISTS(SELECT 1 FROM public.piece_technique_versions t
+        WHERE t.piece_technique_id=COALESCE(cl.piece_technique_id,(SELECT piece_technique_id FROM public.articles WHERE id=x.article_id))
+        AND t.statut IN ('APPLICABLE','OBSOLETE') AND t.client_plan_import)
+        AND NOT EXISTS(SELECT 1 FROM public.v_technical_stock_compatibility_832 c
+          WHERE c.stock_version_id=lot.piece_technique_version_id AND c.target_version_id=cl.piece_technique_version_id))
+    ) LIMIT 1`,[id])
+  if(blocked.rowCount)throw new HttpError(409,"CLIENT_PLAN_BLOCKED","Indice non autorisé ou commande en attente. Reprenez le contrôle de stock.")
+}
+
 export async function assertShipmentLots(
   client: PoolClient,
   policy: NonNullable<Awaited<ReturnType<typeof readShipmentPolicy>>>
@@ -1431,6 +1458,7 @@ export async function repoShipLivraison(
     }
 
     const groups = buildGroups(snapshot.allocations)
+    await assertPlanShipment(client,bonLivraisonId)
     await assertShipmentLots(client, policy)
     const states = await lockStockStates(
       client,

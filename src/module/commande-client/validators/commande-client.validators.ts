@@ -4,12 +4,14 @@ import { z } from "zod";
 export const createQuickTechnicalPieceBodySchema = z.object({
   client_id: z.string().trim().regex(/^[0-9]{3}$/, "Client invalide."),
   reference: z.string().trim().min(1, "La référence est obligatoire.").max(100),
+  plan_version: z.string().trim().regex(/^[A-Za-z0-9]{1,32}$/).nullish(),
+  sans_version: z.boolean().optional(),
   indice_client: z.string().trim().min(1, "L'indice client est obligatoire.").max(50),
   designation: z.string().trim().min(1, "La désignation est obligatoire.").max(400),
   plan_reference: z.string().trim().max(160).optional().nullable(),
   manufacturing_mode: z.enum(["SIMPLE", "ASSEMBLY"]).optional().default("SIMPLE"),
   assembly_supply_strategy: z.enum(["MAKE_TO_ORDER", "INTERNAL_CONTRACT"]).optional().default("MAKE_TO_ORDER"),
-}).strict();
+}).strict().refine(b => Boolean(b.plan_version) !== Boolean(b.sans_version), "Version du plan ou Sans version requis.");
 
 export type CreateQuickTechnicalPieceBodyDTO = z.infer<typeof createQuickTechnicalPieceBodySchema>;
 import { COMMANDE_CHECKPOINT_STATUSES, COMMANDE_WORKFLOW_STATUSES } from "../workflow/commande-client-workflow.definition";
@@ -591,6 +593,7 @@ export const generateAffairesV3Schema = z
         // #168 : jeton d'aperçu optionnel. Si fourni, doit égaler commande_client.updated_at,
         // sinon 409 COMMANDE_PREVIEW_STALE (l'aperçu « Vérifier et lancer » est périmé).
         expected_updated_at: z.string().min(1).optional(),
+        plan_quantities: z.record(z.string().regex(/^[1-9]\d*$/),z.number().nonnegative()).optional(),
         expected_supply_plan_hash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
         livraison_count: z.coerce.number().int().min(1).max(10).optional().default(1),
         lines: z

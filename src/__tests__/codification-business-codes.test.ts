@@ -81,7 +81,7 @@ describe("Codification métier centralisée", () => {
     expect(calls[0]?.values).toEqual(["11111111-1111-4111-8111-111111111111"]);
   });
 
-  it("adds only an internal version above one to a fabricated article code", async () => {
+  it("uses the exact client version independently of internal edits", async () => {
     const tx = {
       query: async () => ({
         rows: [{
@@ -89,13 +89,13 @@ describe("Codification métier centralisée", () => {
           client_code: "002",
           plan_reference: "PLAN-42",
           indice: "B",
-          version_interne: 3,
+          version_interne: 3, plan_version:'02B',
         }],
       }),
     };
 
     await expect(generateFabricatedArticleBusinessCode(tx as never, "22222222-2222-4222-8222-222222222222"))
-      .resolves.toBe("ART-FAB-002-PLAN-42-B-V3");
+      .resolves.toBe("ART-FAB-002-PLAN-42-B-V02B");
   });
 
   it("rejects a fabricated article when its technical piece has no client code", async () => {
@@ -230,7 +230,7 @@ describe("Codification métier centralisée", () => {
     expect(isValidCode("article", "ART-FAB-001-17025950000-A-V2")).toBe(true);
     expect(isValidCode("article", "ART-FAB-001-170-25464-001-A-V2")).toBe(true);
     expect(isValidCode("article", "ART-FAB-001-17025950000-A-V10")).toBe(true);
-    expect(isValidCode("article", "ART-FAB-001-17025950000-A-V1")).toBe(false);
+    expect(isValidCode("article", "ART-FAB-001-17025950000-A-V1")).toBe(true);
     expect(isValidCode("commande", "CMD-2026-0007")).toBe(true);
     expect(isValidCode("of", "OF-2026-000007")).toBe(true);
     expect(isValidCode("commande", "CC-123")).toBe(true);

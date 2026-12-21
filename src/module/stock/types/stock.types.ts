@@ -150,6 +150,9 @@ export type ArticleMatierePayload = {
 };
 
 export type ArticleTechnicalVersion = {
+  plan_version?:string|null;
+  sans_version?:boolean;
+  indice_externe_original?:string|null;
   id: string;
   indice: string;
   statut: string;
@@ -536,7 +539,7 @@ export type StockMovementListItem = {
   article_reference: string | null;
   piece_technique_version_id: string | null;
   piece_technique_indice: string | null;
-  piece_technique_version: number | null;
+  piece_technique_version: string | null;
   direction: "IN" | "OUT" | "TRANSFER" | null;
   qty_total: number;
   effective_at: string;

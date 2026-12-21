@@ -49,7 +49,10 @@ const versionCoreBody = z.object({
   packaging_policy: packagingPolicySchema.optional(),
 })
 
-export const createVersionSchema = z.object({ body: versionCoreBody })
+export const createVersionSchema = z.object({ body: versionCoreBody.extend({
+  plan_version: z.string().trim().regex(/^[A-Za-z0-9]{1,32}$/).nullish(),
+  sans_version: z.boolean().optional(), sans_indice: z.boolean().optional()
+}) })
 export type CreateVersionBodyDTO = z.infer<typeof createVersionSchema>["body"]
 export const preparePieceEditSchema=z.object({body:z.object({}).strict().default({})})
 
@@ -90,7 +93,10 @@ export type PublishVersionBodyDTO = z.infer<typeof publishVersionSchema>["body"]
 
 // "Nouvel indice / nouvelle évolution / nouvelle modification" (remplace le duplicate cassé).
 export const createNextVersionSchema = z.object({
-  body: versionCoreBody.extend({ change_level: z.enum(["MAJOR", "MINOR"]).optional() })
+  body: versionCoreBody.extend({
+  plan_version: z.string().trim().regex(/^[A-Za-z0-9]{1,32}$/, 'Version attendue en lettres et chiffres.').optional().nullable(),
+  sans_version: z.boolean().optional(),
+    sans_indice: z.boolean().optional(), technical_impact: z.boolean().optional(), change_level: z.enum(["MAJOR", "MINOR"]).optional() })
     .refine(value => value.client_requirement_confirmed === true && (value.raison_changement?.trim().length ?? 0) >= 3, {
       path: ["client_requirement_confirmed"],
       message: "Confirmez l’exigence client ou le nouveau plan et renseignez son motif.",

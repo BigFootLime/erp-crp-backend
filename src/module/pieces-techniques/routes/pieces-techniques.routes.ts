@@ -183,6 +183,9 @@ const upload = createSecureUpload("technical-document")
 
 router.use(authenticateToken)
 
+import {clientPlanReview} from "../controllers/client-plans.controller"
+router.get("/:id/versions/:versionId/plan-review",clientPlanReview)
+router.post("/:id/versions/:versionId/plan-review",clientPlanReview)
 router.get("/code-preview", previewPieceTechniqueCode)
 router.post("/", validate(createPieceTechniqueSchema), createPieceTechnique)
 router.post("/sous-pieces", validate(createSubPieceTechniqueSchema), createSubPieceTechnique)

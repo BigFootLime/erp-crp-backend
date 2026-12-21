@@ -138,7 +138,8 @@ export type BonLivraisonLigneAllocation = {
   affaire_reference: string | null
   article_reference: string | null
   article_indice: string | null
-  article_version: number | null
+  article_version: string | number | null
+  plan_approval?:string|null
   quantite_commandee: number | null
   quantite_restante: number | null
   of_numero: string | null

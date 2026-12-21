@@ -34,7 +34,7 @@ describe("Manufactured article creation from a customer technical piece", () => 
     [2, "ART-FAB-001-PLAN-NA-V2"],
   ])("previews the canonical code without a write for version %s", async (version, preview) => {
     mocks.query.mockResolvedValueOnce({ rowCount: 1, rows: [{}] }).mockResolvedValueOnce({
-      rowCount: 1, rows: [{ piece_exists: true, client_code: "001", plan_reference: "PLAN", indice: "NA", version_interne: version }],
+      rowCount: 1, rows: [{ piece_exists: true, client_code: "001", plan_reference: "PLAN", indice: "NA", version_interne: 99, plan_version: version===2 ? '2' : null }],
     })
     const json = vi.fn(), next = vi.fn()
     await getPieceArticlePrincipal({ params: { id: pieceId } } as unknown as Request, { json } as unknown as Response, next)

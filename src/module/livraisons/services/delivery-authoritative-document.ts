@@ -147,10 +147,15 @@ export async function loadDeliveryAuthoritativeSnapshot(tx: Queryable, deliveryI
   type SnapshotLine = DeliverySnapshot["lines"][number] & { id: string; commande_ligne_id: string | null };
   const lines = await tx.query<SnapshotLine>(`
     SELECT line.id::text AS id, line.commande_ligne_id::text AS commande_ligne_id, line.ordre, line.designation, line.code_piece, line.quantite::float8 AS quantite, line.unite, line.delai_client::text,
-      COALESCE(array_agg(DISTINCT lot.lot_code) FILTER (WHERE lot.lot_code IS NOT NULL), ARRAY[]::text[]) AS lot_codes
+      COALESCE(array_agg(DISTINCT CASE WHEN revision.id IS NULL THEN lot.lot_code ELSE
+        concat_ws(' · ',lot.lot_code,revision.indice,'V'||revision.plan_version,allocation.quantite::text||' p.',
+          CASE WHEN agreement.id IS NOT NULL THEN 'Ancien indice autorisé le '||to_char(agreement.authorized_on,'DD/MM/YYYY') END) END) FILTER (WHERE lot.lot_code IS NOT NULL), ARRAY[]::text[]) AS lot_codes
     FROM public.bon_livraison_ligne line
     LEFT JOIN public.bon_livraison_ligne_allocations allocation ON allocation.bon_livraison_ligne_id = line.id
     LEFT JOIN public.lots lot ON lot.id = allocation.lot_id
+    LEFT JOIN public.piece_technique_versions revision ON revision.id=lot.piece_technique_version_id
+    LEFT JOIN public.plan_reservations approval ON approval.reservation_id=allocation.reservation_id
+    LEFT JOIN public.plan_agreements agreement ON agreement.id=approval.agreement_id
     WHERE line.bon_livraison_id = $1::uuid
     GROUP BY line.id, line.commande_ligne_id, line.ordre, line.designation, line.code_piece, line.quantite, line.unite, line.delai_client
     ORDER BY line.ordre, line.id`, [deliveryId]);

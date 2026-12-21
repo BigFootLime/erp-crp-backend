@@ -496,6 +496,7 @@ export function computeCommandeSupplyPlanHash(lines: readonly SupplyPlanLine[]):
     old_used_qty: line.old_used_qty,
     new_used_qty: line.new_used_qty,
     shortage_qty: line.shortage_qty,
+    ...("plan_grants" in line ? {plan_grants:line.plan_grants} : {}),
     supply_plan_hash: line.assembly_plan?.supply_plan_hash ?? null,
   }));
   return crypto.createHash("sha256").update(JSON.stringify(canonical)).digest("hex");

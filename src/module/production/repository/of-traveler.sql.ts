@@ -13,7 +13,7 @@ SELECT jsonb_build_object(
     'reference',COALESCE(o.technical_snapshot->'piece'->>'code',p.code_piece),
     'designation',COALESCE(o.technical_snapshot->'piece'->>'designation',p.designation),
     'plan',o.technical_snapshot->'version'->>'plan_reference','indice',o.technical_snapshot->'version'->>'indice_externe',
-    'version',o.technical_snapshot->'version'->>'version_interne','snapshot',o.technical_snapshot,
+    'version',o.technical_snapshot->'version'->>'plan_version','snapshot',o.technical_snapshot,
     'client',COALESCE(c.company_name,p.client_name),'client_code',COALESCE(c.client_code,p.code_client),
     'commande',cc.numero,'customer_due',cl.delai_client,'internal_due',cl.delai_interne),
   'operations',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',op.id,'phase',op.phase,'label',op.designation,

@@ -260,6 +260,7 @@ function buildListWhere(filters: ListPiecesTechniquesQueryDTO) {
     // Retrouver une pièce par son plan est le geste le plus fréquent ; il n'était pas servi.
     where.push(`(
       p.code_piece ILIKE ${p}
+      OR EXISTS(SELECT 1 FROM public.plan_code_history h WHERE h.kind='piece' AND h.owner_id=p.id AND h.code ILIKE ${p})
       OR p.designation ILIKE ${p}
       OR p.designation_2 ILIKE ${p}
       OR p.designation_t1 ILIKE ${p}
@@ -420,7 +421,7 @@ export async function repoListPieceTechniques(filters: ListPiecesTechniquesQuery
       COALESCE(no.cout_mo_total, 0)::float8 AS cout_mo_total,
       COALESCE(na.achats_total_ht, 0)::float8 AS achats_total_ht,
       -- #146 — Complétude de niveau liste. Additif : aucun champ existant n'est touché.
-      current_version.indice AS applicable_indice,
+      current_version.indice AS applicable_indice, current_version.plan_version AS applicable_plan_version, current_version.sans_version AS applicable_sans_version,
       COALESCE(current_version.sans_indice, false) AS applicable_sans_indice,
       current_version.plan_reference AS applicable_plan_reference,
       current_version.indice AS indice,
@@ -441,7 +442,7 @@ export async function repoListPieceTechniques(filters: ListPiecesTechniquesQuery
       -- #146 : la version applicable porte aussi l'indice et la référence de plan, deux
       -- informations que le préparateur cherchait jusqu'ici en ouvrant chaque fiche.
       SELECT
-        v.id,
+        v.id, v.plan_version, v.sans_version,
         v.code_metier,
         COALESCE(NULLIF(btrim(v.indice_externe_original), ''), NULLIF(btrim(v.indice), '')) AS indice,
         (v.indice = 'NA' AND v.indice_externe_original IS NULL) AS sans_indice,
@@ -453,7 +454,6 @@ export async function repoListPieceTechniques(filters: ListPiecesTechniquesQuery
         AND v.statut <> 'OBSOLETE'
       ORDER BY
         CASE WHEN v.statut = 'APPLICABLE' THEN 0 ELSE 1 END,
-        v.version_interne DESC NULLS LAST,
         v.created_at DESC,
         v.id DESC
       LIMIT 1
@@ -589,7 +589,7 @@ export async function repoGetPieceTechnique(id: string, includes: Set<string>, i
         FROM public.piece_technique_versions v
         WHERE v.piece_technique_id = p.id AND v.statut <> 'OBSOLETE'
         ORDER BY CASE WHEN v.statut = 'APPLICABLE' THEN 0 ELSE 1 END,
-                 v.version_interne DESC NULLS LAST, v.created_at DESC, v.id DESC
+                 v.created_at DESC, v.id DESC
         LIMIT 1
       )) AS plan_reference,
       p.created_by,
@@ -1339,7 +1339,7 @@ async function repoListBomLines(pieceTechniqueId: string): Promise<BomLine[]> {
     LEFT JOIN LATERAL (
       SELECT v.id FROM public.piece_technique_versions v
       WHERE v.piece_technique_id = p.id AND v.statut <> 'OBSOLETE'
-      ORDER BY CASE v.statut WHEN 'APPLICABLE' THEN 0 ELSE 1 END, v.version_interne DESC, v.created_at DESC
+      ORDER BY CASE v.statut WHEN 'APPLICABLE' THEN 0 ELSE 1 END, v.created_at DESC
       LIMIT 1
     ) version ON true
     JOIN public.pieces_techniques_nomenclature n
@@ -1442,7 +1442,7 @@ export async function repoGetFabricationTree(pieceTechniqueId: string, maxDepth 
           p.en_fabrication,
           p.ensemble,
           p.version_number,
-          COALESCE($3::uuid,(SELECT v.id FROM public.piece_technique_versions v WHERE v.piece_technique_id=p.id AND v.statut<>'OBSOLETE' ORDER BY CASE v.statut WHEN 'APPLICABLE' THEN 0 ELSE 1 END,v.version_interne DESC,v.created_at DESC LIMIT 1)) AS technical_version_id,
+          COALESCE($3::uuid,(SELECT v.id FROM public.piece_technique_versions v WHERE v.piece_technique_id=p.id AND v.statut<>'OBSOLETE' ORDER BY CASE v.statut WHEN 'APPLICABLE' THEN 0 ELSE 1 END,v.created_at DESC LIMIT 1)) AS technical_version_id,
           0::int AS level,
           ARRAY[p.id]::uuid[] AS path_ids,
           ARRAY[p.id]::uuid[] AS occurrence_path,
@@ -1471,7 +1471,7 @@ export async function repoGetFabricationTree(pieceTechniqueId: string, maxDepth 
           child.en_fabrication,
           child.ensemble,
           child.version_number,
-          COALESCE(n.child_piece_technique_version_id,(SELECT v.id FROM public.piece_technique_versions v WHERE v.piece_technique_id=child.id AND v.statut<>'OBSOLETE' ORDER BY CASE v.statut WHEN 'APPLICABLE' THEN 0 ELSE 1 END,v.version_interne DESC,v.created_at DESC LIMIT 1)),
+          COALESCE(n.child_piece_technique_version_id,(SELECT v.id FROM public.piece_technique_versions v WHERE v.piece_technique_id=child.id AND v.statut<>'OBSOLETE' ORDER BY CASE v.statut WHEN 'APPLICABLE' THEN 0 ELSE 1 END,v.created_at DESC LIMIT 1)),
           tree.level + 1 AS level,
           tree.path_ids || child.id AS path_ids,
           tree.occurrence_path || n.id AS occurrence_path,
@@ -1536,7 +1536,7 @@ export async function repoGetFabricationTree(pieceTechniqueId: string, maxDepth 
         SELECT v.id, v.plan_reference, v.indice, v.code_metier FROM public.piece_technique_versions v
         WHERE v.id=e.technical_version_id
         ORDER BY CASE WHEN v.statut = 'APPLICABLE' THEN 0 ELSE 1 END,
-          v.version_interne DESC NULLS LAST, v.created_at DESC, v.id DESC
+          v.created_at DESC, v.id DESC
         LIMIT 1
       ) current_version ON true
       ${currentDossierTotalsSql("e.piece_technique_id::uuid", "current_version.id")}
@@ -1824,9 +1824,10 @@ async function guardNewClientPlan(
     plan_reference: string;
     indice: string;
     same_index: boolean;
+    source_status: string;
     archived: boolean;
   }>(
-    `SELECT p.id::text AS piece_id, v.id::text AS version_id, v.plan_reference, v.indice,
+    `SELECT p.id::text AS piece_id, v.id::text AS version_id, v.plan_reference, v.indice, v.statut AS source_status,
             upper(btrim(v.indice)) = upper(btrim(COALESCE($4, 'NA'))) AS same_index,
             p.statut = 'OBSOLETE' AS archived
      FROM public.pieces_techniques p
@@ -1834,8 +1835,8 @@ async function guardNewClientPlan(
      WHERE p.deleted_at IS NULL AND p.commercial_scope IS DISTINCT FROM 'CRP'
        AND (p.client_id = $1 OR (p.client_id IS NULL AND upper(btrim(p.code_client)) = upper(btrim($2))))
        AND lower(btrim(v.plan_reference)) = lower(btrim($3))
-     ORDER BY archived, same_index DESC NULLS LAST, v.is_current DESC NULLS LAST,
-              v.version_interne DESC NULLS LAST, v.created_at DESC, v.id
+     ORDER BY archived, same_index DESC NULLS LAST, (v.statut = 'APPLICABLE') DESC, v.is_current DESC NULLS LAST,
+              v.created_at DESC, v.id
      LIMIT 1`,
     [resolvedId, resolvedCode, planReference, requestedIndex]
   );
@@ -1929,7 +1930,8 @@ export async function repoCreatePieceTechnique(
     if (!planReference) {
       throw new HttpError(400, "TECHNICAL_CODE_INPUT_REQUIRED", "Client, plan reference and external index are required to generate the technical piece code.");
     }
-    const generatedCode = inherited ? inherited.code_piece + suffix : crpReference
+    const planVersion = inherited ? inherited.plan_version : body.plan_version ?? null;
+    const baseCode = inherited ? inherited.code_piece + suffix : crpReference
       ? crpPieceBusinessCode(crpReference, indiceExterne ?? "NA")
       : await generatePieceTechniqueBusinessCode(client, {
           clientId: clientIdForInsert,
@@ -1937,6 +1939,7 @@ export async function repoCreatePieceTechnique(
           planReference,
           indiceExterne: indiceExterne ?? "NA",
         });
+    const generatedCode = baseCode + (!inherited && planVersion ? "-V"+planVersion.toUpperCase() : "");
 
     if (scope === "CLIENTS" && !inherited) {
       await guardNewClientPlan(client, clientIdForInsert, clientCodeForInsert, planReference, originalIndex);
@@ -2034,10 +2037,10 @@ export async function repoCreatePieceTechnique(
       await client.query(
         `INSERT INTO public.piece_technique_versions (
            piece_technique_id, indice, plan_reference, indice_externe_original, indice_externe_normalise,
-           version_interne, code_metier, statut, is_current, raison_changement, motif_modification, date_application, date_effet,
-           date_revision, created_by, updated_by, manufacturing_mode, assembly_supply_strategy, type_changement, impact_interchangeabilite
+           code_metier, statut, is_current, raison_changement, motif_modification, date_application, date_effet,
+           date_revision, created_by, updated_by, manufacturing_mode, assembly_supply_strategy, type_changement, impact_interchangeabilite,plan_version,sans_version
          )
-         VALUES ($1::uuid, $2, $3, $4, $5, 1, $6, 'BROUILLON', false, $7, $7, $8::date, $8::date, now(), $9, $9, $10, 'MAKE_TO_ORDER', $11, $12)`,
+         VALUES ($1::uuid, $2, $3, $4, $5, $6, 'BROUILLON', false, $7, $7, $8::date, $8::date, now(), $9, $9, $10, 'MAKE_TO_ORDER', $11, $12,$13,$14)`,
         [
           pieceId,
           indiceExterne ?? "NA",
@@ -2050,7 +2053,7 @@ export async function repoCreatePieceTechnique(
           actorUserId,
           body.ensemble ? "ASSEMBLY" : "SIMPLE",
           body.type_changement ?? null,
-          body.impact_interchangeabilite ?? null,
+          body.impact_interchangeabilite ?? null, planVersion, inherited?.sans_version ?? body.sans_version ?? false,
         ]
       );
     }
@@ -2139,7 +2142,7 @@ export async function repoCreatePieceTechnique(
       pieceVersion: core.version_number,
       planReference,
       externalIndex: indiceExterne,
-      internalVersion: 1,
+      planVersion,
     }));
 
     if (ownsTransaction) await client.query("COMMIT");
@@ -3119,6 +3122,8 @@ async function ensureBomLinkAllowed(client: PoolClient, parentId: string, childI
 type BomParent = {
   bom_version_id: string | null;
   resolved_version_id: string | null;
+  plan_version: string | null;
+  sans_version: boolean;
   plan_reference: string | null;
   indice: string | null;
   indice_externe_original: string | null;
@@ -3140,16 +3145,16 @@ async function lockBomParent(client: PoolClient, pieceId: string, versionId?: st
         SELECT 1 FROM public.pieces_techniques_nomenclature n
         WHERE n.parent_piece_technique_id = p.id AND n.parent_piece_technique_version_id IS NOT NULL
       ) THEN NULL ELSE v.id END AS bom_version_id,
-      v.plan_reference, v.indice, v.indice_externe_original,
+      v.plan_reference, v.indice, v.indice_externe_original, v.plan_version, v.sans_version,
       COALESCE(v.code_metier, p.code_piece) AS code_piece,
       p.client_id, p.code_client, p.client_name, p.commercial_scope
     FROM public.pieces_techniques p
     LEFT JOIN LATERAL (
-      SELECT id, plan_reference, indice, indice_externe_original, code_metier
+      SELECT id, plan_reference, indice, indice_externe_original, code_metier, plan_version,sans_version
       FROM public.piece_technique_versions
       WHERE piece_technique_id = p.id AND
         (id = $2::uuid OR ($2::uuid IS NULL AND statut <> 'OBSOLETE'))
-      ORDER BY CASE statut WHEN 'APPLICABLE' THEN 0 ELSE 1 END, version_interne DESC, created_at DESC
+      ORDER BY CASE statut WHEN 'APPLICABLE' THEN 0 ELSE 1 END, created_at DESC
       LIMIT 1
       FOR UPDATE
     ) v ON true

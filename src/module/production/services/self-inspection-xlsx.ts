@@ -42,7 +42,7 @@ export async function renderSelfInspectionXlsx(snapshot:SelfInspectionSnapshot):
   if(!sheet)throw new Error('MD07_TEMPLATE_SHEET');
   let xml=sheet.data.toString('utf8');
   const cells:Record<string,unknown>={A3:snapshot.of.numero,B3:snapshot.identity?.designation,C3:snapshot.identity?.reference,
-    D3:snapshot.version.indice_externe_original??snapshot.version.indice,F3:snapshot.version.version_interne,
+    D3:snapshot.version.indice_externe_original??snapshot.version.indice,F3:snapshot.version.plan_version??null,
     H3:snapshot.variation,I3:snapshot.identity?.client_code,J3:snapshot.identity?.affairs.join(' / ')};
   for(const [address,value] of Object.entries(cells)){
     const regex=new RegExp(`<((?:[\\w]+:)?c)\\b([^>]*?\\br="${address}"[^>]*?)(?:\\s*/>|>[\\s\\S]*?</(?:[\\w]+:)?c>)`);
