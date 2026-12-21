@@ -1911,7 +1911,10 @@ export async function repoCreatePieceTechnique(
     if (inherited && (!inherited.plan_reference || !inherited.code_piece)) {
       throw new HttpError(422, "PARENT_REFERENCE_REQUIRED", "Renseignez la référence plan de la pièce mère.");
     }
-    const suffix = subPiece?.same_reference ? ` R${subPiece.repere}` : "";
+    // Les anciens clients envoient le repère comme position effective.
+    const position = subPiece?.repere ?? subPiece?.rang;
+    if (subPiece && position == null) throw new HttpError(400, "BOM_RANK_REQUIRED", "Indiquez le rang de la sous-pièce.");
+    const suffix = subPiece?.same_reference ? ` R${position}` : "";
     const actorUserId = audit.user_id;
     const createdBy = actorUserId;
     const updatedBy = actorUserId;
@@ -2058,19 +2061,19 @@ export async function repoCreatePieceTechnique(
       );
     }
 
-    if (subPiece && parent) {
+    if (subPiece && parent && position != null) {
       const usedMark = await client.query(
         `SELECT 1 FROM public.pieces_techniques_nomenclature
           WHERE parent_piece_technique_id=$1::uuid
             AND parent_piece_technique_version_id IS NOT DISTINCT FROM $2::uuid
             AND ltrim(btrim(repere), '0') = $3::text LIMIT 1`,
-        [subPiece.parent_piece_id, parent.bom_version_id, String(subPiece.repere)],
+        [subPiece.parent_piece_id, parent.bom_version_id, String(position)],
       );
       if (usedMark.rows.length) throw new HttpError(409, "BOM_RANK_TAKEN", "Ce repère est déjà utilisé dans cet assemblage.");
       await insertRankedBomLine(client, subPiece.parent_piece_id, parent.bom_version_id, {
         child_piece_id: pieceId,
-        rang: subPiece.repere,
-        repere: String(subPiece.repere),
+        rang: position,
+        repere: subPiece.repere == null ? null : String(subPiece.repere),
         quantite: subPiece.quantite,
       });
     }

@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto"
+import { canonicalJson, sha256Text } from "../../../shared/authoritative-documents/authoritative-document.service"
+import { renderFrozenShipmentCopy } from "./delivery-authoritative-document"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { describe, expect, it, vi } from "vitest"
@@ -163,7 +166,7 @@ describe("BL et certificat de conformité — références par ligne", () => {
       throw new Error("Lecture inattendue")
     }
     const input = await buildShippedDeliveryArtifactInput({ query } as never, { deliveryId, actorUserId: 7, sourceRevision: "livraison" })
-    expect(input.renderVersion).toBe("delivery-note-shipped-v4")
+    expect(input.renderVersion).toBe("delivery-note-shipped-v5")
     expect(JSON.stringify(input.sourceSnapshot)).not.toMatch(/PRIX-MASQUE|commande_ligne_id|order_line_id|ID-INTERNE/)
     const archive = JSON.parse(JSON.stringify(input)) as AuthoritativePdfArchiveRecord
     const render = (version: string, dropship = false) => withArchivePdfPresentation("bon-livraison", version + "+module-v2", () =>
@@ -171,6 +174,29 @@ describe("BL et certificat de conformité — références par ligne", () => {
         ...archive, renderVersion: version, sourceSnapshot: { ...archive.sourceSnapshot, is_intercompany_dropship: dropship },
       } }))
     const pdf = await render(input.renderVersion)
+    const previous = pdfPageTexts(await render("delivery-note-shipped-v4")).join("")
+    expect(previous).toContain("PO-ESSAI-A")
+    expect(previous).not.toContain("Plan non renseigné")
+    expect(pdfPageTexts(pdf).join("")).toContain("Plan non renseigné")
+    expect(input.exactPdfBytes?.equals(pdf)).toBe(true)
+    const frozen = {
+      exact_pdf_bytes: input.exactPdfBytes, exact_pdf_size_bytes: input.exactPdfBytes?.length,
+      exact_pdf_sha256: createHash("sha256").update(pdf).digest("hex"),
+      document_version: 1, entity_type: "bon-livraison", entity_id: deliveryId,
+      render_version: input.renderVersion + "+module-v2", source_snapshot: archive.sourceSnapshot,
+      snapshot_sha256: sha256Text(canonicalJson(archive.sourceSnapshot)),
+      pdf_sha256: createHash("sha256").update(pdf).digest("hex"),
+    }
+    const tx = { query: vi.fn().mockResolvedValue({ rows: [frozen] }) }
+    expect(await renderFrozenShipmentCopy(tx, deliveryId, "READY")).toBeNull()
+    expect(tx.query).not.toHaveBeenCalled()
+    for (const status of ["SHIPPED", "DELIVERED"]) {
+      expect((await renderFrozenShipmentCopy(tx, deliveryId, status))?.equals(pdf)).toBe(true)
+    }
+    frozen.exact_pdf_size_bytes = 1
+    await expect(renderFrozenShipmentCopy(tx, deliveryId, "SHIPPED")).rejects.toThrow("DELIVERY_FROZEN_COPY_INTEGRITY")
+    frozen.snapshot_sha256 = "wrong"
+    await expect(renderFrozenShipmentCopy(tx, deliveryId, "SHIPPED")).rejects.toThrow("DELIVERY_FROZEN_SNAPSHOT_INTEGRITY")
     keep("75-bl-expedie", pdf)
     checkLines(pdf)
     for (const value of ["Expédié", "16/12/2026", "Lot(s) expédié(s)", "Signature"]) expect(pdfPageTexts(pdf).join("")).toContain(value)

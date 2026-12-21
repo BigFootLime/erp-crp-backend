@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.93 · 21 décembre 2026
+
+- Livraisons (#1829) · Le nouveau BL client v5 fige les informations de chaque ligne à l’expédition. Le document complet est transmis à la GED et réutilisé après contrôle des empreintes. Les éditions antérieures et les livraisons directes intersociétés conservent leur rendu.
+- Assemblage · Sans repère, utiliser le rang fourni pour la position et le suffixe R sur le même plan. Les anciens clients qui fournissent le repère conservent la numérotation existante.
+- Aucune migration.
+
 ## 2.1.92 · 21 décembre 2026
 
 - Planning (#717) · Le statut annonce `combinedBoard`. La lecture `placement=board` réunit sur une même révision la file des phases non engagées et les créneaux de la période. Les contrôles de simulation et d’application restent inchangés.

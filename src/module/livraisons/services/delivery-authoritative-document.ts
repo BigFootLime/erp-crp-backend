@@ -8,9 +8,15 @@ import { pickMention, type LegalParty } from "../../../shared/pdf/legal-mentions
 import { withDeliveryDocumentOrders, type DeliveryDocumentOrder } from "../repository/delivery-document-orders.repository";
 import { renderBonLivraisonDocument } from "./bon-livraison-document";
 
+import { createHash } from "node:crypto";
+import { repoListAuthoritativePdfs } from "../../../shared/authoritative-documents/authoritative-document.repository";
+import { canonicalJson, sha256Text } from "../../../shared/authoritative-documents/authoritative-document.service";
+import { basePdfRenderVersion, modulePdfRenderVersion, withArchivePdfPresentation } from "../../../shared/pdf/document-theme";
+
 type Queryable = Pick<PoolClient, "query">;
 
 type DeliverySnapshot = {
+  package_count?: number | null;
   numero: string; statut: string; client_name: string; commande_numero: string | null; affaire_reference: string | null;
   commande_numeros: string[]; affaire_references: string[];
   address_label: string | null; date_creation: string; date_expedition: string | null; transporteur: string | null;
@@ -169,7 +175,7 @@ export async function loadDeliveryAuthoritativeSnapshot(tx: Queryable, deliveryI
     ? intercompanyBuyerAsIssuer(buyer as Record<string, unknown>)
     : await loadIssuerSnapshot(tx, row.date_expedition ?? row.date_creation);
   const sourceLines = row.statut === "SHIPPED" && !isIntercompanyDropship
-    ? await withDeliveryDocumentOrders(tx, deliveryId, delivery_client_id, lines.rows)
+    ? await withDeliveryDocumentOrders(tx, deliveryId, delivery_client_id, lines.rows, true)
     : lines.rows;
   return {
     ...row,
@@ -242,23 +248,53 @@ export async function buildDeliveryCreationSnapshotInput(tx: Queryable, input: {
 export async function buildShippedDeliveryArtifactInput(tx: Queryable, input: { deliveryId: string; actorUserId: number; sourceRevision: string }): Promise<AuthoritativePdfCreationInput> {
   const snapshot = await loadDeliveryAuthoritativeSnapshot(tx, input.deliveryId);
   if (snapshot.statut !== "SHIPPED") throw new Error("DELIVERY_SHIPPED_ARTIFACT_INVALID_STATE");
-  return {
+  const artifact: AuthoritativePdfCreationInput = {
     entityType: "bon-livraison", entityId: input.deliveryId, documentKind: "DELIVERY_NOTE_SHIPPED", documentVersion: 1,
-    renderVersion: "delivery-note-shipped-v4", idempotencyKey: `delivery:${input.deliveryId}:shipped:v1`,
+    renderVersion: snapshot.is_intercompany_dropship ? "delivery-note-shipped-v4" : "delivery-note-shipped-v5", idempotencyKey: `delivery:${input.deliveryId}:shipped:v1`,
     title: `Bon de livraison expédié — ${snapshot.numero}`,
     originalName: authoritativePdfFilename(["bon-livraison", snapshot.numero, "expedie"]), sourceRevision: input.sourceRevision,
     sourceSnapshot: { type: "DELIVERY_NOTE_SHIPPED_SNAPSHOT", ...snapshot }, actorUserId: input.actorUserId,
   };
+  if (snapshot.is_intercompany_dropship) return artifact;
+  // A worker from a previous release can file exact bytes without interpreting v5.
+  const exactPdfBytes = await withArchivePdfPresentation(artifact.entityType, modulePdfRenderVersion(artifact.renderVersion),
+    () => renderDeliverySnapshot(artifact));
+  return { ...artifact, exactPdfBytes };
+}
+
+/** Simple copies and pack copies must retain the order balance at shipment.
+ * Caller has already checked access and, for packs, the quality dossier. */
+export async function renderFrozenShipmentCopy(tx: Queryable, deliveryId: string, status: string): Promise<Buffer | null> {
+  if (status !== "SHIPPED" && status !== "DELIVERED") return null;
+  const [archive] = await repoListAuthoritativePdfs(tx, "bon-livraison", deliveryId, "DELIVERY_NOTE_SHIPPED");
+  if (!archive || basePdfRenderVersion(archive.renderVersion) !== "delivery-note-shipped-v5") return null;
+  if (sha256Text(canonicalJson(archive.sourceSnapshot)) !== archive.snapshotSha256) {
+    throw new Error("DELIVERY_FROZEN_SNAPSHOT_INTEGRITY");
+  }
+  const bytes = archive.exactPdfBytes;
+  if (!bytes || bytes.byteLength !== archive.exactPdfSizeBytes ||
+      createHash("sha256").update(bytes).digest("hex") !== archive.exactPdfSha256 ||
+      (archive.pdfSha256 && archive.pdfSha256 !== archive.exactPdfSha256)) {
+    throw new Error("DELIVERY_FROZEN_COPY_INTEGRITY");
+  }
+  return bytes;
 }
 
 /** Official renderer uses the exact persisted source snapshot, never current delivery rows. */
 export async function renderShippedDeliveryOfficialPdf({ archive }: { archive: AuthoritativePdfArchiveRecord }): Promise<Buffer> {
+  return renderDeliverySnapshot(archive);
+}
+
+async function renderDeliverySnapshot(archive: AuthoritativePdfCreationInput): Promise<Buffer> {
   const source = archive.sourceSnapshot as Partial<DeliverySnapshot> & { type?: string };
   if (source.type !== "DELIVERY_NOTE_SHIPPED_SNAPSHOT" || !source.numero || !source.client_name || !Array.isArray(source.lines)) {
     throw new Error("DELIVERY_SHIPPED_ARTIFACT_SNAPSHOT_INVALID");
   }
-  const currentEdition = archive.renderVersion === "delivery-note-shipped-v4";
+  const shippingDetails = archive.renderVersion === "delivery-note-shipped-v5" && !source.is_intercompany_dropship;
+  const currentEdition = shippingDetails || archive.renderVersion === "delivery-note-shipped-v4";
   return renderBonLivraisonDocument({
+    shippingDetails,
+    packageCount: shippingDetails ? source.package_count : null,
     legacyShipmentLabels: !currentEdition,
     legacyAppearance: !hasModuleAppearance(archive.renderVersion),
     legacyReceiptPlacement: !currentEdition && archive.renderVersion !== "delivery-note-shipped-v3",
@@ -266,7 +302,7 @@ export async function renderShippedDeliveryOfficialPdf({ archive }: { archive: A
     issuer: source.issuer && typeof source.issuer === "object" ? source.issuer : {},
     // v1 archives deliberately retain their exact historical CRP presentation. Subsequent
     // intercompany snapshots are the only path that uses the buyer's frozen brand.
-    branding: ["delivery-note-shipped-v2", "delivery-note-shipped-v3", "delivery-note-shipped-v4"].includes(archive.renderVersion) && source.is_intercompany_dropship === true && source.issuer && typeof source.issuer === "object"
+    branding: ["delivery-note-shipped-v2", "delivery-note-shipped-v3", "delivery-note-shipped-v4", "delivery-note-shipped-v5"].includes(archive.renderVersion) && source.is_intercompany_dropship === true && source.issuer && typeof source.issuer === "object"
       ? (() => { const name = pickMention(source.issuer, "company_name"); return name ? { name } : null })()
       : null,
     header: {

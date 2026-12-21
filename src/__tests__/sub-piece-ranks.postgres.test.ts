@@ -46,7 +46,7 @@ describe.skipIf(!enabled)("Sous-rangs et assemblage — PostgreSQL jetable", () 
   it("crée les sous-pièces CLIENTS et CRP avec le bon indice, et conserve un seul lien au rejeu", async () => {
     for (const scope of ["CLIENTS", "CRP"]) {
       const parent = (await create({ commercial_scope: scope, indice_externe: "B", ensemble: true,
-        ...(scope === "CLIENTS" && { code_client: "CLI-901", plan_reference: "PLAN " + randomUUID().slice(0, 6) }),
+        ...(scope === "CLIENTS" && { code_client: "CLI-901", sans_version: true, plan_reference: "PLAN " + randomUUID().slice(0, 6) }),
       })).piece;
       const tree = await repoGetFabricationTree(parent.id);
       const parentVersion = tree?.root.technical_version_id;
@@ -67,7 +67,7 @@ describe.skipIf(!enabled)("Sous-rangs et assemblage — PostgreSQL jetable", () 
     }
   });
 
-  it("exige un repère pour une création indépendante et conserve les associations existantes", async () => {
+  it("utilise le rang sans repère et conserve les associations existantes", async () => {
     const mother = (await create({ commercial_scope: "CRP", indice_externe: "A", ensemble: true })).piece;
     const link = { parent_piece_id: mother.id, rang: 14, quantite: 2 };
     const { piece: child } = await create({
@@ -76,11 +76,15 @@ describe.skipIf(!enabled)("Sous-rangs et assemblage — PostgreSQL jetable", () 
     await repoAddBomLine(mother.id, { child_piece_id: child.id, rang: 30, quantite: 1 });
     const tree = await repoGetFabricationTree(mother.id);
     expect(tree?.root.children.map(({ ordre_affichage, repere }) => [ordre_affichage, repere])).toEqual([[12, "12"], [30, null]]);
-    for (const same_reference of [true, false]) {
-      expect(createSubPieceTechniqueSchema.safeParse({
-        body: { commercial_scope: "CRP", indice_externe: "B", name_piece: design, designation: design, sub_piece: { ...link, same_reference } },
-      }).success).toBe(false);
-    }
+    const noMark = { parent_piece_id: mother.id, rang: 14, quantite: 2, same_reference: true };
+    const { piece } = await create({ sub_piece: noMark });
+    expect(piece.code_piece).toBe(mother.code_piece + " R14");
+    await create({ commercial_scope: "CRP", indice_externe: "B",
+      sub_piece: { ...noMark, same_reference: false, rang: 15, repere: null } });
+    expect((await repoGetFabricationTree(mother.id))?.root.children.map(c => [c.ordre_affichage, c.repere]))
+      .toEqual([[12, "12"], [14, null], [15, null], [30, null]]);
+    expect(createSubPieceTechniqueSchema.safeParse({body: { name_piece: design, designation: design,
+      sub_piece: { ...noMark, rang: undefined } }}).success).toBe(false);
   });
 
   it("refuse le rang concurrent sans créer une pièce orpheline et interdit les déplacements", async () => {
