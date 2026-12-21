@@ -73,7 +73,7 @@ export type CentralTask = {
   operationId: string | null; programmingId: string | null; ofId: number | null; orderId: number | null;
   clientId?: string | null;
   /** Optional canonical client metadata for operation identification; no client-list permission required. */
-  clientName?: string | null;
+  clientCode?: string | null;
   clientColor?: string | null;
   clientDependencyCurrentPct?: number | null;
   clientDependencyTargetPct?: number | null;

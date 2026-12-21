@@ -10,16 +10,15 @@ import { CLIENT_CODE_ORDER_SQL, CLIENT_CODE_SQL } from "../../client/repository/
 
 /** Minimal planning lookup, without customer contacts, prices or editing rights. */
 export async function repoListPlanningReferenceClients(query: PlanningReferenceClientQuery) {
-  const result = await pool.query<{ client_id: string; client_code: string | null; company_name: string }>(`
-    SELECT c.client_id, c.company_name, ${CLIENT_CODE_SQL} AS client_code FROM public.clients c
-    WHERE ($1::text IS NULL OR c.company_name ILIKE '%'||$1||'%'
-      OR c.client_id ILIKE '%'||$1||'%' OR ${CLIENT_CODE_SQL} ILIKE '%'||$1||'%')
+  const result = await pool.query<{ client_id: string; client_code: string | null }>(`
+    SELECT c.client_id, ${CLIENT_CODE_SQL} AS client_code FROM public.clients c
+    WHERE ($1::text IS NULL OR ${CLIENT_CODE_SQL} ILIKE '%'||$1||'%')
     ORDER BY ${CLIENT_CODE_ORDER_SQL} LIMIT $2::int`, [query.q || null, query.limit + 1]);
   return { items: result.rows.slice(0, query.limit), hasMore: result.rows.length > query.limit };
 }
 
 export type PlanningOfListItem = {
-  id: number; numero: string; affaire_id: number | null; commande_id: number | null; parent_of_id: number | null; root_of_id: number | null; generation_batch_id: string | null; generation_level: number; source_bom_line_id: string | null; structure_path: string | null; quantity_per_parent: number; quantity_cumulative: number; client_id: string | null; client_company_name: string | null;
+  id: number; numero: string; affaire_id: number | null; commande_id: number | null; parent_of_id: number | null; root_of_id: number | null; generation_batch_id: string | null; generation_level: number; source_bom_line_id: string | null; structure_path: string | null; quantity_per_parent: number; quantity_cumulative: number; client_id: string | null; client_code: string | null; client_company_name: null;
   piece_technique_id: string; piece_code: string; piece_designation: string;
   quantite_lancee: number; quantite_bonne: number; quantite_rebut: number;
   statut: string; priority: string; date_lancement_prevue: string | null; date_fin_prevue: string | null;
@@ -52,7 +51,7 @@ export async function repoListPlanningReferenceOfs(query: PlanningReferenceOfLis
   where.push(`o.id=ANY(${push(await readPlanningEligibleOfIds(pool))}::bigint[])`);
   if (query.q) {
     const p = push('%' + query.q + '%');
-    where.push(`(o.numero ILIKE ${p} OR pt.code_piece ILIKE ${p} OR pt.designation ILIKE ${p} OR COALESCE(c.company_name, '') ILIKE ${p})`);
+    where.push(`(o.numero ILIKE ${p} OR pt.code_piece ILIKE ${p} OR pt.designation ILIKE ${p} OR COALESCE(${CLIENT_CODE_SQL}, '') ILIKE ${p})`);
   }
   if (query.statut) where.push(`o.statut = ${push(query.statut)}::of_status`);
   const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
@@ -63,7 +62,7 @@ export async function repoListPlanningReferenceOfs(query: PlanningReferenceOfLis
   const limit = push(query.pageSize);
   const offset = push((query.page - 1) * query.pageSize);
   const result = await pool.query<Parameters<typeof mapList>[0]>(
-    `SELECT o.id::text AS id,o.numero,o.affaire_id::bigint::int AS affaire_id,o.commande_id::bigint::int AS commande_id,o.parent_of_id::bigint::int AS parent_of_id,o.root_of_id::bigint::int AS root_of_id,o.generation_batch_id::text AS generation_batch_id,o.generation_level::int AS generation_level,o.source_bom_line_id::text AS source_bom_line_id,o.structure_path,o.quantity_per_parent::float8 AS quantity_per_parent,o.quantity_cumulative::float8 AS quantity_cumulative,o.client_id,c.company_name AS client_company_name,
+    `SELECT o.id::text AS id,o.numero,o.affaire_id::bigint::int AS affaire_id,o.commande_id::bigint::int AS commande_id,o.parent_of_id::bigint::int AS parent_of_id,o.root_of_id::bigint::int AS root_of_id,o.generation_batch_id::text AS generation_batch_id,o.generation_level::int AS generation_level,o.source_bom_line_id::text AS source_bom_line_id,o.structure_path,o.quantity_per_parent::float8 AS quantity_per_parent,o.quantity_cumulative::float8 AS quantity_cumulative,o.client_id,${CLIENT_CODE_SQL} AS client_code,NULL::text AS client_company_name,
       o.piece_technique_id::text AS piece_technique_id,pt.code_piece,pt.designation AS piece_designation,
       o.quantite_lancee::float8 AS quantite_lancee,o.quantite_bonne::float8 AS quantite_bonne,o.quantite_rebut::float8 AS quantite_rebut,
       o.statut::text AS statut,o.priority::text AS priority,o.date_lancement_prevue::text AS date_lancement_prevue,
@@ -89,7 +88,7 @@ export async function repoGetPlanningReferenceOf(id: number): Promise<PlanningOf
   const header = await pool.query<Omit<PlanningOfDetail, "operations" | "id" | "quantite_lancee" | "quantite_bonne" | "quantite_rebut" | "total_ops" | "done_ops"> & {
     id: string; affaire_id: number | null; commande_id: number | null; parent_of_id: number | null; root_of_id: number | null; generation_batch_id: string | null; generation_level: number; source_bom_line_id: string | null; structure_path: string | null; quantity_per_parent: number; quantity_cumulative: number; quantite_lancee: number; quantite_bonne: number; quantite_rebut: number; total_ops: number; done_ops: number;
   }>(
-    `SELECT o.id::text AS id,o.numero,o.affaire_id::bigint::int AS affaire_id,o.commande_id::bigint::int AS commande_id,o.parent_of_id::bigint::int AS parent_of_id,o.root_of_id::bigint::int AS root_of_id,o.generation_batch_id::text AS generation_batch_id,o.generation_level::int AS generation_level,o.source_bom_line_id::text AS source_bom_line_id,o.structure_path,o.quantity_per_parent::float8 AS quantity_per_parent,o.quantity_cumulative::float8 AS quantity_cumulative,o.client_id,c.company_name AS client_company_name,
+    `SELECT o.id::text AS id,o.numero,o.affaire_id::bigint::int AS affaire_id,o.commande_id::bigint::int AS commande_id,o.parent_of_id::bigint::int AS parent_of_id,o.root_of_id::bigint::int AS root_of_id,o.generation_batch_id::text AS generation_batch_id,o.generation_level::int AS generation_level,o.source_bom_line_id::text AS source_bom_line_id,o.structure_path,o.quantity_per_parent::float8 AS quantity_per_parent,o.quantity_cumulative::float8 AS quantity_cumulative,o.client_id,${CLIENT_CODE_SQL} AS client_code,NULL::text AS client_company_name,
       o.piece_technique_id::text AS piece_technique_id,pt.code_piece,pt.designation AS piece_designation,
       o.quantite_lancee::float8 AS quantite_lancee,o.quantite_bonne::float8 AS quantite_bonne,o.quantite_rebut::float8 AS quantite_rebut,
       o.statut::text AS statut,o.priority::text AS priority,o.date_lancement_prevue::text AS date_lancement_prevue,o.date_fin_prevue::text AS date_fin_prevue,

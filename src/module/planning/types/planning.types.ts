@@ -54,6 +54,7 @@ export type PlanningEventListItem = {
 
   of_numero: string | null;
   client_id: string | null;
+  client_code?: string | null;
   client_company_name: string | null;
   client_color: string | null;
   client_blocked: boolean | null;

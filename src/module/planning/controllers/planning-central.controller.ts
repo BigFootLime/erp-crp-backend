@@ -48,7 +48,7 @@ export const centralUnplan: RequestHandler = asyncHandler(async(req,res)=>{
   res.json(await unplanCentral(centralUnplanSchema.parse(req.body),buildAuditContext(req),key(req.headers["idempotency-key"])));
 });
 export const centralStatus: RequestHandler = asyncHandler(async (req,res)=>{
-  res.setHeader("Cache-Control","no-store");res.json({apiVersion:2,...await readCentralSettings(),
+  res.setHeader("Cache-Control","no-store");res.json({apiVersion:2,combinedBoard:true,...await readCentralSettings(),
     canManageSchedule:requestHasElevatedAccountModuleAccess(req) || roleHasPlanningCapability(req.user?.role,"manage_schedule"),
     canReadCapacity:requestHasElevatedAccountModuleAccess(req) || roleHasPlanningCapability(req.user?.role,'read_capacity')});
 });

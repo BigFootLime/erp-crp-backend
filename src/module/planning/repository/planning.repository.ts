@@ -1,3 +1,4 @@
+import { CLIENT_CODE_SQL } from "../../client/repository/client-code.sql";
 import { frozenManualReworkSql } from "../../production/domain/manual-rework";
 import { guardIndividualPlanning } from "../../production/repository/machining-series.repository"
 import { executionSources, orderExecutionIds } from "../../commande-client/repository/commande-client-execution.sql";
@@ -334,6 +335,7 @@ async function selectPlanningEventListItemById(q: DbQueryer, id: string): Promis
     archived_at: string | null;
     of_numero: string | null;
     client_id: string | null;
+    client_code: string | null;
     client_company_name: string | null;
     client_color: string | null;
     client_blocked: unknown;
@@ -391,7 +393,7 @@ async function selectPlanningEventListItemById(q: DbQueryer, id: string): Promis
 
         o.numero AS of_numero,
         o.client_id::text AS client_id,
-        c.company_name AS client_company_name,
+        ${CLIENT_CODE_SQL} AS client_code, c.company_name AS client_company_name,
         CASE WHEN to_jsonb(c) ? 'planning_color_hex' THEN to_jsonb(c)->>'planning_color_hex'
              ELSE COALESCE(to_jsonb(c)->>'color_hex', to_jsonb(c)->>'color') END AS client_color,
         c.blocked AS client_blocked,
@@ -453,7 +455,8 @@ async function selectPlanningEventListItemById(q: DbQueryer, id: string): Promis
     archived_at: row.archived_at,
     of_numero: row.of_numero,
     client_id: row.client_id,
-    client_company_name: row.client_company_name,
+    client_code: row.client_code,
+    client_company_name: null,
     client_color: resolvePlanningClientColor(row.client_id, row.client_company_name, row.client_color),
     client_blocked: toNullableBoolean(row.client_blocked),
     client_block_reason: row.client_block_reason,
@@ -1676,6 +1679,7 @@ export async function repoListPlanningEvents(filters: ListPlanningEventsQueryDTO
     archived_at: string | null;
     of_numero: string | null;
     client_id: string | null;
+    client_code: string | null;
     client_company_name: string | null;
     client_color: string | null;
     client_blocked: unknown;
@@ -1733,7 +1737,7 @@ export async function repoListPlanningEvents(filters: ListPlanningEventsQueryDTO
 
         o.numero AS of_numero,
         o.client_id::text AS client_id,
-        c.company_name AS client_company_name,
+        ${CLIENT_CODE_SQL} AS client_code, c.company_name AS client_company_name,
         CASE WHEN to_jsonb(c) ? 'planning_color_hex' THEN to_jsonb(c)->>'planning_color_hex'
              ELSE COALESCE(to_jsonb(c)->>'color_hex', to_jsonb(c)->>'color') END AS client_color,
         c.blocked AS client_blocked,
@@ -1793,7 +1797,8 @@ export async function repoListPlanningEvents(filters: ListPlanningEventsQueryDTO
     archived_at: row.archived_at,
     of_numero: row.of_numero,
     client_id: row.client_id,
-    client_company_name: row.client_company_name,
+    client_code: row.client_code,
+    client_company_name: null,
     client_color: resolvePlanningClientColor(row.client_id, row.client_company_name, row.client_color),
     client_blocked: toNullableBoolean(row.client_blocked),
     client_block_reason: row.client_block_reason,
