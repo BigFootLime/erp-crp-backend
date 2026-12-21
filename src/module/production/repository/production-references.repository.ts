@@ -50,8 +50,29 @@ export async function repoListProductionReferencePieces(query: ProductionReferen
     conditions.push(`p.client_id = $${values.length}`);
   }
   if (query.q) {
-    values.push(`%${query.q}%`);
-    conditions.push(`(p.code_piece ILIKE $${values.length} OR p.designation ILIKE $${values.length})`);
+    values.push(query.q);
+    const term = "$" + values.length;
+    const matches = [
+      `strpos(lower(p.code_piece), lower(${term})) > 0`,
+      `strpos(lower(p.designation), lower(${term})) > 0`,
+    ];
+    // Keep references as text, including leading zeroes. Never normalize a
+    // separator-only search into a match on the entire catalogue.
+    const compact = query.q.replace(/[-\s]+/g, "");
+    if (compact) {
+      values.push(compact);
+      const key = "$" + values.length;
+      matches.push(`strpos(lower(regexp_replace(p.code_piece, '[-[:space:]]+', '', 'g')), lower(${key})) > 0`);
+      if (query.client_id) {
+        matches.push(`EXISTS (
+          SELECT 1 FROM public.articles a
+          WHERE a.id = p.article_id AND a.is_active AND a.archived_at IS NULL
+            AND (a.piece_technique_id IS NULL OR a.piece_technique_id = p.id)
+            AND lower(regexp_replace(a.code, '[-[:space:]]+', '', 'g')) = lower(${key})
+        )`);
+      }
+    }
+    conditions.push(`(${matches.join(" OR ")})`);
   }
   values.push(query.limit);
   const result = await pool.query<ProductionPieceReference>(
