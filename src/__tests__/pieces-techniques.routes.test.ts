@@ -62,6 +62,7 @@ vi.mock("../module/auth/middlewares/auth.middleware", () => ({
 }));
 
 import app from "../config/app";
+import * as piecePermissions from "../module/pieces-techniques/pieces-techniques.permissions";
 import { withRealtimeOutboxDbMock } from "./helpers/realtime-outbox-db-mock";
 
 beforeEach(() => {
@@ -122,6 +123,37 @@ describe("/api/v1/pieces-techniques", () => {
 
     expect(res.status).toBe(403);
     expect(res.body).toMatchObject({ code: "PIECE_VERSION_APPROVAL_FORBIDDEN" });
+  });
+
+  it("never activates a piece for an approver without write permission", async () => {
+    const permissions = vi.spyOn(piecePermissions, "describePieceTechniquePermissions").mockReturnValue({
+      can_write:false, can_validate:true, can_delete:false, can_manage_document_policy:false,
+    });
+    try {
+      const url = "/api/v1/pieces-techniques/11111111-1111-4111-8111-111111111111/versions/22222222-2222-4222-8222-222222222222/finalize";
+      const result = await request(app).post(url).send({
+        expected_updated_at: "2026-12-21 11:00:00+00", expected_applicable_version_id: null,
+      });
+      expect(result.status).toBe(403);
+      expect(result.body.code).toBe("PIECE_WRITE_FORBIDDEN");
+      expect(mocks.poolConnect).not.toHaveBeenCalled();
+    } finally { permissions.mockRestore(); }
+  });
+
+  it("checks both permissions and the expected version before starting finalization", async () => {
+    const url = "/api/v1/pieces-techniques/11111111-1111-4111-8111-111111111111/versions/22222222-2222-4222-8222-222222222222/finalize";
+    const body = { expected_updated_at: "2026-12-21 11:00:00+00", expected_applicable_version_id: null };
+    const operator = await request(app).post(url).set("x-test-role","Employee | Opérateur atelier").send(body);
+    expect(operator.status).toBe(403);
+    expect(operator.body.code).toBe("PIECE_VERSION_APPROVAL_FORBIDDEN");
+    const programmer = await request(app).post(url).set("x-test-role","Responsable Programmation").send(body);
+    expect(programmer.status).toBe(403);
+    expect(programmer.body.code).toBe("METHODES_CAPABILITY_REQUIRED");
+    expect((await request(app).post(url).send({ expected_updated_at: body.expected_updated_at })).status).toBe(400);
+    expect((await request(app).post(url).send({ ...body, skip_review: true })).status).toBe(400);
+    expect(mocks.poolConnect).not.toHaveBeenCalled();
+    expect((await request(app).post(url).send(body)).status).toBe(404);
+    expect(mocks.clientQuery).toHaveBeenCalledWith("ROLLBACK");
   });
 
   it("keeps guided version publication closed to an unprivileged operator", async () => {

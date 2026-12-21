@@ -60,7 +60,7 @@ export const OP_COLS = `
   o.ordre, o.phase, o.designation, o.designation_2, o.designation_auto, o.type_operation,
   o.conversion_input_qty, o.conversion_output_qty,
   o.machine_id::text AS machine_id, o.poste_id::text AS poste_id, o.cf_id::text AS cf_id,
-  o.machine_family_code, o.numero_programme,
+  o.machine_family_code, o.numero_programme, o.programme_ponctuel,
   o.machine_ids, o.programmation_minutes::float8 AS programmation_minutes, o.amelioration_continue,
   ARRAY(SELECT m.name FROM public.machines m
     WHERE m.id = ANY(COALESCE(o.machine_ids, ARRAY[o.machine_id])) ORDER BY m.name,m.id) AS machine_names,
@@ -131,6 +131,7 @@ export type GammeOperationDTO = {
   machine_family_code: string | null;
   machine_family_libelle: string | null;
   famille_programme_requis: boolean;
+  programme_ponctuel: string | null;
   numero_programme: string | null;
   /* Heures décimales — unité de stockage. */
   tp: number;
@@ -232,6 +233,7 @@ function mapOperation(row: Record<string, unknown>, at: string): GammeOperationD
     workshop_override: row.workshop_override === true,
     workshop_revision: row.workshop_revision as string | undefined,
     famille_programme_requis: Boolean(row.famille_programme_requis),
+    programme_ponctuel: (row.programme_ponctuel as string | null) ?? null,
     numero_programme: (row.numero_programme as string | null) ?? null,
     tp: toNum(row.tp, 0),
     tf_unit: toNum(row.tf_unit, 0),
@@ -494,6 +496,7 @@ export type OperationWriteInput = {
   taux_horaire_override?: number | null;
   prix_vente_horaire?: number | null;
   numero_programme?: string | null;
+  programme_ponctuel?: string | null;
   /** Unité de saisie de l'interface. Prioritaire sur la variante en heures. */
   temps_preparation_minutes?: number | null;
   temps_unitaire_minutes?: number | null;
@@ -839,9 +842,9 @@ export async function repoCreateGammeOperation(
          tp, tf_unit, qte, coef, taux_horaire, taux_horaire_source, taux_horaire_effective_at,
          cf_rate_id, prix, temps_fabrication, temps_total, cout_mo, consignes, created_by, updated_by, prix_vente_horaire,
          machine_ids, programmation_minutes, amelioration_continue, amelioration_id,
-         conversion_input_qty, conversion_output_qty)
+         conversion_input_qty, conversion_output_qty, programme_ponctuel)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$27,$28,$29,$30,$31,
-         CASE WHEN $31::text IS NOT NULL THEN gen_random_uuid() END, $32, $33)
+         CASE WHEN $31::text IS NOT NULL THEN gen_random_uuid() END, $32, $33, $34)
        RETURNING id::text AS id`,
       [
         gamme.piece_technique_id,
@@ -877,6 +880,7 @@ export async function repoCreateGammeOperation(
         input.amelioration_continue ?? null,
         input.physical_conversion?.input ?? null,
         input.physical_conversion?.output ?? null,
+        input.programme_ponctuel?.trim() || null,
       ]
     );
     createdId = res.rows[0].id;
@@ -898,6 +902,7 @@ export async function repoCreateGammeOperation(
       phase: resolved.phase,
       machine_family_code: resolved.machine_family_code,
       numero_programme: resolved.numero_programme,
+      programme_ponctuel: input.programme_ponctuel?.trim() || null,
       taux_horaire_source: resolved.taux_horaire_source,
       machine_ids: input.machine_ids,
       programmation_minutes: input.programmation_minutes,
@@ -1000,6 +1005,7 @@ export async function repoUpdateGammeOperation(
          amelioration_id=CASE WHEN $29::text IS NULL THEN NULL
            WHEN amelioration_continue IS DISTINCT FROM $29::text THEN gen_random_uuid() ELSE amelioration_id END,
          conversion_input_qty=CASE WHEN $30::boolean THEN $31 ELSE conversion_input_qty END,
+         programme_ponctuel=CASE WHEN $33::boolean THEN $34 ELSE programme_ponctuel END,
          conversion_output_qty=CASE WHEN $30::boolean THEN $32 ELSE conversion_output_qty END,
          updated_at = now()
        WHERE id = $1`,
@@ -1036,6 +1042,8 @@ export async function repoUpdateGammeOperation(
         input.physical_conversion !== undefined,
         input.physical_conversion?.input ?? null,
         input.physical_conversion?.output ?? null,
+        input.programme_ponctuel !== undefined,
+        input.programme_ponctuel?.trim() || null,
       ]
     );
     await saveDraftPackaging(client,operationId,input.type_operation !== undefined ? input.type_operation : existing.type_operation,input.packaging_policy,audit.user_id);
@@ -1044,6 +1052,7 @@ export async function repoUpdateGammeOperation(
       gamme_id: gammeId,
       phase_avant: existing.phase,
       phase_apres: resolved.phase,
+      programme_ponctuel: input.programme_ponctuel,
       machine_ids: input.machine_ids,
       programmation_minutes: input.programmation_minutes,
       amelioration_continue: input.amelioration_continue,

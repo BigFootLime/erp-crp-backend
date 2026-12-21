@@ -35,7 +35,7 @@ export const versionIdParamSchema = z.object({
 
 const versionCoreBody = z.object({
   client_requirement_confirmed: z.literal(true).optional(),
-  indice: z.string().trim().min(1, "Indice requis").max(20),
+  indice: z.string().trim().min(1, "Indice requis").max(20).toUpperCase(),
   plan_reference: z.string().trim().max(160).optional().nullable(),
   matiere_prevue: z.string().trim().max(200).optional().nullable(),
   commentaire_revision: z.string().max(2000).optional().nullable(),
@@ -78,6 +78,15 @@ export type VersionStatusBodyDTO = z.infer<typeof versionStatusSchema>["body"]
 // Parcours guidé : le serveur passe lui-même BROUILLON → EN_VALIDATION →
 // APPLICABLE dans une seule transaction. Les champs restent volontairement les
 // mêmes que pour la transition unitaire afin que l'UI n'ait pas deux contrats.
+export const finalizeVersionSchema = z.object({
+  body: z.object({
+    expected_updated_at: z.string().trim().min(1).max(80),
+    expected_applicable_version_id: uuid.nullable(),
+    gamme_id: uuid.optional(),
+  }).strict(),
+})
+export type FinalizeVersionBodyDTO = z.infer<typeof finalizeVersionSchema>["body"]
+
 export const publishVersionSchema = z.object({
   body: z.object({
     date_application: versionStatusSchema.shape.body.shape.date_application,

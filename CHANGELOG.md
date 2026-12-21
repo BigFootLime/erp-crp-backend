@@ -2,6 +2,9 @@
 
 ## À livrer
 
+- Méthodes et atelier · La finalisation d’une pièce rend sa version applicable et publie sa gamme complète dans la même transaction. Le programme ponctuel est transmis aux nouveaux OF. La disponibilité des phases précise les bonnes amont et l’identité de la pièce. Les affaires de livraison distinguent le reste client de la part de l’OF. Appliquer le [patch 20261221_programme_ponctuel](docs/database-patches.md#programme-ponctuel) avant de démarrer la nouvelle API.
+- Matières · Les dimensions de section et la longueur du brut hors barre à découper sont vérifiées lors de la création ou de la prochaine modification. La recherche accepte aussi un diamètre précédé de Ø.
+
 - Plans client · Indice et version proviennent du plan importé. La publication conserve les identifiants, recode les fiches et conserve les anciens codes. Les accords sur ancien indice sont contrôlés au lancement, en réservation et à l’expédition. Appliquer le [patch 20261221_client_plans](docs/production/plans-client.md) avant l’API et le Web associés.
 
 - Portail et commandes · Le suivi par site ajoute plan, dates d’origine, fenêtres de fabrication, phase et état de livraison. Les listes internes exposent les dates de saisie, de besoin, d’AR et de livraison selon le type de commande. Le CSV de réponse CARCO ajoute un écart en jours et un contrôle de délai.

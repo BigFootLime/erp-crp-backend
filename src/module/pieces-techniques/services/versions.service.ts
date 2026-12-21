@@ -1,5 +1,6 @@
 // src/module/pieces-techniques/services/versions.service.ts
 // GPAO B2.1 — logique métier des versions (transitions + règle "une seule APPLICABLE").
+import { repoFinalizeVersion } from "../repository/finalize-version.repository"
 import { HttpError } from "../../../utils/httpError"
 import type { AuditContext } from "../repository/pieces-techniques.repository"
 import {
@@ -17,6 +18,7 @@ import type {
   CreateVersionBodyDTO,
   UpdateVersionBodyDTO,
   VersionStatusBodyDTO,
+  FinalizeVersionBodyDTO,
   PublishVersionBodyDTO,
   VersionStatutDTO,
 } from "../validators/versions.validators"
@@ -69,6 +71,10 @@ export async function updateVersionStatusSVC(
     audit
   )
 }
+
+export const finalizeVersionSVC = (
+  pieceId: string, versionId: string, body: FinalizeVersionBodyDTO, audit: AuditContext
+) => repoFinalizeVersion(pieceId, versionId, body, audit)
 
 export const publishVersionSVC = (
   pieceTechniqueId: string,

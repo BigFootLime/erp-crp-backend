@@ -1,3 +1,4 @@
+import { OPERATION_IDENTITY_SQL, OPERATION_IDENTITY_JOINS, phaseIdentity } from "./operation-identity.sql";
 import {reopenReviewedOperation, requireLocalOutputReview, type LocalOutputReview} from "../../subcontract/subcontract-local-output.repository";
 import { readSeriesPhases, individualOperationConflict, type SeriesPhase } from "./machining-series.repository"
 import { previewCutClosure } from "../domain/blank-coverage";
@@ -913,6 +914,7 @@ export async function repoOperatorBoard(params: {
   const candidates = await pool.query(
     `
       SELECT
+        ${OPERATION_IDENTITY_SQL}, op.programme_ponctuel,
         op.id::text                     AS operation_id,
         to_jsonb(op)->>'machining_series_leader_id' AS series_owner,
         op.phase,
@@ -942,6 +944,7 @@ export async function repoOperatorBoard(params: {
         )                               AS has_active_execution
       FROM public.of_operations op
       JOIN public.ordres_fabrication o ON o.id = op.of_id
+      ${OPERATION_IDENTITY_JOINS}
       LEFT JOIN public.machines m ON m.id = op.machine_id
       WHERE (o.statut IN ('EN_COURS', 'EN_PAUSE') ${materialEnabled?"OR (o.statut IN ('BROUILLON','PLANIFIE') AND EXISTS(SELECT 1 FROM public.of_dossier_validations v WHERE v.of_id=o.id AND v.invalidated_at IS NULL))":""})
         AND op.status <> 'DONE'
@@ -961,6 +964,7 @@ export async function repoOperatorBoard(params: {
     active: active.rows.map(mapExecutionRow),
     paused:paused.rows.map(mapExecutionRow),
     candidates: candidates.rows.map((r) => ({
+      ...phaseIdentity(r),programme_ponctuel:r.programme_ponctuel ?? null,
       operation_id: r.operation_id as string,
       ...(r.series_owner ? {series_owner:String(r.series_owner)} : {}),
       phase: Number(r.phase),
