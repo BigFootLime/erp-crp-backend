@@ -1,5 +1,5 @@
 import { renderCerpDocument, type CerpAddressCard, type CerpLineRow } from "../../../shared/pdf/cerp-document"
-import { issuerIdentityLine, issuerLegalMentions, type LegalParty } from "../../../shared/pdf/legal-mentions"
+import { issuerIdentityLine, issuerLegalMentions, pickMention, type LegalParty } from "../../../shared/pdf/legal-mentions"
 
 import type { DeliveryDocumentOrder } from "../repository/delivery-document-orders.repository"
 import type { BonLivraisonHeader, BonLivraisonLigne, BonLivraisonLigneAllocation } from "../types/livraisons.types"
@@ -15,6 +15,8 @@ import type { BonLivraisonHeader, BonLivraisonLigne, BonLivraisonLigneAllocation
  */
 
 export type BonLivraisonDocumentInput = {
+  shippingDetails?: boolean
+  packageCount?: number | null
   /** Server-side archive replay only. */
   legacyAppearance?: boolean
   /** Reproduce the original page breaks only for frozen editions v1 and v2. */
@@ -125,6 +127,10 @@ function references(values: Array<string | null | undefined>): string[] {
 
 export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInput): Promise<Buffer> {
   const { header: bl, company, version } = input
+  const detailed = input.shippingDetails === true && !input.branding && deliveryShipped(bl)
+  const quantity = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 6 })
+  const formatQty = (value: string | null | undefined) =>
+    value?.trim() && Number.isFinite(Number(value)) ? quantity.format(Number(value)) : "—"
   const shipped = input.legacyShipmentLabels ? Boolean(clean(bl.date_expedition)) : deliveryShipped(bl)
   const shipmentDate = shipped || input.legacyShipmentLabels ? bl.date_expedition : null
   const issuer = input.issuer ?? {}
@@ -145,12 +151,21 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
   if (company) destinataire.push({ caption: "Expéditeur", lines: [company] })
 
   const rows: CerpLineRow[] = input.lignes.map((line) => {
+    const shipment = detailed ? line.document_order?.shipment : null
+    const distinctSources = new Set(shipment?.lots.map(item => JSON.stringify([item.affair, item.plan, item.revision])))
+    const planLines = detailed ? references((shipment?.lots.length ? shipment.lots : [null]).map(item => [
+      "Affaire " + (clean(item?.affair) ?? "non renseignée"),
+      "Plan " + (clean(item?.plan) ?? "non renseigné"),
+      "Indice " + (clean(item?.revision) ?? "non renseigné"),
+      distinctSources.size > 1 && item?.lot ? "Lot " + item.lot : null,
+    ].filter(Boolean).join(" · "))) : []
     const lots = lotCodesOf(line.allocations)
     const lotLabel = shipped ? "Lot(s) expédié(s)" : "Lot(s) à expédier"
     const orderLabel = input.legacyShipmentLabels ? null : deliveryOrderLabel(line.document_order, bl)
     return {
       cells: {
         ordre: String(line.ordre ?? ""),
+        ordered: formatQty(shipment?.ordered), remaining: formatQty(shipment?.remaining),
         designation: line.designation,
         code_piece: clean(line.code_piece) ?? "—",
         quantite: String(line.quantite ?? 0),
@@ -158,7 +173,7 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
         delai: clean(line.delai_client) ? formatDateFR(line.delai_client) : "—",
       },
       metaColumn: "designation",
-      meta: [orderLabel, lots.length ? `${lotLabel} : ${lots.join(", ")}` : null].filter(Boolean).join("\n") || null,
+      meta: [detailed && orderLabel ? orderLabel.replace("Votre référence ", "Votre commande ") : orderLabel, ...planLines, lots.length ? `${lotLabel} : ${lots.join(", ")}` : null].filter(Boolean).join("\n") || null,
     }
   })
 
@@ -166,6 +181,7 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
     {
       module: "commerce",
       documentType: "Bon de livraison",
+      deliveryHeading: detailed,
       name: bl.numero,
       code: `Version ${version}`,
       subtitle: clientName,
@@ -186,15 +202,29 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
       creationDate: toUtcMidnightFromIso(shipmentDate ?? bl.date_creation),
     },
     (ctx) => {
+      if (detailed) {
+        const locality = [pickMention(issuer, "postal_code"), pickMention(issuer, "city")].filter(Boolean).join(" ")
+        ctx.addressCards([
+          { caption: "Expéditeur", accent: false, lines: references([
+            company, pickMention(issuer, "address_line_1", "address"), pickMention(issuer, "address_line_2"),
+            locality, pickMention(issuer, "country"), pickMention(issuer, "phone"), pickMention(issuer, "email"),
+          ]) },
+          { caption: "Destinataire · Adresse de livraison", accent: true,
+            lines: [clientName, ...(addressLines(bl.adresse_livraison?.label) ?? ["Adresse non renseignée"])] },
+        ])
+      }
       ctx.legalStrip([
         { label: "Date du bon", value: formatDateFR(bl.date_creation) },
         { label: "Date d'expédition", value: clean(shipmentDate) ? formatDateFR(shipmentDate) : null },
         { label: "Transporteur", value: clean(bl.transporteur) },
         { label: "Numéro de suivi", value: clean(bl.tracking_number) },
+        ...(detailed && input.packageCount && Number.isSafeInteger(input.packageCount) && input.packageCount > 0 ? [{ label: "Colis", value: String(input.packageCount) }] : []),
       ])
 
-      ctx.section("Destinataire & expédition", { cohesion: 90 })
-      ctx.addressCards(destinataire)
+      if (!detailed) {
+        ctx.section("Destinataire & expédition", { cohesion: 90 })
+        ctx.addressCards(destinataire)
+      }
 
       // La commande et l'affaire sont ce qui rattache le bon au contrat : elles etaient
       // absentes du bon de livraison alors que le certificat les portait deja.
@@ -208,7 +238,15 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
       const signatureSpace = (ctx.moduleTint ? 8 : 14) + 26 + 3 * 22
       ctx.section(shipped ? "Pièces livrées" : "Pièces à expédier", { cohesion: 104 })
       ctx.linesTable({
-        columns: [
+        columns: detailed ? [
+          { key: "ordre", label: "N°", flex: 0.55 },
+          { key: "designation", label: "Désignation et traçabilité", flex: 4.8 },
+          { key: "code_piece", label: "Code pièce", flex: 1.65 },
+          { key: "ordered", label: "Commandé", flex: 1.5, align: "right" },
+          { key: "quantite", label: "Livré", flex: 0.95, align: "right" },
+          { key: "unite", label: "Unité", flex: 0.85, align: "right" },
+          { key: "remaining", label: "Solde", flex: 1, align: "right" },
+        ] : [
           { key: "ordre", label: "N°", flex: 0.55 },
           { key: "designation", label: "Désignation", flex: 4.6 },
           { key: "code_piece", label: "Code pièce", flex: 1.9 },

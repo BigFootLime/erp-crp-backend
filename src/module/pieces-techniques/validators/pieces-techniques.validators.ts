@@ -230,7 +230,7 @@ const subPieceLinkSchema = z.object({
   parent_piece_id: uuid,
   parent_version_id: uuid.optional(),
   rang: bomRank.optional(),
-  repere: bomRank,
+  repere: bomRank.nullish(),
   quantite: z.coerce.number().positive(),
 })
 
@@ -283,6 +283,9 @@ const pieceCreationPayloadSchema = z.object({
       validateMaterialCutting(achat, ctx, ["achats", index])
       validateTreatmentPricing(achat, ctx, false, ["achats", index])
     })
+    if (body.sub_piece && body.sub_piece.repere == null && body.sub_piece.rang == null) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["sub_piece", "rang"], message: "Indiquez le rang de la sous-pièce." })
+    }
     if (body.sub_piece?.same_reference) {
       if (body.article_id) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["article_id"], message: "Créez l’article fabriqué après la sous-pièce." })

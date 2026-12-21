@@ -8,6 +8,7 @@ import { HttpError } from "../../../utils/httpError"
 
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository"
 
+import { renderFrozenShipmentCopy } from "./delivery-authoritative-document"
 import { withDeliveryDocumentOrders } from "../repository/delivery-document-orders.repository"
 import { repoGetLivraisonPackPreview } from "../repository/pack.repository"
 import { repoGetDeliveryQualityDossier } from "../repository/quality-dossier.repository"
@@ -223,7 +224,8 @@ export async function svcGenerateLivraisonPack(params: {
     const blPath = path.join(docsDir, `${blDocumentId}.pdf`)
     const cofcPath = path.join(docsDir, `${cofcDocumentId}.pdf`)
 
-    const blPdf = await svcRenderPackBonLivraisonPdf({ preview: documentPreview, version })
+    const blPdf = await renderFrozenShipmentCopy(pool, params.bonLivraisonId, preview.bon_livraison.statut)
+      ?? await svcRenderPackBonLivraisonPdf({ preview: documentPreview, version })
     const cofcPdf = await svcRenderPackCofcPdf({
       preview: documentPreview,
       version,
