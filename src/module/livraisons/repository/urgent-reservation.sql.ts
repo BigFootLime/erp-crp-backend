@@ -50,3 +50,37 @@ export const WITHDRAWN_URGENT_RESERVATION_SQL = `EXISTS (
     AND transfer.beneficiary_reservation_id = r.id
     AND transfer.quantity >= r.qty_reserved
 )`
+
+// Physical evidence for a partial departure while the rest is still in production.
+// Manual stock recovery reserves a batch in FREE. Only the ready-to-ship
+// panel requires a physical transfer to DELIVERY before listing it.
+export function physicalDeliveryReservation(deliveryLaneOnly: boolean) {
+  return `(
+  r.bon_livraison_ligne_id IS NULL AND r.qty_prepared = 0
+  AND (r.expires_at IS NULL OR r.expires_at > now())
+  AND EXISTS (
+    SELECT 1 FROM public.stock_lane_locations lane
+    JOIN public.emplacements slot ON slot.location_id=lane.location_id
+    JOIN public.magasins store ON store.id=slot.magasin_id
+    JOIN public.stock_levels level ON level.location_id=lane.location_id AND level.id=r.stock_level_id
+    JOIN public.stock_batches batch ON batch.stock_level_id=level.id AND batch.id=r.stock_batch_id
+    JOIN public.lots lot ON lot.id=batch.lot_id AND lot.article_id=level.article_id
+    WHERE lane.location_id=r.location_id
+      AND ${deliveryLaneOnly ? "lane.lane='DELIVERY'" : "lane.lane IN ('DELIVERY','FREE')"}
+      AND slot.is_active AND store.is_active AND slot.allow_outbound AND NOT slot.is_scrap
+      AND slot.location_type='STORAGE' AND level.article_id=r.article_id AND batch.lot_id=r.lot_id
+      AND lot.lot_status='LIBERE'
+      AND (lot.expiry_at IS NULL OR lot.expiry_at >= (now() AT TIME ZONE 'Europe/Paris')::date)
+      AND LEAST(batch.qty_total,batch.qty_reserved,level.qty_total,level.qty_reserved)
+        >= r.qty_reserved-r.qty_consumed
+  )
+)`
+}
+
+export function partialDeliveryReservation(state: "af" | "source") {
+  return `(
+    (${state}.delivery_readiness_state = 'WAITING_STOCK' AND ${WITHDRAWN_URGENT_RESERVATION_SQL})
+    OR (${state}.delivery_readiness_state IN ('WAITING_STOCK','PARTIALLY_AVAILABLE')
+      AND ${physicalDeliveryReservation(false)})
+  )`
+}

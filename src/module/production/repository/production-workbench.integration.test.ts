@@ -34,6 +34,7 @@ import { repoCreateStockReceipt } from "../../receptions/repository/receptions.r
 import { repoCreateEmplacement } from "../../stock/repository/stock-locations.repository";
 import { repoCreateLivraisonFromReservations, repoListPreparationCart, repoVerifyPreparationLot } from "../../livraisons/repository/livraisons.repository";
 import { repoListDeliveryAffairs } from "../../livraisons/repository/delivery-affairs.repository";
+import { repoGetLivraisonShipmentPreview } from "../../livraisons/repository/livraisons-shipment.repository";
 import { repoGetDeliveryQualityRelease } from "../../livraisons/repository/quality-release.repository";
 import { qualitySha256 } from "../../qualite/domain/quality-policy";
 import { createEmplacementSchema } from "../../stock/validators/stock.validators";
@@ -295,6 +296,43 @@ describe.skipIf(!isolated)(
           expect((await repoListPreparationCart(scope)).items)
             .toMatchObject([{ reservation_id: result.reservation_id, deliverable_qty: 1 }]);
         }
+        // One released unit is already in the delivery lane. The other 39 still need production.
+        await pool.query("UPDATE public.commande_ligne SET quantite=40 WHERE id=$1", [line]);
+        await pool.query("UPDATE public.commande_ligne_affaire_allocation SET qty_ordered=40,qty_to_produce=40 WHERE commande_ligne_id=$1", [line]);
+        await pool.query("UPDATE public.ordres_fabrication SET commande_id=$2,commande_ligne_id=$3,affaire_id=$4 WHERE id=$1", [deviationOfId,order,line,affair]);
+        const partial = async () => (await repoListDeliveryAffairs({ ...scope, q: "", state: "ALL" })).items[0];
+        for (const state of ["PARTIALLY_AVAILABLE", "WAITING_STOCK"]) {
+          await pool.query("UPDATE public.affaire SET delivery_readiness_state=$2 WHERE id=$1", [affair, state]);
+          expect(await partial()).toMatchObject({ requested_qty: 40, reserved_qty: 1, remaining_qty: 40,
+            can_prepare: true, available_qty: 1, preparable_reservation_ids: [result.reservation_id] });
+          expect((await repoListPreparationCart(scope)).items).toMatchObject([{ reservation_id: result.reservation_id, deliverable_qty: 1 }]);
+        }
+        const changeLane = (lane: string) => pool.query("UPDATE public.stock_lane_locations SET lane=$2 WHERE location_id=$1", [locationIds.get("DELIVERY"),lane]);
+        try {
+          await changeLane("FREE");
+          expect(await partial()).toMatchObject({ can_prepare: true, available_qty: 1 });
+          expect((await repoListPreparationCart(scope)).total).toBe(1);
+          expect((await repoListPreparationCart(readyScope)).total).toBe(0);
+          await changeLane("ASSEMBLY");
+          expect(await partial()).toMatchObject({ can_prepare: false, available_qty: 0 });
+          expect((await repoListPreparationCart(scope)).total).toBe(0);
+        } finally {
+          await changeLane("DELIVERY");
+        }
+        await pool.query("UPDATE public.lots SET expiry_at=current_date-2 WHERE id=$1", [result.lot_id]);
+        try {
+          expect(await partial()).toMatchObject({ can_prepare: false, reserved_qty: 1, available_qty: 0 });
+          expect((await repoListPreparationCart(scope)).total).toBe(0);
+        } finally {
+          await pool.query("UPDATE public.lots SET expiry_at=NULL WHERE id=$1", [result.lot_id]);
+        }
+        await pool.query("UPDATE public.emplacements SET allow_outbound=false WHERE location_id=$1", [locationIds.get("DELIVERY")]);
+        try {
+          expect(await partial()).toMatchObject({ can_prepare: false, reserved_qty: 1, available_qty: 0, preparable_reservation_ids: [] });
+          expect((await repoListPreparationCart(scope)).total).toBe(0);
+        } finally {
+          await pool.query("UPDATE public.emplacements SET allow_outbound=true WHERE location_id=$1", [locationIds.get("DELIVERY")]);
+        }
         await repoVerifyPreparationLot({
           reservation_id: result.reservation_id!, qty: 1, scanned_lot_code: result.lot_code,
         }, f.audit.user_id);
@@ -305,6 +343,17 @@ describe.skipIf(!isolated)(
         expect((await pool.query("SELECT statut FROM public.bon_livraison WHERE id=$1", [delivery.id])).rows)
           .toEqual([{ statut: "READY" }]);
         expect((await repoListPreparationCart(scope)).total).toBe(0);
+        expect(await partial()).toMatchObject({ can_prepare: false, remaining_qty: 40, shipped_qty: 0, prepared_qty: 1 });
+        const preview = await repoGetLivraisonShipmentPreview(delivery.id);
+        expect(preview?.reliquats).toMatchObject([{
+          quantity_ordered: 40, quantity_remaining_before_shipment: 40,
+          quantity_in_shipment: 1, quantity_remaining_after_shipment: 39,
+        }]);
+        expect(preview?.can_ship).toBe(false);
+        expect(preview?.blockers.map(blocker => blocker.code)).toEqual(expect.arrayContaining([
+          "CUSTOMER_ACKNOWLEDGEMENT_REQUIRED", "DOCUMENT_PACK_REQUIRED",
+        ]));
+        await pool.query("UPDATE public.ordres_fabrication SET commande_id=NULL,commande_ligne_id=NULL,affaire_id=NULL WHERE id=$1", [deviationOfId]);
         const decision = (await pool.query(`
           SELECT d.id::text FROM public.quality_release_decision d
           JOIN public.quality_control c ON c.id=d.quality_control_id
