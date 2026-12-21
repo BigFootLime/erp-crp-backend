@@ -254,6 +254,7 @@ export function monogramFromName(name: string | null | undefined): string {
 }
 
 export type CerpDocumentHeader = {
+  deliveryHeading?: boolean
   /** Explicit renderer opt-in; never restyles an already-issued historical PDF. */
   appearance?: "clients-v3" | PdfCharter | "legacy-v1"
   module?: PdfModule
@@ -344,6 +345,21 @@ function documentBrandMetadataName(header: CerpDocumentHeader): string {
 
 function documentBrandLogo(header: CerpDocumentHeader): Buffer | null {
   return header.branding ? readableRaster(header.branding.logo) : CERP_LOGO_PNG
+}
+
+/** Opt-in for new delivery notes only. Prior editions keep their original geometry. */
+function drawDeliveryHeading(doc: PDFKit.PDFDocument, header: CerpDocumentHeader, ink: string, accent: string) {
+  const x = MARGIN_X + 135
+  const width = CONTENT_WIDTH - 135
+  const top = MARGIN_TOP
+  doc.image(CERP_LOGO_PNG, MARGIN_X, top, { fit: [114, 52], valign: "center" })
+  const right = { width, align: "right" as const }
+  doc.font(documentFont(doc, true)).fontSize(9).fillColor(accent)
+    .text("BON DE LIVRAISON", x, top, right)
+  doc.fontSize(20).fillColor(ink).text(toPdfSafeText(header.name), x, doc.y + 2, right)
+  doc.font(documentFont(doc)).fontSize(9)
+    .text(toPdfSafeText([header.code, header.status, header.generatedAt].filter(Boolean).join(" · ")), x, doc.y + 2, right)
+  return Math.max(doc.y, top + 52) + 13
 }
 
 export type CerpLineColumn = {
@@ -1255,7 +1271,9 @@ export async function renderCerpDocument(
     : header.appearance === "clients-v3" ? CLIENT_DOCUMENT_COLORS : CERP_DOC_COLORS
 
   const moduleTint = header.appearance === "module-v2" ? PDF_MODULE_TINTS[header.module ?? policy.module] : null
-  const afterIdentity = moduleTint
+  const afterIdentity = header.deliveryHeading && !header.branding
+    ? drawDeliveryHeading(doc, header, colors.ink, colors.brand)
+    : moduleTint
     ? drawModuleHeader(doc, header, { x: MARGIN_X, y: MARGIN_TOP, width: CONTENT_WIDTH }, documentBrandLogo(header),
         header.monogramName?.trim() ? monogramFromName(header.monogramName) : null, toPdfSafeText)
     : (header.designVersion === "workshop-v3" || header.designVersion === "workshop-v4" || header.designVersion === "structured-v5")

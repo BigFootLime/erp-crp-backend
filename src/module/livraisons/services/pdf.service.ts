@@ -12,6 +12,7 @@ import {
 } from "../../../utils/cerpStorage"
 import { HttpError } from "../../../utils/httpError"
 import logger from "../../../utils/logger"
+import { renderFrozenShipmentCopy } from "./delivery-authoritative-document"
 import { withDeliveryDocumentOrders } from "../repository/delivery-document-orders.repository"
 import { repoGetLivraisonDetail, repoGetDocumentName } from "../repository/livraisons.repository"
 import type {
@@ -495,7 +496,7 @@ export async function svcGenerateLivraisonPdf(
         ? detail.bon_livraison.date_expedition ?? detail.bon_livraison.date_creation
         : detail.bon_livraison.date_creation,
     })
-    const pdfBytes = await renderBonLivraisonDocument({
+    const pdfBytes = await renderFrozenShipmentCopy(db, bonLivraisonId, lockedDelivery.statut) ?? await renderBonLivraisonDocument({
       header: detail.bon_livraison,
       lignes: await withDeliveryDocumentOrders(db, bonLivraisonId, detail.bon_livraison.client?.client_id, detail.lignes),
       version,
