@@ -2623,13 +2623,13 @@ export async function repoDeletePieceTechnique(id: string, audit: AuditContext):
 }
 
 /** OF preparation can activate its draft piece; it never restarts an obsolete piece or production. */
-export async function activatePreparedPieceTx(tx: PoolClient, id: string, audit: AuditContext) {
+export async function activatePreparedPieceTx(tx: PoolClient, id: string, audit: AuditContext, origin: 'OF' | 'PT' = 'OF') {
   const row = (await tx.query<{statut:PieceTechniqueStatut}>(`SELECT statut::text FROM public.pieces_techniques
     WHERE id=$1::uuid AND deleted_at IS NULL FOR UPDATE`,[id])).rows[0];
   if (!row) throw new HttpError(404,'PIECE_NOT_FOUND','Pièce technique introuvable.');
   if (row.statut === 'OBSOLETE') throw new HttpError(409,'PIECE_OBSOLETE','Une pièce obsolète ne peut pas être activée par la préparation.');
   if (row.statut !== 'DRAFT') return;
-  const commentaire='Activation lors de la validation du dossier de préparation OF.';
+  const commentaire = origin === 'PT' ? 'Activation lors de la finalisation de la pièce technique.' : 'Activation lors de la validation du dossier de préparation OF.';
   // PostgreSQL infers the target type for the literal on both boolean and historical numeric columns.
   await tx.query(`UPDATE public.pieces_techniques SET statut='ACTIVE',en_fabrication='0',updated_by=$2,updated_at=now()
     WHERE id=$1::uuid`,[id,audit.user_id]);

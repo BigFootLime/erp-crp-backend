@@ -438,13 +438,13 @@ export async function copyOperationsToRevision(
         of_id, revision_id, phase, designation, cf_id, poste_id, machine_id,
         hourly_rate_applied, tp, tf_unit, qte, coef,
         temps_total_planned, temps_total_real, status,
-        source_piece_operation_id, numero_programme, machine_family_code,
+        source_piece_operation_id, numero_programme, programme_ponctuel, machine_family_code,
         cf_code_snapshot, cf_rate_id, temps_fabrication_planned,
         hourly_rate_source, hourly_rate_effective_at, conversion_input_qty, conversion_output_qty)
      SELECT of_id, $3::uuid, phase, designation, cf_id, poste_id, machine_id,
             hourly_rate_applied, tp, tf_unit, qte, coef,
             temps_total_planned, 0, 'TODO',
-            source_piece_operation_id, numero_programme, machine_family_code,
+            source_piece_operation_id, numero_programme, programme_ponctuel, machine_family_code,
             cf_code_snapshot, cf_rate_id, temps_fabrication_planned,
             hourly_rate_source, hourly_rate_effective_at, conversion_input_qty, conversion_output_qty
        FROM public.of_operations

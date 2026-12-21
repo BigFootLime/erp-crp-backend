@@ -26,12 +26,13 @@ describe('Snapshot carries the routing identity used by resource qualification',
 
 describe('Canonical client identity in planning',()=>{
   const row={id:'op:identity',source:'OPERATION',phase:20,reference:'AXE',label:'Tournage',created_at:'2026-10-11T08:00:00Z',
-    quantity:4,unit_minutes:0,client_id:'CLI-TEST-01',client_name:'Client fixture',client_color:'#CCFBF1'};
+    quantity:4,unit_minutes:0,client_id:'CLI-TEST-01',client_code:'0042',client_name:'Client fixture',client_color:'#CCFBF1'};
   it('carries the client record without parsing the operation designation',()=>{
-    expect(taskFromRow(row)).toMatchObject({clientId:'CLI-TEST-01',clientName:'Client fixture',clientColor:'#CCFBF1',phase:20});
+    expect(taskFromRow(row)).toMatchObject({clientId:'CLI-TEST-01',clientCode:'0042',clientColor:'#CCFBF1',phase:20});
+    expect(JSON.stringify(taskFromRow(row))).not.toContain('Client fixture');
   });
   it('supports a missing client and older snapshot metadata',()=>{
-    expect(taskFromRow({...row,client_id:null,client_name:undefined,client_color:null})).toMatchObject({clientId:null,clientName:null,clientColor:null});
+    expect(taskFromRow({...row,client_id:null,client_code:null,client_name:undefined,client_color:null})).toMatchObject({clientId:null,clientCode:null,clientColor:null});
   });
   it('refreshes the task version when client identity or color changes',()=>{
     expect(taskFromRow({...row,client_color:'#AF2200'}).version).not.toBe(taskFromRow(row).version);

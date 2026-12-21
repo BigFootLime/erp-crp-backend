@@ -1463,7 +1463,7 @@ export async function repoDossier(params: {
              op.status::text AS operation_status, op.temps_total_planned, op.temps_total_real,
              op.machine_id, op.poste_id, op.notes AS operation_notes,
              op.source_piece_operation_id, op.tp, op.tf_unit, op.qte, op.coef,
-             workshop.kind AS operation_type, workshop.instruction, workshop.program,
+             workshop.kind AS operation_type, workshop.instruction, workshop.program, workshop.ponctuel,
              (
                SELECT sum(q.qty_good)::float8 FROM public.production_quantity_declarations q
                WHERE q.operation_id = (
@@ -1528,7 +1528,7 @@ export async function repoDossier(params: {
       -- Instruction de l'opération : consignes de la gamme + dossier atelier.
       jsonb_build_array(jsonb_build_object(
         'source','GAMME','phase',b.phase,'designation',b.operation_designation,
-        'designation_2',NULL,'consignes',b.instruction,'numero_programme',b.program,
+        'designation_2',NULL,'consignes',b.instruction,'numero_programme',b.program,'programme_ponctuel',b.ponctuel,
         'type_operation',b.operation_type,'tp',b.tp,'tf_unit',b.tf_unit
       )) AS instructions,
 

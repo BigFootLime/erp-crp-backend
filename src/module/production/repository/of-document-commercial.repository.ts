@@ -134,12 +134,20 @@ export async function readOfDocumentCommercial(tx: DbQueryer, ofId: number): Pro
 /** The OF sheet shows each live delivery commitment, including revised AR parts. */
 export async function readOfDeliveryAffairs(tx: DbQueryer, ofId: number): Promise<OfDeliveryAffair[]> {
   return (await tx.query<OfDeliveryAffair>(`WITH group_sources AS (
-    SELECT a.source_of_id AS id, greatest(0,a.quantity-a.received_quantity) AS share, a.due_date AS frozen_due
+    SELECT a.source_of_id AS id, greatest(0,a.quantity-a.received_quantity) AS share, a.due_date AS frozen_due,
+      a.quantity AS planned
     FROM public.production_consolidations g JOIN public.production_consolidation_allocations a
       ON a.consolidation_id=g.id AND a.state='ACTIVE' WHERE g.producer_of_id=$1 AND g.state='ACTIVE'
-    UNION SELECT $1::bigint, NULL::numeric, NULL::date
+    UNION SELECT own.id, NULL::numeric, NULL::date, COALESCE(g.producer_own_quantity,own.quantite_lancee)
+      FROM public.ordres_fabrication own
+      LEFT JOIN public.production_consolidations g ON g.producer_of_id=own.id AND g.state='ACTIVE'
+      WHERE own.id=$1
   ), deliveries AS (
     SELECT DISTINCT ON (a.id) a.id,a.qty_ordered,c.ar_sent_at,
+      s.planned, o.commande_ligne_id,
+      EXISTS(SELECT 1 FROM public.ordres_fabrication sibling
+        WHERE sibling.commande_ligne_id=o.commande_ligne_id AND sibling.id<>o.id
+          AND sibling.parent_of_id IS NULL AND sibling.statut::text<>'ANNULE') AS split,
       COALESCE(l.delai_client,s.frozen_due,o.date_fin_prevue)::date AS delai_client,
       s.share, COALESCE((SELECT sum(res.qty_reserved-res.qty_consumed) FROM public.stock_reservations res
         WHERE res.commande_ligne_affaire_allocation_id=a.id AND res.status='ACTIVE'),0)
@@ -156,22 +164,34 @@ export async function readOfDeliveryAffairs(tx: DbQueryer, ofId: number): Promis
       AND o.affaire_id IN (a.livraison_affaire_id,a.production_affaire_id)
     JOIN public.affaire f ON f.id=a.livraison_affaire_id AND f.statut::text NOT IN ('ANNULE','ANNULEE','CANCELLED')
     ORDER BY a.id,o.id
+  ), commitments AS (
+    -- Unlike quantity_to_allocate, the customer's outstanding share still includes
+    -- reserved or packed parts. Only shipped lines reduce the OF's own commitment.
+    SELECT d.*,COALESCE(sent.quantity,0) AS shipped,
+      sum(COALESCE(sent.own,0)) OVER (PARTITION BY d.source_of_id) AS own_shipped,
+      bool_or(d.split AND COALESCE(sent.unattributed,false)) OVER (PARTITION BY d.source_of_id) AS uncertain
+    FROM deliveries d
+    LEFT JOIN LATERAL (
+      SELECT sum(item.quantite) AS quantity, sum(item.quantite) FILTER (WHERE res.of_id IN ($1,d.source_of_id)
+        OR EXISTS(SELECT 1 FROM public.of_receipts rec WHERE rec.lot_id=item.lot_id AND rec.of_id IN ($1,d.source_of_id))) AS own,
+        bool_or(res.of_id IS NULL AND NOT EXISTS(SELECT 1 FROM public.of_receipts rec WHERE rec.lot_id=item.lot_id)) AS unattributed
+      FROM public.bon_livraison_ligne_allocations item
+      JOIN public.bon_livraison_ligne line ON line.id=item.bon_livraison_ligne_id
+      JOIN public.bon_livraison bl ON bl.id=line.bon_livraison_id
+      LEFT JOIN public.stock_reservations res ON res.id=item.reservation_id
+      WHERE item.commande_ligne_affaire_allocation_id=d.id AND bl.statut::text IN ('SHIPPED','DELIVERED')
+    ) sent ON true
   ), cadences AS (
     SELECT d.id,d.affaire_id,d.reference,d.source_of_id,d.share,d.held,p.id AS part_id,
+      d.planned,d.own_shipped,d.uncertain,
       COALESCE(p.quantity,d.qty_ordered) AS quantity,
       COALESCE(p.due_date,r.initial_due_date,d.delai_client) AS due_date,
       (r.id IS NOT NULL) AS confirmed,
-      COALESCE(shipped.quantity,0) AS shipped,
+      d.shipped,
       least(COALESCE(p.quantity,d.qty_ordered), COALESCE(part_shipped.quantity,0)) AS cadence_shipped
-    FROM deliveries d
+    FROM commitments d
     LEFT JOIN public.delivery_promise_roots r ON r.allocation_id=d.id AND d.ar_sent_at IS NOT NULL
     LEFT JOIN public.delivery_promise_parts p ON p.root_id=r.id AND p.retired_at IS NULL
-    LEFT JOIN LATERAL (
-      SELECT sum(item.quantite) AS quantity FROM public.bon_livraison_ligne_allocations item
-      JOIN public.bon_livraison_ligne line ON line.id=item.bon_livraison_ligne_id
-      JOIN public.bon_livraison bl ON bl.id=line.bon_livraison_id
-      WHERE item.commande_ligne_affaire_allocation_id=d.id AND bl.statut::text IN ('SHIPPED','DELIVERED')
-    ) shipped ON true
     LEFT JOIN LATERAL (
       SELECT sum(shipment.quantity) AS quantity FROM public.delivery_promise_shipments shipment
       WHERE shipment.part_id=p.id
@@ -187,9 +207,15 @@ export async function readOfDeliveryAffairs(tx: DbQueryer, ofId: number): Promis
       COALESCE(sum(greatest(0,quantity-delivered)) OVER(PARTITION BY id ORDER BY due_date,part_id
         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS previous
     FROM progress
+  ), shares AS (
+    SELECT *, COALESCE(sum(balance) OVER (PARTITION BY source_of_id ORDER BY due_date NULLS LAST,id,part_id
+      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS previous_balance
+    FROM coverage
   )
   SELECT affaire_id,reference,source_of_id,quantity::float8,due_date::text,confirmed,
+    CASE WHEN balance=0 THEN 0 WHEN uncertain OR planned IS NULL THEN NULL
+      ELSE least(balance,greatest(0,planned-own_shipped-previous_balance))::float8 END AS of_share_quantity,
     delivered::float8 AS delivered_quantity, balance::float8 AS remaining_quantity,
     greatest(0,least(previous+balance,held+COALESCE(share,previous+balance))-greatest(previous,held))::float8 AS quantity_to_allocate
-  FROM coverage ORDER BY (source_of_id=$1) DESC,due_date NULLS LAST,source_of_id,affaire_id,part_id`, [ofId])).rows;
+  FROM shares ORDER BY (source_of_id=$1) DESC,due_date NULLS LAST,source_of_id,affaire_id,part_id`, [ofId])).rows;
 }

@@ -1,3 +1,4 @@
+import { OPERATION_IDENTITY_SQL, OPERATION_IDENTITY_JOINS, phaseIdentity, type OperationIdentity } from "./operation-identity.sql";
 import { frozenManualReworkSql } from "../domain/manual-rework";
 import {assertMixedCutBatch, mixedBarStep, mixedCutCapacity, type MixedCut} from "../domain/mixed-bar-cut";
 import { allowedAfterSortingTx, EXPLICIT_OPERATION_HOLD } from "./operation-nc-scope";
@@ -27,7 +28,7 @@ import { OPERATION_DEPENDENCY_EDGES, readOperationProgress } from "./of-operatio
 import { barMachiningYield, physicalOperationTargets, physicalOutputForInput } from "../domain/physical-operation-quantities";
 import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 
-type OperationRow = {unused_cut:boolean;source_operation:object|null;version_id:string|null;programming_preparation?:ProgrammingPreparation;id:string;kind:string|null;machine_id:string|null;machine_status:string|null;machine_unavailable:boolean;good:number;scrap:number;pending:number;rework:number;updated_at:string;program_required:boolean;program_ready:boolean;open_nc_ids:string[];assembly_entry_blocked:boolean;quality_blocked:boolean;inspection_missing:boolean;conversion_input_qty:number|null;conversion_output_qty:number|null};
+type OperationRow = OperationIdentity & {programme_ponctuel:string|null;unused_cut:boolean;source_operation:object|null;version_id:string|null;programming_preparation?:ProgrammingPreparation;id:string;kind:string|null;machine_id:string|null;machine_status:string|null;machine_unavailable:boolean;good:number;scrap:number;pending:number;rework:number;updated_at:string;program_required:boolean;program_ready:boolean;open_nc_ids:string[];assembly_entry_blocked:boolean;quality_blocked:boolean;inspection_missing:boolean;conversion_input_qty:number|null;conversion_output_qty:number|null};
 type DependencyRow = {successor:string;predecessor:string;label:string;status:string;good:number;transferred:number;minimum:number|null;partial:boolean};
 
 export async function usesOperationReadiness(tx:DossierDb,ofId:number){
@@ -80,7 +81,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
   const openingCheckpoints=await readWipOpeningCheckpointsTx(tx,ofId);
   const openingByOperation=new Map(openingCheckpoints.map(checkpoint=>[checkpoint.operationId,checkpoint]));
   const operations=(await tx.query<OperationRow>(`
-    SELECT prep_source.value AS source_operation,o.piece_technique_version_id::text AS version_id,
+    SELECT ${OPERATION_IDENTITY_SQL},op.programme_ponctuel,prep_source.value AS source_operation,o.piece_technique_version_id::text AS version_id,
       o.technical_preparation->'operation_programming'->(prep_source.value->>'id') AS programming_preparation,op.id::text,
       COALESCE(NULLIF(frozen.value->>'type_operation',''),source.type_operation::text) AS kind,op.machine_id::text,m.status::text AS machine_status,op.updated_at::text,
       ${EMPTY_CUT_CANDIDATE_SQL} AS unused_cut,
@@ -120,6 +121,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
          WHERE s.id::text=o.technical_preparation->>'self_inspection_sheet_id' AND s.of_id=o.id AND s.state='READY'
            AND s.piece_technique_version_id=o.piece_technique_version_id AND (s.snapshot->'of'->>'quantite_lancee')::numeric=o.quantite_lancee)) AS inspection_missing
     FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id LEFT JOIN public.machines m ON m.id=op.machine_id
+     ${OPERATION_IDENTITY_JOINS}
      LEFT JOIN public.pieces_techniques_operations source ON source.id=op.source_piece_operation_id AND source.type_operation='SOUS_TRAITANCE'
      LEFT JOIN LATERAL(SELECT value FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'operations','[]')) WHERE value->>'phase'=op.phase::text LIMIT 1) frozen ON true
      LEFT JOIN LATERAL(SELECT value FROM jsonb_array_elements(COALESCE(o.technical_snapshot->'preparation_evidence'->'operations','[]')) WHERE value->>'phase'=op.phase::text LIMIT 1) prep_source ON true
@@ -211,6 +213,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     const targetQuantity = physicalTargets.get(op.id) ?? finishingQuantity;
     const routeIndex = physicalRouteIndex.get(op.id) ?? -1;
     const conversion = physicalRoute[routeIndex]?.conversion ?? (barYield?.successorId === op.id ? barYield.conversion : null);
+    const predecessorGoods: {id:string; label:string; good:number}[] = [];
     const predecessorEdges = dependencies.filter(dependency => dependency.successor === op.id);
     const conversionBlocked = conversion !== null && (predecessorEdges.length !== 1
       || predecessorEdges[0]?.predecessor !== physicalRoute[routeIndex - 1]?.id);
@@ -248,11 +251,13 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
           const transferred=[...externalTransfers,...supplier.transfers]
             .filter(b=>b.operation_id===d.predecessor&&b.successor_operation_id===op.id)
             .reduce((n,b)=>n+b.effective,0)+openingGood;
+          predecessorGoods.push({id:d.predecessor,label:d.label,good});
           return {id:d.predecessor,label:d.label,done:good>=(physicalTargets.get(d.predecessor)??finishingQuantity),good:physicalOutputForInput(good,conversion),
             transferred:physicalOutputForInput(transferred,conversion),
             partial:d.minimum!==null,minimum:d.minimum??1,requireTransfer:true,origin:openingPredecessor?'CUTOVER_OPENING' as const:undefined};
         }
         const good=d.good+openingGood;
+        predecessorGoods.push({id:d.predecessor,label:d.label,good});
         const done=d.status==='DONE'||openingPredecessor?.status==='COMPLETED';
         const materialPredecessor=coverage.needs.some(need=>need.operationId===d.predecessor&&need.debitRule?.form!=='UNIT');
         const transferred=conversion&&done&&!materialPredecessor ? good : Math.min(good,d.transferred+openingGood);
@@ -306,7 +311,9 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     const canReopenEmpty = Boolean(row?.unused_cut && !opening && op.status === 'DONE' && !facts.processedQuantity
       && ['EN_COURS','EN_PAUSE'].includes(dossier.executionStatus)
       && readiness.blockers.every(b => b.code === 'OPERATION_UNAVAILABLE'));
-    return {...readiness,...(blanks?{blanks:pendingRule ? {...blanks,pendingRule:true,estimate} : blanks}:{}),canReopenEmpty,cuttingOperation:row?.kind==='DECOUPE',machineId:row?.machine_id??null,materialOperation:operationNeeds.some(n=>n.debitRule?.form!=='UNIT'||n.consumed<n.required),
+    return {...readiness,...phaseIdentity(row),programme_ponctuel:row?.programme_ponctuel??null,
+      predecessorGoods,predecessorGoodQuantity: predecessorGoods.length===1 ? predecessorGoods[0].good : null,
+      ...(blanks?{blanks:pendingRule ? {...blanks,pendingRule:true,estimate} : blanks}:{}),canReopenEmpty,cuttingOperation:row?.kind==='DECOUPE',machineId:row?.machine_id??null,materialOperation:operationNeeds.some(n=>n.debitRule?.form!=='UNIT'||n.consumed<n.required),
       ...(barYield?.cutId === op.id ? {piecesPerBlank: barYield.conversion.output} : {}),
       assemblyOperation:row?.kind==='ASSEMBLAGE',...(kits?{assemblyIssued:kits.issued}:{}),quantityKind,barSurplusAllowed,
       ...(opening?{openingCheckpoint:{...opening}}:{}),

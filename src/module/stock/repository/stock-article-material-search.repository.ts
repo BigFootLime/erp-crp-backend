@@ -26,6 +26,7 @@ export const articleMaterialJoins = `
 
 export function materialSearchTerms(input: string): string[] {
   return input.normalize("NFD").replace(/\p{M}/gu, "").toUpperCase()
+    .replace(/[Ø⌀]\s*(?=\d)/g, "")
     .replace(/(\d)\s*[X×*]\s*(?=\d)/g, "$1 ")
     .replace(/(\d)\s*MM\b/g, "$1")
     .trim().split(/\s+/).filter(Boolean);

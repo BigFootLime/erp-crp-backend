@@ -1,3 +1,4 @@
+import {finalizeVersionTx} from "./finalize-version.repository"
 import {describe,it,expect} from 'vitest'
 import {checkOrderPlans,readAllowances,type Position} from '../../commande-client/domain/plan-allocation'
 import {assertPlanShipment} from '../../livraisons/repository/livraisons-shipment.repository'
@@ -12,6 +13,37 @@ const piece='21000000-0000-4000-8000-000000000001'
 const audit={user_id:1,ip:null,user_agent:null,device_type:null,os:null,browser:null,path:null,page_key:null,client_session_id:null}
 
 describe.skipIf(!enabled)('Publication du plan client sur la base isolée',()=>{
+ it.each(["APPLICABLE", "INCOMPLETE", "MISSING"])("finalise la fiche et rend compte de la gamme %s", async status => {
+   const tx = await pool.connect()
+   try {
+     await tx.query("BEGIN")
+     await tx.query("SET LOCAL ROLE cerp_app")
+     const plan = await repoCreateNextVersion(piece,source,{
+       indice:"A", plan_version:"02BT", sans_version:false, client_requirement_confirmed:true, raison_changement:"Nouveau fichier client",
+     }, audit,tx)
+     const gamme = (await tx.query("SELECT id FROM public.gammes WHERE piece_technique_version_id=$1", [plan.id])).rows[0].id
+     const input = {expected_updated_at:plan.updated_at, expected_applicable_version_id:source}
+     await expect(finalizeVersionTx(tx,piece,plan.id,{...input,expected_applicable_version_id:null},audit)).rejects.toThrow(/changé/)
+     if (status === "MISSING") {
+       await tx.query("UPDATE public.gammes SET statut='OBSOLETE',is_current=false WHERE id=$1",[gamme])
+     } else if (status === "APPLICABLE") {
+       await tx.query("UPDATE public.pieces_techniques_operations SET type_operation='CONTROLE',numero_programme='001',programme_ponctuel='002' WHERE gamme_id=$1",[gamme])
+       await tx.query("SAVEPOINT before_publish")
+       await expect(finalizeVersionTx(tx,piece,plan.id,input,audit)).rejects.toThrow(/Importez/)
+       await tx.query("ROLLBACK TO before_publish")
+       expect((await tx.query("SELECT statut FROM public.gammes WHERE id=$1",[gamme])).rows[0].statut).toBe("BROUILLON")
+     }
+     await tx.query(`INSERT INTO public.ged_document_links(document_id,entity_type,entity_id,link_role,created_by)
+       SELECT document_id,'PIECE_TECHNIQUE_VERSION',$1,'PLAN_CLIENT',1 FROM public.ged_document_links WHERE entity_id='901' AND link_role='PORTAL_SOL29' LIMIT 1`,[plan.id])
+     const result = await finalizeVersionTx(tx,piece,plan.id,input,audit)
+     expect(result.version.statut).toBe("APPLICABLE")
+     expect(result.gamme_status).toBe(status)
+     expect(result.gamme_id).toBe(status === "MISSING" ? null : gamme)
+     expect(result.blockers.length > 0).toBe(status === "INCOMPLETE")
+     expect((await tx.query("SELECT statut FROM public.gammes WHERE id=$1",[gamme])).rows[0].statut)
+       .toBe(status === "MISSING" ? "OBSOLETE" : status === "INCOMPLETE" ? "BROUILLON" : "APPLICABLE")
+   } finally { await tx.query("ROLLBACK"); tx.release() }
+ },20000)
  it("demande l’impact sans indice et ne génère pas de version fictive",async()=>{
    const tx=await pool.connect()
    try {
@@ -32,7 +64,7 @@ describe.skipIf(!enabled)('Publication du plan client sur la base isolée',()=>{
      }
    } finally {await tx.query("ROLLBACK");tx.release()}
  },20000)
- for(const indice of ['A','B']) it("conserve l’identité et les codes historiques · "+indice,async()=>{
+ for(const mode of ["publish","finalize"]) for(const indice of ['A','B']) it("conserve l’identité et les codes historiques · "+indice+" · "+mode,async()=>{
   const tx=await pool.connect()
   try{
    await tx.query('BEGIN')
@@ -42,7 +74,19 @@ describe.skipIf(!enabled)('Publication du plan client sur la base isolée',()=>{
    await expect(repoCreateNextVersion(piece,source,{indice,plan_version:'02BT',sans_version:false,client_requirement_confirmed:true,raison_changement:"Double clic"},audit,tx)).rejects.toThrow(/brouillon/)
    expect(plan.version_interne).toBeNull()
    expect(plan.plan_version).toBe('02BT')
-   const publish=()=>publishVersionTx(tx,piece,plan.id,{date_application:null,commentaire_validation:null},audit)
+   const publish = async () => {
+     if (mode === "publish") return publishVersionTx(tx,piece,plan.id,{date_application:null,commentaire_validation:null},audit)
+     await tx.query("SAVEPOINT finalization")
+     try {
+       return await finalizeVersionTx(tx,piece,plan.id,{
+         expected_updated_at:plan.updated_at,expected_applicable_version_id:source
+       },audit)
+     } catch (error) {
+       // A failed HTTP request rolls back its complete transaction, including any gamme publication.
+       await tx.query("ROLLBACK TO finalization")
+       throw error
+     } finally { await tx.query("RELEASE finalization") }
+   }
    await expect(publish()).rejects.toThrow(/Importez/)
    await tx.query(`INSERT INTO public.ged_document_links(document_id,entity_type,entity_id,link_role,created_by)
      SELECT document_id,'PIECE_TECHNIQUE_VERSION',$1,'PLAN_CLIENT',1 FROM public.ged_document_links WHERE entity_id='901' AND link_role='PORTAL_SOL29' LIMIT 1`,[plan.id])

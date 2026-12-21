@@ -1,5 +1,13 @@
 # Database Patches
 
+## Programme ponctuel
+
+Appliquer `20261221_programme_ponctuel.sql` après les migrations des plans clients et avant l’API associée au [parcours de finalisation](production/finalisation-pt.md). Le patch ajoute une colonne texte facultative de 60 caractères à `pieces_techniques_operations` et à `of_operations`. Il ne recopie aucune valeur historique et ne modifie aucun droit.
+
+Vérifier la sauvegarde restaurable et exécuter `support/20261221_programme_ponctuel.preflight.sql` sur la cible. Relever les tailles et propriétaires des deux tables. Contrôler tout champ préexistant avant de poursuivre. Prévoir une fenêtre calme pour deux verrous exclusifs, avec attente limitée à quatre secondes par verrou. Lancer ensuite `support/20261221_programme_ponctuel.verify.sql`. Sur copie isolée, tester la création d’un OF à partir d’une gamme avec les deux numéros, puis le cas sans programme ponctuel.
+
+En cas de repli, revenir à l’API et au Web antérieurs en conservant les colonnes compatibles. Le script manuel `support/20261221_programme_ponctuel.rollback.sql` est réservé au cas où les deux colonnes viennent de cette migration et où aucune saisie n’a eu lieu. Il prend des verrous exclusifs et refuse de supprimer les colonnes renseignées.
+
 ## Retour de barre après débit
 
 Le patch `20261219_material_bar_transfer_identity.sql` précède la mise à disposition du retour matière. Le déclencheur de protection de l’identité compare en texte les références documentaires des écritures de transfert avec l’identifiant UUID du mouvement. Il conserve les trois contrôles de rapprochement. Aucun changement de données, de droits, de colonne ou d’index.

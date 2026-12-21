@@ -1,3 +1,4 @@
+import { OPERATION_IDENTITY_SQL, OPERATION_IDENTITY_JOINS, phaseIdentity } from "./operation-identity.sql";
 import { individualOperationConflict } from "./machining-series.repository"
 import { WORKSHOP_INSTRUCTION_JOINS } from "./workshop-instructions.sql";
 import type { CutPlan } from '../domain/of-cut-plan';
@@ -3069,6 +3070,10 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
     type_operation: string | null;
     consignes: string | null;
     numero_programme: string | null;
+    programme_ponctuel: string | null;
+    plan_reference: string | null;
+    indice_externe: string | null;
+    designation_piece: string | null;
     active_revision: boolean;
     declared_good: number | null;
     declared_processed: number | null;
@@ -3113,7 +3118,8 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
         op.of_id::text AS of_id,
         op.phase::int AS phase,
         op.designation,
-        workshop.kind AS type_operation, workshop.instruction AS consignes, workshop.program AS numero_programme,
+        ${OPERATION_IDENTITY_SQL},
+        workshop.kind AS type_operation, workshop.instruction AS consignes, workshop.program AS numero_programme, workshop.ponctuel AS programme_ponctuel,
         (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE')) AS active_revision,
         declaration.good AS declared_good,
         declaration.processed AS declared_processed,
@@ -3150,6 +3156,7 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
       FROM of_operations op
       JOIN ordres_fabrication o ON o.id = op.of_id
       LEFT JOIN public.pieces_techniques_operations source ON source.id=op.source_piece_operation_id
+      ${OPERATION_IDENTITY_JOINS}
       ${WORKSHOP_INSTRUCTION_JOINS}
       LEFT JOIN LATERAL (
         SELECT sum(qty_good)::float8 AS good, sum(qty_good+qty_scrap+qty_rework+qty_pending_control)::float8 AS processed
@@ -3189,6 +3196,8 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
     type_operation: row.type_operation,
     consignes: row.consignes,
     numero_programme: row.numero_programme,
+    ...phaseIdentity(row),
+    programme_ponctuel: row.programme_ponctuel,
     active_revision: row.active_revision,
     declared_good: row.declared_good,
     declared_processed: row.declared_processed,

@@ -140,6 +140,7 @@ WITH operation_rows AS (
 ), tasks AS (SELECT * FROM operation_rows UNION ALL
  SELECT * FROM legacy_program_rows UNION ALL SELECT * FROM version_program_rows), filtered AS (
 SELECT tasks.*,owner.client_id,customer.company_name AS client_name,
+  COALESCE(NULLIF(btrim(to_jsonb(customer)->>'client_code'), ''), NULLIF(btrim(to_jsonb(customer)->>'code_client'), '')) AS client_code,
   (to_jsonb(customer)->>'planning_dependency_current_pct')::float8 AS client_dependency_current_pct,
   (to_jsonb(customer)->>'planning_dependency_target_pct')::float8 AS client_dependency_target_pct,
   (SELECT max(addition.created_at) FROM public.production_recovery_consolidation_additions addition
@@ -164,9 +165,9 @@ SELECT tasks.*,owner.client_id,customer.company_name AS client_name,
   AND (NOT $15::boolean OR committed_start IS NOT NULL OR tasks.id=ANY($8::text[]))
   AND ($11::text[] IS NULL OR resource_id=ANY($11::text[]) OR tasks.id=ANY($8::text[])
     OR (committed_start IS NULL AND forecast_resource_ids && $11::text[]))
- AND ($9::text IS NULL OR $9='all' OR ($9='backlog' AND committed_start IS NULL)
+ AND ($9::text IS NULL OR $9 IN ('all','board') OR ($9='backlog' AND committed_start IS NULL)
       OR ($9='placed' AND (committed_start IS NOT NULL OR forecast_start IS NOT NULL)))
-  AND (($14::boolean AND tasks.of_id=$3) OR $9='backlog' OR tasks.id=ANY($8::text[]) OR COALESCE(forecast_start,committed_start) IS NULL OR
+  AND (($14::boolean AND tasks.of_id=$3) OR $9='backlog' OR ($9='board' AND committed_start IS NULL) OR tasks.id=ANY($8::text[]) OR COALESCE(forecast_start,committed_start) IS NULL OR
       (committed_start<$2::timestamptz AND committed_end>$1::timestamptz) OR
       (forecast_start<$2::timestamptz AND forecast_end>$1::timestamptz))
 )
@@ -188,7 +189,7 @@ export function taskFromRow(row: Row, observations: DurationObservation[] = []):
   const committed = interval(row.committed_start,row.committed_end);
   return { id:String(row.id),source:row.source as CentralTask["source"],operationId:str(row.operation_id),
     programmingId:str(row.programming_id),ofId:row.of_id == null ? null : num(row.of_id),orderId:row.order_id == null ? null : num(row.order_id),clientId:str(row.client_id),
-    clientName:str(row.client_name),clientColor:resolvePlanningClientColor(str(row.client_id),str(row.client_name),str(row.client_color)),cycleStartedAt:instant(row.cycle_started_at),
+    clientCode:str(row.client_code),clientColor:resolvePlanningClientColor(str(row.client_id),str(row.client_name),str(row.client_color)),cycleStartedAt:instant(row.cycle_started_at),
     ofNumber:str(row.of_number),reference:String(row.reference),revision:str(row.revision),label:String(row.label),
     planReference:str(plan_reference),pieceIndex:str(piece_index),pieceDesignation:str(piece_designation),
     programNumber:str(row.program_number),
@@ -453,8 +454,9 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
       task.operationType = "SOUS_TRAITANCE";
   }
   const resources = await readCentralResources(tx,query.from,query.to,query.includeResourceAvailability);
+  const calendars = new Map(resources.map(resource => [resource.id, resource.calendarConfigured]));
   for (const task of tasks) if (task.view!=='external' && task.eligibleResourceIds.length &&
-    task.eligibleResourceIds.every(id=>resources.find(resource=>resource.id===id)?.calendarConfigured!==true)) {
+    task.eligibleResourceIds.every(id=>calendars.get(id)!==true)) {
     const issue={code:"RESOURCE_CALENDAR_MISSING",message:`Aucun calendrier de travail actif pour ${task.label}. Configurez les horaires de l’atelier ou de la ressource.`,actionPath:"/administration/erp-settings?setup=workshop"};
     task.resourceIssues=[...(task.resourceIssues??[]),issue];task.blockers.push(issue.message);
   }
@@ -476,7 +478,7 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
     task.machiningSeries = phase
     task.version = createHash("sha256").update(task.version + JSON.stringify(phase)).digest("hex")
   }
-  if (query.placement === "placed") {
+  if (query.placement === "placed" || query.placement === "board") {
     const placed = tasks.filter(task => task.source === "OPERATION" && task.committed && task.ofId !== null);
     const confirmations = await readScheduleConfirmationStates(tx, [...new Set(placed.map(task => task.ofId!))]);
     const pending = new Set((await tx.query<{ id:number }>(`

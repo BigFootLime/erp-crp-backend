@@ -476,4 +476,26 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
     try {await expect(applyCentralSimulation(s.id,s.revision,audit(),randomUUID())).rejects.toMatchObject({code:"PLANNING_ACTIVATION_REQUIRED"});}
     finally {await pool.query("UPDATE public.planning_central_settings SET activation='COMMIT'");}
   });
+  it("charge la file et le tableau ensemble avec les codes, et valide deux placements en une fois",async()=>{
+    const f=await operationFixture(undefined,undefined,true);
+    await pool.query("UPDATE public.ordres_fabrication SET client_id='901' WHERE id=$1",[f.of]);
+    const read=(placement:'board'|'placed'|'backlog')=>readCentralSnapshot({from,to,of_id:f.of,limit:30,placement,include_coverage:false});
+    const board=await read('board');
+    const changes=f.operations.slice(0,2).map((id,i)=>{
+      const task=board.tasks.find(t=>t.id==='op:'+id)!;
+      expect(task.clientCode).toBe('E2E-CLIENT-901');
+      expect(task).not.toHaveProperty('clientName');
+      return {taskId:task.id,expectedVersion:task.version,earliestStart:i?'2026-09-08T08:00:00.000Z':from,resourceIds:['machine:'+f.machine]};
+    });
+    const batch=await createCentralSimulation({revision:board.revision,from,to,preserveCommitted:true,limitToRequestedTasks:true,
+      manualPlacement:true,changes},audit(),randomUUID());
+    expect(batch.result.feasible,JSON.stringify(batch.result.conflicts)).toBe(true);
+    expect(batch.result.changes).toHaveLength(2);
+    expect((await read('board')).tasks.filter(t=>t.committed)).toHaveLength(0);
+    await applyCentralSimulation(batch.id,batch.revision,audit(),randomUUID());
+    const next=await read('board'), placed=await read('placed'), backlog=await read('backlog');
+    expect(next.tasks.filter(t=>t.committed)).toHaveLength(2);
+    expect(backlog.tasks.length).toBeGreaterThan(0);
+    expect(next.tasks.map(t=>t.id).sort()).toEqual([...new Set([...placed.tasks,...backlog.tasks].map(t=>t.id))].sort());
+  },30000);
 });
