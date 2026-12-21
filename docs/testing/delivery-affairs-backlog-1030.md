@@ -1,5 +1,11 @@
 # Common acceptance: delivery affairs
 
+## Partial preparation while production is open
+
+The isolated production workbench test covers one released unit reserved for 40 ordered. In `WAITING_STOCK` or `PARTIALLY_AVAILABLE`, the physical reservation can be prepared from DELIVERY or from stock reserved in FREE. The ready-to-ship panel still requires DELIVERY. An expired lot, an assembly location, a disabled outbound location or a pending technical hold prevents this exception. A READY BL holds the unit without reducing the 40 outstanding. No production or technical status is rewritten.
+
+## Broader scenarios
+
 Prepared, NOT RUN: user requested one combined métier/UI recipe after the full flow.
 
 - Create an article allocation without reservations: visible with client name/code, customer PO, affair, requested quantity and zero reserved/shipped.

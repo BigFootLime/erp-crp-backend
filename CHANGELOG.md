@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.94 · 21 décembre 2026
+
+- Livraisons · Une production encore ouverte ne masque plus les lots libérés et réservés pour un départ partiel. La liste des affaires et le panier vérifient le stock physique, les dates de validité et la possibilité de sortie. Aucun changement de schéma.
+
 ## 2.1.93 · 21 décembre 2026
 
 - Livraisons (#1829) · Le nouveau BL client v5 fige les informations de chaque ligne à l’expédition. Le document complet est transmis à la GED et réutilisé après contrôle des empreintes. Les éditions antérieures et les livraisons directes intersociétés conservent leur rendu.

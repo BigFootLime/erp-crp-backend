@@ -1,4 +1,4 @@
-import { completedDeliveryLine, noOpenDeliveryProduction, WITHDRAWN_URGENT_RESERVATION_SQL } from "./urgent-reservation.sql";
+import { completedDeliveryLine, noOpenDeliveryProduction, partialDeliveryReservation } from "./urgent-reservation.sql";
 import pool from "../../../config/database";
 import { deliveryContractGroupKey } from "../domain/delivery-contract-boundary";
 import type { DeliveryAffairsQuery } from "../validators/delivery-affairs.validators";
@@ -57,11 +57,16 @@ WITH sources AS (
   FROM sources source
   LEFT JOIN LATERAL (
     SELECT sum(greatest(r.qty_reserved-r.qty_consumed,0)) AS reserved_qty,
-      sum(greatest(r.qty_reserved-r.qty_consumed-r.qty_prepared,0)) FILTER(WHERE source.delivery_readiness_state <> 'WAITING_STOCK' OR ${WITHDRAWN_URGENT_RESERVATION_SQL}) AS available_qty,
+      sum(r.available) AS available_qty,
       jsonb_agg(r.id::text ORDER BY r.created_at,r.id)
-        FILTER(WHERE r.qty_reserved>r.qty_consumed+r.qty_prepared AND (source.delivery_readiness_state <> 'WAITING_STOCK' OR ${WITHDRAWN_URGENT_RESERVATION_SQL})) AS preparable_reservation_ids
-    FROM public.stock_reservations r WHERE r.commande_ligne_affaire_allocation_id=source.id
-      AND r.livraison_affaire_id=source.livraison_affaire_id AND r.status='ACTIVE'
+        FILTER(WHERE r.available>0) AS preparable_reservation_ids
+    FROM (
+      SELECT r.id,r.created_at,r.qty_reserved,r.qty_consumed,
+        CASE WHEN source.delivery_readiness_state='READY_FOR_BL' OR ${partialDeliveryReservation("source")}
+          THEN greatest(r.qty_reserved-r.qty_consumed-r.qty_prepared,0) ELSE 0 END AS available
+      FROM public.stock_reservations r WHERE r.commande_ligne_affaire_allocation_id=source.id
+        AND r.livraison_affaire_id=source.livraison_affaire_id AND r.status='ACTIVE'
+    ) r
   ) reservations ON true
   LEFT JOIN LATERAL (
     SELECT sum(item.quantite) FILTER(WHERE bl.statut IN('SHIPPED','DELIVERED')) AS shipped_qty,
@@ -126,11 +131,11 @@ export async function repoListDeliveryAffairs(query: DeliveryAffairsQuery) {
             unit: item.unit, ar_due_date: item.ar_due_date, requested_due_date: item.requested_due_date,
             requested_qty: Number(item.qty_ordered), reserved_qty: Number(item.reserved_qty), available_qty: Number(item.available_qty),
             prepared_qty: Number(item.prepared_qty), shipped_qty: Number(item.shipped_qty), remaining_qty: Number(item.remaining_qty),
-            delivery_state: item.delivery_state, delivery_readiness_state: item.delivery_readiness_state === 'WAITING_STOCK' && item.available_qty > 0 ? 'READY_FOR_BL' : item.delivery_readiness_state,
+            delivery_state: item.delivery_state, delivery_readiness_state: item.available_qty > 0 ? 'READY_FOR_BL' : item.delivery_readiness_state,
             contract_group_key: deliveryContractGroupKey({ commande_id: String(item.commande_id), client_id: item.client_id,
                 contract_id: item.contract_id, order_type: item.order_type }), contract_reference: item.contract_reference,
             preparable_reservation_ids: item.preparable_reservation_ids,
-            can_prepare: (item.delivery_readiness_state === 'READY_FOR_BL' || item.delivery_readiness_state === 'WAITING_STOCK') && item.remaining_qty > 0 && item.available_qty > 0,
+            can_prepare: item.remaining_qty > 0 && item.available_qty > 0,
         })), total: row.total, page: query.page, pageSize: query.pageSize, as_of: row.as_of,
         quantity_basis: 'SHIPPED_OR_DELIVERED_BL_ALLOCATIONS' as const, ar_basis: 'IMMUTABLE_SENT_AR' as const };
 }

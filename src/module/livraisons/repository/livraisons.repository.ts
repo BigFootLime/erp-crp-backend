@@ -1,6 +1,6 @@
 import { matchManualOrderReservation } from "./manual-order-reservation.repository"
 import { executionSources } from "../../commande-client/repository/commande-client-execution.sql"
-import { completedDeliveryLine, noOpenDeliveryProduction, WITHDRAWN_URGENT_RESERVATION_SQL } from "./urgent-reservation.sql"
+import { completedDeliveryLine, noOpenDeliveryProduction, partialDeliveryReservation, physicalDeliveryReservation } from "./urgent-reservation.sql"
 import { stockLotTraceReferenceValuesSql } from "../../../shared/provenance/stock-lot-trace.sql";
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -2235,8 +2235,8 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
       AND ${completedDeliveryLine("cc")}
     ) OR (
       af.delivery_readiness_state = 'WAITING_STOCK'
-      AND (${WITHDRAWN_URGENT_RESERVATION_SQL} OR ${noOpenDeliveryProduction("cc")})
-    ))`,
+      AND ${noOpenDeliveryProduction("cc")}
+    ) OR ${partialDeliveryReservation("af")})`,
   ]
   const values: unknown[] = []
   const push = (value: unknown) => {
@@ -2247,20 +2247,7 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
   if (filters.delivery_lane_only) {
     // Limit the ready-to-ship panel before COUNT and pagination. The manual
     // preparation cart still supports an explicit stock recovery workflow.
-    where.push(`r.bon_livraison_ligne_id IS NULL AND l.lot_status = 'LIBERE'
-      AND (r.expires_at IS NULL OR r.expires_at > now())
-      AND EXISTS (
-        SELECT 1 FROM public.stock_lane_locations lane
-        JOIN public.emplacements slot ON slot.location_id=lane.location_id
-        JOIN public.magasins store ON store.id=slot.magasin_id
-        JOIN public.stock_levels level ON level.location_id=lane.location_id AND level.id=r.stock_level_id
-        JOIN public.stock_batches batch ON batch.stock_level_id=level.id AND batch.id=r.stock_batch_id
-        WHERE lane.location_id=r.location_id AND lane.lane='DELIVERY'
-          AND slot.is_active AND store.is_active AND slot.allow_outbound AND NOT slot.is_scrap
-          AND slot.location_type='STORAGE' AND level.article_id=r.article_id AND batch.lot_id=r.lot_id
-          AND LEAST(batch.qty_total,batch.qty_reserved,level.qty_total,level.qty_reserved)
-            >= r.qty_reserved-r.qty_consumed-r.qty_prepared
-      )`)
+    where.push(physicalDeliveryReservation(true))
   }
   if (filters.manual_commande_ligne_id) {
     // Match the untouched order holds that a manual line can reuse in full.
