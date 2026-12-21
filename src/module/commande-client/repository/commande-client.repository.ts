@@ -86,9 +86,7 @@ import {
 import {
   assertOrderManufacturingPlanned,
 } from "./commande-ar-readiness.repository";
-import {
-  allocateCompatibleStock,
-} from "../domain/stock-scope-allocation";
+import {allocatePlans,checkOrderPlans,readAllowances,type Allowance} from "../domain/plan-allocation";
 import {
   commandeArticleEligibleSql,
   commandeArticleEligibilityError,
@@ -728,7 +726,6 @@ async function ensureOfficialPieceFromPreparatory(
       pieceVersion: 1,
       planReference: typeof payload.plan_reference === "string" ? payload.plan_reference : null,
       externalIndex: typeof payload.indice_externe === "string" ? payload.indice_externe : null,
-      internalVersion: 1,
     }));
   }
 
@@ -779,36 +776,28 @@ async function ensureOfficialPieceFromPreparatory(
       WHERE piece_technique_id = $1::uuid
         AND COALESCE(indice_externe_original, indice) = $2
         AND statut = 'BROUILLON'
-      ORDER BY version_interne DESC NULLS LAST, created_at DESC
+      ORDER BY created_at DESC
       LIMIT 1`,
     [officialPieceId, externalIndex]
   );
   if (!existingDraft.rows[0]) {
-    const nextVersion = await db.query<{ version_interne: number }>(
-      `SELECT COALESCE(max(version_interne), 0)::int + 1 AS version_interne
-         FROM public.piece_technique_versions
-        WHERE piece_technique_id = $1::uuid`,
-      [officialPieceId]
-    );
-    const internalVersion = nextVersion.rows[0]?.version_interne ?? 1;
     await db.query(
       `INSERT INTO public.piece_technique_versions (
          piece_technique_id, indice, plan_reference,
          indice_externe_original, indice_externe_normalise,
-         version_interne, code_metier, statut, is_current,
+         code_metier, statut, is_current,
          raison_changement, motif_modification, matiere_prevue,
          commentaire_revision, created_by, updated_by
        ) VALUES (
          $1::uuid, $2::text, $3::text, $2::text, upper(regexp_replace($2::text, '[^A-Za-z0-9]+', '', 'g')),
-         $4::integer, concat($3::text, '-', $2::text, '-R', lpad(($4::integer)::text, 2, '0')),
+         concat($3::text, '-', $2::text),
          'BROUILLON', false, 'Import depuis devis', 'Import depuis devis',
-         $5, $6, NULL, NULL
+         $4, $5, NULL, NULL
        )`,
       [
         officialPieceId,
         externalIndex,
         planReference,
-        internalVersion,
         typeof structuredMaterial === "string"
           ? structuredMaterial
           : typeof payload.matiere === "string"
@@ -1843,7 +1832,6 @@ async function insertCommandeLignes(
           WHERE piece_technique_id = $1::uuid
           ORDER BY
             CASE statut WHEN 'BROUILLON' THEN 0 WHEN 'EN_VALIDATION' THEN 1 WHEN 'APPLICABLE' THEN 2 ELSE 3 END,
-            version_interne DESC NULLS LAST,
             created_at DESC
           LIMIT 1`,
         [resolved.piece_technique_id]
@@ -3854,6 +3842,7 @@ export async function repoGenerateAffairesFromOrderTx(
             livraison_affaire_by_line: stockAffairByLine,
             user_id: audit.user_id,
             analysis_lines: stockAnalysis.lines,
+            plan_quantities: body.plan_quantities,
             quantities_by_line: quantitiesToReserve,
           })
         )
@@ -4389,7 +4378,7 @@ async function selectCommandeLineRefs(db: PoolClient, commandeId: number): Promi
         COALESCE(a.code, legacy.article_code, cl.code_piece) AS article_code,
         COALESCE(a.designation, legacy.article_designation, cl.designation) AS article_designation,
         COALESCE(cl.piece_technique_id::text, a.piece_technique_id::text, legacy.piece_technique_id) AS piece_technique_id,
-        cl.piece_technique_version_id::text AS piece_technique_version_id,
+        version.id::text AS piece_technique_version_id,
         version.statut AS piece_technique_version_status,
         (version.statut = 'APPLICABLE' AND (version.date_effet IS NULL OR version.date_effet <= CURRENT_DATE)) AS piece_technique_version_effective,
         COALESCE(pt.code_piece, legacy.piece_code) AS piece_code,
@@ -4402,7 +4391,10 @@ async function selectCommandeLineRefs(db: PoolClient, commandeId: number): Promi
       FROM commande_ligne cl
       LEFT JOIN public.articles a ON a.id = cl.article_id
       LEFT JOIN public.pieces_techniques pt ON pt.id = COALESCE(cl.piece_technique_id, a.piece_technique_id)
-      LEFT JOIN public.piece_technique_versions version ON version.id = cl.piece_technique_version_id
+      LEFT JOIN public.piece_technique_versions version ON version.id = COALESCE(cl.piece_technique_version_id,
+        (SELECT pv.id FROM public.piece_technique_versions pv WHERE pv.piece_technique_id=pt.id AND pv.statut='APPLICABLE'
+         AND EXISTS(SELECT 1 FROM public.piece_technique_versions i WHERE i.piece_technique_id=pt.id AND i.client_plan_import)
+         LIMIT 1))
       LEFT JOIN LATERAL (
         SELECT
           a.id::text AS article_id,
@@ -4511,6 +4503,7 @@ async function loadAvailableQtyByArticle(db: PoolClient, params: {
 type StockAvailabilityStatus = "FULL" | "PARTIAL" | "NONE";
 
 export type CommandeStockAnalysisLine = {
+  plan_grants?: Array<{id:string;revision:number;label:string;quantity:number;lot:string|null;date:string}>;
   commande_ligne_id: number;
   code_piece: string | null;
   article_id: string | null;
@@ -4623,8 +4616,10 @@ async function computeCommandeStockAnalysis(db: PoolClient, params: {
   assembly_feature_enabled: boolean;
 }): Promise<CommandeStockAnalysis> {
   const refs = await selectCommandeLineRefs(db, params.commande_id);
+  await checkOrderPlans(db,params.commande_id)
   const ownedCoverage = await readFullyReservedCommandeCoverage(db, params.commande_id, refs);
   const candidates=await loadScopedDeliveryStockCandidates(db,Array.from(new Set(refs.map(r=>r.article_id).filter((id):id is string=>!!id))));
+  if(!ownedCoverage)await readAllowances(db,params.commande_id,candidates);
   const allocations=ownedCoverage ? refs.map(ref => {
     const owned = ownedCoverage.get(ref.commande_ligne_id)!;
     const quantity = Number(ref.qty_ordered);
@@ -4632,7 +4627,7 @@ async function computeCommandeStockAnalysis(db: PoolClient, params: {
       new_available_qty: owned.new_qty, new_used_qty: owned.new_qty,
       available_qty: quantity, available_used_qty: quantity, shortage_qty: 0,
       proposed_production_qty: 0, status: 'FULL' as const };
-  }) : allocateCompatibleStock(refs.map(ref=>({...ref,qty_ordered:Number(ref.qty_ordered)})),candidates);
+  }) : allocatePlans(refs.map(ref=>({...ref,qty_ordered:Number(ref.qty_ordered)})),candidates).map(x=>x.summary);
 
   const ledger = createAssemblyPlanningLedger();
   const lines: CommandeStockAnalysisLine[] = [];
@@ -4689,6 +4684,8 @@ async function computeCommandeStockAnalysis(db: PoolClient, params: {
 }
 
 type ScopedDeliveryStockCandidate = {
+  plan_label?:string;
+  allowances?:Allowance[];
   article_id: string;
   piece_technique_version_id: string | null;
   compatible_version_ids: string[];
@@ -4702,11 +4699,6 @@ type ScopedDeliveryStockCandidate = {
   qty_available: number;
 };
 
-type PlannedDeliveryAllocation = ScopedDeliveryStockCandidate & {
-  commande_ligne_id: number;
-  quantity: number;
-};
-
 async function loadScopedDeliveryStockCandidates(
   db: PoolClient,
   articleIds: string[]
@@ -4717,6 +4709,7 @@ async function loadScopedDeliveryStockCandidates(
       SELECT
         availability.article_id::text AS article_id,
         lot.piece_technique_version_id::text AS piece_technique_version_id,
+        (SELECT concat_ws(' · ',v.indice,'V'||v.plan_version,lot.lot_code) FROM public.piece_technique_versions v WHERE v.id=lot.piece_technique_version_id) AS plan_label,
         ARRAY(SELECT compatibility.target_version_id::text FROM public.v_technical_stock_compatibility_832 compatibility WHERE compatibility.stock_version_id=lot.piece_technique_version_id) AS compatible_version_ids,
         CASE
           WHEN lot.origin_stock_scope = 'OLD' THEN 'OLD'
@@ -5052,57 +5045,10 @@ export async function createInternalContractDraft(
   return commandeId;
 }
 
-function planDeliveryAllocations(
-  analysisLines: CommandeStockAnalysisLine[],
-  quantitiesByLine: ReadonlyMap<number, number>,
-  candidates: ScopedDeliveryStockCandidate[]
-): PlannedDeliveryAllocation[] {
-  const remainingByCandidate = new Map<number, number>(
-    candidates.map((candidate, index) => [index, candidate.qty_available])
-  );
-  const planned: PlannedDeliveryAllocation[] = [];
-
-  for (const line of analysisLines) {
-    let remaining = Number(quantitiesByLine.get(line.commande_ligne_id) ?? 0);
-    if (remaining <= 1e-9) continue;
-    if (!line.article_id) {
-      throw new HttpError(
-        409,
-        "DELIVERY_ARTICLE_REQUIRED",
-        `La ligne ${line.commande_ligne_id} n'est rattachée à aucun article stockable.`
-      );
-    }
-
-    for (let index = 0; index < candidates.length && remaining > 1e-9; index += 1) {
-      const candidate = candidates[index];
-      if (!candidate || candidate.article_id !== line.article_id) continue;
-      if (
-        line.piece_technique_version_id
-        && !candidate.compatible_version_ids.includes(line.piece_technique_version_id)
-      ) continue;
-      const available = Number(remainingByCandidate.get(index) ?? 0);
-      if (available <= 1e-9) continue;
-      const quantity = Math.min(remaining, available);
-      planned.push({ ...candidate, commande_ligne_id: line.commande_ligne_id, quantity });
-      remainingByCandidate.set(index, available - quantity);
-      remaining -= quantity;
-    }
-
-    if (remaining > 1e-9) {
-      throw new HttpError(
-        409,
-        "STOCK_POSITION_NOT_DELIVERABLE",
-        `Le stock OLD/NEW de la ligne ${line.commande_ligne_id} n'est plus entièrement réservable. Relancez l'analyse.`
-      );
-    }
-  }
-
-  return planned;
-}
-
 export async function reserveCommandeStockForLaterDelivery(
   db: PoolClient,
   params: {
+    plan_quantities?:Record<string,number>;
     commande_id: number;
     livraison_affaire_id: number;
     user_id: number;
@@ -5125,7 +5071,12 @@ export async function reserveCommandeStockForLaterDelivery(
     )
   );
   const candidates = await loadScopedDeliveryStockCandidates(db, articleIds);
-  const allocations = planDeliveryAllocations(params.analysis_lines, positiveQuantities, candidates);
+  await checkOrderPlans(db,params.commande_id)
+  await readAllowances(db,params.commande_id,candidates,true)
+  const requests=params.analysis_lines.filter(l=>positiveQuantities.has(l.commande_ligne_id)).map(l=>({...l,qty_ordered:positiveQuantities.get(l.commande_ligne_id)!}))
+  const planned=allocatePlans(requests,candidates,params.plan_quantities)
+  if (planned.some(p=>p.summary.shortage_qty>1e-9)) throw new HttpError(409,"STOCK_POSITION_NOT_DELIVERABLE","Répartition indisponible. Relancez le contrôle de stock.")
+  const allocations=planned.flatMap(p=>p.picks)
   const reservationIds: string[] = [];
   // Allocate across the complete stock pool once, then attach each physical reservation
   // to the matching business allocation. Two dates can draw from the same lot.
@@ -5287,6 +5238,9 @@ export async function reserveCommandeStockForLaterDelivery(
     );
     const reservationId = reservation.rows[0]?.id;
     if (!reservationId) throw new Error("Failed to reserve order stock for later delivery");
+    if(allocation.agreement_id){
+      await db.query("INSERT INTO public.plan_reservations(reservation_id,agreement_id,order_id,lot_id) VALUES($1,$2,$3,$4)",[reservationId,allocation.agreement_id,params.commande_id,allocation.lot_id])
+    }
     reservationIds.push(reservationId);
   }
 
@@ -5669,7 +5623,8 @@ async function buildNativeRemainderPlanTx(db: PoolClient, commandeId: number): P
   );
   const unitByLine = new Map(units.rows.map((unit) => [unit.id, unit] as const));
   const candidates = await loadScopedDeliveryStockCandidates(db, [...new Set(remainders.map((line) => line.article_id).filter((id): id is string => Boolean(id)))]);
-  const stock = allocateCompatibleStock(remainders, candidates);
+  await readAllowances(db,commandeId,candidates)
+  const stock = allocatePlans(remainders,candidates).map(p=>p.summary);
   const lines: NativeRemainderLine[] = [];
   for (let index = 0; index < remainders.length; index += 1) {
     const ref = remainders[index]!;

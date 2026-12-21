@@ -20,9 +20,9 @@ export const CONSULTATION_TECHNICAL_SQL = `WITH ${PURCHASE_OF_ORIGIN_CTES}, reci
   FROM recipients r JOIN public.ordres_fabrication o ON o.id=r.of_id
   LEFT JOIN public.pieces_techniques pt ON pt.id=o.piece_technique_id
 ), sources AS (
-  SELECT d.*,v.indice,v.version_interne,v.plan_reference,to_jsonb(v) AS version_state,
+  SELECT d.*,v.indice,v.plan_version,v.plan_reference,to_jsonb(v) AS version_state,
     CASE WHEN d.manufacturing_sha256 IS NOT NULL THEN d.technical_snapshot->'version'
-      ELSE jsonb_build_object('plan_reference',v.plan_reference,'indice_externe',v.indice,'version_interne',v.version_interne) END AS selected_version,
+      ELSE jsonb_build_object('plan_reference',v.plan_reference,'indice_externe',v.indice,'plan_version',v.plan_version) END AS selected_version,
     COALESCE((SELECT jsonb_agg(jsonb_build_object('code',q.document_type_code,'label',q.document_type_label,'policy',q.policy)
       ORDER BY q.document_type_code) FROM public.piece_version_document_requirements q
       WHERE q.piece_technique_version_id=d.version_id AND q.policy<>'NONE'
@@ -36,7 +36,7 @@ export const CONSULTATION_TECHNICAL_SQL = `WITH ${PURCHASE_OF_ORIGIN_CTES}, reci
   FROM dossier d LEFT JOIN public.piece_technique_versions v ON v.id=d.version_id
 ) SELECT line_id::text,of_id::int,of_code,piece_technique_id::text,piece_code,designation,version_id::text,
   selected_version->>'plan_reference' AS plan_reference,selected_version->>'indice_externe' AS external_index,
-  NULLIF(selected_version->>'version_interne','')::int AS internal_version,critical,required_documents,
+  NULLIF(selected_version->>'plan_version','') AS plan_version,critical,required_documents,
   manufacturing_sha256,
   CASE WHEN manufacturing_sha256 IS NULL THEN jsonb_build_object('version',version_state,
     'preparation',technical_preparation,'documents',draft_document_state) ELSE NULL END AS draft_state

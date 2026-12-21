@@ -1,3 +1,4 @@
+import {generatePieceTechniqueBusinessCode} from "../../../shared/codes/code-generator.service";
 import crypto from "node:crypto";
 
 import pool from "../../../config/database";
@@ -33,6 +34,9 @@ export async function repoCreateQuickTechnicalPiece(
   const requestHash = crypto.createHash("sha256").update(JSON.stringify(body)).digest("hex");
   try {
     await client.query("BEGIN");
+    const planReference = body.plan_reference?.trim() || body.reference;
+    const pieceCode = await generatePieceTechniqueBusinessCode(client,{clientId:body.client_id,planReference,indiceExterne:body.indice_client})
+      + (body.plan_version ? "-V"+body.plan_version.toUpperCase() : "");
     await client.query(
       "SELECT pg_advisory_xact_lock(hashtext('commande-quick-piece'), hashtext($1))",
       [idempotencyKey]
@@ -83,7 +87,7 @@ export async function repoCreateQuickTechnicalPiece(
           AND upper(trim(code_piece)) = upper(trim($2))
           AND parent_piece_technique_id IS NULL
         LIMIT 1`,
-      [body.client_id, body.reference]
+      [body.client_id, pieceCode]
     );
     if (duplicate.rows[0]) {
       throw new HttpError(
@@ -117,22 +121,21 @@ export async function repoCreateQuickTechnicalPiece(
          $6, false
        )
        RETURNING updated_at::text AS updated_at`,
-      [pieceId, body.client_id, audit.user_id, body.designation, body.reference, clientRow.rows[0].company_name, 0]
+      [pieceId, body.client_id, audit.user_id, body.designation, pieceCode, clientRow.rows[0].company_name, 0]
     );
 
     const versionId = crypto.randomUUID();
-    const planReference = body.plan_reference?.trim() || body.reference;
     await client.query(
       `INSERT INTO public.piece_technique_versions (
          id, piece_technique_id, indice, plan_reference,
          indice_externe_original, indice_externe_normalise,
-         version_interne, code_metier, statut, is_current,
+         plan_version, sans_version, code_metier, statut, is_current,
          raison_changement, motif_modification, commentaire_revision,
          created_by, updated_by, manufacturing_mode, assembly_supply_strategy
        ) VALUES (
          $1::uuid, $2::uuid, $3::text, $4::text,
          $3::text, upper(regexp_replace($3::text, '[^A-Za-z0-9]+', '', 'g')),
-         1, concat($4::text, '-', $3::text, '-R01'), 'BROUILLON', false,
+         $8::text,$9, $10, 'BROUILLON', false,
          'Création depuis une commande client', 'Création depuis une commande client',
          jsonb_build_object('source', 'COMMANDE_REÇUE'), $5, $5, $6, $7
        )`,
@@ -144,6 +147,7 @@ export async function repoCreateQuickTechnicalPiece(
         audit.user_id,
         body.manufacturing_mode,
         body.assembly_supply_strategy,
+        body.plan_version ?? null, !!body.sans_version, pieceCode,
       ]
     );
 
@@ -174,7 +178,7 @@ export async function repoCreateQuickTechnicalPiece(
     if (!pieceRevision) throw new Error("QUICK_TECHNICAL_PIECE_REVISION_MISSING");
     await queueCreationPdfArchive(client, buildTechnicalPieceCreationSnapshotInput({
       id: pieceId,
-      code: body.reference,
+      code: pieceCode,
       designation: body.designation,
       clientId: body.client_id,
       clientName: clientRow.rows[0].company_name,
@@ -186,7 +190,7 @@ export async function repoCreateQuickTechnicalPiece(
       pieceVersion: 1,
       planReference,
       externalIndex: body.indice_client,
-      internalVersion: 1,
+      planVersion: body.plan_version ?? null,
     }));
 
     await client.query(
@@ -202,7 +206,7 @@ export async function repoCreateQuickTechnicalPiece(
       piece_technique_version_id: versionId,
       article_id: article.id,
       article_code: article.code,
-      reference: body.reference,
+      reference: pieceCode,
       indice_client: body.indice_client,
       designation: body.designation,
       technical_status: "BROUILLON",

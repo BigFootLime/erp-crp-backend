@@ -205,7 +205,7 @@ export const previewPieceTechniqueCode: RequestHandler = async (req, res, next) 
       planReference: query.plan_reference,
       indiceExterne,
     })
-    res.json({ code, authoritative: false, source: "server-preview" })
+    res.json({ code: code+(query.plan_version ? "-V"+query.plan_version.toUpperCase() : ""), authoritative: false, source: "server-preview" })
   } catch (err) {
     next(err)
   }

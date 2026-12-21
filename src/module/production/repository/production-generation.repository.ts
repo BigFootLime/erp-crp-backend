@@ -356,7 +356,7 @@ export type OfTechnicalSnapshotView = {
   current: {
     applicable_version_id: string | null;
     indice: string | null;
-    version_interne: number | null;
+    plan_version: string | null;
     date_effet: string | null;
     gamme_id: string | null;
     gamme_code: string | null;
@@ -401,7 +401,7 @@ export async function repoGetOfTechnicalSnapshot(params: { of_id: number }): Pro
   const currentRes = await pool.query<{
     version_id: string | null;
     indice: string | null;
-    version_interne: number | null;
+    plan_version: string | null;
     date_effet: string | null;
     gamme_id: string | null;
     gamme_code: string | null;
@@ -411,7 +411,7 @@ export async function repoGetOfTechnicalSnapshot(params: { of_id: number }): Pro
     `
       SELECT v.id::text AS version_id,
              v.indice,
-             v.version_interne,
+             v.plan_version,
              v.date_effet::text AS date_effet,
              g.id::text AS gamme_id,
              g.code AS gamme_code,
@@ -429,7 +429,7 @@ export async function repoGetOfTechnicalSnapshot(params: { of_id: number }): Pro
       WHERE v.piece_technique_id = $1::uuid
         AND v.statut = 'APPLICABLE'
         AND (v.date_effet IS NULL OR v.date_effet <= CURRENT_DATE)
-      ORDER BY v.date_effet DESC NULLS LAST, v.version_interne DESC NULLS LAST, v.created_at DESC
+      ORDER BY v.date_effet DESC NULLS LAST, v.created_at DESC
       LIMIT 1
     `,
     [snap.piece_technique_id]
@@ -446,7 +446,7 @@ export async function repoGetOfTechnicalSnapshot(params: { of_id: number }): Pro
     current: {
       applicable_version_id: current?.version_id ?? null,
       indice: current?.indice ?? null,
-      version_interne: current?.version_interne ?? null,
+      plan_version: current?.plan_version ?? null,
       date_effet: current?.date_effet ?? null,
       gamme_id: current?.gamme_id ?? null,
       gamme_code: current?.gamme_code ?? null,

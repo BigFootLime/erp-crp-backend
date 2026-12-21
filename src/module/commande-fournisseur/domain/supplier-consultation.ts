@@ -10,7 +10,7 @@ export type ConsultationRequestedLine={
 };
 export type ConsultationTechnicalSource={
   line_id:string;of_id:number;of_code:string;piece_technique_id:string|null;piece_code:string|null;designation:string|null;
-  version_id:string|null;plan_reference:string|null;external_index:string|null;internal_version:number|null;critical:boolean;
+  version_id:string|null;plan_reference:string|null;external_index:string|null;plan_version?:string|null;internal_version?:number|null;critical:boolean;
   required_documents:Array<{code:string;label:string;policy:string}>;
   manufacturing_frozen:boolean;manufacturing_sha256:string|null;source_sha256:string;
 };
@@ -63,7 +63,7 @@ export function supplierConsultationRequest(snapshot:ConsultationSnapshot,suppli
       ...l.requirements.map(r=>`Exigence${r.obligatoire?' obligatoire':''} : ${r.valeur||r.type}`),
       ...l.documents.map(d=>`Document attendu : ${d}`),
       ...(snapshot.technical_sources??[]).filter(s=>s.line_id===l.id).flatMap(s=>[
-        `Dossier ${s.of_code} : ${s.piece_code||'pièce à préciser'} · plan ${s.plan_reference||'à préciser'} · indice ${s.external_index||'sans indice'} · version ${s.internal_version??'à préciser'}${s.manufacturing_frozen?'':' · dossier de fabrication en préparation'}`,
+        `Dossier ${s.of_code} : ${s.piece_code||'pièce à préciser'} · plan ${s.plan_reference||'à préciser'} · indice ${s.external_index||'sans indice'} · version ${s.plan_version??'à préciser'}${s.manufacturing_frozen?'':' · dossier de fabrication en préparation'}`,
         ...s.required_documents.map(d=>`Exigence documentaire de la pièce : ${d.label} (${d.code})`),
       ]),
     ]),snapshot.delivery_address?`Livraison : ${snapshot.delivery_address}`:'',notes,

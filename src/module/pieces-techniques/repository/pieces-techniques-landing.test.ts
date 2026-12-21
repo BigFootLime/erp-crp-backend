@@ -312,11 +312,12 @@ describe("colonnes de complétude", () => {
     }
   });
 
-  it("privilégie la version applicable puis la version interne la plus récente", async () => {
+  it("privilégie la version applicable puis la dernière création", async () => {
     await repoListPieceTechniques(parse({}));
     const dataSql = captured()[1].text;
     expect(dataSql).toContain("CASE WHEN v.statut = 'APPLICABLE' THEN 0 ELSE 1 END");
-    expect(dataSql).toContain("v.version_interne DESC NULLS LAST");
+    expect(dataSql).not.toContain("v.version_interne DESC");
+    expect(dataSql).toContain("v.created_at DESC");
     expect(dataSql).toContain("v.id DESC");
     expect(dataSql).toContain("LIMIT 1");
   });

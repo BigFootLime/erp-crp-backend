@@ -251,6 +251,7 @@ describe("#227 — idempotence de création : le double clic ne crée pas deux p
     designation: "Carter aluminium",
     plan_reference: "10233",
     indice_externe: "000",
+    plan_version: "02B",
     prix_unitaire: 0,
     statut: "DRAFT",
     en_fabrication: false,

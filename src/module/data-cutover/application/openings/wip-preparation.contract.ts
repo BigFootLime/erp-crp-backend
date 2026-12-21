@@ -8,7 +8,7 @@ import type { CutoverTarget } from "./openings.contract";
 import { readWipMaterialRequirementsTx } from "../../../production/wip-material-opening/wip-material-opening.repository";
 import { assertWipOpeningTechnicalSnapshot } from "../../../production/wip-opening/wip-opening.repository";
 
-type PublishedVersion = { id: string; plan_reference: string | null; indice: string | null; version_interne: number; statut: string };
+type PublishedVersion = { id: string; plan_reference: string | null; indice: string | null; plan_version: string | null; statut: string };
 type Phase = { phase: number; designation: string | null };
 type Snapshot = { version?: { plan_reference?: string | null; indice_externe?: string | null }; operations?: Array<{ phase?: unknown; designation?: unknown }> };
 type MaterialRequirement = Awaited<ReturnType<typeof readWipMaterialRequirementsTx>>["expectedRequirements"][number] & { compatibleLots: CompatibleLot[] };
@@ -76,7 +76,7 @@ export async function readWipPreparationContextTx(tx: PoolClient, row: CutoverRo
   )).rows[0];
   if (!article?.piece_technique_id) throw new HttpError(422, "CUTOVER_WIP_ARTICLE_TECHNICAL_MISMATCH", "Rapprocher un article fabriqué relié à sa pièce technique avant de préparer cet encours.");
   const versions = (await tx.query<PublishedVersion>(
-    "SELECT id::text AS id,plan_reference,indice,version_interne,statut FROM public.piece_technique_versions WHERE piece_technique_id=$1::uuid AND statut IN ('APPLICABLE','OBSOLETE') ORDER BY version_interne DESC,id", [article.piece_technique_id]
+    "SELECT id::text AS id,plan_reference,indice,plan_version,statut FROM public.piece_technique_versions WHERE piece_technique_id=$1::uuid AND statut IN ('APPLICABLE','OBSOLETE') ORDER BY created_at DESC,id", [article.piece_technique_id]
   )).rows;
   const selectedId = chosenVersionId ?? text(row, "historicalVersionId");
   const selected = selectedId ? versions.find((version) => version.id === selectedId) : null;

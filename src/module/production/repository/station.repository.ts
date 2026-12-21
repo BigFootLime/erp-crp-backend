@@ -1117,6 +1117,8 @@ export type WorklistRow = {
   temps_total_planned: number;
   temps_total_real: number;
   of_id: number;
+  plan_alert?: string | null;
+  plan_blocked?: boolean;
   of_numero: string;
   of_statut: string;
   of_priority: string;
@@ -1183,6 +1185,7 @@ export async function repoWorklist(params: {
       SELECT op.id AS operation_id, op.phase, op.designation, op.status::text AS operation_status,
              op.temps_total_planned, op.temps_total_real, COALESCE(planned.machine_id, op.machine_id) AS machine_id,
              o.id AS of_id, o.numero AS of_numero, o.statut::text AS of_statut,
+             pa.message AS plan_alert,pa.decision<>'continue' AS plan_blocked,
              o.priority::text AS of_priority, to_char(o.date_fin_prevue, 'YYYY-MM-DD') AS date_fin_prevue,
              o.quantite_lancee, o.quantite_bonne, o.quantite_rebut,
              o.piece_technique_id, o.affaire_id, o.parent_of_id,
@@ -1191,6 +1194,7 @@ export async function repoWorklist(params: {
              ($5::boolean AND material.prepared IS NULL) AS material_preparation_required
         FROM public.of_operations op
         JOIN public.ordres_fabrication o ON o.id = op.of_id
+        LEFT JOIN public.plan_of_actions pa ON pa.of_id=o.id AND o.piece_technique_version_id IS DISTINCT FROM pa.target_id
         LEFT JOIN LATERAL (
           SELECT slot.machine_id
             FROM public.planning_events slot
@@ -1375,6 +1379,7 @@ export async function repoWorklist(params: {
     temps_total_real: num(r.temps_total_real),
     of_id: num(r.of_id),
     of_numero: r.of_numero as string,
+    plan_alert: r.plan_alert as string | null, plan_blocked: !!r.plan_blocked,
     of_statut: String(r.of_statut ?? ""),
     of_priority: String(r.of_priority ?? ""),
     date_fin_prevue: stationCalendarDate(r.date_fin_prevue),

@@ -196,7 +196,8 @@ export async function repoGetLivraisonDetail(id: string): Promise<BonLivraisonDe
       affaire_reference: string | null
       article_reference: string | null
       article_indice: string | null
-      article_version: number | null
+      article_version: string | null
+      plan_approval: string|null
       quantite_commandee: string | number | null
       quantite_restante: string | number | null
       of_numero: string | null
@@ -249,7 +250,8 @@ export async function repoGetLivraisonDetail(id: string): Promise<BonLivraisonDe
           NULLIF(applicable_version.indice, ''),
           article.plan_index::text
         ) AS article_indice,
-        COALESCE(technical_version.version_interne, applicable_version.version_interne)::int AS article_version,
+        technical_version.plan_version AS article_version,
+        (SELECT CASE WHEN g.revoked_at IS NOT NULL AND delivery.statut NOT IN ('SHIPPED','DELIVERED') THEN 'Accord retiré' ELSE 'Ancien indice autorisé le '||to_char(g.authorized_on,'DD/MM/YYYY') END FROM public.plan_reservations pr JOIN public.plan_agreements g ON g.id=pr.agreement_id WHERE pr.reservation_id=a.reservation_id) AS plan_approval,
         commande_allocation.qty_ordered AS quantite_commandee,
         ${deliveryRemainderQuantitySql} AS quantite_restante,
         COALESCE(
@@ -298,7 +300,7 @@ export async function repoGetLivraisonDetail(id: string): Promise<BonLivraisonDe
       LEFT JOIN public.piece_technique_versions technical_version
         ON technical_version.id = lot.piece_technique_version_id
       LEFT JOIN LATERAL (
-        SELECT version.plan_reference, version.indice, version.version_interne
+        SELECT version.plan_reference, version.indice, version.plan_version
         FROM public.piece_technique_versions version
         WHERE version.piece_technique_id = article.piece_technique_id
         ORDER BY
@@ -375,7 +377,7 @@ export async function repoGetLivraisonDetail(id: string): Promise<BonLivraisonDe
         affaire_reference: r.affaire_reference,
         article_reference: r.article_reference,
         article_indice: r.article_indice,
-        article_version: r.article_version,
+        article_version: r.article_version,plan_approval:r.plan_approval,
         quantite_commandee: r.quantite_commandee === null
           ? null
           : toFloat(r.quantite_commandee, "bon_livraison_ligne_allocations.quantite_commandee"),

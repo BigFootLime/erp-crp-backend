@@ -65,7 +65,7 @@ export function buildOfTraveler(source: unknown) {
       { label: "Quantité lancée", value: of.quantity },
       { label: "Pièce", value: of.reference },
       { label: "Indice client", value: of.indice },
-      { label: "Version interne", value: of.version },
+      { label: "Version du plan", value: of.version },
       { label: "Client", value: joined(of.client_code, of.client) },
     ],
     sections: [

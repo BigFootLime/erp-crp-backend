@@ -23,7 +23,7 @@ type RootOfRow = {
   designation: string | null;
   indice: string | null;
   plan_reference: string | null;
-  version_interne: string | null;
+  plan_version: string | null;
   commande_numero: string | null;
   affaire_reference: string | null;
   quantite_lancee: number;
@@ -59,7 +59,7 @@ export async function queueRootOfCreationPdf(
              o.client_id::text AS client_id,
              c.company_name AS client_name, c.client_code,
              pt.code_piece AS piece_code, pt.designation,
-             v.indice, v.plan_reference, v.version_interne::text,
+             v.indice, v.plan_reference, v.plan_version::text,
              cc.numero AS commande_numero, a.reference AS affaire_reference,
              o.quantite_lancee::float8 AS quantite_lancee,
              o.statut::text AS statut,
@@ -118,7 +118,7 @@ export async function queueRootOfCreationPdf(
           { label: "Désignation", value: root.designation },
           { label: "Référence du plan", value: root.plan_reference },
           { label: "Indice", value: root.indice },
-          { label: "Version interne", value: root.version_interne ?? (root.statut === "BROUILLON" ? "À figer en préparation" : null) },
+          { label: "Version du plan", value: root.plan_version ?? (root.statut === "BROUILLON" ? "À figer en préparation" : null) },
         ] },
         { title: "Planification", rows: [
           { label: "Début prévu", value: root.date_lancement_prevue }, { label: "Fin prévue", value: root.date_fin_prevue },

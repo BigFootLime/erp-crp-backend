@@ -7,7 +7,7 @@ describe('MD07-E Excel preparation',()=>{
   it('writes the OF identity as text and retains the print layout and blank measurements',async()=>{
     const snapshot:SelfInspectionSnapshot={of:{id:1,numero:'OF-TEST-1',quantite_lancee:50},version:{indice:'A'},
       plan:{code:'MD07-E',version:1,label:'Fiche'},characteristics:[],source_hash:'a'.repeat(64),layout_version:'MD07-E'};
-    snapshot.version={indice:'A',version_interne:5};snapshot.variation='Gauche';
+    snapshot.version={indice:'A',version_interne:99,plan_version:'5'};snapshot.variation='Gauche';
     snapshot.identity={client_code:'001',reference:'=IMPORT("x")',designation:'Plaque <test> & support',affairs:['AFF-2026-0002']};
     const bytes=await renderSelfInspectionXlsx(snapshot);
     const zip=await fromBufferPromise(bytes,{lazyEntries:true,autoClose:false});const files=new Map<string,string>();

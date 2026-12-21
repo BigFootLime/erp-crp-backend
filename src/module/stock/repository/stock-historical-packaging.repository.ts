@@ -28,7 +28,7 @@ export async function readHistoricalPackagingProposal(articleId: string, quantit
       FROM public.piece_technique_versions pv
       WHERE pv.piece_technique_id=a.piece_technique_id AND pv.statut='APPLICABLE'
         AND (pv.date_effet IS NULL OR pv.date_effet<=CURRENT_DATE)
-      ORDER BY pv.date_effet DESC NULLS LAST, pv.version_interne DESC NULLS LAST, pv.created_at DESC, pv.id DESC
+      ORDER BY pv.date_effet DESC NULLS LAST, pv.created_at DESC, pv.id DESC
       LIMIT 1
     ) v ON true
     WHERE a.id=$1::uuid AND a.is_active AND a.stock_managed

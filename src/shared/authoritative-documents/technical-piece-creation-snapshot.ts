@@ -21,6 +21,7 @@ export type TechnicalPieceCreationSnapshotInput = Readonly<{
   pieceVersion?: number | null;
   planReference?: string | null;
   externalIndex?: string | null;
+  planVersion?:string|null;
   internalVersion?: number | null;
   copiedFromCode?: string | null;
 }>;
@@ -51,10 +52,9 @@ export function buildTechnicalPieceCreationSnapshotInput(
       sections: [{
         title: "Références techniques initiales",
         rows: [
-          { label: "Version pièce", value: input.pieceVersion ?? 1 },
           { label: "Référence plan", value: input.planReference ?? null },
           { label: "Indice externe", value: input.externalIndex ?? null },
-          { label: "Version interne", value: input.internalVersion ?? null },
+          { label: "Version du plan", value: input.planVersion ?? null },
           { label: "Article lié", value: input.articleId ?? null },
           { label: "Matière / famille", value: input.familyId ?? null },
           { label: "Copie de", value: input.copiedFromCode ?? null },

@@ -70,7 +70,7 @@ export function ofDocumentTechnicalIdentity(source: OfDocumentTechnicalSource) {
     pieceDesignation: text(piece.designation) ?? text(source.snapshot.pieceDesignation),
     pieceIndice: text(version.indice_externe) ?? text(version.indice) ?? text(source.snapshot.pieceIndice),
     gammeCode: text(gamme.code) ?? text(gamme.nom) ?? text(source.snapshot.gammeCode),
-    gammeVersion: numeric(version.version_interne)?.toString() ?? text(version.version_interne) ?? text(source.snapshot.gammeVersion),
+    gammeVersion: text(version.plan_version),
   };
 }
 

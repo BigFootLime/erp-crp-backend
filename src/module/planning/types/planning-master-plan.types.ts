@@ -3,7 +3,7 @@ import type { Interval } from './planning-central.types';
 export type MasterPlanPeriod = Interval & { label: string };
 export type MasterPlanOrderSource = {
   id: number; number: string; pieceId: string; reference: string;
-  indice: string | null; version: number | null; quantity: number;
+  indice: string | null; version: string | null; quantity: number;
   good: number | null; due: string | null; status: string; taskIds: string[]; operationCount: number; forecastIssues: string[];
 };
 export type MasterPlanOrder = MasterPlanOrderSource & {

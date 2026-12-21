@@ -13,7 +13,7 @@ const ARTICLE_OPTIONS=`SELECT DISTINCT ON (COALESCE(a.root_article_id,a.id))
   JOIN LATERAL (SELECT v.id,v.indice,v.date_application,v.created_at FROM public.piece_technique_versions v
     WHERE v.piece_technique_id=a.piece_technique_id AND v.statut='APPLICABLE'
       AND (v.date_application IS NULL OR v.date_application<=CURRENT_DATE)
-    ORDER BY v.date_application DESC NULLS LAST,v.version_interne DESC,v.created_at DESC,v.id LIMIT 1) av ON true
+    ORDER BY v.date_application DESC NULLS LAST,v.created_at DESC,v.id LIMIT 1) av ON true
   WHERE a.status='VALIDE' AND a.archived_at IS NULL AND a.is_sold
     AND EXISTS(SELECT 1 FROM public.article_client_links acl WHERE acl.article_id=a.id AND acl.client_id=$1)
   ORDER BY COALESCE(a.root_article_id,a.id),av.date_application DESC NULLS LAST,av.created_at DESC,

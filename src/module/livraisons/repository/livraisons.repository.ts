@@ -55,6 +55,7 @@ import {
   stockTargetKey,
 } from "../../stock/repository/stock.repository"
 import {
+  assertPlanShipment,
   assertShipmentLots,
   readShipmentPolicy,
   prepareLivraisonInTransaction,
@@ -2170,6 +2171,8 @@ export type PreparationCartItem = {
   plan_reference: string | null
   plan_index: number | null
   article_indice?: string | null
+  article_version?: string | null
+  plan_approval?: string | null
   delai_client?: string | null
   designation: string | null
   requested_qty: number
@@ -2333,6 +2336,8 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
     plan_reference: string | null
     plan_index: number | null
     article_indice: string | null
+    article_version: string | null
+    plan_approval: string | null
     delai_client: string | null
     designation: string | null
     requested_qty: number
@@ -2375,7 +2380,10 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
         art.code AS article_code,
         applicable_version.plan_reference,
         art.plan_index::int AS plan_index,
-        applicable_version.indice AS article_indice,
+        applicable_version.indice AS article_indice,applicable_version.plan_version AS article_version,
+        (SELECT CASE WHEN g.revoked_at IS NOT NULL THEN 'Accord retiré · expédition bloquée'
+         ELSE 'Ancien indice autorisé le '||to_char(g.authorized_on,'DD/MM/YYYY') END
+         FROM public.plan_reservations p JOIN public.plan_agreements g ON g.id=p.agreement_id WHERE p.reservation_id=r.id) AS plan_approval,
         cl.delai_client::text AS delai_client,
         COALESCE(cl.designation, art.designation) AS designation,
         a.qty_ordered::float8 AS requested_qty,
@@ -2466,7 +2474,7 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
           ) AS tr_reference
       ) lot_trace ON r.lot_id IS NOT NULL
       LEFT JOIN LATERAL (
-        SELECT pv.plan_reference, pv.indice
+        SELECT pv.plan_reference, pv.indice, pv.plan_version
         FROM public.piece_technique_versions pv
         WHERE pv.piece_technique_id = COALESCE(cl.piece_technique_id, art.piece_technique_id)
         ORDER BY
@@ -2541,6 +2549,7 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
         plan_reference: row.plan_reference,
         plan_index: row.plan_index === null ? null : Number(row.plan_index),
         article_indice: row.article_indice ?? null,
+        article_version:row.article_version??null,plan_approval:row.plan_approval??null,
         delai_client: row.delai_client ?? null,
         designation: row.designation,
         requested_qty: Number(row.requested_qty),
@@ -2918,6 +2927,10 @@ async function reallocateCorrectedBatchReservations(params: {
         JOIN public.warehouses w ON w.id = loc.warehouse_id
         WHERE sl.article_id = $1::uuid
           AND sb.id <> $2::uuid
+          AND EXISTS(SELECT 1 FROM public.commande_ligne cl
+            WHERE cl.id=$3 AND (cl.piece_technique_version_id IS NULL OR EXISTS(
+              SELECT 1 FROM public.v_technical_stock_compatibility_832 c
+              WHERE c.target_version_id=cl.piece_technique_version_id AND c.stock_version_id=l.piece_technique_version_id)))
           AND COALESCE(l.lot_status, 'LIBERE') = 'LIBERE'
           AND sb.qty_total > sb.qty_reserved
           AND sl.qty_total > sl.qty_reserved + sl.qty_depreciated
@@ -2929,7 +2942,7 @@ async function reallocateCorrectedBatchReservations(params: {
           sb.id
         FOR UPDATE OF sl, sb, l
       `,
-      [source.article_id, params.stock_batch_id]
+      [source.article_id, params.stock_batch_id,source.commande_ligne_id]
     )
 
     for (const candidate of candidates.rows) {
@@ -4415,6 +4428,7 @@ export async function repoShipLivraison(params: {
       }
     }
 
+    await assertPlanShipment(db,params.bon_livraison_id)
     await assertShipmentLots(db, policy)
 
     const issuedMovementIds: string[] = []

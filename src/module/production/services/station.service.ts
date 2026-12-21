@@ -749,12 +749,12 @@ export async function svcWorklist(params: {
         // « 0 h 00 » se lit comme « instantané » et détruit la confiance.
         planned_hours: row.temps_total_planned > 0 ? row.temps_total_planned : null,
         real_hours: row.temps_total_real,
-        readiness: readiness.level,
-        readiness_headline: readiness.headline,
+        readiness: row.plan_blocked ? 'BLOCKED' : readiness.level,
+        readiness_headline: row.plan_alert || readiness.headline,
         readiness_reasons: readiness.reasons,
         qty_pending_control: row.qty_pending_control,
         ...(row.material_preparation_required ? { material_preparation_required: true } : {}),
-        work_state: row.material_preparation_required ? "BLOCKED" : row.active_by_user_id === params.station.user.id
+        work_state: row.plan_blocked || row.material_preparation_required ? "BLOCKED" : row.active_by_user_id === params.station.user.id
           ? "IN_PROGRESS"
           : row.qty_pending_control > 0
             ? "PENDING_ENTRY"

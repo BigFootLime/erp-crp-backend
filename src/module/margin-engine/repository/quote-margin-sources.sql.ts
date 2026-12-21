@@ -10,7 +10,7 @@ export const QUOTE_MARGIN_SOURCES_SQL = `
       WHERE v.piece_technique_id=COALESCE(dl.piece_technique_id,ar.piece_technique_id)
         AND v.statut<>'OBSOLETE'
       ORDER BY CASE WHEN v.statut='APPLICABLE' THEN 0 ELSE 1 END,
-        v.version_interne DESC NULLS LAST,v.created_at DESC,v.id DESC LIMIT 1
+        v.created_at DESC,v.id DESC LIMIT 1
     ) version ON true
     WHERE ($2::text='DEVIS_LINE' AND dl.id=$1::bigint) OR ($2::text='DEVIS' AND dl.devis_id=$1::bigint)
   ), dossiers AS (

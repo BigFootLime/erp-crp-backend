@@ -425,7 +425,7 @@ export async function repoStartInventorySession(
           FROM public.piece_technique_versions version
           WHERE version.piece_technique_id = piece.id
           ORDER BY (version.statut = 'APPLICABLE') DESC, version.is_current DESC,
-                   version.version_interne DESC, version.created_at DESC
+                   version.created_at DESC
           LIMIT 1
         ) article_version ON true
         WHERE availability.managed_in_stock = true
@@ -666,7 +666,7 @@ async function queryInventorySessionLines(
         FROM public.piece_technique_versions version
         WHERE version.piece_technique_id = article.piece_technique_id
         ORDER BY (version.statut = 'APPLICABLE') DESC, version.is_current DESC,
-                 version.version_interne DESC, version.created_at DESC
+                 version.created_at DESC
         LIMIT 1
       ) latest_version ON true
       LEFT JOIN LATERAL (

@@ -105,7 +105,7 @@ async function article(tx: PoolClient, id: string) {
       piece: string | null;
       version: string | null;
     }>(
-      `SELECT a.code,upper(a.unite) unit,a.piece_technique_id::text piece,v.id::text version FROM public.articles a LEFT JOIN LATERAL(SELECT id FROM public.piece_technique_versions v WHERE v.piece_technique_id=a.piece_technique_id AND v.statut='APPLICABLE' AND(v.date_application IS NULL OR v.date_application<=CURRENT_DATE) ORDER BY v.date_application DESC NULLS LAST,v.version_interne DESC,v.created_at DESC LIMIT 1)v ON true WHERE a.id=$1::uuid`,
+      `SELECT a.code,upper(a.unite) unit,a.piece_technique_id::text piece,v.id::text version FROM public.articles a LEFT JOIN LATERAL(SELECT id FROM public.piece_technique_versions v WHERE v.piece_technique_id=a.piece_technique_id AND v.statut='APPLICABLE' AND(v.date_application IS NULL OR v.date_application<=CURRENT_DATE) ORDER BY v.date_application DESC NULLS LAST,v.created_at DESC LIMIT 1)v ON true WHERE a.id=$1::uuid`,
       [id],
     )
   ).rows[0];
