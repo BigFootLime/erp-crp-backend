@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.96 · 22 décembre 2026
+
+- Création d’OF · La recherche de pièce ignore les espaces et tirets des codes et retrouve le code complet d’un article actif lié au client sélectionné. Les zéros initiaux sont conservés. Aucun changement de schéma.
+
 ## 2.1.94 · 21 décembre 2026
 
 - Livraisons · Une production encore ouverte ne masque plus les lots libérés et réservés pour un départ partiel. La liste des affaires et le panier vérifient le stock physique, les dates de validité et la possibilité de sortie. Aucun changement de schéma.

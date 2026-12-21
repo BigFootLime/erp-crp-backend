@@ -945,6 +945,32 @@ describe.skipIf(!isolated)(
       expect(Number(result.total)).toBe((result.counts as { ALL: number }).ALL);
       expect(Array.isArray(result.items)).toBe(true);
     });
+    it("matches the correct client and linked article despite separators", async () => {
+      const {repoListProductionReferencePieces: search,repoListProductionReferencePieceVersions: versions}=await import("./production-references.repository");
+      const f = await seedProductionWorkbenchFixture({draft:true});
+      const suffix = f.code.split("-").pop()!;
+      const code = "000-137 "+suffix;
+      const linked = f.code;
+      await pool.query("UPDATE public.pieces_techniques SET code_piece=$1 WHERE id=$2", [code,f.piece]);
+      const matches=async(q:string,client_id="901")=>(await search({q,client_id,limit:10})).items.map(item=>item.id);
+      expect(await matches(code)).toEqual([f.piece]);
+      expect(await matches("000137-"+suffix)).toEqual([f.piece]);
+      expect(await matches("000 137 "+suffix)).toEqual([f.piece]);
+      expect(await matches(linked.toLowerCase())).toEqual([f.piece]);
+      expect(await matches(linked.replace(/-/g,""))).toEqual([f.piece]);
+      expect(await matches(linked,"902")).toEqual([]);
+      expect(await matches("000137-"+suffix,"902")).toEqual([]);
+      expect(await matches(linked.slice(0,-1))).toEqual([]);
+      expect(await matches("Pièce de démonstration préparation intégrée")).not.toHaveLength(0);
+      expect((await versions(f.piece)).items.map(v=>v.id)).toContain(f.version);
+      const other = await seedProductionWorkbenchFixture({draft:true});
+      await pool.query("UPDATE public.pieces_techniques SET code_piece=$1 WHERE id=$2", ["000137-"+suffix,other.piece]);
+      expect((await matches("000137"+suffix)).sort()).toEqual([f.piece,other.piece].sort());
+      expect(await matches("%_")).toEqual([]);
+      expect(await matches(" - ")).not.toContain(f.piece);
+      await pool.query("UPDATE public.articles SET is_active=false WHERE id=$1", [f.article]);
+      expect(await matches(linked)).toEqual([]);
+    });
     it("evaluates real draft definitions and stock without invented evidence", async () => {
       expect(fixture.ids).toHaveLength(5);
       for (const id of fixture.ids) {

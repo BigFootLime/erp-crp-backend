@@ -3,6 +3,36 @@ import {materialPropertiesFingerprint,materialBalance,proposeMaterialCoverage,lo
 const need:MaterialNeed={key:"n",articleId:"a",unit:"u",required:100,reserved:0,consumed:0,expected:0,receivedBlocked:0,requirements:{grade:null,condition:null,ownerClientId:null,dimensions:{},certificates:[],manualChecks:[]}};
 const lot:MaterialLot={id:"l",batchId:"b",articleId:"a",code:"LOT-1",unit:"u",quality:"LIBERE",available:60,receivedAt:"2026-09-01",grade:null,condition:null,ownerClientId:null,dimensions:{},certificates:[],manualVerified:false};
 describe("Material coverage",()=>{
+  it("checks OLD customer ownership, profile, evidence, quality and bar lengths independently", () => {
+    const bar = { id: "bar", batchId: "b", lengthMm: 200, version: 1 };
+    const profile: MaterialNeed = {
+      ...need, unit: "mm", requirements: {
+        ...need.requirements, ownerClientId: "client", dimensions: { diameter: 25 },
+        manualChecks: ["Profil"], certificates: ["3.1"],
+      },
+      debitRule: { form: "BAR", unitsPerBlank: 100, kerfPerBlank: 0, stockUnit: "mm", yieldValidated: true },
+      barInventories: { b: { status: "CONFIRMED", holds: [], bars: [bar], version: "v", warning: null } },
+    };
+    const valid: MaterialLot = {
+      ...lot, unit: "mm", stockScope: "OLD", ownerClientId: "client", available: 200,
+      dimensions: { diameter: 25 }, certificates: ["3.1"], manualVerified: true,
+    };
+    const check = (change: Partial<MaterialLot>, spec = profile) =>
+      proposeMaterialCoverage([spec], [{ ...valid, ...change }])[0];
+    for (const [change, reason] of [
+      [{ ownerClientId: "other" }, /Propriété/], [{ dimensions: { diameter: 24 } }, /Dimension/],
+      [{ manualVerified: false }, /vérifier/], [{ certificates: [] }, /Certificat/],
+      [{ quality: "QUARANTAINE" }, /non libéré/],
+    ] as Array<[Partial<MaterialLot>, RegExp]>) {
+      const result = check(change);
+      expect(result.selections).toHaveLength(0);
+      expect(result.candidates[0].reasons.join(" ")).toMatch(reason);
+    }
+    expect(check({}, { ...profile, barInventories: {} }).candidates[0].geometryPending).toBe(true);
+    const short = { ...profile.barInventories!.b, bars: [1,2,3,4].map(n => ({ ...bar, id: String(n), lengthMm: 50 })) };
+    expect(check({}, { ...profile, barInventories: { b: short } }).selections).toHaveLength(0);
+    expect(check({}).selections[0].quantity).toBe(100);
+  });
   it("shares a finite quality release across locations and needs for the same lot",()=>{
     const result=proposeMaterialCoverage([{...need,required:50},{...need,key:"second",required:50}],[{...lot,qualityAvailable:70},{...lot,batchId:"b2",qualityAvailable:70}]);
     expect(result[0].selections.map(s=>s.quantity)).toEqual([50]);
