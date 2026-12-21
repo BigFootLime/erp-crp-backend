@@ -9,7 +9,8 @@ export const WORKSHOP_INSTRUCTION_JOINS = `
     ORDER BY (s->>'id'=op.source_piece_operation_id::text) DESC NULLS LAST LIMIT 1
   ) frozen_instruction ON TRUE
   CROSS JOIN LATERAL (
-    SELECT COALESCE(s->>'type_operation',source.type_operation::text) AS kind,
+    SELECT COALESCE(op.programme_ponctuel,s->>'programme_ponctuel') AS ponctuel,
+      COALESCE(s->>'type_operation',source.type_operation::text) AS kind,
       CASE WHEN (ow.settings->'values') ? 'consignes' THEN ow.settings#>>'{values,consignes}'
         ELSE COALESCE(NULLIF(BTRIM(op.notes),''),NULLIF(s->>'consignes',''),s->>'designation_2',
           CASE WHEN s IS NULL THEN COALESCE(NULLIF(source.consignes,''),source.designation_2) END) END AS instruction,

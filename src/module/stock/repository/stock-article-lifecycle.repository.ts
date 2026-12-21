@@ -1,3 +1,4 @@
+import { checkMaterialDimensions, mergeMaterialFields } from "../domain/material-dimensions";
 import { RETURN_AWARE_STOCK_SQL } from "./customer-return-availability.sql";
 import { pieceClientCodeSql } from "./stock-article-projection";
 import {
@@ -1529,6 +1530,7 @@ export async function repoCreateArticleTx(
     designation: body.designation ?? "",
     client,
   });
+  if (normalized.article_category === "matiere") checkMaterialDimensions(normalized.family_code, body.article_matiere);
   const canonicalUnit = await assertCanonicalArticleUnit(client,
     normalized.article_category === "matiere" ? materialManagementUnit(body.article_matiere?.barre_a_decouper) : body.unite
   );
@@ -1861,7 +1863,7 @@ export async function repoUpdateArticle(
       designation_secondary: string | null;
       is_sold: boolean;
       unite: string | null;
-      barre_a_decouper: boolean | null;
+      article_matiere: CreateArticleBodyDTO["article_matiere"] | null;
       traceability: MaterialTraceability | null;
     }>(
       `
@@ -1890,7 +1892,7 @@ export async function repoUpdateArticle(
           is_sold,
           unite,
           traceability,
-          (SELECT m.barre_a_decouper FROM public.articles_matiere m WHERE m.article_id = public.articles.id) AS barre_a_decouper
+          (SELECT to_jsonb(m) FROM public.articles_matiere m WHERE m.article_id = public.articles.id) AS article_matiere
         FROM public.articles
         WHERE id = $1::uuid
         FOR UPDATE
@@ -1996,10 +1998,12 @@ export async function repoUpdateArticle(
       await ensureArticleCanDisableStockManagement(client, id);
     }
 
-    const canonicalUnit = normalized.article_category === "matiere"
-      ? await assertCanonicalArticleUnit(client, materialManagementUnit(
-          patch.article_matiere ? patch.article_matiere.barre_a_decouper : current.barre_a_decouper
-        ))
+    const material = normalized.article_category === "matiere"
+      ? mergeMaterialFields(current.article_matiere ?? null, patch.article_matiere)
+      : undefined;
+    if (material) checkMaterialDimensions(normalized.family_code, material);
+    const canonicalUnit = material
+      ? await assertCanonicalArticleUnit(client, materialManagementUnit(material.barre_a_decouper))
       : patch.unite !== undefined
       ? await assertCanonicalArticleUnit(client, patch.unite)
       : undefined;
@@ -2061,7 +2065,7 @@ export async function repoUpdateArticle(
       category: normalized.article_category,
       family_code: normalized.family_code,
       piece_technique_id: normalized.piece_technique_id,
-      article_matiere: patch.article_matiere,
+      article_matiere: patch.article_matiere ? material : undefined,
       fourniture_client: patch.fourniture_client,
     });
     await syncArticleProcurementProfile(client, id, patch.procurement, audit.user_id);

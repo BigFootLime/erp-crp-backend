@@ -2,7 +2,7 @@
 // GPAO B2.1 — HTTP handlers des versions/indices.
 import type { Request, RequestHandler } from "express"
 import { HttpError } from "../../../utils/httpError"
-import {canWritePieceTechnique} from '../pieces-techniques.permissions'
+import { canWritePieceTechnique, describePieceTechniquePermissions } from "../pieces-techniques.permissions"
 import { requestHasGrantedAccountModuleAccess } from "../../access-control/context/account-module-access.context"
 import { parseUuidRouteParam } from "../../../utils/routeParams"
 import type { AuditContext } from "../repository/pieces-techniques.repository"
@@ -10,6 +10,7 @@ import {
   createNextVersionSchema,
   createVersionSchema,
   updateVersionSchema,
+  finalizeVersionSchema,
   publishVersionSchema,
   versionStatusSchema,
   preparePieceEditSchema,
@@ -20,6 +21,7 @@ import {
   listVersionsSVC,
   updateVersionSVC,
   updateVersionStatusSVC,
+  finalizeVersionSVC,
   publishVersionSVC,
   preparePieceEditSVC,
 } from "../services/versions.service"
@@ -111,6 +113,25 @@ export const updateVersionStatus: RequestHandler = async (req, res, next) => {
   } catch (err) {
     next(err)
   }
+}
+
+export const finalizeVersion: RequestHandler = async (req, res, next) => {
+  try {
+    const audit = buildAuditContext(req)
+    // Resolve the very same permissions exposed by GET /permissions. Neither
+    // approval nor routing publication implies permission to activate a piece.
+    const permissions = describePieceTechniquePermissions(req.user)
+    if (!permissions.can_write) {
+      throw new HttpError(403, "PIECE_WRITE_FORBIDDEN", "La modification de la pièce est interdite.")
+    }
+    if (!permissions.can_validate) {
+      throw new HttpError(403, "PIECE_VERSION_APPROVAL_FORBIDDEN", "La validation de la pièce est interdite.")
+    }
+    const body = finalizeVersionSchema.parse({body: req.body}).body
+    res.json(await finalizeVersionSVC(
+      parseUuidRouteParam(req.params, "id"), parseUuidRouteParam(req.params, "versionId"), body, audit
+    ))
+  } catch (error) { next(error) }
 }
 
 export const publishVersion: RequestHandler = async (req, res, next) => {

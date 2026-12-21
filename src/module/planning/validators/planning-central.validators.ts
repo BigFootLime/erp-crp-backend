@@ -12,7 +12,7 @@ export const centralWindowSchema = z.object({
   of_id: z.coerce.number().int().positive().optional(), search: z.string().trim().max(100).optional(),
   resource_id: z.string().max(100).optional(),
   client_id: z.string().trim().min(1).max(100).optional(),
-  placement: z.enum(['all','placed','backlog']).optional(),
+  placement: z.enum(['all','placed','backlog','board']).optional(),
   snapshot_revision: z.string().regex(/^\d+$/).optional(),
   include_coverage: z.enum(['true','false']).optional().transform(v=>v!=='false'),
 }).refine(q => Date.parse(q.to) > Date.parse(q.from) && Date.parse(q.to) - Date.parse(q.from) <= 367 * 86400000,

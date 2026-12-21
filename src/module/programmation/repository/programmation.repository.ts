@@ -1,3 +1,4 @@
+import { CLIENT_CODE_SQL } from "../../client/repository/client-code.sql";
 import crypto from "node:crypto";
 import type { PoolClient } from "pg";
 
@@ -65,7 +66,7 @@ export async function repoListProgrammations(filters: ListProgrammationsQueryDTO
       piece_code: string;
       piece_designation: string;
       client_id: string | null;
-      client_company_name: string | null;
+      client_code: string | null;
       plan_reference: string | null;
       date_commencement: string;
       date_fin: string;
@@ -98,7 +99,7 @@ export async function repoListProgrammations(filters: ListProgrammationsQueryDTO
           pt.code_piece AS piece_code,
           pt.designation AS piece_designation,
           pt.client_id AS client_id,
-          COALESCE(c.company_name, pt.client_name) AS client_company_name,
+          ${CLIENT_CODE_SQL} AS client_code,
           pr.plan_reference,
           pr.date_commencement::text AS date_commencement,
           pr.date_fin::text AS date_fin,
@@ -147,7 +148,8 @@ export async function repoListProgrammations(filters: ListProgrammationsQueryDTO
       piece_code: r.piece_code,
       piece_designation: r.piece_designation,
       client_id: r.client_id,
-      client_company_name: r.client_company_name,
+      client_code: r.client_code,
+      client_company_name: null,
       plan_reference: r.plan_reference,
       date_commencement: r.date_commencement,
       date_fin: r.date_fin,

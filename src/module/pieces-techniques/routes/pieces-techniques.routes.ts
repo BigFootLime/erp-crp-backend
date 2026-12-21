@@ -116,6 +116,7 @@ import {
   listVersions,
   updateVersion,
   updateVersionStatus,
+  finalizeVersion,
   publishVersion,
   preparePieceEdit,
 } from "../controllers/versions.controller"
@@ -126,6 +127,7 @@ import {
   updateVersionSchema,
   versionIdParamSchema,
   versionStatusSchema,
+  finalizeVersionSchema,
   publishVersionSchema,
   preparePieceEditSchema,
 } from "../validators/versions.validators"
@@ -262,6 +264,7 @@ router.post("/:id/versions/:versionId/technical-sheet/:documentId/print-intents"
 router.post("/:id/versions", validate(idParamSchema), validate(createVersionSchema), createVersion)
 router.patch("/:id/versions/:versionId", validate(versionIdParamSchema), validate(updateVersionSchema), updateVersion)
 router.patch("/:id/versions/:versionId/status", requireVersionApproval, validate(versionIdParamSchema), validate(versionStatusSchema), updateVersionStatus)
+router.post("/:id/versions/:versionId/finalize", requireVersionApproval, requireMethodesCapability("gamme_publish"), validate(versionIdParamSchema), validate(finalizeVersionSchema), finalizeVersion)
 router.post("/:id/versions/:versionId/publish", requireVersionApproval, validate(versionIdParamSchema), validate(publishVersionSchema), publishVersion)
 router.post("/:id/versions/:versionId/create-next", validate(versionIdParamSchema), validate(createNextVersionSchema), createNextVersion)
 router.get(

@@ -143,6 +143,10 @@ export type OfOperation = {
   type_operation?: string | null;
   consignes?: string | null;
   numero_programme?: string | null;
+  programme_ponctuel?: string | null;
+  plan_reference?: string | null;
+  indice_externe?: string | null;
+  designation_piece?: string | null;
   active_revision?: boolean;
   declared_good?: number | null;
   declared_processed?: number | null;
@@ -169,7 +173,7 @@ export type OfOperation = {
   open_time_log: OfTimeLog | null;
 };
 
-export type OfDeliveryAffair = { affaire_id:number; reference:string; quantity:number; due_date:string|null; confirmed:boolean; source_of_id:number; delivered_quantity:number; remaining_quantity:number; quantity_to_allocate?:number };
+export type OfDeliveryAffair = { affaire_id:number; reference:string; quantity:number; due_date:string|null; confirmed:boolean; source_of_id:number; delivered_quantity:number; remaining_quantity:number; quantity_to_allocate?:number; of_share_quantity?:number|null };
 
 export type OrdreFabricationDetail = {
   id: number;

@@ -256,7 +256,7 @@ const pieceCreationPayloadSchema = z.object({
     // never accepted as the source of a final business code.
     code_piece: z.string().trim().min(1).optional().nullable(),
     plan_reference: z.string().trim().min(1).max(160).optional().nullable(),
-    indice_externe: z.string().trim().min(1).max(20).optional().nullable(),
+    indice_externe: z.string().trim().min(1).max(20).toUpperCase().optional().nullable(),
   plan_version: z.string().trim().regex(/^[A-Za-z0-9]{1,32}$/, 'Version attendue en lettres et chiffres.').optional().nullable(),
   sans_version: z.boolean().optional(),
     sans_indice: z.boolean().optional().default(false),
@@ -331,7 +331,7 @@ export const pieceTechniqueCodePreviewSchema = z.object({
     client_id: z.string().trim().min(1).max(3).optional(),
     code_client: z.string().trim().min(1).max(80).optional(),
     plan_reference: z.string().trim().min(1).max(160),
-    indice_externe: z.string().trim().min(1).max(20).optional(),
+    indice_externe: z.string().trim().min(1).max(20).toUpperCase().optional(),
     plan_version: z.string().regex(/^[A-Za-z0-9]{1,32}$/).optional(),
     sans_indice: z.enum(["true", "false", "1", "0"]).optional(),
   }),

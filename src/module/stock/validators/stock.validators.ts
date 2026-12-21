@@ -572,7 +572,7 @@ export const updateArticleSchema = z.object({
       sale_price_change_reason: z.string().trim().min(3).max(500).optional().nullable(),
       notes: z.string().trim().min(1).optional().nullable(),
       traceability: traceabilitySchema.optional(),
-      article_matiere: articleMatiereSchema.optional(),
+      article_matiere: articleMatiereSchema.extend({ barre_a_decouper: z.boolean().optional() }).optional(),
       procurement: articleProcurementSchema.optional(),
       fourniture_client: fournitureClientSchema.optional(),
     })

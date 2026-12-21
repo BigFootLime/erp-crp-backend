@@ -4,6 +4,7 @@ export type ProgrammationTaskListItem = {
   piece_code: string;
   piece_designation: string;
   client_id: string | null;
+  client_code?: string | null;
   client_company_name: string | null;
   plan_reference: string | null;
   date_commencement: string;

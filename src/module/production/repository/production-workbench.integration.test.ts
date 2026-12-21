@@ -4,12 +4,15 @@ import { repoReusePreparationStock } from "./preparation-stock-reuse.repository"
 import { reconcileReleasedConsolidationLot, repoCreateOfReceipt } from "./production-receipts.repository";
 import { createRecursiveOrdresFabrication } from "../domain/of-generation";
 import { synchronizeDraftChildrenTx } from "./preparation-children.repository";
+import { repoFinalizeVersion } from "../../pieces-techniques/repository/finalize-version.repository";
 import { repoCreateNextVersion } from "../../pieces-techniques/repository/versions.repository";
 import { repoSaveProgrammingTask } from "./preparation-actions.repository";
 import { afterAll, beforeAll, describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import { PLANNED_OPERATION_DURATION_MINUTES_SQL } from "../domain/planned-operation-duration";
 import pool from "../../../config/database";
+import { repoCreateGammeOperation, repoUpdateGammeOperation } from "../../gammes/repository/gamme-operations.repository";
+import { getOperationReadiness } from "./operation-readiness.repository";
 import { repoProductionWorklist } from "./production-worklist.repository";
 import { readOfDeliveryAffairs } from './of-document-commercial.repository';
 import { reserveProducedDeliveryDemands } from './receipt-delivery-reservations.repository';
@@ -43,6 +46,7 @@ import { readCentralDependencies } from '../../planning/repository/planning-cent
 import { applicableProgram, type OperationContext } from '../../terminals/repository/terminal-dossier.repository';
 import {
   repoCreateOrdreFabrication,
+  repoGetOrdreFabrication,
   repoSubmitOfTechnicalPreparation,
   repoValidateOfTechnicalPreparation,
 } from "./production.repository";
@@ -617,8 +621,8 @@ describe.skipIf(!isolated)(
       expect((await pool.query('SELECT id::text,start_ts::text,end_ts::text FROM public.planning_events WHERE of_id=$1',[producer])).rows).toEqual([slot]);
       expect((await pool.query('SELECT count(*)::int AS total FROM public.commande_fournisseur')).rows).toEqual(openOrders.rows);
       expect(await readOfDeliveryAffairs(pool,producer)).toEqual(expect.arrayContaining([
-        expect.objectContaining({source_of_id:recipient,quantity:8,due_date:'2030-12-04',confirmed:false}),
-        expect.objectContaining({source_of_id:producer,quantity:12,due_date:'2030-12-04',confirmed:false}),
+        expect.objectContaining({source_of_id:recipient,quantity:8,of_share_quantity:8,due_date:'2030-12-04',confirmed:false}),
+        expect.objectContaining({source_of_id:producer,quantity:12,of_share_quantity:12,due_date:'2030-12-04',confirmed:false}),
       ]));
       const ready=(await pool.query<{updated_at:string}>(`UPDATE public.ordres_fabrication SET statut='TERMINE',quantite_bonne=20
         WHERE id=$1 RETURNING updated_at::text`,[producer])).rows[0];
@@ -649,11 +653,66 @@ describe.skipIf(!isolated)(
         FROM public.production_consolidation_allocations WHERE consolidation_id=$1::uuid`,[first.id])).rows[0];
       expect(borrowed.total).toBe(2);
     });
+    it("activates a draft and its first applicable version in one transaction", async () => {
+      const f = await seedProductionWorkbenchFixture({draft:true});
+      await pool.query("UPDATE public.pieces_techniques SET statut='DRAFT',en_fabrication=false WHERE id=$1", [f.piece]);
+      const state = async () => (await pool.query(`
+        SELECT p.statut AS piece,v.statut AS version,v.updated_at::text AS updated
+        FROM public.pieces_techniques p JOIN public.piece_technique_versions v ON p.id=v.piece_technique_id
+        WHERE v.id=$1`, [f.version])).rows[0];
+      const before = await state();
+      const confirmation = {expected_updated_at:before.updated, expected_applicable_version_id:null};
+      await expect(repoFinalizeVersion(f.piece, f.version, {...confirmation, expected_updated_at:"stale"}, f.audit))
+        .rejects.toMatchObject({code:"CONCURRENT_MODIFICATION"});
+      expect(await state()).toEqual(before);
+      const result = await repoFinalizeVersion(f.piece, f.version, confirmation, f.audit);
+      expect(result.version.statut).toBe("APPLICABLE");
+      expect(await state()).toMatchObject({piece:"ACTIVE",version:"APPLICABLE"});
+    });
+    it("keeps the normal program when editing or removing the occasional program", async () => {
+      const f = await seedProductionWorkbenchFixture();
+      await pool.query("UPDATE public.gammes SET statut='BROUILLON' WHERE id=$1", [f.gamme]);
+      const op = await repoCreateGammeOperation(f.gamme, {
+        numero_operation: 20, type_operation: "FRAISAGE", designation: "Fraisage", cf_id: f.cf,
+        machine_family_code: "F", numero_programme: "0012", programme_ponctuel: "0099",
+        temps_preparation_minutes: 10, temps_unitaire_minutes: 5,
+      }, f.audit);
+      expect(op).toMatchObject({numero_programme:"0012",programme_ponctuel:"0099"});
+      const updated = await repoUpdateGammeOperation(f.gamme, op.id, {
+        expected_updated_at: op.updated_at, programme_ponctuel: "0100",
+      }, f.audit);
+      expect(updated).toMatchObject({numero_programme:"0012",programme_ponctuel:"0100"});
+      const cleared = await repoUpdateGammeOperation(f.gamme, op.id, {
+        expected_updated_at: updated.updated_at, programme_ponctuel: null,
+      }, f.audit);
+      expect(cleared).toMatchObject({numero_programme:"0012",programme_ponctuel:null});
+    });
+    it("freezes both program references for new OFs and exposes part identity and predecessor quantities", async () => {
+      const f = await seedProductionWorkbenchFixture();
+      await pool.query("UPDATE public.pieces_techniques_operations SET numero_programme='0012',programme_ponctuel='0099' WHERE gamme_id=$1", [f.gamme]);
+      await pool.query(`INSERT INTO public.pieces_techniques_operations
+        (piece_technique_id,gamme_id,phase,ordre,designation,type_operation,cf_id,machine_family_code,coef,tp,tf_unit,qte,taux_horaire,temps_fabrication,temps_total,cout_mo)
+        VALUES($1,$2,20,20,'Contrôle','CONTROLE',$3,'F',1,0.1,0.25,1,50,0.25,0.35,17.5)`, [f.piece, f.gamme, f.cf]);
+      await prepareFixture(f);
+      await pool.query("UPDATE public.pieces_techniques_operations SET programme_ponctuel='0100' WHERE gamme_id=$1 AND phase=10", [f.gamme]);
+      const identity = {plan_reference:f.code, indice_externe:"A", designation_piece:"Pièce de démonstration préparation intégrée"};
+      for (const id of f.ids.slice(0, 2)) {
+        const detail = await repoGetOrdreFabrication({id});
+        expect(detail?.operations[0]).toMatchObject({...identity, numero_programme:"0012", programme_ponctuel:"0099"});
+        expect(detail?.operations[1]).toMatchObject({...identity, programme_ponctuel:null});
+        const readiness = await getOperationReadiness(id);
+        if (!readiness.enabled) throw new Error("Missing operation readiness");
+        expect(readiness.operations[0]).toMatchObject({...identity, programme_ponctuel:"0099", predecessorGoodQuantity:null, predecessorGoods:[]});
+        expect(readiness.operations[1]).toMatchObject({...identity, predecessorGoodQuantity:0,
+          predecessorGoods:[{id:detail?.operations[0].id, label:"Fraisage", good:0}]});
+      }
+    });
     it("selects a draft revision without partially attaching an immutable OF snapshot", async () => {
       const f = await seedProductionWorkbenchFixture();
       const id = f.ids[0];
       const revision = await repoCreateNextVersion(f.piece, f.version, {
         indice: "A",
+        plan_version: "02",
         type_changement: "EVOLUTION",
         raison_changement: "Compléter le dossier de recette sans modifier les OF figés",
         client_requirement_confirmed: true,
