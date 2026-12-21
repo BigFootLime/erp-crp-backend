@@ -100,7 +100,7 @@ const lookupQueries = {
   ARTICLE: "SELECT id::text AS id,code,designation AS label FROM public.articles",
   TECHNICAL_PIECE: "SELECT id::text AS id,COALESCE(to_jsonb(p)->>'code',to_jsonb(p)->>'code_piece',name_piece,id::text) AS code,COALESCE(designation,name_piece,'') AS label FROM public.pieces_techniques p WHERE deleted_at IS NULL",
   CONTRACT: "SELECT id::text AS id,reference AS code,title AS label FROM public.client_contracts WHERE status IN ('DRAFT','ACTIVE')",
-  TECHNICAL_VERSION: "SELECT v.id::text AS id,concat_ws(' / ',p.code_piece,v.plan_reference,NULLIF(v.indice,'')) AS code,concat('Version ',v.version_interne,' - ',v.statut) AS label FROM public.piece_technique_versions v JOIN public.pieces_techniques p ON p.id=v.piece_technique_id WHERE v.statut IN ('APPLICABLE','OBSOLETE') AND p.deleted_at IS NULL",
+  TECHNICAL_VERSION: "SELECT v.id::text AS id,concat_ws(' / ',p.code_piece,v.plan_reference,NULLIF(v.indice,'')) AS code,concat_ws(' - ','Version '||v.plan_version,v.statut) AS label FROM public.piece_technique_versions v JOIN public.pieces_techniques p ON p.id=v.piece_technique_id WHERE v.statut IN ('APPLICABLE','OBSOLETE') AND p.deleted_at IS NULL",
   NATIVE_ORDER: "SELECT id::text AS id,numero AS code,concat('Commande ',order_type) AS label FROM public.commande_client",
   NATIVE_ORDER_LINE: "SELECT l.id::text AS id,concat(c.numero,' / ',COALESCE(l.code_piece,l.id::text)) AS code,l.designation AS label FROM public.commande_ligne l JOIN public.commande_client c ON c.id=l.commande_id",
   DELIVERY_AFFAIR: "SELECT id::text AS id,reference AS code,reference AS label FROM public.affaire WHERE type_affaire='livraison'",

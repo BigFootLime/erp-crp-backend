@@ -68,14 +68,14 @@ export async function repoListProductionReferencePieces(query: ProductionReferen
 export async function repoListProductionReferencePieceVersions(pieceId: string): Promise<{ items: ProductionPieceVersionReference[] }> {
   const result = await pool.query<ProductionPieceVersionReference>(
     `SELECT v.id::text AS id, v.indice, v.indice_externe_original,
-        v.version_interne::int AS version_interne, v.statut, v.plan_reference,
+        v.version_interne::int AS version_interne, v.plan_version,v.sans_version,v.statut, v.plan_reference,
         v.date_application::text AS date_application, v.date_effet::text AS date_effet,
         v.raison_changement, v.updated_at::text AS updated_at
      FROM public.piece_technique_versions v
      JOIN public.pieces_techniques p ON p.id = v.piece_technique_id
      WHERE v.piece_technique_id = $1::uuid
        AND p.deleted_at IS NULL
-     ORDER BY v.version_interne DESC NULLS LAST, v.updated_at DESC, v.id DESC`,
+     ORDER BY v.updated_at DESC, v.id DESC`,
     [pieceId],
   );
   return { items: result.rows };

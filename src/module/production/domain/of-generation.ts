@@ -153,7 +153,7 @@ export async function loadFabricationGenerationTree(
           WHERE pv.piece_technique_id = tree.piece_technique_id
             AND pv.statut = 'APPLICABLE'
             AND (pv.date_effet IS NULL OR pv.date_effet <= CURRENT_DATE)
-          ORDER BY pv.date_effet DESC NULLS LAST, pv.version_interne DESC NULLS LAST, pv.created_at DESC
+          ORDER BY pv.date_effet DESC NULLS LAST, pv.created_at DESC
           LIMIT 1
         ) av ON true
         WHERE tree.level < $2::int
@@ -415,7 +415,7 @@ async function loadVersionNotApplicableDetails(
                    'effective_now', v.statut = 'APPLICABLE'
                      AND (v.date_effet IS NULL OR v.date_effet <= CURRENT_DATE)
                  )
-                 ORDER BY v.date_effet DESC NULLS LAST, v.version_interne DESC NULLS LAST, v.created_at DESC
+                 ORDER BY v.date_effet DESC NULLS LAST, v.created_at DESC
                ) FILTER (WHERE v.id IS NOT NULL),
                '[]'::jsonb
              ) AS versions
@@ -465,7 +465,7 @@ export async function loadApplicableTechnicalSnapshot(
             OR ($2::uuid IS NULL AND v.statut = 'APPLICABLE')
           ) AND (v.date_effet IS NULL OR v.date_effet <= CURRENT_DATE))
         )
-      ORDER BY v.date_effet DESC NULLS LAST, v.version_interne DESC NULLS LAST, v.created_at DESC
+      ORDER BY v.date_effet DESC NULLS LAST, v.created_at DESC
       LIMIT 1
     `,
     [pieceTechniqueId, pinned, allowHistoricalPublished, opts?.pinned_gamme_id ?? null]
@@ -497,7 +497,7 @@ export async function loadApplicableTechnicalSnapshot(
         'version', jsonb_build_object(
           'id', v.id::text,
           'indice_externe', v.indice,
-          'version_interne', v.version_interne,
+          'plan_version',v.plan_version,'sans_version',v.sans_version,
           'plan_reference', v.plan_reference,
           'code_metier', v.code_metier,
           'date_effet', v.date_effet
@@ -572,7 +572,7 @@ export async function loadApplicableTechnicalSnapshot(
               AND ((bom.child_piece_technique_version_id IS NOT NULL AND candidate.id=bom.child_piece_technique_version_id)
                 OR (bom.child_piece_technique_version_id IS NULL AND candidate.statut='APPLICABLE'
                   AND (candidate.date_effet IS NULL OR candidate.date_effet<=CURRENT_DATE)))
-            ORDER BY candidate.date_effet DESC NULLS LAST,candidate.version_interne DESC NULLS LAST,candidate.created_at DESC LIMIT 1
+            ORDER BY candidate.date_effet DESC NULLS LAST,candidate.created_at DESC LIMIT 1
           ) child_version ON true
           LEFT JOIN public.articles article ON article.id=bom.child_article_id
           WHERE ${applicableBomScopeSql('bom', 'pt.id', 'v.id')}
@@ -1300,7 +1300,7 @@ export async function createRecursiveOrdresFabrication(tx: Queryable, params: {
         node.piece_technique_id,
         node.code_piece,
         node.designation,
-        technical.version_interne ?? node.version_number,
+        node.version_number,
         node.quantite_par_parent,
         node.quantite_cumulee,
         qtyLancee,

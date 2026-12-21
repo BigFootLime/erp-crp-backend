@@ -257,6 +257,8 @@ const pieceCreationPayloadSchema = z.object({
     code_piece: z.string().trim().min(1).optional().nullable(),
     plan_reference: z.string().trim().min(1).max(160).optional().nullable(),
     indice_externe: z.string().trim().min(1).max(20).optional().nullable(),
+  plan_version: z.string().trim().regex(/^[A-Za-z0-9]{1,32}$/, 'Version attendue en lettres et chiffres.').optional().nullable(),
+  sans_version: z.boolean().optional(),
     sans_indice: z.boolean().optional().default(false),
     motif_modification: z.string().trim().min(1).max(2000).optional().nullable(),
     type_changement: z.enum(["EVOLUTION", "MODIFICATION"]).optional().nullable(),
@@ -303,6 +305,9 @@ const pieceCreationPayloadSchema = z.object({
     if (body.commercial_scope !== "CRP" && !body.client_id && !body.code_client) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["client_id"], message: "Client requis pour générer le code pièce" })
     }
+    if (body.commercial_scope !== "CRP" && Boolean(body.plan_version) === Boolean(body.sans_version)) {
+      ctx.addIssue({code:"custom",path:["plan_version"],message:"Indiquez la version ou cochez Sans version."})
+    }
     if ((body.plan_reference || body.commercial_scope === "CRP") && !body.sans_indice && !body.indice_externe) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["indice_externe"], message: "Indice externe requis ou cochez Sans indice" })
     }
@@ -327,6 +332,7 @@ export const pieceTechniqueCodePreviewSchema = z.object({
     code_client: z.string().trim().min(1).max(80).optional(),
     plan_reference: z.string().trim().min(1).max(160),
     indice_externe: z.string().trim().min(1).max(20).optional(),
+    plan_version: z.string().regex(/^[A-Za-z0-9]{1,32}$/).optional(),
     sans_indice: z.enum(["true", "false", "1", "0"]).optional(),
   }),
 })

@@ -100,6 +100,7 @@ describe("Pièce technique — aucune famille métier (#413)", () => {
     designation: "Carter aluminium",
     plan_reference: "10233",
     indice_externe: "A",
+    sans_version: true,
   }
 
   it("accepte la création sans famille", () => {

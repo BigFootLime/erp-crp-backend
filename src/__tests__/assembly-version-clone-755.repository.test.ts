@@ -13,7 +13,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.connect.mockResolvedValue({ query: mocks.query, release: mocks.release })
   mocks.query.mockImplementation(async (sql: string) => {
-    if (sql.includes("FROM public.piece_technique_versions") && sql.includes("FOR SHARE")) return { rows: [{ id: "source", indice: "B", plan_reference: "PLAN", manufacturing_mode: "ASSEMBLY", assembly_supply_strategy: "MAKE_TO_ORDER" }], rowCount: 1 }
+    if (sql.includes("FROM public.piece_technique_versions") && sql.includes("FOR SHARE")) return { rows: [{ id: "source", statut:"APPLICABLE", indice: "B", plan_reference: "PLAN", manufacturing_mode: "ASSEMBLY", assembly_supply_strategy: "MAKE_TO_ORDER" }], rowCount: 1 }
     if (sql.includes("SELECT statut::text FROM public.pieces_techniques")) return { rows: [{statut:"ACTIVE"}], rowCount:1 }
     if (sql.includes("SELECT client_id")) return { rows: [{ client_id: null, code_client: "001" }], rowCount: 1 }
     if (sql.includes("INSERT INTO public.piece_technique_versions")) return { rows: [{ id: "new", indice: "C", type_changement: "EVOLUTION" }], rowCount: 1 }
@@ -68,7 +68,7 @@ describe("#755 — clonage d'assemblage", () => {
   })
 
   it("attribue la nomenclature à la nouvelle version et conserve son audit dans la transaction", async () => {
-    const result = await repoCreateNextVersion("piece", "source", { indice: "C", client_requirement_confirmed: true, raison_changement: "Nouveau plan C" }, audit)
+    const result = await repoCreateNextVersion("piece", "source", { indice: "C", client_requirement_confirmed: true, sans_version:true, raison_changement: "Nouveau plan C" }, audit)
     expect(result.copied.version_nomenclature_lines).toBe(2)
     const copy = mocks.query.mock.calls.find(([sql]) => sql.includes("INSERT INTO public.pieces_techniques_nomenclature"))!
     expect(copy[1]).toEqual(["piece", "new", "source"])
@@ -87,7 +87,7 @@ describe("#755 — clonage d'assemblage", () => {
     mocks.query.mockImplementation((sql: string, params?: unknown[]) => sql.includes("INSERT INTO public.pieces_techniques_nomenclature")
       ? Promise.reject(Object.assign(new Error("duplicate BOM rank"), { code: "23505", constraint: "ux_ptec_nom_parent_rang" }))
       : normal(sql, params))
-    await expect(repoCreateNextVersion("piece", "source", { indice: "C", client_requirement_confirmed: true, raison_changement: "Nouveau plan C" }, audit)).rejects.toMatchObject({ status: 409, message: expect.not.stringContaining("Cet indice existe déjà") })
+    await expect(repoCreateNextVersion("piece", "source", { indice: "C", client_requirement_confirmed: true, sans_version:true, raison_changement: "Nouveau plan C" }, audit)).rejects.toMatchObject({ status: 409, message: expect.not.stringContaining("Cet indice existe déjà") })
     expect(mocks.query).toHaveBeenLastCalledWith("ROLLBACK")
     expect(mocks.query).not.toHaveBeenCalledWith("COMMIT")
     expect(mocks.audit).not.toHaveBeenCalled()
@@ -100,7 +100,7 @@ describe("#755 — clonage d'assemblage", () => {
         return Promise.resolve({ rows: [{ id: "new", indice: "B", change_level: "MINOR", impact_interchangeabilite: false }], rowCount: 1 })
       return normal(sql, params)
     })
-    await repoCreateNextVersion("piece", "source", { indice: "B", change_level: "MINOR", client_requirement_confirmed: true, raison_changement: "Plan corrigé" }, audit)
+    await repoCreateNextVersion("piece", "source", { indice: "B", change_level: "MINOR", client_requirement_confirmed: true, sans_version:true, raison_changement: "Plan corrigé" }, audit)
     expect(mocks.query.mock.calls.some(([sql]) => sql.includes("version_selection_mode','AUTO'"))).toBe(false)
   })
   it("does not retarget a major clone", async () => {
@@ -110,7 +110,7 @@ describe("#755 — clonage d'assemblage", () => {
         return Promise.resolve({ rows: [{ id: "new", indice: "B", change_level: "MAJOR", impact_interchangeabilite: false }], rowCount: 1 })
       return normal(sql, params)
     })
-    await repoCreateNextVersion("piece", "source", { indice: "B", change_level: "MAJOR", client_requirement_confirmed: true, raison_changement: "Nouveau plan B" }, audit)
+    await repoCreateNextVersion("piece", "source", { indice: "B", change_level: "MAJOR", client_requirement_confirmed: true, sans_version:true, raison_changement: "Nouveau plan B" }, audit)
     expect(mocks.query.mock.calls.some(([sql]) => sql.includes("version_selection_mode','AUTO'"))).toBe(false)
   })
   it("keeps existing OFs and transaction ownership when reconfiguration prepares a minor draft", async () => {

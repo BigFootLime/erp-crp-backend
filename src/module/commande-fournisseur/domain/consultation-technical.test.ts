@@ -16,7 +16,7 @@ const source: ConsultationTechnicalSource = {
   version_id: "v1",
   plan_reference: "PLAN-A",
   external_index: "A",
-  internal_version: 1,
+  plan_version: '1',
   critical: false,
   required_documents: [
     {

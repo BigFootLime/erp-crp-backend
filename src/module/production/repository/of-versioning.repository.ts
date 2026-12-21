@@ -210,7 +210,7 @@ export async function readOfHeader(ofId: number, tx: DbQueryer = pool): Promise<
             ptv.indice                       AS piece_indice,
             g.id::text                       AS gamme_id,
             COALESCE(g.code, g.nom)          AS gamme_code,
-            COALESCE(ptv.version_interne::text, ptv.indice) AS gamme_version,
+            COALESCE(ptv.plan_version, ptv.indice) AS gamme_version,
             cc.numero                        AS commande_numero,
             o.production_group_id::text      AS production_group_id,
             o.date_fin_prevue::text          AS date_fin_prevue

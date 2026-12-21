@@ -2,6 +2,8 @@
 
 ## À livrer
 
+- Plans client · Indice et version proviennent du plan importé. La publication conserve les identifiants, recode les fiches et conserve les anciens codes. Les accords sur ancien indice sont contrôlés au lancement, en réservation et à l’expédition. Appliquer le [patch 20261221_client_plans](docs/production/plans-client.md) avant l’API et le Web associés.
+
 - Portail et commandes · Le suivi par site ajoute plan, dates d’origine, fenêtres de fabrication, phase et état de livraison. Les listes internes exposent les dates de saisie, de besoin, d’AR et de livraison selon le type de commande. Le CSV de réponse CARCO ajoute un écart en jours et un contrôle de délai.
 - Matière · Le retour d’une barre déplace son reliquat tracé par un transfert de stock. Appliquer le patch 20261219_material_bar_transfer_identity avant activation. La création MP accepte l’absence de numéros de lot de réception. La préparation OF conserve les exigences documentaires des versions historiques.
 

@@ -2,7 +2,7 @@ import { renderSelfInspectionWorkshop, type SelfInspectionIdentity } from "./sel
 
 export type SelfInspectionSnapshot = {
   of: { id: number; numero: string; quantite_lancee: number };
-  version: { indice: string; indice_externe_original?: string | null; version_interne?: number | null };
+  version: { indice: string; indice_externe_original?: string | null; plan_version?: string | null; version_interne?: number | null };
   plan: { code: string; version: number; label: string };
   characteristics: Array<Record<string, unknown>>;
   source_hash: string;

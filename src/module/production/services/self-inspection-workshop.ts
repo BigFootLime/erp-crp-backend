@@ -72,7 +72,7 @@ export async function renderSelfInspectionWorkshop(snapshot: SelfInspectionSnaps
         { label: "Quantité lancée", value: `${quantity(snapshot.of.quantite_lancee)} pièces`, prominent: true },
         { label: "Indice", value: snapshot.version.indice_externe_original ?? snapshot.version.indice, prominent: true },
         ...(snapshot.layout_version === 'MD07-E' ? [
-          { label: "Version", value: snapshot.version.version_interne == null ? null : String(snapshot.version.version_interne) },
+          { label: "Version du plan", value: snapshot.version.plan_version ?? null },
           { label: "Type (variation)", value: snapshot.variation ?? null },
         ] : []),
       ] },

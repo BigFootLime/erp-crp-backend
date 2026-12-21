@@ -9,7 +9,7 @@ const definition = {
   version: {
     id: "selected-version",
     indice: "B",
-    version_interne: 2,
+    version_interne: 2, plan_version: '02B',
     statut: "APPLICABLE",
   },
   operations: [
@@ -30,7 +30,7 @@ test("technical sheet records the selected version label and setup/piece times w
     json = JSON.stringify(sheet);
   assert.ok(!json.includes("selected-version"));
   assert.equal(sheet.summary.find((entry) => entry.label === "Indice client")?.value, "B");
-  assert.equal(sheet.summary.find((entry) => entry.label === "Version interne")?.value, "2");
+  assert.equal(sheet.summary.find((entry) => entry.label === "Version du plan")?.value, "02B");
   assert.ok(!json.includes("pu_achat") && !json.includes("cout_mo"));
   const operation = sheet.sections.find((s) => s.title.startsWith("Gamme"))!
     .table!.rows[0];

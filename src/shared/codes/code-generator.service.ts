@@ -280,7 +280,7 @@ export async function generateFabricatedArticleBusinessCode(
     client_code: string | null;
     plan_reference: string | null;
     indice: string | null;
-    version_interne: number | string | null;
+    plan_version?: string | null; sans_version?: boolean;
   }>(
     `
       SELECT
@@ -289,7 +289,7 @@ export async function generateFabricatedArticleBusinessCode(
              ELSE COALESCE(NULLIF(btrim(c.client_code), ''), NULLIF(btrim(pt.code_client), '')) END AS client_code,
         COALESCE(pt.crp_plan_reference, v.plan_reference) AS plan_reference,
         COALESCE(NULLIF(btrim(v.indice_externe_original), ''), NULLIF(btrim(v.indice), '')) AS indice,
-        v.version_interne
+        v.plan_version,v.sans_version
       FROM public.pieces_techniques pt
       LEFT JOIN public.clients c ON c.client_id = pt.client_id
       LEFT JOIN LATERAL (
@@ -297,13 +297,12 @@ export async function generateFabricatedArticleBusinessCode(
           pv.plan_reference,
           pv.indice,
           pv.indice_externe_original,
-          pv.version_interne
+          pv.plan_version,pv.sans_version
         FROM public.piece_technique_versions pv
         WHERE pv.piece_technique_id = pt.id
           AND pv.statut <> 'OBSOLETE'
         ORDER BY
           CASE WHEN pv.statut = 'APPLICABLE' THEN 0 ELSE 1 END,
-          pv.version_interne DESC NULLS LAST,
           pv.created_at DESC,
           pv.id DESC
         LIMIT 1
@@ -336,8 +335,7 @@ export async function generateFabricatedArticleBusinessCode(
     normalizePlanReference(source.plan_reference),
     normalizeSegment(source.indice, "External index"),
   ];
-  const version = Number(source.version_interne);
-  if (Number.isInteger(version) && version > 1) parts.push(`V${version}`);
+  if (source.plan_version) parts.push("V"+source.plan_version.toUpperCase());
 
   // `articles.code` est un TEXT indexé et les références plan PT acceptent
   // volontairement jusqu'à 160 caractères. Ne pas introduire ici une limite

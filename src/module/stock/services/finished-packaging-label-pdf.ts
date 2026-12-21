@@ -9,7 +9,9 @@ type PackagingLabel = {
   articleDesignation: string;
   label: string;
   index: string | null;
-  internalVersion: number | null;
+  planVersion?: string|null;
+  planApproval?:string|null;
+  internalVersion?:number|null;
   ofNumber: string;
   scope: string;
 };
@@ -81,7 +83,7 @@ export async function renderFinishedPackagingLabels(
     doc.font(regular);
     doc.x = LEFT;
     doc.y = 110;
-    fitText(doc, `Indice : ${label.index ?? "sans indice"} · version ${label.internalVersion ?? "inconnue"}`, INNER, 13, 9);
+    fitText(doc, `Indice : ${label.index ?? "sans indice"} · version ${label.planVersion ?? "—"}${label.planApproval?" · Ancien indice autorisé pour "+label.planApproval:""}`, INNER, 13, 9);
     doc.x = LEFT;
     doc.y = 124;
     fitText(doc, `OF : ${label.ofNumber} · provenance ${label.scope}`, INNER, 14, 9);

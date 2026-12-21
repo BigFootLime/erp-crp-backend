@@ -36,7 +36,7 @@ export function masterPlanOrdersSql(hasCutoverOpeningCheckpoints: boolean): stri
    AND (op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'))${cutoverCompletedFilter}`;
   return `
 SELECT o.id::int, o.numero AS number, o.piece_technique_id::text AS "pieceId", pt.code_piece AS reference,
- v.indice, v.version_interne::int AS version, o.quantite_lancee::float8 AS quantity,
+ v.indice, v.plan_version AS version, o.quantite_lancee::float8 AS quantity,
  o.quantite_bonne::float8 AS good, o.statut::text AS status,
  (SELECT count(*)::int FROM public.of_operations op WHERE op.of_id=o.id AND ${eligibleOperation}) AS "operationCount",
  COALESCE((SELECT array_agg(DISTINCT issue.value ORDER BY issue.value) FROM public.planning_tasks t

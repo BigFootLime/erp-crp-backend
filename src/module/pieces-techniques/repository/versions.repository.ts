@@ -1,3 +1,4 @@
+import { publishPlanCodes, checkPlanReview } from "./client-plans.repository"
 import { copyGammeOperationsTx } from "../../gammes/repository/gammes.repository"
 // src/module/pieces-techniques/repository/versions.repository.ts
 // GPAO B2.1 — repository des versions/indices d'une pièce technique.
@@ -22,6 +23,9 @@ export type PieceTechniqueVersionRow = {
   id: string
   piece_technique_id: string
   indice: string
+  plan_version?: string|null
+  sans_version?: boolean
+  client_plan_import?: boolean
   indice_externe_original: string | null
   indice_externe_normalise: string | null
   version_interne: number | null
@@ -56,7 +60,7 @@ export type PieceTechniqueVersionRow = {
 
 const VERSION_COLUMNS = `
   id::text AS id, piece_technique_id::text AS piece_technique_id, indice,
-  indice_externe_original, indice_externe_normalise, version_interne, code_metier, code_metier_normalise,
+  plan_version,sans_version,client_plan_import,indice_externe_original, indice_externe_normalise, version_interne, code_metier, code_metier_normalise,
   plan_reference, matiere_prevue,
   statut, is_current, commentaire_revision, type_changement, raison_changement, impact_interchangeabilite,
   motif_modification, impact_parents, valide_par, date_validation::text AS date_validation, date_application::text AS date_application,
@@ -196,23 +200,25 @@ export async function repoCreateVersion(
     await client.query('SELECT id FROM public.pieces_techniques WHERE id=$1::uuid FOR UPDATE',[pieceTechniqueId]);
     const priorVersion=await client.query(`SELECT 1 FROM public.piece_technique_versions WHERE piece_technique_id=$1::uuid LIMIT 1`,[pieceTechniqueId]);
     const identity = await resolveVersionIdentity(client, pieceTechniqueId, body.plan_reference, body.indice)
-    if (priorVersion.rowCount && !identity.isCrp && (body.client_requirement_confirmed !== true || (body.raison_changement?.trim().length ?? 0) < 3)) {
+    if (priorVersion.rowCount && !identity.isCrp) {
       throw new HttpError(422, "CLIENT_REVISION_REQUIRED", "Utilisez Nouveau plan / exigence client pour créer une révision supplémentaire.")
     }
 
+    if(!identity.isCrp && Boolean(body.plan_version)===Boolean(body.sans_version))
+      throw new HttpError(422,"PLAN_VERSION_REQUIRED","Précisez la version ou cochez Sans version.")
     const res = await client.query<PieceTechniqueVersionRow>(
       `INSERT INTO public.piece_technique_versions
         (piece_technique_id, indice, indice_externe_original, plan_reference, matiere_prevue, code_metier, motif_modification, date_effet, statut, is_current,
          commentaire_revision, type_changement, raison_changement, impact_interchangeabilite, impact_parents,
-          date_revision, created_by, updated_by, manufacturing_mode, assembly_supply_strategy, packaging_policy)
-        VALUES ($1,$2,$2,$3,$4,$5,$8,$9::date,'BROUILLON',false,$6,$7,$8,$10,$11, now(), $12,$12,$13,$14,$15::jsonb)
+          date_revision, created_by, updated_by, manufacturing_mode, assembly_supply_strategy, packaging_policy,plan_version,sans_version)
+        VALUES ($1,$2,CASE WHEN $18 THEN NULL ELSE $2 END,$3,$4,$5,$8,$9::date,'BROUILLON',false,$6,$7,$8,$10,$11, now(), $12,$12,$13,$14,$15::jsonb,$16,$17)
        RETURNING ${VERSION_COLUMNS}`,
       [
         pieceTechniqueId,
         body.indice,
         identity.planReference,
         body.matiere_prevue ?? null,
-        identity.code,
+        identity.code+(body.plan_version?'-V'+body.plan_version.toUpperCase():''),
         body.commentaire_revision ?? null,
         body.type_changement ?? null,
         body.raison_changement ?? null,
@@ -223,6 +229,7 @@ export async function repoCreateVersion(
         body.manufacturing_mode ?? (isAssembly ? "ASSEMBLY" : "SIMPLE"),
         body.assembly_supply_strategy ?? "MAKE_TO_ORDER",
         JSON.stringify(body.packaging_policy ?? {mode:"GLOBAL",lotSize:null}),
+        body.plan_version??null, !!body.sans_version, !!body.sans_indice,
       ]
     )
     const row = res.rows[0]
@@ -271,6 +278,11 @@ export async function repoUpdateVersion(
     if (body.expected_updated_at && body.expected_updated_at !== current.updated_at) {
       throw new HttpError(409, "CONCURRENT_MODIFICATION", "La version a été modifiée entre-temps")
     }
+    if(current.copied_from_version_id && (
+      (body.indice !== undefined && body.indice !== current.indice) ||
+      (body.plan_reference !== undefined && body.plan_reference !== current.plan_reference) ||
+      (body.impact_interchangeabilite !== undefined && body.impact_interchangeabilite !== current.impact_interchangeabilite)
+    )) throw new HttpError(409,"PLAN_IDENTITY","Utilisez Nouveau plan client pour modifier le plan ou l’indice.")
     if(current.change_level==="MINOR"&&body.indice!==undefined&&body.indice.trim().toUpperCase()!==current.indice.trim().toUpperCase())throw new HttpError(422,"MINOR_INDEX_CHANGED","L’indice d’une évolution mineure doit rester identique à sa version source.")
     if(current.change_level==="MINOR"&&body.impact_interchangeabilite===true)throw new HttpError(422,"MINOR_INTERCHANGEABILITY","Une modification non interchangeable nécessite une nouvelle version majeure.")
 
@@ -292,7 +304,7 @@ export async function repoUpdateVersion(
     }
     if (identity) {
       if (body.plan_reference !== undefined) push("plan_reference", identity.planReference)
-      push("code_metier", identity.code)
+      push("code_metier", identity.code+(current.plan_version?"-V"+current.plan_version.toUpperCase():""))
     }
     if (body.matiere_prevue !== undefined) push("matiere_prevue", body.matiere_prevue)
     if (body.commentaire_revision !== undefined) push("commentaire_revision", body.commentaire_revision)
@@ -366,6 +378,7 @@ export async function repoUpdateVersionStatus(
 
     if (toStatut === "APPLICABLE") {
       await assertVersionEffectiveToday(client, current.date_effet)
+      if(current.client_plan_import) await checkPlanReview(client,current)
     }
 
     // #227 — geler les exigences AVANT de rendre l'indice immuable. Le trigger
@@ -407,6 +420,7 @@ export async function repoUpdateVersionStatus(
     )
     const row = res.rows[0]
 
+    if(isCurrent && row.client_plan_import) await publishPlanCodes(client,row)
     await insertAudit(client, audit, "pieces-techniques.version.status", versionId, {
       piece_technique_id: pieceTechniqueId,
       from: current.statut,
@@ -497,6 +511,7 @@ export async function publishVersionTx(
       )
     }
 
+    if(current.client_plan_import) await checkPlanReview(client,current)
     // Le gel doit précéder la promotion finale : une version APPLICABLE est
     // immuable au niveau PostgreSQL. L'ordre inverse déclenchait SQLSTATE 55000.
     const frozen = await freezePieceVersionRequirements(client, {
@@ -536,6 +551,7 @@ export async function publishVersionTx(
     )
     const row = published.rows[0]
     if (!row) throw new Error("Impossible de publier la version technique")
+    if(row.client_plan_import) await publishPlanCodes(client,row)
 
     await insertAudit(client, audit, "pieces-techniques.version.publish", versionId, {
       piece_technique_id: pieceTechniqueId,
@@ -589,7 +605,26 @@ async function cloneTechnicalVersionTx(
     }
     const source = src.rows[0]
     const sameIndex=body.indice.trim().toUpperCase()===source.indice.trim().toUpperCase()
-    const changeLevel=body.change_level??(sameIndex?"MINOR":"MAJOR")
+    const imported = !routineEdit
+    if (imported && Boolean(body.plan_version) === Boolean(body.sans_version))
+      throw new HttpError(422,"PLAN_VERSION_REQUIRED","Précisez la version ou cochez Sans version.")
+    if(imported && body.sans_indice && (body.indice!=="NA" || body.technical_impact===undefined))
+      throw new HttpError(422,"IMPACT_REQUIRED","Indiquez l’impact technique du plan sans indice.")
+    const noIndex=imported ? Boolean(body.sans_indice) : sameIndex && source.indice==="NA" && !source.indice_externe_original
+    const planVersion=imported ? body.plan_version??null : routineEdit ? source.plan_version : null
+    if (imported && source.statut!=="APPLICABLE") {
+      const latest=await client.query("SELECT id FROM public.piece_technique_versions WHERE piece_technique_id=$1 AND statut IN ('APPLICABLE','OBSOLETE') ORDER BY (statut='APPLICABLE') DESC,created_at DESC,id DESC LIMIT 1",[pieceTechniqueId])
+      if(source.statut!=="OBSOLETE" || latest.rows[0]?.id!==sourceVersionId)
+        throw new HttpError(409,"PLAN_SOURCE","Repartez du plan applicable.")
+    }
+    if(imported && (await client.query(`SELECT 1 FROM public.piece_technique_versions
+        WHERE piece_technique_id=$1 AND copied_from_version_id=$2 AND client_plan_import
+        AND statut IN ('BROUILLON','EN_VALIDATION') AND upper(indice)=upper($3)
+        AND plan_version IS NOT DISTINCT FROM $4 AND plan_reference IS NOT DISTINCT FROM $5`,
+        [pieceTechniqueId,sourceVersionId,body.indice,planVersion,body.plan_reference??source.plan_reference])).rowCount)
+      throw new HttpError(409,"PLAN_DUPLICATE","Un brouillon de ce plan existe déjà. Reprenez-le dans le dossier.")
+    const impact=source.statut==='OBSOLETE'|| !sameIndex || (noIndex!==(source.indice==='NA'&&!source.indice_externe_original)) || (noIndex && body.technical_impact===true) || (body.plan_reference??source.plan_reference)!==source.plan_reference
+    const changeLevel=imported ? (impact?"MAJOR":"MINOR") : body.change_level??(sameIndex?"MINOR":"MAJOR")
     if(changeLevel==="MINOR"&&!sameIndex)throw new HttpError(422,"MINOR_INDEX_CHANGED","Une évolution mineure conserve l’indice client. Choisissez une modification majeure pour un nouvel indice.")
     const { planReference, code: codeMetier } = await resolveVersionIdentity(
       client, pieceTechniqueId, body.plan_reference ?? source.plan_reference, body.indice,
@@ -599,15 +634,15 @@ async function cloneTechnicalVersionTx(
       `INSERT INTO public.piece_technique_versions
         (piece_technique_id, indice, indice_externe_original, plan_reference, matiere_prevue, code_metier, motif_modification, date_effet, statut, is_current,
          commentaire_revision, type_changement, raison_changement, impact_interchangeabilite, impact_parents,
-          date_revision, created_by, updated_by, manufacturing_mode, assembly_supply_strategy, packaging_policy, copied_from_version_id, change_level)
-        VALUES ($1,$2,$2,$3,$4,$5,$8,$9::date,'BROUILLON',false,$6,$7,$8,$10,$11, now(), $12,$12,$13,$14,$15::jsonb,$16::uuid,$17)
+          date_revision, created_by, updated_by, manufacturing_mode, assembly_supply_strategy, packaging_policy, copied_from_version_id, change_level,plan_version,sans_version,client_plan_import)
+        VALUES ($1,$2,CASE WHEN $21 THEN NULL ELSE $2 END,$3,$4,$5,$8,$9::date,'BROUILLON',false,$6,$7,$8,$10,$11, now(), $12,$12,$13,$14,$15::jsonb,$16::uuid,$17,$18,$19,$20)
        RETURNING ${VERSION_COLUMNS}`,
       [
         pieceTechniqueId,
         body.indice,
         planReference,
         body.matiere_prevue ?? source.matiere_prevue,
-        codeMetier,
+        codeMetier+(planVersion?"-V"+planVersion.toUpperCase():""),
         body.commentaire_revision ?? null,
         body.type_changement ?? null,
         body.raison_changement ?? null,
@@ -619,7 +654,7 @@ async function cloneTechnicalVersionTx(
         body.assembly_supply_strategy ?? source.assembly_supply_strategy,
         JSON.stringify(body.packaging_policy ?? source.packaging_policy),
         sourceVersionId,
-        changeLevel,
+        changeLevel,planVersion,imported ? !!body.sans_version : !!source.sans_version,imported,noIndex,
       ]
     )
     const row = res.rows[0]
@@ -707,7 +742,7 @@ async function cloneTechnicalVersionTx(
       SELECT $2::uuid,id_outil,required_quantity,usage_notes,$3,$3
       FROM public.piece_version_tool_requirements WHERE piece_technique_version_id=$1::uuid`,
       [sourceVersionId, row.id, audit.user_id])
-    const copiedDocuments = canCarryMinorRevisionDocuments({ changeLevel, sourceIndex: source.indice,
+    const copiedDocuments = !imported && canCarryMinorRevisionDocuments({ changeLevel, sourceIndex: source.indice,
       targetIndex: body.indice, sourcePlan: source.plan_reference, targetPlan: planReference })
       ? await copyMinorRevisionDocumentsTx(client, pieceTechniqueId, sourceVersionId, row.id, audit.user_id) : 0
 
@@ -726,7 +761,7 @@ async function cloneTechnicalVersionTx(
     })
     // Article reconfiguration also explicitly denies retargeting. Its caller-owned
     // transaction and this legacy option remain compatible with existing consumers.
-    if (compatibleAutoTarget && options.autoFollowDraftOrders !== false) {
+    if (routineEdit && compatibleAutoTarget && options.autoFollowDraftOrders !== false) {
       const synchronized = await client.query<{ id: number }>(
         `UPDATE public.ordres_fabrication o SET
           technical_preparation=COALESCE(o.technical_preparation,'{}'::jsonb)||jsonb_build_object('selected_version_id',$2::text,'version_selection_mode','AUTO'),
@@ -775,10 +810,10 @@ export async function repoPreparePieceEdit(pieceTechniqueId:string,audit:AuditCo
     if(!piece)throw new HttpError(404,"PIECE_NOT_FOUND","Pièce technique introuvable.")
     if(piece.statut==="OBSOLETE")throw new HttpError(409,"PIECE_ARCHIVED","Cette pièce est archivée ; son dossier reste consultable.")
     const versions=(await client.query<PieceTechniqueVersionRow>(
-      "SELECT "+VERSION_COLUMNS+" FROM public.piece_technique_versions WHERE piece_technique_id=$1::uuid ORDER BY CASE statut WHEN 'EN_VALIDATION' THEN 0 WHEN 'BROUILLON' THEN 1 ELSE 2 END,created_at DESC,version_interne DESC,id DESC FOR UPDATE",[pieceTechniqueId])).rows
+      "SELECT "+VERSION_COLUMNS+" FROM public.piece_technique_versions WHERE piece_technique_id=$1::uuid ORDER BY CASE statut WHEN 'EN_VALIDATION' THEN 0 WHEN 'BROUILLON' THEN 1 ELSE 2 END,created_at DESC,id DESC FOR UPDATE",[pieceTechniqueId])).rows
     const working=versions.find(v=>["BROUILLON","EN_VALIDATION"].includes(v.statut))
     if(working){await client.query("COMMIT");return {version:working,created:false}}
-    const source=versions.find(v=>v.statut==="APPLICABLE")??versions.find(v=>v.statut==="OBSOLETE")
+    const source=versions.find(v=>v.statut==="APPLICABLE")
     if(!source){await client.query("COMMIT");return {version:null,created:false}}
     const version=await cloneTechnicalVersionTx(client,pieceTechniqueId,source.id,{
       indice:source.indice,plan_reference:source.plan_reference,change_level:"MINOR",
@@ -806,7 +841,7 @@ export async function repoCreateNextVersion(
   const client = transactionClient ?? await db.connect()
   try {
     if (!transactionClient) await client.query("BEGIN")
-    const result = await cloneTechnicalVersionTx(client, pieceTechniqueId, sourceVersionId, body, audit, false, options)
+    const result = await cloneTechnicalVersionTx(client, pieceTechniqueId, sourceVersionId, body, audit, Boolean(transactionClient && !body.client_requirement_confirmed), options)
     if (!transactionClient) await client.query("COMMIT")
     return result
   } catch (error) {
