@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.98 · 22 décembre 2026
+
+- Création et reprise des articles fabriqués avec les droits de l’application. Le verrou porte sur l’article sans exiger une mise à jour du marqueur de brouillon.
+
 ## 2.1.97 · 22 décembre 2026
 
 - Liaison transactionnelle des articles en devis pour les créateurs habilités, unicité des consommables client et poste manuel d’assemblage. Ordre automatique et repère distinct. Réservation des reprises client OLD avec contrôle du mouvement initial et maintien des exclusions. Filtrage avant pagination et certificat facultatif à la création du procédé.
