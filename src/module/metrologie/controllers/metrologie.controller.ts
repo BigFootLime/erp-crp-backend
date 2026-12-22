@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import type { Request, RequestHandler } from "express";
 
 import { asyncHandler } from "../../../utils/asyncHandler";
@@ -103,7 +104,7 @@ export const getEquipement: RequestHandler = asyncHandler(async (req, res) => {
     res.status(404).json({ error: "Not found" });
     return;
   }
-  res.json(out);
+  res.json({ ...out, ...await recordHistory(req,"metrologie_equipements",id) });
 });
 
 export const createEquipement: RequestHandler = asyncHandler(async (req, res) => {

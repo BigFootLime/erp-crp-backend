@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import type { Request, RequestHandler } from "express";
 import path from "node:path";
 import { getDocumentStoragePath } from "../../../utils/cerpStorage";
@@ -128,7 +129,7 @@ export const getDevis: RequestHandler = async (req, res, next) => {
       res.status(404).json({ error: "Not found" });
       return;
     }
-    res.json(out);
+    res.json({ ...out, ...await recordHistory(req,"devis",id) });
   } catch (err) {
     next(err);
   }

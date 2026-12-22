@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import type { Request, RequestHandler } from "express";
 import path from "node:path";
 import { z } from "zod";
@@ -235,7 +236,7 @@ export const getCommande: RequestHandler = async (req, res, next) => {
       res.status(404).json({ error: "Not found" });
       return;
     }
-    res.json(out);
+    res.json({ ...out, ...await recordHistory(req,"commande_client",routeParam(req, "id")) });
   } catch (err) {
     next(err);
   }

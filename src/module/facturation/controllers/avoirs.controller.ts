@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import type { RequestHandler } from "express";
 import fs from "node:fs/promises";
 import { getDocumentStoragePath } from "../../../utils/cerpStorage";
@@ -49,7 +50,7 @@ export const getAvoir: RequestHandler = async (req, res, next) => {
       res.status(404).json({ error: "Not found" });
       return;
     }
-    res.json(out);
+    res.json({ ...out, ...await recordHistory(req,"avoir",id) });
   } catch (err) {
     next(err);
   }

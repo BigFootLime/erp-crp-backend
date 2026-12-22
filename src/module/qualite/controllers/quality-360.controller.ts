@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 // Contrôleurs Qualité 360 (#228).
 //
 // Chaque handler : valide (Zod strict) → construit le contexte d'acteur →
@@ -213,7 +214,7 @@ export const getPlan: RequestHandler = asyncHandler(async (req, res) => {
   const { params } = parseOrThrow(idParamSchema, { params: req.params });
   const out = await svcGetPlan(params.id);
   if (!out) notFound("Plan de contrôle");
-  res.json(out);
+  res.json({ ...out, ...await recordHistory(req,"quality_control_plan",params.id) });
 });
 
 export const createPlan: RequestHandler = asyncHandler(async (req, res) => {
@@ -355,7 +356,7 @@ export const getDerogation: RequestHandler = asyncHandler(async (req, res) => {
   const { params } = parseOrThrow(idParamSchema, { params: req.params });
   const out = await svcGetDerogation(params.id);
   if (!out) notFound("Dérogation");
-  res.json(out);
+  res.json({ ...out, ...await recordHistory(req,"quality_derogation",params.id) });
 });
 
 export const createDerogation: RequestHandler = asyncHandler(async (req, res) => {
