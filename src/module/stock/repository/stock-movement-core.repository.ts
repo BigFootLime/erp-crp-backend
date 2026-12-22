@@ -980,7 +980,7 @@ export async function repoCreateMovement(
       );
     }
     const protectedSourceTypes = new Set([
-      "OF_INDEX_CHANGE", "OF_INDEX_REFUSAL",
+      "OF_INDEX_CHANGE", "OF_INDEX_REFUSAL", "OF_INDEX_REWORK",
       "OF",
       "PRODUCTION_RECEIPT",
       "URGENCY_RESTITUTION",
@@ -1401,7 +1401,7 @@ export async function repoPostMovement(
       throw new HttpError(409, "INVALID_STATUS", "Only DRAFT movements can be posted");
     }
     assertStockEntrySource({ movementType: m.movement_type, trustedSource: Boolean(externalClient), reversalOfId: m.reversal_of_id });
-    if (m.reversal_of_id && (await client.query("SELECT FROM public.stock_movements WHERE id=$1 AND source_document_type IN ('OF_INDEX_CHANGE','OF_INDEX_REFUSAL')",[m.reversal_of_id])).rowCount)
+    if (m.reversal_of_id && (await client.query("SELECT FROM public.stock_movements WHERE id=$1 AND source_document_type IN ('OF_INDEX_CHANGE','OF_INDEX_REFUSAL','OF_INDEX_REWORK')",[m.reversal_of_id])).rowCount)
       throw new HttpError(409,"INDEX_MOVEMENT_LINKED","Cette opération fait partie d’une décision d’indice. Une compensation isolée est interdite.");
     if (m.reversal_of_id && await customerReturnOwnsMovement(client, m.reversal_of_id))
       throw new HttpError(409, returnCompensationBlocker.code, returnCompensationBlocker.message);

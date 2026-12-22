@@ -497,7 +497,7 @@ export async function repoPreviewMovementCompensation(
     [id]
   );
   const built = buildCompensatingMovementBody(detail, body);
-  if (["OF_INDEX_CHANGE","OF_INDEX_REFUSAL"].includes(detail.movement.source_document_type ?? ""))
+  if (["OF_INDEX_CHANGE","OF_INDEX_REFUSAL","OF_INDEX_REWORK"].includes(detail.movement.source_document_type ?? ""))
     throw new HttpError(409,"INDEX_MOVEMENT_LINKED","Cette opération fait partie d’une décision d’indice. Une compensation isolée est interdite.");
   if (detail.movement.source_document_type === "BON_LIVRAISON" && await customerReturnOwnsMovement(db, id))
     built.blockers.push(returnCompensationBlocker);

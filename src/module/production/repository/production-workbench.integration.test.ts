@@ -1,3 +1,4 @@
+import { repoRefuseIndex } from "./index-refusal.repository";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { repoReusePreparationStock } from "./preparation-stock-reuse.repository";
@@ -187,6 +188,88 @@ describe.skipIf(!isolated)(
     });
     afterAll(async () => {
       await pool.end();
+    });
+    it.each([[0,0],[4,0],[0,5]])("allocates released index rework once and keeps only excess free (first %i, lost %i)",async(first,lost)=>{
+      const f=await seedProductionWorkbenchFixture({indexImpact:true});
+      const parent=f.ids[0],version=randomUUID();
+      await pool.query(`INSERT INTO public.piece_technique_versions(id,piece_technique_id,indice,plan_reference,statut,is_current,date_revision,version_interne,code_metier,code_metier_normalise,created_at)
+        VALUES($1,$2,'0',$3,'OBSOLETE',false,now()-interval '90 days',2,$3,$3,now()-interval '90 days')`,[version,f.piece,f.code+"-OLD"]);
+      const input=await seedWorkbenchStock({...f,version},13,"LIBERE",{scope:"OLD"});
+      const [{ id: order }] = (await pool.query(`INSERT INTO public.commande_client(numero,client_id,order_type,delivery_prepayment_requirement)
+        VALUES($1,'901','FERME','NOT_REQUIRED') RETURNING id::text`, [`${f.code}-RECEPTION`])).rows;
+      const [{ id: line }] = (await pool.query(`INSERT INTO public.commande_ligne(commande_id,code_piece,designation,article_id,quantite,delai_client)
+        VALUES($1,$2,'Support de recette',$3::uuid,10,'2030-12-04') RETURNING id::text`, [order,f.code,f.article])).rows;
+      const [{ id: affair }] = (await pool.query(`INSERT INTO public.affaire(reference,client_id,commande_id,type_affaire,statut,date_ouverture)
+        VALUES($1,'901',$2,'livraison','OUVERTE','2030-11-30') RETURNING id::text`, [`${f.code}-LIV`,order])).rows;
+      await pool.query(`INSERT INTO public.commande_ligne_affaire_allocation(commande_id,commande_ligne_id,article_ref_id,
+        livraison_affaire_id,qty_ordered,qty_to_produce) VALUES($1,$2,$3::uuid,$4,10,10)`, [order,line,f.article,affair]);
+      await pool.query("UPDATE public.ordres_fabrication SET commande_id=$2,commande_ligne_id=$3,affaire_id=$4 WHERE id=$1",[parent,order,line,affair]);
+      const before=await evaluateOfPreparation(pool,parent);
+      const cmd={disposition:"INDEX_REWORK" as const,minutes:90,reason:"Reprise dimensionnelle",visa:true as const,
+        expected_updated_at:before.of.updated_at,source_hash:before.stock_hash,routing_hash:before.source_hash,
+        idempotency_key:randomUUID(),version_id:version,batches:[{id:input.batch,quantity:13}]};
+      const response=await repoRefuseIndex(parent,cmd,f.audit);
+      const ofId=response.index_rework!.child;
+      expect((await repoRefuseIndex(parent,cmd,f.audit)).index_rework!.child).toBe(ofId);
+      await prepareFixture({...f,ids:[ofId]});
+      const dossier = await repoOfDossier(ofId);
+      if (!dossier.enabled) throw Error("Expected an isolated workbench dossier");
+      await repoCompleteOfDossier(ofId, { expectedVersion: dossier.version, idempotencyKey: randomUUID() }, f.audit);
+      await pool.query("UPDATE public.of_operations SET status='DONE', ended_at=now() WHERE of_id=$1 AND status::text<>'CANCELLED'", [ofId]);
+      const ready=(await pool.query("UPDATE public.ordres_fabrication SET statut='TERMINE',quantite_bonne=13-$2::numeric,quantite_rebut=$2::numeric WHERE id=$1 RETURNING updated_at::text",[ofId,lost])).rows[0];
+      const locationIds = new Map<string, string>();
+      const previousDestinations = (await pool.query(
+        "SELECT to_jsonb(d) AS row FROM public.stock_lane_destinations d WHERE lane IN ('FREE','DELIVERY','ASSEMBLY')",
+      )).rows.map(({ row }) => row);
+      try {
+        for (const [lane, suffix] of [["FREE", "LIB"], ["DELIVERY", "DEL"], ["ASSEMBLY", "ASM"]]) {
+          const { location } = await seedWorkbenchStock({ ...f, code: `${f.code}-${suffix}` }, 0, "QUARANTAINE", { withQuality: false });
+          await pool.query(`UPDATE public.emplacements SET location_type='STORAGE', is_active=true, allow_inbound=true, allow_outbound=true
+            WHERE location_id=$1::uuid`, [location]);
+          await pool.query(`INSERT INTO public.stock_lane_locations(location_id,lane,updated_by) VALUES($1::uuid,$2,$3)`,
+            [location,lane,f.audit.user_id]);
+          await pool.query(`INSERT INTO public.stock_lane_destinations(location_id,lane,updated_by) VALUES($1::uuid,$2,$3)
+            ON CONFLICT(lane) DO UPDATE SET location_id=EXCLUDED.location_id, updated_by=EXCLUDED.updated_by`,
+            [location,lane,f.audit.user_id]);
+          locationIds.set(lane, location);
+        }
+
+
+        const command = {
+          of_id: ofId, idempotency_key: randomUUID(), audit: f.audit,
+          body: { article_id: f.article, qty_ok: 13-first-lost, qty_scrap: 0, qty_rework: 0, unite: "u",
+            lot_mode: "NEW", quality_status: "LIBERE", receipt_inspection: "CONFORME",
+            expected_of_updated_at: ready.updated_at } as const,
+        };
+        await expect(repoCreateOfReceipt({ ...command, body: {
+          ...command.body, receipt_inspection: undefined, location_id: locationIds.get("FREE"),
+        } })).rejects.toMatchObject({ code: "QUALITY_RECEIPT_RELEASE_REQUIRES_CONTROL" });
+        if(first){
+          const partial={...command,idempotency_key:randomUUID(),body:{...command.body,qty_ok:first}};
+          const firstReceipt=await repoCreateOfReceipt(partial);
+          expect(firstReceipt.auto_reserved_qty).toBe(first);
+          expect((await repoCreateOfReceipt(partial)).lot_id).toBe(firstReceipt.lot_id);
+          expect((await evaluateOfPreparation(pool,parent)).ready).toBe(false);
+          const refreshed=(await pool.query("SELECT updated_at::text FROM public.ordres_fabrication WHERE id=$1",[ofId])).rows[0];
+          command.body={...command.body,expected_of_updated_at:refreshed.updated_at};
+        }
+        const result = await repoCreateOfReceipt(command);
+        if(lost) expect(result).toMatchObject({quality_status:"LIBERE",auto_reserved_qty:8,available_qty:0})
+        else expect(result).toMatchObject({ quality_status: "LIBERE", auto_reserved_qty: 10-first, available_qty: 3, non_conformity_id: null,
+          lane_distribution: { physical_routing_applied: true, destinations: expect.arrayContaining([
+            expect.objectContaining({ lane: "DELIVERY", quantity: String(10-first), location_id: locationIds.get("DELIVERY") }),
+            expect.objectContaining({ lane: "FREE", quantity: "3", location_id: locationIds.get("FREE") }),
+          ]) } });
+        expect((await repoCreateOfReceipt(command)).lot_id).toBe(result.lot_id);
+        const summary=(await pool.query("SELECT statut,quantite_lancee::float8 remaining,technical_preparation->>'stock_reuse_quantity' qty FROM public.ordres_fabrication WHERE id=$1",[parent])).rows[0];
+        expect(summary).toMatchObject(lost?{statut:"BROUILLON",remaining:2,qty:"8"}:{statut:"ANNULE",qty:"10"});
+      } finally {
+        await pool.query(`DELETE FROM public.stock_lane_destinations WHERE location_id=ANY($1::uuid[])`, [[...locationIds.values()]]);
+        await pool.query(
+          "INSERT INTO public.stock_lane_destinations SELECT * FROM jsonb_populate_recordset(NULL::public.stock_lane_destinations, $1::jsonb) ON CONFLICT(lane) DO NOTHING",
+          [JSON.stringify(previousDestinations)],
+        );
+      }
     });
     it("routes an inspected production receipt immediately and only sends a deviation to Quality", async () => {
       const f = await seedProductionWorkbenchFixture();

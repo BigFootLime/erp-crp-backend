@@ -18,6 +18,7 @@ type Order = {
   root_of_id: number;
   generation_level: number;
   structure_path: string | null;
+  index_rework: boolean;
   quantity_cumulative: number;
   quantite_lancee: number;
   statut: string;
@@ -45,7 +46,8 @@ export async function synchronizeDraftChildrenTx(
     const o = (
       await tx.query<Order>(
         `SELECT id::bigint::int,piece_technique_id::text,${effectivePreparationVersionSql("ordres_fabrication")}::text AS version_id,
-      client_id,commande_id::bigint::int,commande_ligne_id::bigint::int,affaire_id::bigint::int,COALESCE(root_of_id,id)::bigint::int AS root_of_id,generation_level,structure_path,quantity_cumulative::float8,quantite_lancee::float8,statut::text,technical_snapshot_sha256,technical_readiness
+      client_id,commande_id::bigint::int,commande_ligne_id::bigint::int,affaire_id::bigint::int,COALESCE(root_of_id,id)::bigint::int AS root_of_id,generation_level,structure_path,quantity_cumulative::float8,quantite_lancee::float8,statut::text,technical_snapshot_sha256,technical_readiness,
+        (source_bom_line_id IS NULL AND structure_path ~ ('^index-rework/' || parent_of_id::text || '/[a-f0-9-]{36}$')) AS index_rework
       FROM public.ordres_fabrication WHERE id=$1 FOR UPDATE`,
         [ofId],
       )
@@ -57,7 +59,8 @@ export async function synchronizeDraftChildrenTx(
         "BOM_CYCLE_DETECTED",
         "La structure contient un cycle ou dépasse 50 niveaux.",
       );
-    if (!o.version_id) return;
+    // A rework consumes finished lots. It must not order the components again.
+    if (o.index_rework || !o.version_id) return;
     if (o.technical_snapshot_sha256) return;
     if (o.technical_readiness === "VALIDATED") return;
     if (o.statut !== "BROUILLON")
@@ -361,14 +364,17 @@ export async function synchronizeDraftChildrenTx(
         id: number;
         statut: string;
         technical_snapshot_sha256: string | null;
+        structure_path: string | null;
       }>(
-        `WITH RECURSIVE removed AS(SELECT id FROM public.ordres_fabrication WHERE parent_of_id=$1 AND statut<>'ANNULE' AND NOT(id=ANY($2::bigint[])) UNION ALL SELECT o.id FROM public.ordres_fabrication o JOIN removed r ON o.parent_of_id=r.id WHERE o.statut<>'ANNULE') SELECT o.id::bigint::int,o.statut::text,o.technical_snapshot_sha256 FROM public.ordres_fabrication o JOIN removed r ON r.id=o.id ORDER BY o.id FOR UPDATE OF o`,
+        `WITH RECURSIVE removed AS(SELECT id FROM public.ordres_fabrication WHERE parent_of_id=$1 AND statut<>'ANNULE'
+        AND NOT (source_bom_line_id IS NULL AND COALESCE(structure_path,'') ~ ('^index-rework/' || parent_of_id::text || '/[a-f0-9-]{36}$'))
+        AND NOT(id=ANY($2::bigint[])) UNION ALL SELECT o.id FROM public.ordres_fabrication o JOIN removed r ON o.parent_of_id=r.id WHERE o.statut<>'ANNULE') SELECT o.id::bigint::int,o.statut::text,o.technical_snapshot_sha256,o.structure_path FROM public.ordres_fabrication o JOIN removed r ON r.id=o.id ORDER BY o.id FOR UPDATE OF o`,
         [ofId, retained],
       )
     ).rows;
     if (
       obsolete.some(
-        (c) => c.statut !== "BROUILLON" || c.technical_snapshot_sha256,
+        (c) => c.statut !== "BROUILLON" || c.technical_snapshot_sha256 || c.structure_path?.startsWith("index-rework/"),
       )
     )
       throw new HttpError(

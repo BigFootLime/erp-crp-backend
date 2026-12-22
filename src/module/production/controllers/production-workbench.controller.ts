@@ -1,3 +1,4 @@
+import { makeIndexReworkSheet } from "../services/index-rework-sheet";
 import { canValidateTechnicalDossier } from "../domain/technical-dossier-approval";
 import { preplanCorrectionSchema } from '../validators/production-workbench.validators';
 import { requestHasGrantedAccountModuleAccess } from '../../access-control/context/account-module-access.context';
@@ -89,7 +90,7 @@ export const prepareOperationProgramming = asyncHandler(async (req,res) => {
     operationProgrammingSchema.parse(req.body),buildAuditContext(req))));
 });
 export const reusePreparationStock = asyncHandler(async (req, res) => {
-  if (req.body?.disposition === "REFUSAL" || req.body?.disposition === "DIRECT") {
+  if (req.body?.disposition === "REFUSAL" || req.body?.disposition === "DIRECT" || req.body?.disposition === "INDEX_REWORK") {
     const id = ofIdParamSchema.parse({params: req.params}).params.id;
     const input = indexActionSchema.parse(req.body);
     res.json(await presentPreparation(req, () => svcRefuseIndex(id, input, buildAuditContext(req))));
@@ -151,6 +152,11 @@ export const dissolveConsolidation = asyncHandler(async (req, res) => {
 });
 export const ofImprovementReturns = asyncHandler(async (req, res) => {
   res.json(await svcOfImprovementReturns(ofIdParamSchema.parse({ params: req.params }).params.id));
+});
+export const downloadIndexReworkSheet = asyncHandler(async(req,res)=>{
+  const id=ofIdParamSchema.parse({params:req.params}).params.id;
+  const pdf=await makeIndexReworkSheet(id);
+  res.set("Cache-Control","private, no-store").attachment("fiche-reprise-"+id+".pdf").type("application/pdf").send(pdf);
 });
 export const preparationWorkbench = asyncHandler(async (req, res) => {
   const data = await presentPreparation(req, () => svcPreparationWorkbench(ofIdParamSchema.parse({ params: req.params }).params.id));

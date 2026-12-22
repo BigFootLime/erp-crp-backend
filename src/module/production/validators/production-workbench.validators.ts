@@ -176,7 +176,12 @@ export const indexRefusalSchema = z.object({
   batches: z.array(z.object({id:uuid,quantity:z.number().int().positive().safe()}).strict()).min(1).max(250),
 }).strict();
 export const indexActionSchema = z.discriminatedUnion("disposition", [
-  indexRefusalSchema, indexRefusalSchema.omit({destinations:true}).extend({disposition:z.literal("DIRECT"),visa:z.literal(true)}).strict()
+  indexRefusalSchema,
+  indexRefusalSchema.omit({destinations:true}).extend({
+    disposition:z.literal("INDEX_REWORK"),visa:z.literal(true),minutes:z.number().int().min(1).max(525600),
+    routing_hash:z.string().length(64),
+  }).strict(),
+  indexRefusalSchema.omit({destinations:true}).extend({disposition:z.literal("DIRECT"),visa:z.literal(true)}).strict()
 ]);
 export type IndexRefusal = z.infer<typeof indexActionSchema>;
 
