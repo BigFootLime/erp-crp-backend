@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg"
 import { createHash } from "node:crypto"
+import { COMMANDE_LIGNE_STATUS_SQL } from "../../commande-client/workflow/commande-ligne-status.sql"
 import { HttpError } from "../../../utils/httpError"
 import { RETURN_AWARE_STOCK_SQL } from "../../stock/repository/customer-return-availability.sql"
 import type { PieceTechniqueVersionRow } from "./versions.repository"
@@ -31,7 +32,8 @@ export async function planBalance(tx:PoolClient,piece:string,target:string) {
     CROSS JOIN LATERAL (SELECT coalesce(sum(bl.quantite) FILTER(WHERE b.statut IN ('SHIPPED','DELIVERED')),0) AS sent,
       string_agg(b.numero,', ' ORDER BY b.numero) FILTER(WHERE b.statut IN ('DRAFT','READY')) AS boxes
       FROM public.bon_livraison_ligne bl JOIN public.bon_livraison b ON b.id=bl.bon_livraison_id WHERE bl.commande_ligne_id=cl.id) del
-    WHERE o.client_id=$2 AND o.statut NOT IN ('ANNULEE','ANNULE','CLOTUREE','CLOTURE') AND cl.quantite>del.sent
+    WHERE o.client_id=$2 AND cl.quantite>del.sent
+      AND ${COMMANDE_LIGNE_STATUS_SQL} NOT IN ('ANNULEE','ANNULE','CLOTUREE','CLOTURE')
     AND (cl.piece_technique_id=$1 OR cl.article_id=(SELECT article_id FROM public.pieces_techniques WHERE id=$1))
     ORDER BY cl.id`,[piece,definition.client_id])).rows
   const jobs=(await tx.query(`SELECT o.id::text,o.numero,o.statut,o.quantite_lancee::float8 AS qty,o.quantite_bonne::float8 AS done
