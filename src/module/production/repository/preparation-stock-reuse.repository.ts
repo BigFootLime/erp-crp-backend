@@ -60,7 +60,7 @@ export async function repoReusePreparationStock(
     }
     const of = await loadPreparationOrder(tx, id, true);
     assertPreparationMutable(of, input.expected_updated_at);
-    if (!of.version_id || of.technical_snapshot_sha256)
+    if (!of.version_id || of.technical_snapshot_sha256 || of.technical_preparation?.index_rework || of.technical_preparation?.index_rework_child)
       throw new HttpError(
         409,
         "OF_STOCK_REVIEW_LOCKED",

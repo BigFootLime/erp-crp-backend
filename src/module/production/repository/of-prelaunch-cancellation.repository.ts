@@ -53,6 +53,8 @@ export async function assertOfPrelaunchCancellationTx(tx: Db, ofId: number, canc
         EXISTS(SELECT 1 FROM public.production_pointages p WHERE p.of_id=$1)
         OR EXISTS(SELECT 1 FROM public.subcontract_work_packages p JOIN public.of_operations op ON op.id=p.of_operation_id WHERE op.of_id=$1)
         OR EXISTS(SELECT 1 FROM public.of_receipts r WHERE r.of_id=$1)))
+      OR EXISTS(SELECT 1 FROM public.stock_movements m WHERE m.source_document_type='OF_INDEX_REWORK'
+        AND m.source_document_id=$1::bigint::text AND m.status='POSTED')
       OR EXISTS(SELECT 1 FROM public.production_material_debits d WHERE d.of_id=$1) AS started,
       EXISTS(SELECT 1 FROM public.stock_reservations r WHERE
         (r.of_id=$1 OR (r.source_type='OF' AND r.source_id=$1::text)) AND

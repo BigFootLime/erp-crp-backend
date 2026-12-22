@@ -71,6 +71,7 @@ export type PreparationFacts = {
   version_status: string | null;
   version_current: boolean;
   manufacturing_mode: string;
+  index_rework?: boolean;
   symmetric_finishing?: { common_number: string; route_current: boolean };
   decisions: PreparationDecisions;
   purchases: PurchaseEvidence[];
@@ -252,6 +253,12 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
       && (key === "material" ? !hasCut : !hasExternal);
     const suppliedWithBlank = key === "material" && rulesVersion >= SUPPLIER_MATERIAL_RULES_VERSION
       && rows.length === 0 && hasSupplierProvidedBlank(f, supplierAtPreparation);
+    if(key==="material" && f.index_rework){
+      const valid=!hasCut && !rows.length && !assembly;
+      items.push({key,label,scope:"OF",required:!valid,status:valid?"NOT_REQUIRED":"BLOCKED",
+        detail:valid?"Pièces déjà débitées pour la reprise.":"Vérifiez la sortie et la gamme de reprise."});
+      continue;
+    }
     const finishing = key === "material" ? f.symmetric_finishing : undefined;
     if (finishing) {
       const compatible = finishing.route_current && suitableSymmetricFinishingRoute(f);
