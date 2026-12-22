@@ -140,7 +140,8 @@ export async function createPieceTechniqueSVC(
 export async function createPieceTechniqueWithReplaySVC(
   body: CreatePieceTechniqueBodyDTO,
   audit: AuditContext,
-  idempotencyKey?: string | null
+  idempotencyKey?: string | null,
+  createArticleDraft = false
 ): Promise<RepoCreatePieceTechniqueResult> {
   const statut = body.statut ?? "DRAFT";
   const enFabrication = statut === "IN_FABRICATION";
@@ -166,7 +167,8 @@ export async function createPieceTechniqueWithReplaySVC(
       audit,
       idempotencyKey,
       pieceTechniqueCreateRequestHash(body),
-      pieceTechniqueCreateCompatibleRequestHashes(body)
+      pieceTechniqueCreateCompatibleRequestHashes(body),
+      { createArticleDraft }
     );
   } catch (err: unknown) {
     // pg unique violation

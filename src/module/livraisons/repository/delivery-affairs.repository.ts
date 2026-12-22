@@ -76,7 +76,8 @@ WITH sources AS (
     JOIN public.bon_livraison bl ON bl.id=line.bon_livraison_id
     WHERE item.commande_ligne_affaire_allocation_id=source.id
   ) shipments ON true
-), filtered AS (SELECT * FROM progress WHERE $6::text='ALL' OR delivery_state=$6::text),
+), filtered AS (SELECT * FROM progress WHERE ($6::text='ALL' OR delivery_state=$6::text)
+  AND (NOT $9::boolean OR (remaining_qty > 0 AND available_qty > 0))),
 page AS (SELECT * FROM filtered ORDER BY ar_due_date NULLS LAST,requested_due_date NULLS LAST,commande_id,livraison_affaire_id,id
   LIMIT $7::int OFFSET $8::int)
 SELECT COALESCE((SELECT jsonb_agg(to_jsonb(page) ORDER BY ar_due_date NULLS LAST,requested_due_date NULLS LAST,commande_id,livraison_affaire_id,id)
@@ -120,7 +121,7 @@ export async function repoListDeliveryAffairs(query: DeliveryAffairsQuery) {
         total: number;
         as_of: string;
     }>(DELIVERY_AFFAIRS_SQL, [query.q, `%${query.q}%`, query.client_id ?? null, query.commande_id ?? null, query.affaire_id ?? null,
-        query.state, query.pageSize, (query.page - 1) * query.pageSize]);
+        query.state, query.pageSize, (query.page - 1) * query.pageSize, query.preparable === "1"]);
     const row = result.rows[0];
     return { items: row.items.map(item => ({
             allocation_id: Number(item.id), commande_id: Number(item.commande_id), commande_ligne_id: Number(item.commande_ligne_id),

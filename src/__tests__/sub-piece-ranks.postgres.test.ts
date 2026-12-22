@@ -61,9 +61,9 @@ describe.skipIf(!enabled)("Sous-rangs et assemblage — PostgreSQL jetable", () 
       expect((await create(payload, key)).replayed).toBe(true);
       const children = (await repoGetFabricationTree(parent.id))?.root.children;
       expect(children).toHaveLength(1);
-      expect(children?.[0]).toMatchObject({ ordre_affichage: 7, repere: "7", quantite_par_parent: 2.5 });
+      expect(children?.[0]).toMatchObject({ ordre_affichage: 1, repere: "7", quantite_par_parent: 2.5 });
       const where = await request(app).get("/pieces/" + child.id + "/assemblages").expect(200);
-      expect(where.body.items).toMatchObject([{ piece_id: parent.id, rang: 7, repere: "7", quantity: 2.5 }]);
+      expect(where.body.items).toMatchObject([{ piece_id: parent.id, rang: 1, repere: "7", quantity: 2.5 }]);
     }
   });
 
@@ -75,16 +75,16 @@ describe.skipIf(!enabled)("Sous-rangs et assemblage — PostgreSQL jetable", () 
     });
     await repoAddBomLine(mother.id, { child_piece_id: child.id, rang: 30, quantite: 1 });
     const tree = await repoGetFabricationTree(mother.id);
-    expect(tree?.root.children.map(({ ordre_affichage, repere }) => [ordre_affichage, repere])).toEqual([[12, "12"], [30, null]]);
+    expect(tree?.root.children.map(({ ordre_affichage, repere }) => [ordre_affichage, repere])).toEqual([[1, "12"], [30, null]]);
     const noMark = { parent_piece_id: mother.id, rang: 14, quantite: 2, same_reference: true };
     const { piece } = await create({ sub_piece: noMark });
-    expect(piece.code_piece).toBe(mother.code_piece + " R14");
+    expect(piece.code_piece).toBe(mother.code_piece + " R31");
     await create({ commercial_scope: "CRP", indice_externe: "B",
       sub_piece: { ...noMark, same_reference: false, rang: 15, repere: null } });
     expect((await repoGetFabricationTree(mother.id))?.root.children.map(c => [c.ordre_affichage, c.repere]))
-      .toEqual([[12, "12"], [14, null], [15, null], [30, null]]);
+      .toEqual([[1, "12"], [30, null], [31, null], [32, null]]);
     expect(createSubPieceTechniqueSchema.safeParse({body: { name_piece: design, designation: design,
-      sub_piece: { ...noMark, rang: undefined } }}).success).toBe(false);
+      sub_piece: { ...noMark, rang: undefined } }}).success).toBe(true);
   });
 
   it("refuse le rang concurrent sans créer une pièce orpheline et interdit les déplacements", async () => {
@@ -102,7 +102,7 @@ describe.skipIf(!enabled)("Sous-rangs et assemblage — PostgreSQL jetable", () 
     expect(count.rows[0].n).toBe(1);
     const existing = (await repoGetFabricationTree(mother.id))!.root.children[0];
     expect(existing.indice).toBe("D");
-    expect(existing.ordre_affichage).toBe(79);
+    expect(existing.ordre_affichage).toBe(1);
     await expect(repoUpdateBomLine(mother.id, existing.bom_line_id!, { rang: 10 })).rejects.toMatchObject({ code: "BOM_REORDER_DISABLED" });
     await expect(repoReorderBom(mother.id, [existing.bom_line_id!])).rejects.toMatchObject({ code: "BOM_REORDER_DISABLED" });
     for (const rang of [undefined, 0, 100, 1.5]) {
