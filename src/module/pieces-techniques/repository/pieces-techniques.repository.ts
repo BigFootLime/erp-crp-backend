@@ -1863,7 +1863,7 @@ export async function repoCreatePieceTechnique(
   idempotencyKey?: string | null,
   validatedRequestHash?: string,
   compatibleRequestHashes: readonly string[] = [],
-  options: { client?: PoolClient; sideEffects?: "normal" | "none" } = {}
+  options: { client?: PoolClient; sideEffects?: "normal" | "none"; createArticleDraft?: boolean } = {}
 ): Promise<RepoCreatePieceTechniqueResult> {
   const ownsTransaction = !options.client;
   const client = options.client ?? await db.connect();
@@ -1911,10 +1911,11 @@ export async function repoCreatePieceTechnique(
     if (inherited && (!inherited.plan_reference || !inherited.code_piece)) {
       throw new HttpError(422, "PARENT_REFERENCE_REQUIRED", "Renseignez la référence plan de la pièce mère.");
     }
-    // Les anciens clients envoient le repère comme position effective.
-    const position = subPiece?.repere ?? subPiece?.rang;
-    if (subPiece && position == null) throw new HttpError(400, "BOM_RANK_REQUIRED", "Indiquez le rang de la sous-pièce.");
-    const suffix = subPiece?.same_reference ? ` R${position}` : "";
+    // Parent locked by lockBomParent. Recompute the position even on a stale client.
+    const position = subPiece && parent
+      ? await nextBomPosition(client, subPiece.parent_piece_id, parent.bom_version_id)
+      : null;
+    const suffix = subPiece?.same_reference ? " R" + (subPiece.repere ?? position) : "";
     const actorUserId = audit.user_id;
     const createdBy = actorUserId;
     const updatedBy = actorUserId;
@@ -2062,14 +2063,14 @@ export async function repoCreatePieceTechnique(
     }
 
     if (subPiece && parent && position != null) {
-      const usedMark = await client.query(
+      const usedMark = subPiece.repere == null ? null : await client.query(
         `SELECT 1 FROM public.pieces_techniques_nomenclature
           WHERE parent_piece_technique_id=$1::uuid
             AND parent_piece_technique_version_id IS NOT DISTINCT FROM $2::uuid
             AND ltrim(btrim(repere), '0') = $3::text LIMIT 1`,
-        [subPiece.parent_piece_id, parent.bom_version_id, String(position)],
+        [subPiece.parent_piece_id, parent.bom_version_id, String(subPiece.repere)],
       );
-      if (usedMark.rows.length) throw new HttpError(409, "BOM_RANK_TAKEN", "Ce repère est déjà utilisé dans cet assemblage.");
+      if (usedMark?.rows.length) throw new HttpError(409, "BOM_RANK_TAKEN", "Ce repère est déjà utilisé dans cet assemblage.");
       await insertRankedBomLine(client, subPiece.parent_piece_id, parent.bom_version_id, {
         child_piece_id: pieceId,
         rang: position,
@@ -2080,6 +2081,18 @@ export async function repoCreatePieceTechnique(
     piece.bom = await insertBomLines(client, pieceId, body.bom ?? []);
     piece.operations = await insertOperations(client, pieceId, body.operations ?? []);
     piece.achats = await insertAchats(client, pieceId, body.achats ?? []);
+    if (options.createArticleDraft && !body.article_id && options.sideEffects !== "none" && (clientIdForInsert || scope === "CRP")) {
+      const { createArticleSchema } = await import("../../stock/validators/stock.validators");
+      const { repoCreateArticleTx } = await import("../../stock/repository/stock-article-lifecycle.repository");
+      const draft = createArticleSchema.parse({ body: {
+        article_category: "fabrique", family_code: "PT", piece_technique_id: pieceId,
+        status: "EN_DEVIS", is_active: false, stock_managed: false, lot_tracking: false, is_sold: false,
+      } }).body;
+      const article = await repoCreateArticleTx(client, draft, audit);
+      await client.query(`INSERT INTO public.article_technical_drafts(article_id, initial_version)
+        SELECT id, row_version FROM public.articles WHERE id=$1::uuid`, [article.id]);
+      piece.article_id = article.id;
+    }
 
     const histComment = "Creation";
     const histRes = await client.query<Pick<PieceTechniqueHistoryEntry, "id" | "date_action">>(
@@ -3169,6 +3182,19 @@ async function lockBomParent(client: PoolClient, pieceId: string, versionId?: st
     throw new HttpError(422, "BOM_PARENT_VERSION_MISMATCH", "Cet indice n’appartient pas à la pièce mère.");
   }
   return parent;
+}
+
+async function nextBomPosition(client: PoolClient, parentId: string, versionId: string | null) {
+  const rows = await client.query<{rang: number}>(`
+    SELECT rang::int FROM public.pieces_techniques_nomenclature
+    WHERE parent_piece_technique_id=$1::uuid
+      AND parent_piece_technique_version_id IS NOT DISTINCT FROM $2::uuid
+      AND rang BETWEEN 1 AND 99`, [parentId, versionId]);
+  const used = new Set(rows.rows.map(row => row.rang));
+  const next = Math.max(0, ...used) + 1;
+  if (next <= 99) return next;
+  for (let n = 1; n <= 99; n++) if (!used.has(n)) return n;
+  throw new HttpError(409, "BOM_FULL", "La limite de 99 sous-pièces est atteinte.");
 }
 
 async function insertRankedBomLine(

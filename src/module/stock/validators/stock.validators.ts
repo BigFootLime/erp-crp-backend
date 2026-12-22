@@ -436,6 +436,12 @@ export const createArticleSchema = z.object({
        * fournie et périmée, la création est refusée (409) plutôt que de produire
        * une référence différente de celle affichée.
        */
+      customer_part: z.object({
+        client_id: z.string().trim().regex(/^[0-9]{3}$/),
+        reference: z.string().trim().min(1).max(120),
+        indice: z.string().trim().min(1).max(40).nullable(),
+        sans_indice: z.boolean(),
+      }).strict().refine(p => p.sans_indice === (p.indice === null), "Renseignez l’indice ou cochez Sans indice.").optional(),
       material_code_preview_hash: z.string().regex(/^[0-9a-f]{64}$/, "Aperçu matière invalide.").optional(),
       article_type: articleTypeSchema.optional(),
       article_category: articleCategorySchema,
@@ -462,7 +468,10 @@ export const createArticleSchema = z.object({
       lot_tracking: body.lot_tracking ?? (body.article_category === "traitement" || (body.article_category === "matiere" && body.stock_managed)),
     }))
     .superRefine((body, ctx) => {
-      if ((body.article_category === "matiere" && body.traceability) || body.article_category === "traitement") {
+      if (body.customer_part && (body.article_category !== "achat" || !body.article_categories?.includes("consommable"))) {
+        ctx.addIssue({code: "custom", path: ["customer_part"], message: "La pièce client doit être un consommable."});
+      }
+      if ((body.article_category === "matiere" || body.article_category === "traitement") && body.traceability) {
         const message = traceabilityError(body.traceability, body.article_category === "matiere");
         if (message) ctx.addIssue({ code: "custom", message, path: ["traceability"] });
       } else if (body.traceability) {

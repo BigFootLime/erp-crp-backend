@@ -1,4 +1,5 @@
 // src/module/pieces-techniques/controllers/pieces-techniques.controller.ts
+import { canWriteStockArticles } from "../../stock/stock-article.permissions"
 import type { Request, RequestHandler } from "express"
 import db from "../../../config/database"
 import { canReadWorkshopLinks } from "../services/affaire-work-order-access"
@@ -183,7 +184,7 @@ const createTechnicalPiece = (schema: typeof createPieceTechniqueSchema): Reques
 
     // La clé entre dans LA MÊME transaction que l'insertion métier. Le pré-contrôle
     // ci-dessus optimise le rejeu séquentiel ; l'unicité en base tranche les courses.
-    const out = await createPieceTechniqueWithReplaySVC(body, audit, idempotencyKey)
+    const out = await createPieceTechniqueWithReplaySVC(body, audit, idempotencyKey, canWriteStockArticles(req.user))
     res.status(out.replayed ? 200 : 201).json(out.piece)
   } catch (err) {
     next(err)

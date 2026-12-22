@@ -37,7 +37,7 @@ const emptyRequirements=():MaterialRequirements=>({grade:null,condition:null,own
 type Purchase={id:string;alternative_article_ids?:string[];article_id:string|null;nom?:string;designation?:string;quantite:number;unite_prix:string|null;fournisseur_id:string|null;pu_achat?:number|null;type_achat:string;gamme_operation_id?:string|null;phase?:number|null;longueur_mm?:number|null;quantite_brut_mm?:number|null;quantite_pieces?:number|null};
 type NeedRow={id:string;source_ref:string;designation:string;technical_version_id:string;technical_hash:string;operation_id:string|null;article_id:string|null;required_qty:number;unit:string|null;supply_mode:"PURCHASE"|"CUSTOMER";requirements:MaterialRequirements;specification_reviewed_at:string|null;debit_rule:DebitRule|null;allow_partial:boolean;supplier_id:string|null;destination_id:string|null;row_version:number;superseded_at:string|null};
 export type NeedConfiguration={operationId:string;requirements:MaterialRequirements;supplyMode:"PURCHASE"|"CUSTOMER";debitRule:DebitRule;allowPartial:boolean;supplierId:string|null;destinationId:string|null};
-export type Candidate=MaterialLot&{magasinId:string;emplacementId:number;version:string;properties:Record<string,unknown>;propertiesHash:string;qualityControlId:string|null;qualityExplanation:string[];documents:Array<{id:string;label:string;receptionId:string}>};
+export type Candidate=MaterialLot&{oldCustomerOpening?:boolean;oldOwnerConsistent?:boolean;magasinId:string;emplacementId:number;version:string;properties:Record<string,unknown>;propertiesHash:string;qualityControlId:string|null;qualityExplanation:string[];documents:Array<{id:string;label:string;receptionId:string}>};
 const cuttingForPurchase=(purchase:Purchase,finishedPieces:number)=>{
   const longueurCoupeMm=Number(purchase.longueur_mm),piecesParBrut=Number(purchase.quantite_pieces);
   const nombreBruts=wholeBlankCountForPieces(finishedPieces,piecesParBrut);
@@ -140,7 +140,10 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     COALESCE(l.received_at::text,l.created_at::text) AS "receivedAt",COALESCE(w.stock_scope,l.stock_scope) AS "stockScope",
     l.material_properties->>'grade' AS grade,l.material_properties->>'condition' AS condition,
     (SELECT COALESCE(sum(GREATEST(0,physical.qty_total-physical.qty_depreciated)),0)::float8 FROM public.stock_batches physical WHERE physical.lot_id=l.id) AS "physicalQuantity",
-    COALESCE(l.client_proprietaire_id,m.client_proprietaire_id) AS "ownerClientId",COALESCE(l.material_properties->'dimensions','{}') AS dimensions,
+    (l.origin_stock_scope='OLD' AND l.source_scope='OLD' AND l.stock_scope='OLD'
+        AND a.article_category='matiere' AND a.is_active
+        AND (l.client_proprietaire_id IS NULL OR m.client_proprietaire_id IS NULL OR l.client_proprietaire_id=m.client_proprietaire_id)) AS "oldOwnerConsistent",
+      COALESCE(l.client_proprietaire_id,m.client_proprietaire_id) AS "ownerClientId",COALESCE(l.material_properties->'dimensions','{}') AS dimensions,
     COALESCE(l.material_properties->'certificates','[]') AS certificates,false AS "manualVerified",COALESCE(l.material_properties,'{}'::jsonb) AS properties,
     e.magasin_id::text AS "magasinId",e.id::bigint::int AS "emplacementId",concat_ws(':',l.updated_at,s.updated_at,b.qty_reserved,b.qty_total) AS version
     FROM public.stock_batches b JOIN public.stock_levels s ON s.id=b.stock_level_id JOIN public.lots l ON l.id=b.lot_id
@@ -148,15 +151,31 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     LEFT JOIN public.warehouses w ON w.id=s.warehouse_id
     JOIN public.emplacements e ON e.location_id=s.location_id WHERE l.article_id=ANY($1::uuid[]) AND b.qty_total>0
     ORDER BY l.received_at NULLS LAST,l.created_at,l.id,b.id`,[articleIds])).rows;
-  const qualityByLot=new Map<string,{available:number;blocks:string[];explanation:string[];controlId:string|null}>();
+  const qualityByLot=new Map<string,{available:number;blocks:string[];explanation:string[];controlId:string|null;opening?:boolean}>();
   for(const lot of lots){
     if(!qualityByLot.has(lot.id)){
       try{
         const decision=await readOperationalLotQualityEligibility({client:tx,lotId:lot.id,qty:lots.filter(l=>l.id===lot.id).reduce((sum,l)=>sum+l.available,0),unit:lot.unit,purpose:"RESERVE"});
-        qualityByLot.set(lot.id,{available:decision.available,blocks:decision.eligibility.blocks.filter(b=>b.code!=="QTY_NOT_RELEASED"||decision.available===0).map(b=>`${b.message} ${b.expected_action}`),explanation:decision.eligibility.blocks.map(b=>`${b.message} ${b.expected_action}`),controlId:decision.evidence.control_ids[0]??null});
+        qualityByLot.set(lot.id,{opening:Boolean(decision.evidence.historical_opening_movement_id),available:decision.available,blocks:decision.eligibility.blocks.filter(b=>b.code!=="QTY_NOT_RELEASED"||decision.available===0).map(b=>`${b.message} ${b.expected_action}`),explanation:decision.eligibility.blocks.map(b=>`${b.message} ${b.expected_action}`),controlId:decision.evidence.control_ids[0]??null});
       }catch(error){if(!(error instanceof HttpError)||error.status>=500)throw error;qualityByLot.set(lot.id,{available:0,blocks:[error.message],explanation:[error.message],controlId:null});}
     }
     const decision=qualityByLot.get(lot.id)!;
+    // Only the canonical gate can prove a posted opening with no receipt or subsequent quality decision.
+    // Use existing article properties for missing profile data, never overwrite a measured dimension.
+    const source = articles.find(item=>item.id===lot.articleId);
+    if (decision.opening && !decision.blocks.length && lot.oldOwnerConsistent && lot.stockScope==="OLD"
+        && lot.ownerClientId && lot.ownerClientId===of.client_id && source?.active_material) {
+      lot.oldCustomerOpening=true;
+      lot.grade ??= source.grade;
+      lot.condition ??= source.condition;
+      const dimensions = {...lot.dimensions};
+      for (const key of ["diametre_mm","largeur_mm","epaisseur_mm"] as const) {
+        const value=source[key];
+        if (!(key in dimensions) && value !== null && Number.isFinite(value) && value > 0) dimensions[key]=value;
+      }
+      lot.dimensions=dimensions;
+    }
+    delete lot.oldOwnerConsistent;
     lot.qualityAvailable=decision.available;lot.qualityBlocks=decision.blocks;lot.qualityExplanation=decision.explanation;lot.qualityControlId=decision.controlId;
   }
   await applyReceiptMaterialObservationsTx(tx, lots);

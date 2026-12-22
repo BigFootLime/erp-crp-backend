@@ -397,6 +397,7 @@ function validateProcessCertificate(body: { decision: string; traceability?: Mat
     if (body.traceability) ctx.addIssue({ code: "custom", path: ["traceability"], message: "La réutilisation conserve le certificat de l’article existant." });
     return;
   }
+  if (body.traceability === undefined) return;
   const message = traceabilityError(body.traceability, false);
   if (message) ctx.addIssue({ code: "custom", path: ["traceability"], message });
 }
