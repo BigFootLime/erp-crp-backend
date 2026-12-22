@@ -1589,11 +1589,13 @@ export async function repoCreateArticleTx(
   const traceability = articleTraceability(normalized.article_category, body.traceability);
   // The PT is already locked by inheritTechnicalPieceIdentity. An explicit stock form
   // may only complete its own untouched draft. A modified article uses the edit route.
+  // Only the article is mutable. Locking its marker would require UPDATE on
+  // article_technical_drafts even when no row matches (SQLSTATE 42501).
   const draft = normalized.piece_technique_id ? (await client.query<{id:string}>(`
     SELECT a.id FROM public.articles a JOIN public.article_technical_drafts d ON d.article_id=a.id
     WHERE a.piece_technique_id=$1 AND a.created_by=$2 AND a.row_version=d.initial_version
       AND a.code=$3 AND a.article_category='fabrique' AND NOT a.is_active
-      AND a.archived_at IS NULL AND a.status='EN_DEVIS' FOR UPDATE OF a,d`,
+      AND a.archived_at IS NULL AND a.status='EN_DEVIS' FOR UPDATE OF a`,
     [normalized.piece_technique_id, audit.user_id, generatedCode])).rows[0] : null;
   const articleId = draft?.id ?? crypto.randomUUID();
 
