@@ -36,7 +36,7 @@ describe("preparation policy lifecycle", () => {
   });
   it("uses the default only for an unversioned order and never downgrades a newer policy", () => {
     expect(preparationRulesVersion({ ...draft, preparation_rules_version: null })).toBe(PREPARATION_RULES_VERSION);
-    expect(preparationRulesVersion({ ...draft, preparation_rules_version: 3 })).toBe(3);
+    expect(preparationRulesVersion({ ...draft, preparation_rules_version: 5 })).toBe(5);
   });
 });
 
@@ -166,15 +166,16 @@ describe("Source-backed production preparation", () => {
       fournisseur_id: null,
     });
     expect(evaluatePreparation(f).find((i) => i.key === "treatment")).toMatchObject({
-      status: "MISSING", detail: expect.stringContaining("fournisseur"),
+      status: "MISSING", detail: expect.stringContaining("phase de sous-traitance"),
     });
   });
   it("accepts a complete special-process purchase without another confirmation", () => {
     const f = complete();
     delete f.decisions.treatment;
+    f.operations = [{ id: "op", phase: 20, type_operation: "SOUS_TRAITANCE" }];
     f.purchases.push({
-      ...f.purchases[0], id: "tr", type_achat: "TRAITEMENT",
-      designation: "Passivation", unite_prix: "u", fournisseur_id: "supplier",
+      ...f.purchases[0], gamme_operation_id: "op", id: "tr", type_achat: "TRAITEMENT",
+      designation: "Passivation", unite_prix: "u", fournisseur_id: null,
     });
     expect(evaluatePreparation(f).find(item => item.key === "treatment")?.status).toBe("READY");
     expect(isPreparationReady(evaluatePreparation(f))).toBe(true);
@@ -270,7 +271,7 @@ describe("Source-backed production preparation", () => {
     }
     const purchase = { ...complete().purchases[0], type_achat:"TRAITEMENT", gamme_operation_id:"external" };
     const treatment = evaluatePreparation({ ...f, purchases:[purchase] }).find(i => i.key === "treatment");
-    expect(treatment).toMatchObject({ status:"MISSING", required:true, detail:expect.stringContaining("fournisseur") });
+    expect(treatment).toMatchObject({ status:"MISSING", required:true, detail:expect.stringContaining("phase de sous-traitance") });
     expect(evaluatePreparation({ ...f, decisions:{programming:{mode:"TASK"}} }).find(i=>i.key==="programming")?.status).toBe("MISSING");
   });
   it("accepts no direct material only for a justified assembly without material purchases", () => {
@@ -294,7 +295,7 @@ describe("Source-backed production preparation", () => {
     ];
     f.purchases = [{
       ...f.purchases[0], type_achat: "SOUS_TRAITANCE", supplier_material: true,
-      fournisseur_id: "supplier", gamme_operation_id: "blank", designation: "Ébauche avec matière",
+      fournisseur_id: null, gamme_operation_id: "blank", designation: "Ébauche avec matière",
     }];
 
     expect(evaluatePreparation(f).find(item => item.key === "material")).toMatchObject({
@@ -304,11 +305,12 @@ describe("Source-backed production preparation", () => {
     expect(isPreparationReady(evaluatePreparation(f, 2))).toBe(false);
     expect(isPreparationReady(evaluatePreparation({ ...f, client_plan_count: 0 }))).toBe(false);
 
+    expect(isPreparationReady(evaluatePreparation(f, 3))).toBe(false);
     const [blank] = f.purchases;
     for (const candidate of [
       { ...blank, supplier_material: false },
       { ...blank, gamme_operation_id: null },
-      { ...blank, fournisseur_id: null },
+      { ...blank, quantite: 0 },
       { ...blank, piece_technique_version_id: "other-version" },
     ]) {
       expect(evaluatePreparation({ ...f, purchases: [candidate] }).find(item => item.key === "material"))

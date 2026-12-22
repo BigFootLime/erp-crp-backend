@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.99 · 22 décembre 2026
+
+- L’OF peut être préparé sans fournisseur pour les prestations rattachées à une phase, y compris les procédés spéciaux et le brut fourni. Chaque bon engage son propre fournisseur. Les validations antérieures restent rattachées à leur règle.
+
 ## 2.1.98 · 22 décembre 2026
 
 - Création et reprise des articles fabriqués avec les droits de l’application. Le verrou porte sur l’article sans exiger une mise à jour du marqueur de brouillon.

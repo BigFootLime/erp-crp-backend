@@ -74,14 +74,15 @@ export async function readPlanningProcurementTx(tx:Pick<PoolClient,'query'>,ofId
   const purchase=service.purchases.find(p=>p.id===prep.sourceRef),key='PRESTATION:'+prep.sourceRef,saved=state?.entries.find(e=>e.key===key);
   const operation=service.operations.find(o=>o.id===prep.service.selection.operationId)||service.operations.find(o=>o.sourceId===purchase?.gamme_operation_id)||(service.operations.length===1?service.operations[0]:undefined);
   const eligible=offers.filter(o=>o.article_id===purchase?.article_id&&isSubcontractPieceUnit(o.unit));
-  const selected=saved
-    ? eligible.find(o=>o.id===saved.catalogueId&&o.supplier_id===saved.supplierId)
-    : eligible.find(o=>o.id===prep.service.selection.catalogueId)
-      ?? (eligible.filter(o=>o.supplier_id===purchase?.fournisseur_id).length===1?eligible.find(o=>o.supplier_id===purchase?.fournisseur_id):undefined);
   const target=provisionalServiceQuantity(service.of.quantity,operation?await readSubcontractForecastPredecessorsTx(tx,operation.id):[]).quantity;
+  const ordered=service.drafts.filter(d=>d.purchaseId===purchase?.id&&d.operationId===operation?.id).reduce((n,d)=>n+d.quantity,0);
+  const supplement=ordered>0&&ordered<target;
+  const selected=supplement ? undefined : saved
+    ? eligible.find(o=>o.id===saved.catalogueId&&o.supplier_id===saved.supplierId)
+    : eligible.find(o=>o.id===prep.service.selection.catalogueId);
   entries.push({key,kind:'PRESTATION',sourceRef:prep.sourceRef!,operationId:operation?.id??null,label:prep.designation,unit:selected?.unit??articles.find(a=>a.id===purchase?.article_id)?.unit??null,
-   required:target,missing:Math.max(0,target-service.drafts.filter(d=>d.purchaseId===purchase?.id&&d.operationId===operation?.id).reduce((n,d)=>n+d.quantity,0)),
-   supplierId:saved?saved.supplierId:selected?.supplier_id??purchase?.fournisseur_id??prep.supplierId,catalogueId:selected?.id??null,due:saved?saved.due:prep.service.selection.due,
+   required:target,missing:Math.max(0,target-ordered),
+   supplierId:supplement?null:saved?saved.supplierId:selected?.supplier_id??prep.supplierId,catalogueId:selected?.id??null,due:saved?saved.due:prep.service.selection.due,
    actions:prep.actions,articleId:purchase?.article_id??null,needId:null,destinationId:prep.destinationId,currency:selected?.currency??'EUR',price:selected?.price??null,orders:linked(prep.sourceRef!,operation?.id),
    offers:eligible.map(o=>({id:o.id,supplierId:o.supplier_id,label:o.label,unit:o.unit}))});
  }

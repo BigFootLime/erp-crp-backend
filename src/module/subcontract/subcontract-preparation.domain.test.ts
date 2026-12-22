@@ -15,15 +15,23 @@ const source = (): ServicePreparationSource => ({
 const selections = ['coat', 'polish'].map(purchaseId => ({ purchaseId, operationId: 'op', catalogueId: purchaseId, destinationId: null, due: null }));
 
 describe('independent purchasing needs for services on one phase', () => {
-    it("prefers the article tariff for an unsaved service without overriding a designated supplier or saved choice", () => {
+    it("only uses explicit offers and asks again for a supplementary dispatch", () => {
         const value = source();
         value.purchases[0].type_achat = 'SOUS_TRAITANCE';
+        const drafts = value.drafts;
+        value.drafts = [];
         value.offers.push({ ...value.offers[0], id:'preferred', supplierId:'preferred-supplier', preferred:true });
-        expect(servicePurchasePreparations(value, [])[0]).toMatchObject({supplierId:'preferred-supplier', service:{ selection:{ catalogueId:'preferred' }}});
+        expect(servicePurchasePreparations(value, [])[0]).toMatchObject({supplierId:null, service:{ selection:{ catalogueId:null }}});
         expect(servicePurchasePreparations(value, selections)[0].supplierId).toBe('supplier');
         expect(servicePurchasePreparations(value, [{...selections[0],catalogueId:null}])[0].supplierId).toBeNull();
         value.purchases[0].fournisseur_id = 'supplier';
-        expect(servicePurchasePreparations(value, [])[0].supplierId).toBe('supplier');
+        expect(servicePurchasePreparations(value, [])[0].supplierId).toBeNull();
+        value.drafts = drafts;
+        expect(servicePurchasePreparations(value, selections)[0]).toMatchObject({
+            supplierId:null, missing:10, service:{ selection:{ catalogueId:null }}
+        });
+        value.drafts[0].quantity=110;
+        expect(servicePurchasePreparations(value, selections)[0]).toMatchObject({supplierId:'supplier',missing:0});
         value.purchases[0].fournisseur_id = 'missing';
         expect(servicePurchasePreparations(value, [])[0].supplierId).toBeNull();
     });
@@ -33,7 +41,9 @@ describe('independent purchasing needs for services on one phase', () => {
         value.offers.push({ ...value.offers[0], id:'second', supplierId:'other' });
         expect(servicePurchasePreparations(value, [])[0].supplierId).toBeNull();
         value.offers[2].unit = 'KG';
-        expect(servicePurchasePreparations(value, [])[0].supplierId).toBe('supplier');
+        value.drafts = [];
+        expect(servicePurchasePreparations(value, [])[0].supplierId).toBeNull();
+        expect(servicePurchasePreparations(value, [{...selections[0], catalogueId:'second'}])[0].supplierId).toBeNull();
     });
     it('prepares only the missing ten pieces of coating and keeps polishing covered', () => {
         const [coat, polish] = servicePurchasePreparations(source(), selections);

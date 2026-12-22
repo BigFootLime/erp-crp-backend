@@ -92,7 +92,7 @@ describe.skipIf(!isolated)("Sous-traitance sur la base de recette isolée", () =
       ]));
       await tx.query("BEGIN");
       const prep = await readSubcontractProcurementTx(tx,f.ids[0]);
-      expect(prep.purchasePreparations[0]).toMatchObject({supplierId:supplier, service:{selection:{catalogueId:catalogue}}});
+      expect(prep.purchasePreparations[0]).toMatchObject({supplierId:null, service:{selection:{catalogueId:null}}});
       const line = {type:"SOUS_TRAITANCE" as const, article_id:article,designation:"Usinage",quantite:1,unite:"u",prix_unitaire_ht:35};
       const body = createCommandeSchema.parse({body:{fournisseur_id:supplier,commentaire_public:"Livrer mardi",lignes:[line,line]}}).body;
       const manual = await repoCreateCommandeFournisseurTx(body,f.audit,tx,{sideEffects:"none"});

@@ -25,13 +25,6 @@ export function servicePurchasePreparations(source: ServicePreparationSource, se
         const operation = saved?.operationId ? eligible.find(op => op.id === saved.operationId) : eligible.length === 1 ? eligible[0] : undefined;
         const candidates = source.offers.filter(candidate => candidate.articleId === purchase.article_id
             && isSubcontractPieceUnit(candidate.unit));
-        const compatible = candidates.filter(candidate => !purchase.fournisseur_id || candidate.supplierId === purchase.fournisseur_id);
-        const preferred = compatible.filter(candidate => candidate.preferred);
-        const offer = saved ? candidates.find(candidate => candidate.id === saved.catalogueId)
-            : purchase.type_achat !== 'SOUS_TRAITANCE' ? undefined
-            : preferred.length === 1 ? preferred[0] : compatible.length === 1 ? compatible[0] : undefined;
-        const selection: SubcontractSelection = { purchaseId: purchase.id, operationId: saved?.operationId ?? operation?.id ?? null,
-            catalogueId: saved ? saved.catalogueId : offer?.id ?? null, destinationId: saved?.destinationId ?? null, due: saved?.due ?? operation?.returnDue ?? null };
         const predecessors = source.predecessorState.find(state => state.operationId === operation?.id)?.predecessors ?? [];
         const supplierMaterial = purchase.materialProvider === "SUPPLIER";
         const realQuantity = supplierMaterial && !predecessors.length ? source.of.quantity : predecessors.length && predecessors.every(predecessor => predecessor.status === 'DONE')
@@ -40,12 +33,18 @@ export function servicePurchasePreparations(source: ServicePreparationSource, se
         const existing = operation ? source.drafts.filter(draft => draft.operationId === operation.id && draft.purchaseId === purchase.id) : [];
         const existingQuantity = existing.reduce((total, draft) => total + draft.quantity, 0);
         const missing = realQuantity === null || unassigned ? null : Math.max(0, realQuantity - existingQuantity);
+        // A price list is not an instruction to place an order. Keep explicit
+        // forecasts, but never reuse the previous dispatch for a supplement.
+        const supplement = existing.length > 0 && existingQuantity < (realQuantity ?? source.of.quantity);
+        const offer = !supplement && saved ? candidates.find(candidate => candidate.id === saved.catalogueId) : undefined;
+        const selection: SubcontractSelection = { purchaseId: purchase.id, operationId: saved?.operationId ?? operation?.id ?? null,
+            catalogueId: supplement ? null : saved?.catalogueId ?? null, destinationId: saved?.destinationId ?? null, due: saved?.due ?? operation?.returnDue ?? null };
         const actions: string[] = [];
         if (unassigned) actions.push('Rapprocher les lignes historiques de leur prestation avant de préparer un complément.');
         if (!source.of.hash) actions.push('Valider le dossier technique avant de créer les lignes fournisseur.');
         if (!purchase.article_id) actions.push('Relier cette prestation à son article fournisseur.');
         if (!operation) actions.push('Choisir ou relier la phase de sous-traitance de cette prestation.');
-        if (!offer) actions.push(saved?.catalogueId ? 'Actualiser les conditions fournisseur devenues indisponibles.' : 'Choisir le fournisseur et ses conditions d’achat.');
+        if (!offer && (missing === null || missing > 0)) actions.push(selection.catalogueId ? 'Actualiser les conditions fournisseur devenues indisponibles.' : 'Choisir le fournisseur et ses conditions d’achat.');
         if (offer?.price === null) actions.push('Confirmer le tarif avant validation de la commande.');
         if (offer && !isSubcontractPieceUnit(offer.unit))
             actions.push('Choisir des conditions en pièces pour la répartition par lot matière.');
