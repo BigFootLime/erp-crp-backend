@@ -1,4 +1,5 @@
 import { checkMaterialDimensions, mergeMaterialFields } from "../domain/material-dimensions";
+import { COMMANDE_LIGNE_STATUS_SQL } from "../../commande-client/workflow/commande-ligne-status.sql";
 import { RETURN_AWARE_STOCK_SQL } from "./customer-return-availability.sql";
 import { pieceClientCodeSql } from "./stock-article-projection";
 import {
@@ -2401,8 +2402,9 @@ async function assertJointArchiveAvailable(client: PoolClient, article: string, 
     OR EXISTS(SELECT FROM public.stock_reservations WHERE article_id=$1 AND status='ACTIVE')
     OR EXISTS(SELECT FROM public.devis_ligne l JOIN public.devis d ON d.id=l.devis_id
       WHERE (l.article_id=$1 OR l.piece_technique_id=$2) AND d.statut NOT IN ('ACCEPTE','REFUSE','EXPIRE','ANNULE'))
-    OR EXISTS(SELECT FROM public.commande_ligne l JOIN public.commande_client c ON c.id=l.commande_id
-      WHERE (l.article_id=$1 OR l.piece_technique_id=$2) AND c.statut NOT IN ('ANNULE','ANNULEE','ARCHIVE','FACTURE','LIVRE','LIVREE','CLOTURE','CLOTUREE'))
+    OR EXISTS(SELECT FROM public.commande_ligne cl
+      WHERE (cl.article_id=$1 OR cl.piece_technique_id=$2)
+        AND ${COMMANDE_LIGNE_STATUS_SQL} NOT IN ('ANNULE','ANNULEE','ARCHIVE','FACTURE','LIVRE','LIVREE','CLOTURE','CLOTUREE'))
     OR EXISTS(SELECT FROM public.commande_fournisseur_ligne l JOIN public.commande_fournisseur c ON c.id=l.commande_id
       WHERE (l.article_id=$1 OR l.piece_technique_id=$2) AND c.statut NOT IN ('CLOTUREE','ANNULEE','RECUE'))
     OR EXISTS(SELECT FROM public.reception_fournisseur_lignes l JOIN public.receptions_fournisseurs r ON r.id=l.reception_id
