@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 
 const SUPPLIER_MATERIAL_RULES_VERSION = 3;
-export const PREPARATION_RULES_VERSION = SUPPLIER_MATERIAL_RULES_VERSION;
+const DISPATCH_SUPPLIER_RULES_VERSION = 4;
+export const PREPARATION_RULES_VERSION = DISPATCH_SUPPLIER_RULES_VERSION;
 /** Unfrozen drafts adopt the current policy at review; frozen evidence keeps
  * the policy under which it was approved, even before production starts. */
 export function preparationRulesVersion(order: {
@@ -152,7 +153,7 @@ function missingPurchaseFields(purchase: PurchaseEvidence, supplierRequired: boo
   ];
 }
 
-function hasSupplierProvidedBlank(facts: PreparationFacts): boolean {
+function hasSupplierProvidedBlank(facts: PreparationFacts, supplierRequired: boolean): boolean {
   if (!facts.version_id || facts.manufacturing_mode !== "SIMPLE" || facts.component_count !== 0 ||
       facts.decisions.material?.mode === "REQUIRED") return false;
   const operations = [...(facts.operations ?? [])].sort((a, b) => (a.phase ?? 0) - (b.phase ?? 0));
@@ -164,7 +165,7 @@ function hasSupplierProvidedBlank(facts: PreparationFacts): boolean {
     purchase.type_achat === "SOUS_TRAITANCE" && purchase.supplier_material &&
     purchase.piece_technique_version_id === facts.version_id && purchase.gamme_operation_id === first.id,
   );
-  return purchases.length === 1 && missingPurchaseFields(purchases[0], true).length === 0;
+  return purchases.length === 1 && missingPurchaseFields(purchases[0], supplierRequired).length === 0;
 }
 
 export function suitableSymmetricFinishingRoute(facts: Pick<PreparationFacts,
@@ -178,6 +179,8 @@ export function suitableSymmetricFinishingRoute(facts: Pick<PreparationFacts,
 
 export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARATION_RULES_VERSION): PreparationItem[] {
   const legacy = rulesVersion < 2;
+  // Frozen dossiers keep the supplier evidence used for their approval.
+  const supplierAtPreparation = rulesVersion < DISPATCH_SUPPLIER_RULES_VERSION;
   const items: PreparationItem[] = [];
   const add = (
     key: string,
@@ -248,7 +251,7 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
     const absentFromAssembly = assembly && !decision && rows.length === 0
       && (key === "material" ? !hasCut : !hasExternal);
     const suppliedWithBlank = key === "material" && rulesVersion >= SUPPLIER_MATERIAL_RULES_VERSION
-      && rows.length === 0 && hasSupplierProvidedBlank(f);
+      && rows.length === 0 && hasSupplierProvidedBlank(f, supplierAtPreparation);
     const finishing = key === "material" ? f.symmetric_finishing : undefined;
     if (finishing) {
       const compatible = finishing.route_current && suitableSymmetricFinishingRoute(f);
@@ -263,7 +266,11 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
       (decision.reason?.trim().length ?? 0) >= 3 &&
       rows.length === 0);
     const missing = rows.flatMap(p => {
-      const fields = missingPurchaseFields(p, category !== "MATIERE");
+      const service = category !== "MATIERE";
+      const fields = missingPurchaseFields(p, service && supplierAtPreparation);
+      if (service && !supplierAtPreparation && (!p.gamme_operation_id || !f.operations?.some(op =>
+        op.id === p.gamme_operation_id && op.type_operation === "SOUS_TRAITANCE" && op.phase != null
+      ))) fields.push("phase de sous-traitance");
       return fields.length ? [`${p.designation?.trim() || "Ligne d’achat"} — ${fields.join(", ")} à renseigner`] : [];
     });
     const complete = rows.length > 0 && missing.length === 0;
