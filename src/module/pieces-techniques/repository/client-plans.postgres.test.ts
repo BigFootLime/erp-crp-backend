@@ -1,3 +1,4 @@
+import {linkDeliveryReuse} from "../../production/repository/reuse-delivery-plan"
 import {finalizeVersionTx} from "./finalize-version.repository"
 import {describe,it,expect} from 'vitest'
 import {checkOrderPlans,readAllowances,type Position} from '../../commande-client/domain/plan-allocation'
@@ -115,9 +116,32 @@ describe.skipIf(!enabled)('Publication du plan client sur la base isolée',()=>{
      const pos:Position={article_id:article,lot_id:lot,stock_batch_id:null,qty_available:60,compatible_version_ids:[source],stock_scope:"NEW"}
      await readAllowances(tx,order,[pos],true)
      expect(pos.allowances?.find(x=>x.target_id===plan.id)?.order_left).toBe(40)
-     const reserve=(await tx.query(`INSERT INTO public.stock_reservations(article_id,location_id,lot_id,commande_ligne_id,qty_reserved,source_type,source_id,status,created_by,updated_by)
-       VALUES($1,'10000000-0000-4000-8000-000000000001',$2,$3,30,'COMMANDE',$4,'ACTIVE',1,1) RETURNING id`,[article,lot,line,String(order)])).rows[0].id
-     await tx.query("INSERT INTO public.plan_reservations(reservation_id,agreement_id,order_id,lot_id) VALUES($1,$2,$3,$4)",[reserve,grant,order,lot])
+     const reserve=(await tx.query(`INSERT INTO public.stock_reservations(article_id,location_id,lot_id,stock_batch_id,commande_ligne_id,qty_reserved,source_type,source_id,status,created_by,updated_by)
+       VALUES($1,'10000000-0000-4000-8000-000000000001',$2,$5,$3,30,'COMMANDE',$4,'ACTIVE',1,1) RETURNING id`,[article,lot,line,String(order),batch])).rows[0].id
+     const reuse={lineId:line,sourceVersion:source,targetVersion:plan.id,articleId:article,batchId:batch,lotId:lot,scope:"NEW",quantity:30,reservationIds:[reserve]}
+     const link=()=>linkDeliveryReuse(tx,reuse)
+     await expect(checkOrderPlans(tx,order)).rejects.toThrow(/remplacer/)
+     await tx.query("SAVEPOINT split_holds")
+     await tx.query("UPDATE public.stock_reservations SET qty_reserved=18 WHERE id=$1",[reserve])
+     const second=(await tx.query(`INSERT INTO public.stock_reservations(article_id,location_id,lot_id,stock_batch_id,commande_ligne_id,qty_reserved,source_type,source_id,status,created_by,updated_by)
+       SELECT article_id,location_id,lot_id,stock_batch_id,commande_ligne_id,12,'COMMANDE_LIGNE',commande_ligne_id::text,status,created_by,updated_by
+       FROM public.stock_reservations WHERE id=$1 RETURNING id`,[reserve])).rows[0].id
+     const split=()=>linkDeliveryReuse(tx,{...reuse,reservationIds:[reserve,second]})
+     await split()
+     await split()
+     await readAllowances(tx,order,[pos])
+     expect(pos.allowances?.[0]?.order_left).toBe(10)
+     expect((await tx.query("SELECT count(*)::int AS n FROM public.plan_reservations WHERE agreement_id=$1",[grant])).rows[0].n).toBe(2)
+     await tx.query("UPDATE public.stock_reservations SET qty_reserved=29 WHERE id=$1",[reserve])
+     await expect(split()).rejects.toMatchObject({code:"PLAN_LIMIT"})
+     await tx.query("ROLLBACK TO split_holds")
+     await tx.query("SAVEPOINT exceeds")
+     await tx.query("UPDATE public.plan_agreements SET ceiling=29 WHERE id=$1",[grant])
+     await expect(link()).rejects.toMatchObject({code:"PLAN_LIMIT"})
+     await tx.query("ROLLBACK TO exceeds")
+     await link()
+     await link()
+     expect((await tx.query("SELECT agreement_id FROM public.plan_reservations WHERE reservation_id=$1",[reserve])).rows).toEqual([{agreement_id:grant}])
      await readAllowances(tx,order,[pos])
      expect(pos.allowances?.[0]?.order_left).toBe(10)
      const reserved=await planBalance(tx,piece,plan.id)
@@ -137,12 +161,35 @@ describe.skipIf(!enabled)('Publication du plan client sur la base isolée',()=>{
      const current=await planBalance(tx,piece,plan.id)
      const removed=await saveReview(tx,piece,plan.id,{action:"revoke",id:agreed.agreements[0].id,revision:1,fingerprint:current.fingerprint},1)
      expect(removed.agreements[0].revoked_at).toBeTruthy()
+     await expect(link()).rejects.toMatchObject({code:"PLAN_LIMIT"})
      expect(removed.affected[0].qty).toBe(30)
      await expect(checkOrderPlans(tx,order)).rejects.toThrow(/remplacer/)
      await expect(assertPlanShipment(tx,bl)).rejects.toThrow(/non autorisé/)
      await readAllowances(tx,order,[pos])
      expect(pos.allowances).toEqual([])
-   } else await publish()
+   } else {
+     await publish()
+     const article="22000000-0000-4000-8000-000000000001"
+     const order=9290001
+     const lot=(await tx.query("INSERT INTO public.lots(lot_code,article_id,piece_technique_version_id,lot_status) VALUES('PLAN-LOT',$1,$2,'LIBERE') RETURNING id",[article,source])).rows[0].id
+     const level=(await tx.query("INSERT INTO public.stock_levels(article_id,warehouse_id,location_id,unit_id,qty_total) SELECT $1,warehouse_id,location_id,unit_id,60 FROM public.stock_levels LIMIT 1 RETURNING id",[article])).rows[0].id
+     const batch=(await tx.query("INSERT INTO public.stock_batches(stock_level_id,batch_code,qty_total,lot_id) VALUES($1,'PLAN-LOT',60,$2) RETURNING id",[level,lot])).rows[0].id
+     const line=(await tx.query("INSERT INTO public.commande_ligne(commande_id,article_id,piece_technique_id,piece_technique_version_id,quantite) VALUES($1,$2,$3,$4,70) RETURNING id",[order,article,piece,plan.id])).rows[0].id
+     const reserve=(await tx.query(`INSERT INTO public.stock_reservations(article_id,location_id,lot_id,stock_batch_id,commande_ligne_id,qty_reserved,source_type,source_id,status,created_by,updated_by)
+       VALUES($1,'10000000-0000-4000-8000-000000000001',$2,$5,$3,30,'COMMANDE',$4,'ACTIVE',1,1) RETURNING id`,[article,lot,line,String(order),batch])).rows[0].id
+     await linkDeliveryReuse(tx,{lineId:line,sourceVersion:source,targetVersion:plan.id,articleId:article,batchId:batch,lotId:lot,scope:"NEW",quantity:30,reservationIds:[reserve]})
+     expect((await tx.query("SELECT FROM public.plan_reservations WHERE reservation_id=$1",[reserve])).rowCount).toBe(0)
+     const bl=(await tx.query("INSERT INTO public.bon_livraison(numero,client_id,commande_id) VALUES('E2E-PLAN','901',$1) RETURNING id",[order])).rows[0].id
+     const shipmentLine=(await tx.query("INSERT INTO public.bon_livraison_ligne(bon_livraison_id,commande_ligne_id,quantite,designation,ordre) VALUES($1,$2,30,'Pièce fictive',1) RETURNING id",[bl,line])).rows[0].id
+     await tx.query("INSERT INTO public.bon_livraison_ligne_allocations(bon_livraison_ligne_id,article_id,lot_id,reservation_id,quantite,stock_level_id,stock_batch_id,location_id,magasin_id,emplacement_id) VALUES($1,$2,$3,$4,30,$5,$6,'10000000-0000-4000-8000-000000000001','25000000-0000-4000-8000-000000000001',900001)",[shipmentLine,article,lot,reserve,level,batch])
+     await checkOrderPlans(tx,order)
+     await assertPlanShipment(tx,bl)
+
+     const origin=await tx.query("select l.piece_technique_version_id as v,b.qty_total::int as n from public.lots l join public.stock_batches b on b.lot_id=l.id where l.id=$1",[lot])
+     expect(origin.rows).toEqual([{v:source,n:60}])
+     const target=await tx.query("select piece_technique_version_id from public.commande_ligne where id=$1",[line])
+     expect(target.rows[0].piece_technique_version_id).toBe(plan.id)
+ }
    const row=(await tx.query("SELECT p.code_piece,a.code FROM public.pieces_techniques p JOIN public.articles a ON a.id=p.article_id WHERE p.id=$1",[piece])).rows[0]
    expect(row.code).toBe("ART-FAB-"+row.code_piece)
    expect(row.code).toMatch(/-V02BT$/)
