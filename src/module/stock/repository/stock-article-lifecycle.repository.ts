@@ -933,7 +933,7 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
          ${commandeArticleIneligibilityCodeSql("a")} AS commande_client_ineligibility_code,
          a.row_version::int AS row_version,
          a.archived_at::text AS archived_at,
-         (SELECT jsonb_build_object('id',h.id,'previous',h.ancien_statut)
+         (SELECT jsonb_build_object('id',h.id::text,'previous',h.ancien_statut)
           FROM public.pieces_techniques_historique h
           WHERE h.piece_technique_id=pt.id AND ${jointArchiveProof}
           LIMIT 1) AS joint_archive,
@@ -2543,7 +2543,7 @@ export async function repoReactivateArticle(
         `SELECT h.ancien_statut FROM public.articles a
          JOIN public.pieces_techniques pt ON pt.id=a.piece_technique_id
          JOIN public.pieces_techniques_historique h ON h.piece_technique_id=pt.id
-         WHERE a.id=$1 AND pt.id=$2 AND h.id=$3 AND ${jointArchiveProof}`,
+         WHERE a.id=$1 AND pt.id=$2 AND h.id::text=$3 AND ${jointArchiveProof}`,
         [articleId, undo.piece_id, undo.history_id]);
       const prior = history.rows[0]?.ancien_statut;
       if (!prior || !audit.user_id) {

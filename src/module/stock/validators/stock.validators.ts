@@ -615,10 +615,18 @@ export const archiveArticleSchema = z.object({
 });
 export type ArchiveArticleBodyDTO = z.infer<typeof archiveArticleSchema>["body"];
 
+// Service databases use bigint. Older responses exposed small keys as JSON
+// numbers, while some installations use UUIDs. Never round a history key.
+const archiveHistoryId = z.union([
+  z.string().uuid(),
+  z.string().regex(/^[1-9][0-9]{0,18}$/).refine((id) => id.length < 19 || id <= "9223372036854775807"),
+  z.number().int().positive().max(Number.MAX_SAFE_INTEGER).transform(String),
+]);
+
 export const reactivateArticleSchema = z.object({
   body: z.object({
     expected_row_version: positiveInt,
-    undo: z.object({ piece_id: z.string().uuid(), history_id: z.string().uuid(),
+    undo: z.object({ piece_id: z.string().uuid(), history_id: archiveHistoryId,
       visa: z.literal(true), reason: z.string().trim().min(3).max(500) }).strict().optional(),
   }).strict(),
 });
