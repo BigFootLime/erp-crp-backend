@@ -298,6 +298,109 @@ export async function repoUpdateLot(id: string, patch: UpdateLotBodyDTO, audit: 
 
 
 
+/** Apply the same restrictions and events when stock and quality commit together. */
+export async function applyLotQualityTx(
+  client: PoolClient, id: string, body: UpdateLotQualityBodyDTO, audit: AuditContext, correlationId: string
+): Promise<boolean> {
+const locked = await client.query<{
+    lot_status: StockLotDetail["lot_status"];
+    lot_status_note: string | null;
+    updated_at: string;
+  }>(
+    `
+      SELECT lot_status, lot_status_note, updated_at::text AS updated_at
+      FROM public.lots
+      WHERE id = $1::uuid
+      FOR UPDATE
+    `,
+    [id]
+  );
+  const lot = locked.rows[0] ?? null;
+  if (!lot) return false;
+  if (new Date(lot.updated_at).getTime() !== new Date(body.expected_updated_at).getTime()) {
+    throw new HttpError(409, "CONCURRENT_MODIFICATION", "Lot quality status has changed");
+  }
+  if (lot.lot_status === body.lot_status) {
+    throw new HttpError(409, "QUALITY_STATUS_UNCHANGED", "Lot already has this quality status");
+  }
+
+  if (body.lot_status === "LIBERE") {
+    await preventManualReturnRelease(client, id);
+    const openNc = await client.query<{ count: number }>(
+      `
+        SELECT COUNT(*)::int AS count
+        FROM public.non_conformity
+        WHERE lot_id = $1::uuid
+          AND status::text <> 'CLOSED'
+      `,
+      [id]
+    );
+    if ((openNc.rows[0]?.count ?? 0) > 0) {
+      throw new HttpError(
+        409,
+        "LOT_OPEN_NON_CONFORMITY",
+        "Lot cannot be released while a non-conformity remains open"
+      );
+    }
+  }
+
+  await client.query(
+    `
+      UPDATE public.lots
+      SET
+        lot_status = $2,
+        lot_status_note = $3,
+        updated_at = now(),
+        updated_by = $4
+      WHERE id = $1::uuid
+    `,
+    [id, body.lot_status, body.reason, audit.user_id]
+  );
+  if(body.lot_status==='LIBERE')await reconcileReleasedConsolidationLot(client,id,audit.user_id);
+  await client.query(
+    `
+      INSERT INTO public.stock_lot_event_log (
+        lot_id,
+        event_type,
+        old_values,
+        new_values,
+        actor_user_id,
+        correlation_id
+      )
+      VALUES (
+        $1::uuid,
+        'QUALITY_STATUS_CHANGED',
+        $2::jsonb,
+        $3::jsonb,
+        $4,
+        $5::uuid
+      )
+    `,
+    [
+      id,
+      JSON.stringify({
+        lot_status: lot.lot_status,
+        lot_status_note: lot.lot_status_note,
+        updated_at: lot.updated_at,
+      }),
+      JSON.stringify({ lot_status: body.lot_status, reason: body.reason }),
+      audit.user_id,
+      correlationId,
+    ]
+  );
+  await insertAuditLog(client, audit, {
+    action: "stock.lots.quality_status.change",
+    entity_type: "lots",
+    entity_id: id,
+    details: {
+      before: { lot_status: lot.lot_status, lot_status_note: lot.lot_status_note },
+      after: { lot_status: body.lot_status, lot_status_note: body.reason },
+      correlation_id: correlationId,
+    },
+  });
+  return true;
+}
+
 export async function repoUpdateLotQuality(
   id: string,
   body: UpdateLotQualityBodyDTO,
@@ -319,105 +422,10 @@ export async function repoUpdateLotQuality(
       return repoGetLot(command.existing.resource_id);
     }
 
-    const locked = await client.query<{
-      lot_status: StockLotDetail["lot_status"];
-      lot_status_note: string | null;
-      updated_at: string;
-    }>(
-      `
-        SELECT lot_status, lot_status_note, updated_at::text AS updated_at
-        FROM public.lots
-        WHERE id = $1::uuid
-        FOR UPDATE
-      `,
-      [id]
-    );
-    const lot = locked.rows[0] ?? null;
-    if (!lot) {
+    if (!await applyLotQualityTx(client, id, body, audit, command.correlation_id)) {
       await client.query("ROLLBACK");
       return null;
     }
-    if (new Date(lot.updated_at).getTime() !== new Date(body.expected_updated_at).getTime()) {
-      throw new HttpError(409, "CONCURRENT_MODIFICATION", "Lot quality status has changed");
-    }
-    if (lot.lot_status === body.lot_status) {
-      throw new HttpError(409, "QUALITY_STATUS_UNCHANGED", "Lot already has this quality status");
-    }
-
-    if (body.lot_status === "LIBERE") {
-      await preventManualReturnRelease(client, id);
-      const openNc = await client.query<{ count: number }>(
-        `
-          SELECT COUNT(*)::int AS count
-          FROM public.non_conformity
-          WHERE lot_id = $1::uuid
-            AND status::text <> 'CLOSED'
-        `,
-        [id]
-      );
-      if ((openNc.rows[0]?.count ?? 0) > 0) {
-        throw new HttpError(
-          409,
-          "LOT_OPEN_NON_CONFORMITY",
-          "Lot cannot be released while a non-conformity remains open"
-        );
-      }
-    }
-
-    await client.query(
-      `
-        UPDATE public.lots
-        SET
-          lot_status = $2,
-          lot_status_note = $3,
-          updated_at = now(),
-          updated_by = $4
-        WHERE id = $1::uuid
-      `,
-      [id, body.lot_status, body.reason, audit.user_id]
-    );
-    if(body.lot_status==='LIBERE')await reconcileReleasedConsolidationLot(client,id,audit.user_id);
-    await client.query(
-      `
-        INSERT INTO public.stock_lot_event_log (
-          lot_id,
-          event_type,
-          old_values,
-          new_values,
-          actor_user_id,
-          correlation_id
-        )
-        VALUES (
-          $1::uuid,
-          'QUALITY_STATUS_CHANGED',
-          $2::jsonb,
-          $3::jsonb,
-          $4,
-          $5::uuid
-        )
-      `,
-      [
-        id,
-        JSON.stringify({
-          lot_status: lot.lot_status,
-          lot_status_note: lot.lot_status_note,
-          updated_at: lot.updated_at,
-        }),
-        JSON.stringify({ lot_status: body.lot_status, reason: body.reason }),
-        audit.user_id,
-        command.correlation_id,
-      ]
-    );
-    await insertAuditLog(client, audit, {
-      action: "stock.lots.quality_status.change",
-      entity_type: "lots",
-      entity_id: id,
-      details: {
-        before: { lot_status: lot.lot_status, lot_status_note: lot.lot_status_note },
-        after: { lot_status: body.lot_status, lot_status_note: body.reason },
-        correlation_id: command.correlation_id,
-      },
-    });
     await completeStockCommand(client, {
       audit,
       command,
