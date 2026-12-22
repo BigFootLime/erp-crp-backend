@@ -13,8 +13,8 @@ import { svcGenerateInspectionTemplate } from '../services/production-workbench.
 import { svcProductionWorkbenchConfig } from "../services/production-workbench.service";
 import { z } from "zod";
 import { svcSynchronizePreparationChildren } from "../services/production-workbench.service";
-import { stockReuseSchema } from "../validators/production-workbench.validators";
-import { svcReusePreparationStock } from "../services/production-workbench.service";
+import { indexRefusalSchema, stockReuseSchema } from "../validators/production-workbench.validators";
+import { canRefuseIndex, svcRefuseIndex, svcReusePreparationStock } from "../services/production-workbench.service";
 import {
   programmingTaskSchema,
   importPurchasesSchema,
@@ -89,6 +89,12 @@ export const prepareOperationProgramming = asyncHandler(async (req,res) => {
     operationProgrammingSchema.parse(req.body),buildAuditContext(req))));
 });
 export const reusePreparationStock = asyncHandler(async (req, res) => {
+  if (req.body?.disposition === "REFUSAL") {
+    const id = ofIdParamSchema.parse({params: req.params}).params.id;
+    const input = indexRefusalSchema.parse(req.body);
+    res.json(await presentPreparation(req, () => svcRefuseIndex(id, input, buildAuditContext(req))));
+    return;
+  }
   res.json(
     await presentPreparation(req, () => svcReusePreparationStock(
       ofIdParamSchema.parse({ params: req.params }).params.id,
@@ -149,7 +155,7 @@ export const ofImprovementReturns = asyncHandler(async (req, res) => {
 export const preparationWorkbench = asyncHandler(async (req, res) => {
   const data = await presentPreparation(req, () => svcPreparationWorkbench(ofIdParamSchema.parse({ params: req.params }).params.id));
   const mayEdit = requestHasGrantedAccountModuleAccess(req) || roleHasOfCapability(req.user?.role,'edit_prelaunch');
-  res.json({ ...data, ...(!mayEdit ? { preplan_correction: undefined } : {}), can_validate: canValidateTechnicalDossier(req.user) });
+  res.json({ ...data, can_refuse_index: canRefuseIndex(req.user?.role) && (requestHasGrantedAccountModuleAccess(req) || roleHasOfCapability(req.user?.role,'quality_decision')), ...(!mayEdit ? { preplan_correction: undefined } : {}), can_validate: canValidateTechnicalDossier(req.user) });
 });
 export const savePreparationDecisions = asyncHandler(async (req, res) => {
   res.json(

@@ -165,6 +165,18 @@ export const importPurchasesSchema = z
     source_version_id: uuid.nullable(),
   })
   .strict();
+export const indexRefusalSchema = z.object({
+  disposition: z.literal("REFUSAL"),
+  expected_updated_at: z.string().min(1),
+  source_hash: z.string().length(64),
+  version_id: uuid,
+  reason: z.string().trim().min(3).max(300),
+  idempotency_key: uuid,
+  destinations: z.array(z.object({warehouse_id: uuid, emplacement_id: z.number().int().positive().safe()}).strict()).min(1).max(100),
+  batches: z.array(z.object({id:uuid,quantity:z.number().int().positive().safe()}).strict()).min(1).max(250),
+}).strict();
+export type IndexRefusal = z.infer<typeof indexRefusalSchema>;
+
 export const stockReuseSchema = z
   .object({
     expected_updated_at: z.string().min(1),
