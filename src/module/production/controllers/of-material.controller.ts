@@ -1,3 +1,5 @@
+import { z } from "zod";
+import {previewMaterialMail,sendMaterialMail,mailSchema} from "../repository/customer-material-mail.repository";
 import {materialIdentitySchema as identity,materialConfigurationSchema as configuration,materialConfirmationSchema as confirmation,materialSourceRefSchema,materialLotVerificationSchema} from "../validators/of-material.validators";
 import type {Request} from "express";
 import {asyncHandler} from "../../../utils/asyncHandler";
@@ -44,6 +46,16 @@ export const reconcileMaterial=asyncHandler(async(req,res)=>{
   const access=materialRights(req);
   if(!access.canConfigure||!access.canConfirm)throw new HttpError(403,'MATERIAL_RECONCILIATION_FORBIDDEN','Les droits de préparation et de gestion des réservations sont nécessaires pour rapprocher les engagements.');
   res.json(present(await reconcileMaterialRevision(identity.parse(req.params).id,materialReconciliationSchema.parse(req.body),buildAuditContext(req)),req));
+});
+// The recipient belongs to the current OF's customer. This also applies on replay.
+export const customerMailPreview=asyncHandler(async(req,res)=>{
+  if(!materialRights(req).canConfirm)throw new HttpError(403,"CUSTOMER_MATERIAL_FORBIDDEN","Droit de réservation requis.");
+  res.setHeader("Cache-Control", "no-store");
+  res.json(await previewMaterialMail(identity.parse(req.params).id,z.string().guid().parse(req.params.callId)));
+});
+export const customerMailSend=asyncHandler(async(req,res)=>{
+  if(!materialRights(req).canConfirm)throw new HttpError(403,"CUSTOMER_MATERIAL_FORBIDDEN","Droit de réservation requis.");
+  res.json(await sendMaterialMail(identity.parse(req.params).id,mailSchema.parse(req.body),buildAuditContext(req)));
 });
 export const customerMaterial=asyncHandler(async(req,res)=>{
   const body=customerMaterialCommandSchema.parse(req.body);

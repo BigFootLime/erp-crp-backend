@@ -8,7 +8,7 @@ export type GeneratedRouteContract = {
   rbac: readonly string[];
 };
 
-export const GENERATED_ROUTE_SOURCE_SHA256 = "6d23a9ea90c51f0e51eaa09cdd95fb163c5b9ce301be92687729241f3961b776";
+export const GENERATED_ROUTE_SOURCE_SHA256 = "861df0c2bc8544002cc4ff8dffb3e92b3e3859d82aa4f7b1c01f32df3e9cb89a";
 export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
@@ -18440,7 +18440,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/groups",
-    "source": "src/module/production/routes/production.routes.ts:349",
+    "source": "src/module/production/routes/production.routes.ts:351",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -18458,7 +18458,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/groups",
-    "source": "src/module/production/routes/production.routes.ts:350",
+    "source": "src/module/production/routes/production.routes.ts:352",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -18476,7 +18476,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/groups/{id}",
-    "source": "src/module/production/routes/production.routes.ts:351",
+    "source": "src/module/production/routes/production.routes.ts:353",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -18494,7 +18494,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/production/groups/{id}",
-    "source": "src/module/production/routes/production.routes.ts:352",
+    "source": "src/module/production/routes/production.routes.ts:354",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -18512,7 +18512,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/groups/{id}/link",
-    "source": "src/module/production/routes/production.routes.ts:353",
+    "source": "src/module/production/routes/production.routes.ts:355",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -18530,7 +18530,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/groups/{id}/unlink",
-    "source": "src/module/production/routes/production.routes.ts:354",
+    "source": "src/module/production/routes/production.routes.ts:356",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -19901,7 +19901,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs",
-    "source": "src/module/production/routes/production.routes.ts:335",
+    "source": "src/module/production/routes/production.routes.ts:337",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -19919,7 +19919,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/ofs/{id}",
-    "source": "src/module/production/routes/production.routes.ts:332",
+    "source": "src/module/production/routes/production.routes.ts:334",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -19935,7 +19935,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/production/ofs/{id}",
-    "source": "src/module/production/routes/production.routes.ts:336",
+    "source": "src/module/production/routes/production.routes.ts:338",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20061,7 +20061,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/complete",
-    "source": "src/module/production/routes/production.routes.ts:304",
+    "source": "src/module/production/routes/production.routes.ts:306",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20205,7 +20205,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/ofs/{id}/creation-snapshot",
-    "source": "src/module/production/routes/production.routes.ts:328",
+    "source": "src/module/production/routes/production.routes.ts:330",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20221,7 +20221,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/ofs/{id}/creation-snapshot/{documentId}/download",
-    "source": "src/module/production/routes/production.routes.ts:330",
+    "source": "src/module/production/routes/production.routes.ts:332",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20237,7 +20237,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/ofs/{id}/creation-snapshot/{documentId}/preview",
-    "source": "src/module/production/routes/production.routes.ts:329",
+    "source": "src/module/production/routes/production.routes.ts:331",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20253,7 +20253,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/creation-snapshot/{documentId}/print-intents",
-    "source": "src/module/production/routes/production.routes.ts:331",
+    "source": "src/module/production/routes/production.routes.ts:333",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20521,7 +20521,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/material/customer-calls",
-    "source": "src/module/production/routes/production.routes.ts:303",
+    "source": "src/module/production/routes/production.routes.ts:305",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20529,6 +20529,42 @@ export const GENERATED_ROUTE_INVENTORY = [
       "authenticateToken",
       "requireOfCapability(read)",
       "customerMaterial"
+    ],
+    "authenticated": true,
+    "rbac": [
+      "moduleAccessGate",
+      "requireOfCapability(read)"
+    ]
+  },
+  {
+    "method": "get",
+    "path": "/production/ofs/{id}/material/customer-calls/{callId}/email",
+    "source": "src/module/production/routes/production.routes.ts:303",
+    "middleware": [
+      "anonymous",
+      "authenticateToken",
+      "moduleAccessGate",
+      "authenticateToken",
+      "requireOfCapability(read)",
+      "customerMailPreview"
+    ],
+    "authenticated": true,
+    "rbac": [
+      "moduleAccessGate",
+      "requireOfCapability(read)"
+    ]
+  },
+  {
+    "method": "post",
+    "path": "/production/ofs/{id}/material/customer-calls/email",
+    "source": "src/module/production/routes/production.routes.ts:304",
+    "middleware": [
+      "anonymous",
+      "authenticateToken",
+      "moduleAccessGate",
+      "authenticateToken",
+      "requireOfCapability(read)",
+      "customerMailSend"
     ],
     "authenticated": true,
     "rbac": [
@@ -20683,7 +20719,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/production/ofs/{id}/operations/{opId}",
-    "source": "src/module/production/routes/production.routes.ts:338",
+    "source": "src/module/production/routes/production.routes.ts:340",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20701,7 +20737,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/operations/{opId}/time-logs/start",
-    "source": "src/module/production/routes/production.routes.ts:339",
+    "source": "src/module/production/routes/production.routes.ts:341",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20719,7 +20755,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/operations/{opId}/time-logs/stop",
-    "source": "src/module/production/routes/production.routes.ts:340",
+    "source": "src/module/production/routes/production.routes.ts:342",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20737,7 +20773,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/production/ofs/{id}/operations/reorder",
-    "source": "src/module/production/routes/production.routes.ts:337",
+    "source": "src/module/production/routes/production.routes.ts:339",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20755,7 +20791,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/ofs/{id}/readiness",
-    "source": "src/module/production/routes/production.routes.ts:333",
+    "source": "src/module/production/routes/production.routes.ts:335",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20773,7 +20809,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/receipt",
-    "source": "src/module/production/routes/production.routes.ts:345",
+    "source": "src/module/production/routes/production.routes.ts:347",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20791,7 +20827,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/ofs/{id}/receipt-context",
-    "source": "src/module/production/routes/production.routes.ts:344",
+    "source": "src/module/production/routes/production.routes.ts:346",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20809,7 +20845,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/release",
-    "source": "src/module/production/routes/production.routes.ts:334",
+    "source": "src/module/production/routes/production.routes.ts:336",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20827,7 +20863,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/ofs/{id}/stock-movements/{movementId}/stock-reference",
-    "source": "src/module/production/routes/production.routes.ts:343",
+    "source": "src/module/production/routes/production.routes.ts:345",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20935,7 +20971,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/ofs/{id}/technical-preparation",
-    "source": "src/module/production/routes/production.routes.ts:322",
+    "source": "src/module/production/routes/production.routes.ts:324",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20953,7 +20989,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/production/ofs/{id}/technical-preparation",
-    "source": "src/module/production/routes/production.routes.ts:323",
+    "source": "src/module/production/routes/production.routes.ts:325",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20971,7 +21007,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/technical-preparation/submit",
-    "source": "src/module/production/routes/production.routes.ts:324",
+    "source": "src/module/production/routes/production.routes.ts:326",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -20989,7 +21025,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/technical-preparation/validate",
-    "source": "src/module/production/routes/production.routes.ts:325",
+    "source": "src/module/production/routes/production.routes.ts:327",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21007,7 +21043,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/ofs/{id}/technical-snapshot",
-    "source": "src/module/production/routes/production.routes.ts:321",
+    "source": "src/module/production/routes/production.routes.ts:323",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21023,7 +21059,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/ofs/{id}/traceability",
-    "source": "src/module/production/routes/production.routes.ts:346",
+    "source": "src/module/production/routes/production.routes.ts:348",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21041,7 +21077,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/ofs/{id}/tree",
-    "source": "src/module/production/routes/production.routes.ts:320",
+    "source": "src/module/production/routes/production.routes.ts:322",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21075,7 +21111,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/workbench/children/synchronize",
-    "source": "src/module/production/routes/production.routes.ts:305",
+    "source": "src/module/production/routes/production.routes.ts:307",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21093,7 +21129,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/production/ofs/{id}/workbench/decisions",
-    "source": "src/module/production/routes/production.routes.ts:308",
+    "source": "src/module/production/routes/production.routes.ts:310",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21111,7 +21147,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/workbench/inspection-template",
-    "source": "src/module/production/routes/production.routes.ts:313",
+    "source": "src/module/production/routes/production.routes.ts:315",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21129,7 +21165,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/workbench/manual-poste",
-    "source": "src/module/production/routes/production.routes.ts:316",
+    "source": "src/module/production/routes/production.routes.ts:318",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21147,7 +21183,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/workbench/operation-programming",
-    "source": "src/module/production/routes/production.routes.ts:314",
+    "source": "src/module/production/routes/production.routes.ts:316",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21165,7 +21201,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/workbench/programming",
-    "source": "src/module/production/routes/production.routes.ts:306",
+    "source": "src/module/production/routes/production.routes.ts:308",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21183,7 +21219,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/workbench/purchases/import",
-    "source": "src/module/production/routes/production.routes.ts:307",
+    "source": "src/module/production/routes/production.routes.ts:309",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21201,7 +21237,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/workbench/reopen-before-planning",
-    "source": "src/module/production/routes/production.routes.ts:315",
+    "source": "src/module/production/routes/production.routes.ts:317",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21219,7 +21255,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/workbench/self-inspection",
-    "source": "src/module/production/routes/production.routes.ts:312",
+    "source": "src/module/production/routes/production.routes.ts:314",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21237,7 +21273,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/ofs/{id}/workbench/self-inspection/{sheetId}",
-    "source": "src/module/production/routes/production.routes.ts:317",
+    "source": "src/module/production/routes/production.routes.ts:319",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21255,7 +21291,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/workbench/stock-reuse",
-    "source": "src/module/production/routes/production.routes.ts:311",
+    "source": "src/module/production/routes/production.routes.ts:313",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21273,7 +21309,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/workbench/stock-review",
-    "source": "src/module/production/routes/production.routes.ts:310",
+    "source": "src/module/production/routes/production.routes.ts:312",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21291,7 +21327,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/{id}/workbench/version",
-    "source": "src/module/production/routes/production.routes.ts:309",
+    "source": "src/module/production/routes/production.routes.ts:311",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21309,7 +21345,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/generate",
-    "source": "src/module/production/routes/production.routes.ts:319",
+    "source": "src/module/production/routes/production.routes.ts:321",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21327,7 +21363,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/ofs/generate/preview",
-    "source": "src/module/production/routes/production.routes.ts:318",
+    "source": "src/module/production/routes/production.routes.ts:320",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21345,7 +21381,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/operators",
-    "source": "src/module/production/routes/production.routes.ts:357",
+    "source": "src/module/production/routes/production.routes.ts:359",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21363,7 +21399,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/pointages",
-    "source": "src/module/production/routes/production.routes.ts:358",
+    "source": "src/module/production/routes/production.routes.ts:360",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21381,7 +21417,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/pointages",
-    "source": "src/module/production/routes/production.routes.ts:361",
+    "source": "src/module/production/routes/production.routes.ts:363",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21399,7 +21435,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/pointages/{id}",
-    "source": "src/module/production/routes/production.routes.ts:360",
+    "source": "src/module/production/routes/production.routes.ts:362",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21417,7 +21453,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "patch",
     "path": "/production/pointages/{id}",
-    "source": "src/module/production/routes/production.routes.ts:364",
+    "source": "src/module/production/routes/production.routes.ts:366",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21435,7 +21471,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/pointages/{id}/start",
-    "source": "src/module/production/routes/production.routes.ts:362",
+    "source": "src/module/production/routes/production.routes.ts:364",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21453,7 +21489,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/pointages/{id}/stop",
-    "source": "src/module/production/routes/production.routes.ts:363",
+    "source": "src/module/production/routes/production.routes.ts:365",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21471,7 +21507,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "post",
     "path": "/production/pointages/{id}/validate",
-    "source": "src/module/production/routes/production.routes.ts:365",
+    "source": "src/module/production/routes/production.routes.ts:367",
     "middleware": [
       "anonymous",
       "authenticateToken",
@@ -21489,7 +21525,7 @@ export const GENERATED_ROUTE_INVENTORY = [
   {
     "method": "get",
     "path": "/production/pointages/kpis",
-    "source": "src/module/production/routes/production.routes.ts:359",
+    "source": "src/module/production/routes/production.routes.ts:361",
     "middleware": [
       "anonymous",
       "authenticateToken",

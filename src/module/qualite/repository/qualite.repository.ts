@@ -3071,6 +3071,9 @@ export async function repoCreateNonConformityDisposition(params: {
         })
       : null;
     if (receipt?.replay) return String(receipt.replay.dispositionId);
+    const settlement = body.disposition_type==="RETURN_SUPPLIER" || body.disposition_type==="SCRAP"
+      ? await import("../../receptions/repository/subcontract-settlement.repository") : null;
+    const pending = await settlement?.pendingSettlementTx(tx,id);
     await lockStockLaneTopology(tx);
     const nc = await tx.query<{ id: string; reference: string; lot_id: string | null }>(
       `SELECT id::text AS id, reference, lot_id::text AS lot_id FROM public.non_conformity WHERE id = $1::uuid FOR UPDATE`,
@@ -3145,6 +3148,7 @@ export async function repoCreateNonConformityDisposition(params: {
         [dispositionId, movement.movement_id, audit.user_id]
       );
 
+      if (settlement && pending) await settlement.applyPendingSettlementTx(tx,id,pending,{...audit,role:null,request_id:null});
       // A quantified scrap/return affects that quantity, not the accepted remainder.
       // Preserve the current lot verdict: only HOLD/RELEASE may change it here.
     } else if (lotId) {

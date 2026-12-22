@@ -85,7 +85,11 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
     // An unfinished routing step is an acknowledged warning. Physical quantity
     // ceilings and external quality release still govern actual declarations.
     const lossExplained = p.accountedForByScrap && available > 0 && available === p.good && p.requireTransfer !== true;
-    if (!p.done || (available < f.targetQuantity && !lossExplained)) partialPredecessors.push(p);
+    // A setup allowance suppresses only the prompt for a completed internal step.
+    // Never extend a quantity ceiling, infer scrap, or waive a required transfer.
+    const setupGap = p.done && !p.requireTransfer && available > 0 &&
+      f.targetQuantity - available <= Math.max(1, workshopQuantityTolerance(f.targetQuantity));
+    if (!p.done || (available < f.targetQuantity && !lossExplained && !setupGap)) partialPredecessors.push(p);
     if (p.requireTransfer && available <= 0) {
       if (p.requireTransfer === "conversion") block("PHYSICAL_CONVERSION_TRANSFER_REQUIRED",
         `${p.label} : aucun lot complet n’est encore transféré.`, "Vérifier le transfert à cette phase", "operations");

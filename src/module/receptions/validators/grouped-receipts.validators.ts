@@ -9,7 +9,7 @@ const quantity=z.number().positive().max(999999999).refine(v=>Math.abs(v*1000-Ma
 const destination=z.object({magasinId:z.string().guid(),emplacementId:z.number().int().positive()});
 export const confirmGroupedReceiptSchema=z.object({idempotencyKey:z.string().guid(),
   evidencePolicy:z.literal(RECEIPT_EVIDENCE_POLICY).optional(),
-  lines:z.array(z.object({lineId:z.string().guid(),expectedVersion:z.string().min(1),quantity,destination:destination.nullable(),supplierLotCode:z.string().trim().max(120).nullable(),traceability:traceabilitySchema.optional(),
+  lines:z.array(z.object({lineId:z.string().guid(),expectedVersion:z.string().min(1),quantity,isolateQuantity:z.number().int().positive().max(999999999).optional(),destination:destination.nullable(),supplierLotCode:z.string().trim().max(120).nullable(),traceability:traceabilitySchema.optional(),
     materialBars:receivedMaterialBarsSchema.optional(),
     packs:z.array(z.object({quantity,supplierLotCode:z.string().trim().max(120).nullable(),traceability:traceabilitySchema.optional(),materialBars:receivedMaterialBarsSchema.optional()}).strict()).max(200).default([]),overReceiptReason:z.string().trim().max(1000).nullable()
   }).strict()).min(1).max(100)

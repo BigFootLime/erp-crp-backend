@@ -2626,3 +2626,30 @@ export async function repoDuplicateAsDraft(
     client.release();
   }
 }
+
+/** Must be called under the receiving transaction after the exact package has been accounted for. */
+export async function closeSettledSupplierOrderTx(tx: DbQueryer, id: string, lineId: string, motif: string, audit: AuditContext) {
+  const { statut } = await repoRefreshCommandeReceptionState(tx, id, { allowOverReceipt: false, audit });
+  if (statut !== "PARTIELLEMENT_RECUE" && statut !== "RECUE")
+    throw new HttpError(409, "SUBCONTRACT_ORDER_NOT_RECEIVED", "La commande ne peut pas être soldée dans son état actuel.");
+  const others = await tx.query(`SELECT 1 FROM public.commande_fournisseur_ligne l
+    LEFT JOIN public.subcontract_work_packages p ON p.supplier_order_line_id=l.id AND p.billing_mode='FLAT_FEE'
+    WHERE l.commande_id=$1 AND l.statut_ligne='ACTIVE' AND l.id<>$2
+      AND (COALESCE(p.qty_planned,l.quantite)-l.qty_annulee > COALESCE((SELECT sum(r.qty_received)
+        FROM public.reception_fournisseur_lignes r JOIN public.receptions_fournisseurs rf ON rf.id=r.reception_id
+        WHERE r.commande_fournisseur_ligne_id=l.id AND rf.status<>'CANCELLED' AND rf.confirmation_state IS DISTINCT FROM 'DRAFT'),0)
+      OR EXISTS(SELECT 1 FROM public.subcontract_work_packages w WHERE w.supplier_order_line_id=l.id AND w.status IN ('OPEN','SENT')))
+    LIMIT 1`,[id,lineId]);
+  if (others.rowCount) throw new HttpError(409,"SUBCONTRACT_ORDER_OTHER_LINES","Une autre ligne reste attendue. Réceptionnez partiellement sans solder cette commande.");
+  const { assertReceiptProcessingClosed } = await import('../../receptions/repository/receipt-processing-guard');
+  const siblings = await tx.query("SELECT id FROM public.commande_fournisseur_ligne WHERE commande_id=$1 AND id<>$2",[id,lineId]);
+  for (const other of siblings.rows) await assertReceiptProcessingClosed(tx, { orderLineId:other.id });
+  const result=await tx.query("UPDATE public.commande_fournisseur SET statut='CLOTUREE',date_cloture=now(),motif_cloture=$2,updated_at=now(),updated_by=$3 WHERE id=$1 AND statut=$4 RETURNING now()::text AS at",
+    [id,motif,audit.user_id,statut]);
+  if (!result.rowCount) throw new HttpError(409,"SUBCONTRACT_ORDER_CHANGED","Actualisez la commande.");
+  await insertTransitionRow(tx,id,statut,"CLOTUREE",motif,audit.user_id);
+  await insertAuditLog(tx,audit,{action:"commandes_fournisseurs.transition.close",entity_type:"commande_fournisseur",entity_id:id,
+    details:{from:statut,to:"CLOTUREE",motif,lineId,system:false}});
+  await enqueueEntityChanged(tx,{entityType:"COMMANDE_FOURNISSEUR",entityId:id,module:"commandes-fournisseurs",action:"status_changed",
+    at:result.rows[0].at,invalidateKeys:["commandes-fournisseurs","achats:detail:"+id]}, {deduplicationKey:"settled-return:"+id});
+}

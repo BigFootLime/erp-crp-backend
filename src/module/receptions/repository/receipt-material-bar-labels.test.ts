@@ -132,11 +132,11 @@ describe("material bar labels on the receipt response only", () => {
     expect(f.post).not.toHaveBeenCalled();
   });
 
-  it("keeps the normal processing line without appending the internal movement", async () => {
+  it("returns the same movement identifier on replay without duplicating labels", async () => {
     f.direct.mockResolvedValueOnce(movement(1)).mockResolvedValueOnce({ stock_movement_id: "movement-1", idempotent_replay: true });
     const stock = { ...command, ...destination, quantity: 1, materialBars };
-    expect(await invoke(stockProcessing, stock)).toEqual({ id: "line", stage: "DONE", idempotent_replay: false, materialBarLabels: [label(1)] });
-    expect(await invoke(stockProcessing, stock)).toEqual({ id: "line", stage: "DONE", idempotent_replay: true });
+    expect(await invoke(stockProcessing, stock)).toEqual({ id: "line", stockMovementId: "movement-1", stage: "DONE", idempotent_replay: false, materialBarLabels: [label(1)] });
+    expect(await invoke(stockProcessing, stock)).toEqual({ id: "line", stockMovementId: "movement-1", stage: "DONE", idempotent_replay: true });
   });
 
   it("keeps the dedicated write permission", async () => {
