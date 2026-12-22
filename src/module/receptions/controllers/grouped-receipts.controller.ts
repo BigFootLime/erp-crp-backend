@@ -25,7 +25,8 @@ export const expectedReceiptLines=asyncHandler(async(req,res)=>{
 export const stageGroupedReceipt=asyncHandler(async(req,res)=>{const treatmentsOnly=await assertReceive(req);res.status(201).json(await prepareGroupedReceipt(prepareGroupedReceiptSchema.parse(req.body),buildAuditContext(req),treatmentsOnly));});
 export const validateGroupedReceipt=asyncHandler(async(req,res)=>{
   const treatmentsOnly=await assertReceive(req);
+  const { overReceipt } = await permissions(req);
   res.json(await withReceiptBarLabels(applied =>
-    confirmGroupedReceipt(z.string().guid().parse(req.params.id),confirmGroupedReceiptSchema.parse(req.body),buildAuditContext(req),treatmentsOnly,applied)
+    confirmGroupedReceipt(z.string().guid().parse(req.params.id),confirmGroupedReceiptSchema.parse(req.body),buildAuditContext(req),treatmentsOnly,applied,overReceipt)
   ));
 });

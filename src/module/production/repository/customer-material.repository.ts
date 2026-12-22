@@ -1,3 +1,4 @@
+import {assertCallMutable} from './customer-material-mail.repository';
 import {materialCommand,readMaterialTx} from './of-material.repository';
 import type {CustomerMaterialCommand} from '../validators/customer-material.validators';
 import type {AuditContext} from './production.repository';
@@ -7,6 +8,7 @@ import {createCustomerMaterialReceiptTx} from '../../receptions/repository/recep
 
 export async function commandCustomerMaterial(ofId:number,body:CustomerMaterialCommand,audit:AuditContext){
   return materialCommand(ofId,`CUSTOMER_${body.action}`,body,audit,async(tx,current)=>{
+    let preparedCallId: string | undefined;
     let reception:{receptionId:string;receptionNo:string;lineId:string;lotId:string}|undefined;
     if(body.action==='PREPARE'){
       if(current.previousNeeds?.length)throw new HttpError(409,'CUSTOMER_MATERIAL_RECONCILIATION_REQUIRED','Rapprochez les engagements de la préparation précédente avant un nouvel appel client.');
@@ -14,12 +16,14 @@ export async function commandCustomerMaterial(ofId:number,body:CustomerMaterialC
       if(!need?.id||need.supplyMode!=='CUSTOMER'||need.blockers.length||!current.clientId||need.requirements.ownerClientId!==current.clientId)
         throw new HttpError(409,'CUSTOMER_MATERIAL_PREPARATION_REQUIRED','Confirmez le besoin, sa règle de débit et le client propriétaire.');
       if(body.quantity>materialBalance(need).missing)throw new HttpError(409,'CUSTOMER_MATERIAL_OVER_COVERAGE','La demande dépasse le manque de matière restant.');
-      await tx.query(`INSERT INTO public.of_customer_material_calls(need_id,client_id,quantity,unit,requirements,need_date,note,created_by,updated_by)
-        VALUES($1::uuid,$2,$3,$4,$5::jsonb,$6::date,$7,$8,$8)`,[need.id,current.clientId,body.quantity,need.unit,JSON.stringify(need.requirements),body.needDate,body.note,audit.user_id]);
+      const inserted = await tx.query<{id:string}>(`INSERT INTO public.of_customer_material_calls(need_id,client_id,quantity,unit,requirements,need_date,note,created_by,updated_by)
+        VALUES($1::uuid,$2,$3,$4,$5::jsonb,$6::date,$7,$8,$8) RETURNING id`,[need.id,current.clientId,body.quantity,need.unit,JSON.stringify(need.requirements),body.needDate,body.note,audit.user_id]);
+      preparedCallId = inserted.rows[0].id;
     }else{
       const call=current.customerCalls.find(c=>c.id===body.callId);
       if(!call||call.status==='CANCELLED')throw new HttpError(409,'CUSTOMER_MATERIAL_CALL_UNAVAILABLE','Cet appel client n’est plus actif.');
       await tx.query('SELECT id FROM public.of_customer_material_calls WHERE id=$1::uuid FOR UPDATE',[call.id]);
+      await assertCallMutable(tx,call.id);
       if(body.action==='SENT'){
         if(call.status!=='PREPARED')throw new HttpError(409,'CUSTOMER_MATERIAL_ALREADY_SENT','L’envoi de cet appel est déjà enregistré.');
         await tx.query(`UPDATE public.of_customer_material_calls SET status='SENT',sent_reference=$2,sent_at=now() WHERE id=$1::uuid`,[call.id,body.reference]);
@@ -40,6 +44,6 @@ export async function commandCustomerMaterial(ofId:number,body:CustomerMaterialC
       }
       await tx.query('UPDATE public.of_customer_material_calls SET row_version=row_version+1,updated_at=now(),updated_by=$2 WHERE id=$1::uuid',[call.id,audit.user_id]);
     }
-    return {coverage:await readMaterialTx(tx,ofId),...(reception?{reception}:{})};
+    return {...(preparedCallId ? {preparedCallId} : {}),coverage:await readMaterialTx(tx,ofId),...(reception?{reception}:{})};
   });
 }

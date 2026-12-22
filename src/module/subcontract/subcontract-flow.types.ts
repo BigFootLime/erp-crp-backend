@@ -32,6 +32,7 @@ export type SubcontractFlow = {
   planned: number;
   issued: number;
   returned: number;
+  lost?: number;
   custody: number;
   released: number;
   transferred: number;

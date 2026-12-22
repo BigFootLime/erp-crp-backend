@@ -55,7 +55,9 @@ describe('customer material calls',()=>{
     current.customerCalls[0].status='PREPARED';await expect(commandCustomerMaterial(19,body,audit)).rejects.toMatchObject({code:'CUSTOMER_MATERIAL_SEND_REQUIRED'});
   });
   it('prepares only the uncovered quantity and freezes the requirements',async()=>{
-    await commandCustomerMaterial(19,{action:'PREPARE',expectedVersion:'v1',idempotencyKey:'command',needKey:'source',quantity:60,needDate:'2026-09-18',note:'Appel client de recette'},audit);
+    tx.query.mockImplementation(async (sql:string) => ({rows:sql.includes('INSERT INTO public.of_customer_material_calls') && sql.includes('RETURNING id') ? [{id:'new-call'}] : []}));
+    const result = await commandCustomerMaterial(19,{action:'PREPARE',expectedVersion:'v1',idempotencyKey:'command',needKey:'source',quantity:60,needDate:'2026-09-18',note:'Appel client de recette'},audit);
+    expect(result.preparedCallId).toBe('new-call');
     const insert=tx.query.mock.calls.find(([sql])=>sql.includes('INSERT INTO public.of_customer_material_calls'));
     expect(insert?.[1]).toEqual(['need','client',60,'u',JSON.stringify(current.needs[0].requirements),'2026-09-18','Appel client de recette',1]);expect(m.receive).not.toHaveBeenCalled();
   });

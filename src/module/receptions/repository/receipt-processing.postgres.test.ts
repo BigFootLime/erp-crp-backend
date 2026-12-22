@@ -86,7 +86,14 @@ const operatorEnabled = process.env.CERP_RECEIPT_OPERATOR_PG_TEST === "1" &&
 const returnControlEnabled = process.env.CERP_SUBCONTRACT_RETURN_PG_TEST === "1" &&
   ["postgresql://postgres@127.0.0.1:50348/cerp_test", "postgresql://postgres@127.0.0.1:50349/cerp_test"]
     .includes(process.env.DATABASE_URL ?? "");
-const enabled =
+const isolatedReceipt = process.env.CERP_RECEIPT_PG_TEST === "1" &&
+  process.env.CERP_E2E_ISOLATED === "1" && process.env.CERP_E2E_MANAGED_STACK === "1" &&
+  (() => {
+    const url = new URL(process.env.DATABASE_URL ?? "postgresql://localhost/unused");
+    return url.hostname === "127.0.0.1" && url.username === "cerp_e2e" && url.pathname === "/cerp_test" &&
+      Number(url.port) >= 49152 && url.port === process.env.CERP_E2E_DB_PORT && !url.search;
+  })();
+const enabled = isolatedReceipt ||
   externalEnabled || operatorEnabled || returnControlEnabled ||
   (process.env.CERP_RECEIPT_PG_TEST === "1" &&
     new URL(process.env.DATABASE_URL ?? "postgresql://localhost/unused")
@@ -406,9 +413,13 @@ const manualMovement = (f: Awaited<ReturnType<typeof fixture>>) => ({
 });
 suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
   beforeAll(async () => {
+    if (isolatedReceipt) {
+      const row = (await pool.query("SELECT host(inet_server_addr()) AS host, inet_server_port() AS port, current_user AS actor")).rows[0];
+      expect(row).toEqual({host: "127.0.0.1", port: Number(process.env.CERP_E2E_DB_PORT), actor: "cerp_e2e"});
+    }
     expect(
       (await pool.query("SELECT current_database() AS db")).rows[0].db,
-    ).toBe(externalEnabled || operatorEnabled || returnControlEnabled ? "cerp_test" : "cerp_1069_test");
+    ).toBe(isolatedReceipt || externalEnabled || operatorEnabled || returnControlEnabled ? "cerp_test" : "cerp_1069_test");
     await pool.query(
       "INSERT INTO public.units(code,label) VALUES('u','Unité'),('mm','Millimètre'),('m','Mètre'),('kg','Kilogramme') ON CONFLICT(code) DO NOTHING",
     );
@@ -447,7 +458,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       "UPDATE public.magasins m SET warehouse_id=w.id FROM public.warehouses w WHERE m.id=$1::uuid AND w.code=m.code",
       [warehouse],
     );
-    if (returnControlEnabled && !(await pool.query("SELECT 1 FROM public.emplacements WHERE location_type='QUARANTINE' AND is_active LIMIT 1")).rowCount) {
+    if ((returnControlEnabled || isolatedReceipt) && !(await pool.query("SELECT 1 FROM public.emplacements WHERE location_type='QUARANTINE' AND is_active LIMIT 1")).rowCount) {
       await repoCreateEmplacement(warehouse, createEmplacementSchema.parse({
         body: { code: "PRISON-1069", location_type: "QUARANTINE" },
       }).body, audit());
@@ -1222,10 +1233,11 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     await expect(repoRemoveDocument({ entity_type: "CONTROL", entity_id: control, doc_id: pinnedDocument, audit: actor }))
       .rejects.toMatchObject({ code: "AUTOCONTROL_SCAN_IN_USE" });
   });
-  it.skipIf(!returnControlEnabled).each(["operator release", "partial then balance", "published empty plan", "formal quality", "nonconformity", "nonconformity with plan"] as const)(
+  it.skipIf(!returnControlEnabled && !isolatedReceipt).each(["operator release", "partial then balance", "lost two", "damaged two", "published empty plan", "formal quality", "nonconformity", "nonconformity with plan"] as const)(
     "keeps the pinned GED evidence and handles the handwritten return with %s", async (outcome) => {
     const f = await subcontractFixture(false, undefined, 0);
-    const partial = outcome === "partial then balance";
+    const lost=outcome==="lost two", damaged=outcome==="damaged two";
+      const partial = outcome === "partial then balance" || lost;
     const actor = { ...audit(), role: "Directeur", request_id: null };
     const machining = randomUUID(), operationSource = randomUUID(), documentId = randomUUID(), versionId = randomUUID(),
       uploadId = randomUUID(), blobId = randomUUID();
@@ -1314,11 +1326,11 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       await revisedQuantity.query("ROLLBACK");
       revisedQuantity.release();
     }
-    const firstQty = partial ? 99 : 100;
-    if (partial) await pool.query("UPDATE public.reception_fournisseur_lignes SET qty_received=99 WHERE id=$1", [f.line]);
+    const firstQty = lost ? 98 : partial ? 99 : 100;
+    if (partial) await pool.query("UPDATE public.reception_fournisseur_lignes SET qty_received=$2 WHERE id=$1", [f.line,firstQty]);
     await bindReceiptSubcontract(f.receipt, f.line, { idempotencyKey: randomUUID(), expectedVersion: 1,
       origins: [{ issueEventId: f.issueEventId, quantity: firstQty }] }, actor);
-    if (partial || outcome === "nonconformity with plan") await attachTreatmentCertificate(f.receipt, f.line);
+    if (partial || damaged || outcome.startsWith("nonconformity")) await attachTreatmentCertificate(f.receipt, f.line);
     await pool.query("UPDATE public.ged_document_versions SET status='OBSOLETE',obsoleted_at=now() WHERE id=$1", [versionId]);
     await pool.query("UPDATE public.ged_documents SET current_version_id=NULL,archived_at=now(),archived_by=$2 WHERE id=$1", [documentId, user]);
     expect(await getPaperSubcontractAttestationOptions(pool, f.operationId)).toMatchObject({ documents: [] });
@@ -1359,6 +1371,26 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
         details:{missing:[{characteristicKey:"epaisseur-retour",requiredSamples:1,writableInReturn:true,standaloneSampleNumbers:[1]}]}});
       const conforming = { idempotencyKey: randomUUID(), expectedVersion: returnState.version, sourceIssueId: f.issueEventId,
         appearance: "OK" as const, verdict: "CONFORME" as const, measurements: [] };
+      if (lost || damaged) {
+        await pool.query("INSERT INTO public.production_quantity_declarations(of_id,operation_id,qty_good,unite,declared_by) VALUES($1,$2,100,'u',$3)",[f.ofId,machining,user]);
+        await pool.query("UPDATE public.of_operations SET status='DONE',started_at=now(),ended_at=now() WHERE id=$1",[machining]);
+        const settled={...conforming, settlement:{kind:lost?"LOSS" as const:"DAMAGED" as const,quantity:2,reason:"Essai de solde V22"},
+          ...(damaged ? {verdict:"NON_CONFORME" as const, appearance:"NOK" as const,comment:"Deux pièces marquées",quantityGood:98,
+            goodAppearanceConfirmed:true,disposition:"SUPPLIER_NC" as const,paperMeasurement:{label:"Aspect",valueMm:14.8}} : {})};
+        await expect(recordReceiptReturnControl(f.receipt,f.line,settled,{...actor,role:"Atelier"})).rejects.toMatchObject({status:403});
+        const result=await recordReceiptReturnControl(f.receipt,f.line,settled,actor);
+        if (damaged) {
+          expect(result).toMatchObject({settlement:{phaseClosed:false,orderClosed:false,waitingForDisposition:true}});
+          expect((await getSubcontractFlow(f.packageId)).flow).toMatchObject({transferred:98,status:"SENT"});
+          const decision={id:result.nonConformityId!,body:{idempotency_key:randomUUID(),disposition_type:"RETURN_SUPPLIER" as const,qty:2,unite:"u",comment:"Deux retours fictifs"},audit:audit()};
+          const exit=await repoCreateNonConformityDisposition(decision);
+          expect((await repoCreateNonConformityDisposition(decision)).id).toBe(exit.id);
+        } else expect(result).toMatchObject({settlement:{phaseClosed:true,orderClosed:true,quantity:2}});
+        expect(await recordReceiptReturnControl(f.receipt,f.line,settled,actor)).toMatchObject({idempotent_replay:true});
+        expect((await getSubcontractFlow(f.packageId)).flow).toMatchObject({issued:100,returned:firstQty,transferred:98,custody:0,status:"CLOSED"});
+        expect((await pool.query("SELECT op.status,q.qty_good::float8 AS good,c.statut FROM public.of_operations op JOIN public.subcontract_operation_completions q ON q.operation_id=op.id JOIN public.commande_fournisseur_ligne l ON l.id=$2 JOIN public.commande_fournisseur c ON c.id=l.commande_id WHERE op.id=$1",[f.operationId,f.orderLineId])).rows).toEqual([{good:98,status:"DONE",statut:"CLOTUREE"}]);
+        return;
+      }
       const existingLotDecision = await pool.connect();
       await existingLotDecision.query("BEGIN");
       await existingLotDecision.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["quality-lot:" + f.lot]);
@@ -1723,6 +1755,36 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     await expect(
       repoCreateStockReceipt(f.receipt, f.line, body(1), audit(), randomUUID()),
     ).rejects.toMatchObject({ code: "RECEIPT_PACKAGING_REQUIRED" });
+  });
+  it('holds a physical surplus outside the hundred dispatched and replays without another return',async()=>{
+    const f=await subcontractFixture(true,undefined,0),orderLineId=f.orderLineId;
+    await pool.query("UPDATE public.of_revisions SET statut='ACTIVE' WHERE of_id=$1",[f.ofId]);
+    await pool.query("UPDATE public.reception_fournisseur_lignes SET commande_fournisseur_ligne_id=NULL WHERE id=$1",[f.line]);
+    await pool.query("UPDATE public.commande_fournisseur_ligne SET unite='u',unite_stock='u' WHERE id=$1",[orderLineId]);
+    const expected=(await readExpectedReceiptLinesTx(pool,{page:1,pageSize:100},[orderLineId])).items[0];
+    expect(expected).toMatchObject({treatmentReturn:true,treatmentCustody:100,remaining:100});
+    const draft=await prepareGroupedReceipt({idempotencyKey:randomUUID(),supplierId:expected.supplierId,reference:randomUUID(),date:'2026-12-22'},audit());
+    const sourceDocument=(await pool.query('SELECT storage_path FROM public.reception_fournisseur_documents WHERE reception_id=$1',[f.receipt])).rows[0];
+    const documentName=`fixture-grouped1250-${draft.id}.txt`,documentPath=path.join(getDocumentStoragePath('receptions'),documentName);
+    await fs.writeFile(documentPath,await fs.readFile(sourceDocument.storage_path),{flag:'wx'});createdFiles.push(documentPath);
+    await pool.query(`INSERT INTO public.reception_fournisseur_documents(reception_id,document_type,original_name,stored_name,storage_path,mime_type,size_bytes,sha256,created_by)
+      SELECT $1,document_type,$3,$3,$4,mime_type,size_bytes,sha256,created_by FROM public.reception_fournisseur_documents WHERE reception_id=$2`,[draft.id,f.receipt,documentName,documentPath]);
+
+    const name='rec-v22-'+draft.id+'.pdf',file=path.join(getDocumentStoragePath('receptions'),name);
+    const bytes=Buffer.from('%PDF-1.4\n% test V22\n%%EOF');
+    await fs.writeFile(file,bytes,{flag:'wx'});createdFiles.push(file);
+    await pool.query("INSERT INTO public.reception_fournisseur_documents(reception_id,document_type,original_name,stored_name,storage_path,mime_type,size_bytes,sha256,created_by,label) VALUES($1,'AUTRE',$2,$2,$3,'application/pdf',$4,$5,$6,$7)",
+      [draft.id,name,file,bytes.length,createHash('sha256').update(bytes).digest('hex'),user,'CERTIFICAT_TRAITEMENT:'+orderLineId]);
+    const request={idempotencyKey:randomUUID(),evidencePolicy:RECEIPT_EVIDENCE_POLICY as typeof RECEIPT_EVIDENCE_POLICY,
+      lines:[{traceability:{certificate_reference:'TR-V22'},lineId:orderLineId,expectedVersion:expected.version,quantity:101,isolateQuantity:1,
+        supplierLotCode:'LOT-V22',destination:null,packs:[],overReceiptReason:'Pièce sans origine isolée physiquement'}]};
+    await expect(confirmGroupedReceipt(draft.id,request,audit())).rejects.toMatchObject({status:403});
+    const receive=()=>confirmGroupedReceipt(draft.id,request,audit(),false,undefined,true);
+    const result=await receive();
+    expect(result.lines).toMatchObject([{quantity:100,isolatedQuantity:1}]);
+    expect(await receive()).toEqual(result);
+    expect((await pool.query("SELECT l.qty_received::int AS received,e.details->>'isolated' AS held FROM public.reception_fournisseur_lignes l JOIN public.reception_processing_events e ON e.receipt_line_id=l.id WHERE l.reception_id=$1 AND e.event_type='UNIDENTIFIED_RETURN_HELD'",[draft.id])).rows).toEqual([{received:100,held:'1'}]);
+    expect((await pool.query("SELECT sum(qty)::int AS count FROM public.subcontract_work_package_ledger WHERE package_id=$1 GROUP BY event_type ORDER BY event_type",[f.packageId])).rows).toEqual([{count:100},{count:100}]);
   });
   it.skipIf(!externalEnabled)("enables a treatment receipt only for the quantity actually dispatched", async () => {
     const f = await subcontractFixture(false, undefined, 0);

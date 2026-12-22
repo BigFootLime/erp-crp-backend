@@ -33,7 +33,7 @@ import {
   createMachiningGroup, getMachiningGroup, previewMachiningGroup, unlinkMachiningGroup,
 } from "../controllers/machining-group.controller";
 import { bindSymmetricOfSplit, getSymmetricOfSplit, releaseSymmetricOfSplit } from "../controllers/symmetric-of-split.controller";
-import {readMaterial,configureMaterial,confirmMaterial,verifyMaterialLot,readOperationReadiness,debitMaterial,customerMaterial,correctDebitMaterial,transferMaterial,reconcileMaterial,prepareMaterialPurchases,chooseMaterialSupplier} from "../controllers/of-material.controller";
+import {customerMailPreview,customerMailSend,readMaterial,configureMaterial,confirmMaterial,verifyMaterialLot,readOperationReadiness,debitMaterial,customerMaterial,correctDebitMaterial,transferMaterial,reconcileMaterial,prepareMaterialPurchases,chooseMaterialSupplier} from "../controllers/of-material.controller";
 import {readConsumables,configureConsumable,prepareConsumables,withdrawConsumable,reconcileConsumables,prepareConsumablePurchases} from '../controllers/consumable-procurement.controller';
 import {
   archiveMachine,
@@ -300,6 +300,8 @@ router.post('/ofs/:id/material/debits',requireOfCapability('operate'),debitMater
 router.post('/ofs/:id/material/debit-corrections',requireOfCapability('operate'),correctDebitMaterial);
 router.post('/ofs/:id/material/transfers',requireOfCapability('operate'),transferMaterial);
 router.post('/ofs/:id/material/reconcile-revision',requireOfCapability('read'),reconcileMaterial);
+router.get('/ofs/:id/material/customer-calls/:callId/email',requireOfCapability('read'),customerMailPreview);
+router.post('/ofs/:id/material/customer-calls/email',requireOfCapability('read'),customerMailSend);
 router.post('/ofs/:id/material/customer-calls',requireOfCapability('read'),customerMaterial);
 router.post('/ofs/:id/complete',requireOfCapability('read'),completeDossier);
 router.post('/ofs/:id/workbench/children/synchronize',requireOfCapability('generate'),synchronizePreparationChildren);

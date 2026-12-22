@@ -84,9 +84,29 @@ describe("autorisation par opération et quantité",()=>{
     const result=(accountedForByScrap:boolean)=>evaluateOperationReadiness({...base,targetQuantity:65,materials:[],
       predecessors:[{...phase,accountedForByScrap}]});
     expect(result(true)).toMatchObject({canStart:true,availableQuantity:64,declarableQuantity:64,warnings:[]});
-    expect(result(false).warnings).toMatchObject([{code:"PREDECESSOR_PARTIAL:mill"}]);
+    expect(result(false)).toMatchObject({canStart:true,availableQuantity:64,declarableQuantity:64,warnings:[]});
   });
 
+  it.each([[65,64],[65,59],[10,9],[9,8],[2,1],[100,90]])("réglage sur %i, disponibilité réelle %i sans confirmation", (targetQuantity,good)=>{
+    const phase={id:"mill",label:"Fraisage",done:true,good,transferred:0,partial:false,minimum:targetQuantity};
+    const result=evaluateOperationReadiness({...base,targetQuantity,materials:[],predecessors:[phase]});
+    expect(result).toMatchObject({canStart:true,availableQuantity:good,declarableQuantity:good,partial:true,warnings:[]});
+    expect(()=>assertOperationQuantityCeiling({executionStatus:"EN_COURS",operationStatus:"RUNNING",available:result.availableQuantity,
+      consumedAvailable:null,good:good+1,scrap:0,pending:0,rework:0})).toThrow("dépasse");
+  });
+  it.each([[65,58],[11,9],[10,8],[1,0],[100,89]])("signale le manque au-delà du seuil sur %i, disponible %i", (targetQuantity,good)=>{
+    const phase={id:"mill",label:"Fraisage",done:true,good,transferred:0,partial:false,minimum:targetQuantity};
+    expect(evaluateOperationReadiness({...base,targetQuantity,materials:[],predecessors:[phase]}))
+      .toMatchObject({availableQuantity:good,warnings:[expect.objectContaining({code:"PREDECESSOR_PARTIAL:mill"})]});
+  });
+  it("maintient les avertissements de phase en cours, de transfert et les blocages qualité",()=>{
+    const phase={id:"mill",label:"Fraisage",done:true,good:64,transferred:64,partial:false,minimum:65};
+    for(const facts of [{...phase,done:false},{...phase,requireTransfer:true},{...phase,requireTransfer:"conversion" as const}]) {
+      const result=evaluateOperationReadiness({...base,targetQuantity:65,materials:[],predecessors:[facts]});
+      expect(result.warnings).toMatchObject([{code:"PREDECESSOR_PARTIAL:mill"}]);
+    }
+    expect(evaluateOperationReadiness({...base,targetQuantity:65,materials:[],predecessors:[phase],qualityBlocked:true}).canStart).toBe(false);
+  });
   it("conserve le manque de pièces après une opération achevée avec rebut",()=>expect(evaluateOperationReadiness({...base,materials:[],predecessors:[{id:"cut",label:"Découpe",good:90,done:true,transferred:0,partial:false,minimum:100}]})).toMatchObject({availableQuantity:90,partial:true}));
   it.each(["ANNULE","CLOTURE","TERMINE"])("refuse le démarrage de l’OF %s",executionStatus=>expect(evaluateOperationReadiness({...base,executionStatus}).canStart).toBe(false));
   it("refuse le dossier à revalider et une simple simulation",()=>expect(evaluateOperationReadiness({...base,dossierComplete:false,planned:false}).blockers.map(b=>b.code)).toEqual(expect.arrayContaining(["DOSSIER_INCOMPLETE","OPERATION_NOT_PLANNED"])));

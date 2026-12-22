@@ -1,3 +1,4 @@
+import { assertSettlementRequest, settleSubcontractTx } from "./subcontract-settlement.repository";
 import { readReturnLabels } from "./receipt-return-labels.repository";
 import { readReturnExits, remainingIsolation } from "./receipt-return-exits.repository";
 import { treatmentBags } from "./receipt-treatment-packaging.repository";
@@ -39,7 +40,7 @@ async function readReturnLine(tx: Queryable, receptionId: string, lineId: string
   return line;
 }
 
-export async function readReceiptReturnControl(receptionId: string, lineId: string, mayReceive: boolean, treatmentsOnly = false) {
+export async function readReceiptReturnControl(receptionId: string, lineId: string, mayReceive: boolean, treatmentsOnly = false, maySettle = false) {
   const line = await readReturnLine(pool, receptionId, lineId);
   const supplierControl = await readSupplierSubcontractControl(receptionId,lineId,mayReceive);
   const scope = { receptionId, lineId };
@@ -56,6 +57,12 @@ export async function readReceiptReturnControl(receptionId: string, lineId: stri
       AND event_type IN ($2,$3,$4) ORDER BY created_at DESC,id`, [lineId, SUBCONTRACT_FINISHED_STOCK, SUBCONTRACT_QUARANTINE_STOCK, SUBCONTRACT_WIP_RELEASED])).rows;
   const exits = stockEvents.some(event=>event.details.destination==="QUARANTINE") ? await readReturnExits(pool,lineId) : [];
   const plans = await readReturnLabels(pool,scope,exits,mayReceive);
+  const residual = details.length===1 && !details[0].recorded
+    ? (await pool.query<{remaining:number}>(`SELECT (p.qty_planned-coalesce(sum(l.qty) FILTER(WHERE l.event_type='RETURN'),0))::int AS remaining
+        FROM public.reception_subcontract_origins o JOIN public.subcontract_work_packages p ON p.id=o.package_id
+        JOIN public.subcontract_work_package_ledger l ON l.package_id=p.id
+        WHERE o.id=$1 AND p.status='SENT' GROUP BY p.id HAVING sum(l.qty) FILTER(WHERE l.event_type='ISSUE')=p.qty_planned`,
+        [details[0].originId])).rows[0] : undefined;
   const sources = details.map(source => {
     const good = inspectedGoodQuantity(source);
     const isolated = source.quantity - good;
@@ -70,6 +77,7 @@ export async function readReceiptReturnControl(receptionId: string, lineId: stri
           plan.lotId===quarantine.lotId && plan.movementId===quarantine.movementId) : undefined;
     return {
       ofNumber: source.ofNumber, phase: source.phase,
+      ...(residual ? {remainingWithSupplier:residual.remaining,canSettle:maySettle && mayReceive} : {}),
       issueSequence: source.issueSequence, issueQuantity: source.issueQuantity, transferred: source.transferred,
       issueId: source.issueId, proofStatus: source.proofStatus, quantity: source.quantity, unit: source.unit, lotCode: source.lotCode,
       proofs: source.proofs.map(proof => ({
@@ -147,6 +155,7 @@ export async function recordReceiptReturnControl(receptionId: string, lineId: st
   let applied = false;
   const response = await consumableCommand({}, commandType, command, actor, async tx => {
     applied = true;
+    if (body.settlement) await tx.query("SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE");
     const line = await readReturnLine(tx, receptionId, lineId, true);
     if (!["OPEN","CLOSED"].includes(line.status)) throw new HttpError(409, "RECEIPT_NOT_OPEN", "La réception annulée ne peut pas être contrôlée.");
     if (line.version !== body.expectedVersion) throw new HttpError(409, "RECEIPT_PROCESSING_CHANGED", "Relisez la ligne avant de confirmer le contrôle.");
@@ -158,6 +167,11 @@ export async function recordReceiptReturnControl(receptionId: string, lineId: st
     if (source.recorded) throw new HttpError(409, "SUBCONTRACT_RETURN_CONTROL_EXISTS", "Ce retour a déjà été contrôlé.");
 
     const distribution = treatmentDistribution(source.quantity, body);
+    if(body.settlement) {
+      assertSettlementRequest(body.settlement,actor,origins.length,distribution.quantityIsolated);
+      if (distribution.quantityGood<=0 || (body.settlement.kind==="DAMAGED" ? body.verdict!=="NON_CONFORME" : body.verdict!=="CONFORME"))
+        throw new HttpError(409,"SUBCONTRACT_SETTLEMENT_INVALID","Vérifiez le tri avant de solder.");
+    }
     if (distribution.quantityGood > 0 && line.instructions?.length && body.requirementsConfirmed !== true)
       throw new HttpError(422, "SUBCONTRACT_TREATMENT_CHECKS_REQUIRED", "Confirmez les contrôles de la commande de traitement pour les pièces bonnes.");
     const seen = new Set<string>();
@@ -229,7 +243,7 @@ export async function recordReceiptReturnControl(receptionId: string, lineId: st
     const result = { sourceIssueId: source.issueId, verdict: body.verdict, appearance: body.appearance, nonConformityId, ...distribution, ...destination };
     if (prison) await processingEvent(tx, lineId, actor, SUBCONTRACT_QUARANTINE_STOCK, { ...result, originId: source.originId,
       sourceLotId: line.lotId, quantity: distribution.quantityIsolated, unit: source.unit });
-    const detail = { ...result, lineId, receptionId, lotId: line.lotId, proofStatus: source.proofStatus, measurements,
+    const detail = { ...result, ...(body.settlement ? {settlement:body.settlement} : {}), lineId, receptionId, lotId: line.lotId, proofStatus: source.proofStatus, measurements,
       planMeasurements, paperMeasurement: body.paperMeasurement, comment: body.comment,
       ...(line.instructions?.length ? { requirementsConfirmed: body.requirementsConfirmed === true, instructions: line.instructions } : {}) };
     await processingEvent(tx, lineId, actor, SUBCONTRACT_RETURN_VERIFIED, detail);
@@ -261,7 +275,16 @@ export async function recordReceiptReturnControl(receptionId: string, lineId: st
       quantity: release.releasedQuantity, unit: scope.unit, receptionId,
       sources: all.map(item => ({ ...item, quantity: inspectedGoodQuantity(item) })).filter(item => item.quantity > 0),
       idempotencyKey: body.idempotencyKey, manualBags:body.manual_bags });
-    return { ...result, formalQualityRequired: false, releasedQuantity: release.releasedQuantity, ...routing };
+    let settlement;
+    if (body.settlement?.kind === "DAMAGED" && nonConformityId) {
+      await processingEvent(tx,lineId,actor,"SUBCONTRACT_SETTLEMENT_REQUESTED",{
+        originId:source.originId, nonConformityId, settlement:body.settlement,
+      });
+      settlement={orderClosed:false,phaseClosed:false,waitingForDisposition:true};
+    } else if (body.settlement) {
+      settlement=await settleSubcontractTx(tx,source.originId,lineId,body.settlement,actor);
+    }
+    return { ...result, formalQualityRequired: false, releasedQuantity: release.releasedQuantity, ...routing, ...(settlement ? {settlement} : {}) };
   }, { stockLaneTopology: true });
   return applied ? response : { ...response, idempotent_replay: true };
 }
