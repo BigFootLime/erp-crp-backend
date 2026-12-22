@@ -1,3 +1,5 @@
+import { roleHasOfCapability } from "../domain/of-rbac";
+import { createIndexReworkTx } from "./index-rework.repository";
 import { relabelIndex } from "./index-relabel.repository";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
@@ -29,11 +31,11 @@ export async function repoRefuseIndex(id: number, input: IndexRefusal, audit: Au
   await withRealtimeOutboxTransaction(await pool.connect(), async tx => {
     await lockStockLaneTopology(tx);
     const command = await beginStockCommand(tx, {audit, command_type:"LOT_QUALITY_CHANGE",
-      idempotency_key: (input.disposition==="DIRECT"?"index-direct:":"index-refusal:")+input.idempotency_key, request_payload: {id, input}});
+      idempotency_key: (input.disposition==="INDEX_REWORK"?"index-rework:":input.disposition==="DIRECT"?"index-direct:":"index-refusal:")+input.idempotency_key, request_payload: {id, input}});
     if (command.existing) return;
     const of = await loadPreparationOrder(tx, id, true);
     assertPreparationMutable(of, input.expected_updated_at);
-    if (!of.version_id || of.technical_snapshot_sha256) changed();
+    if (!of.version_id || of.technical_snapshot_sha256 || of.technical_preparation?.index_rework_child || of.technical_preparation?.index_rework) changed();
     await tx.query("SELECT public.fn_assert_of_not_covered_712($1)", [id]);
     const old = (await readIndexStock(tx, of.piece_technique_id, of.version_id)).find(v=>v.version_id === input.version_id);
     if (!old || old.same_index !== false || !["OBSOLETE","APPLICABLE"].includes(old.status)) changed();
@@ -67,6 +69,23 @@ export async function repoRefuseIndex(id: number, input: IndexRefusal, audit: Au
       if (!pos || !row.src || row.level_id!==pos.level_id || row.lot_id!==pos.id ||
           pos.state!=="LIBERE" || pos.reserved!==0 || pos.quantity!==row.qty ||
           pos.available!==row.qty || row.qty!==expected.get(row.id)) changed();
+    }
+    if (input.disposition==="INDEX_REWORK") {
+      if (!roleHasOfCapability(audit.user_role,"create") || !roleHasOfCapability(audit.user_role,"generate"))
+        throw new HttpError(403,"INDEX_REWORK_FORBIDDEN","La reprise nécessite les droits de création et de génération des OF.");
+      if (!of.article_id || input.routing_hash!==evaluation.source_hash || evaluation.sources.version?.effective===false ||
+          evaluation.sources.components.length || evaluation.sources.version?.manufacturing_mode!=="SIMPLE" ||
+          evaluation.sources.symmetric_finishing || evaluation.consolidation_id || !evaluation.sources.gamme ||
+          !evaluation.sources.operations.some(op=>!["DECOUPE","CONTROLE","EMBALLAGE"].includes(op.type_operation??""))) changed();
+      const result=await createIndexReworkTx(tx,{
+        id,article:of.article_id,sourceArticle:old.article_id,sourceVersion:old.version_id,targetVersion:of.version_id,
+        positions:all.rows,audit,key:command.key,minutes:input.minutes,reason:input.reason,
+        gamme:evaluation.sources.gamme.id,
+      });
+      await preparationAudit(tx,audit,id,"production.preparation.stock.index-rework",result);
+      await completeStockCommand(tx,{audit,command,command_type:"LOT_QUALITY_CHANGE",
+        resource_type:"stock_movement",resource_id:result.movements[0],result_payload:result});
+      return;
     }
     if (input.disposition==="DIRECT") {
       const maps=await relabelIndex(tx,{audit,source:old,target:{...of,version_id:of.version_id},positions:all.rows,

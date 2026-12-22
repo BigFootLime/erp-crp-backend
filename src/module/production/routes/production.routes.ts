@@ -16,7 +16,7 @@ import {synchronizePreparationChildren} from '../controllers/production-workbenc
 import {reusePreparationStock} from '../controllers/production-workbench.controller';
 import {saveProgrammingTask,importPreparationPurchases} from '../controllers/production-workbench.controller';
 import { previewConsolidation,createConsolidation,getConsolidation,dissolveConsolidation } from '../controllers/production-workbench.controller';
-import { productionWorklist,ofImprovementReturns,preparationWorkbench,savePreparationDecisions,selectPreparationVersion,reviewPreparationStock,generateSelfInspection,downloadSelfInspection } from '../controllers/production-workbench.controller';
+import { productionWorklist,ofImprovementReturns,preparationWorkbench,downloadIndexReworkSheet,savePreparationDecisions,selectPreparationVersion,reviewPreparationStock,generateSelfInspection,downloadSelfInspection } from '../controllers/production-workbench.controller';
 
 import {
   hasGrantedAccountModuleAccess,
@@ -267,6 +267,7 @@ router.post('/consolidations',requireOfCapability('generate'),createConsolidatio
 router.get('/consolidations/:id',requireOfCapability('read'),getConsolidation);
 router.post('/consolidations/:id/dissolve',requireOfCapability('cancel'),dissolveConsolidation);
 router.get('/ofs/:id/improvement-returns',requireOfCapability('read'),ofImprovementReturns);
+router.get('/ofs/:id/workbench/index-rework.pdf',requireOfCapability('read'),requireOfCapability('document'),downloadIndexReworkSheet);
 router.get('/ofs/:id/workbench',requireOfCapability('read'),preparationWorkbench);
 router.get('/ofs/:id/launch-quantity',requireAnyOfCapability(['edit_prelaunch','plan_validate']),previewOfLaunchQuantity);
 router.patch('/ofs/:id/launch-quantity',requireOfCapability('edit_prelaunch'),updateOfLaunchQuantity);

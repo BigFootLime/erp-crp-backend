@@ -1,3 +1,4 @@
+import { applyReworkEstimate } from "./index-rework-route";
 import { OPERATION_IDENTITY_SQL, OPERATION_IDENTITY_JOINS, phaseIdentity } from "./operation-identity.sql";
 import { individualOperationConflict } from "./machining-series.repository"
 import { WORKSHOP_INSTRUCTION_JOINS } from "./workshop-instructions.sql";
@@ -3951,6 +3952,9 @@ export async function repoUpdateOrdreFabrication(params: {
     ]);
     const patchKeys = Object.keys(params.patch) as Array<keyof UpdateOfBodyDTO>;
     const hasStructuralChange = patchKeys.some((k) => !lifeFields.has(k));
+    if ((patchKeys.some(k=>["quantite_lancee","affaire_id","commande_id","client_id"].includes(k)) || params.patch.statut==="ANNULE") && (await client.query(`SELECT 1 FROM public.ordres_fabrication WHERE id=$1
+      AND (technical_preparation ? 'index_rework' OR technical_preparation ? 'index_rework_child')`,[params.id])).rowCount)
+      throw new HttpError(409,"INDEX_REWORK_LOCKED","La quantité et le rattachement sont liés à la sortie de reprise.");
     if (hasStructuralChange && !isOfPrelaunch(currentStatut)) {
       throw new HttpError(
         409,
@@ -4646,6 +4650,8 @@ export async function repoPatchOfTechnicalPreparation(params: {
       throw new HttpError(409, "CONCURRENT_MODIFICATION", "L'OF a été modifié. Rechargez sa préparation technique.");
     }
     const previous = row.technical_preparation ?? {};
+    if((previous.index_rework || previous.index_rework_child) && params.body.selected_version_id && params.body.selected_version_id!==previous.selected_version_id)
+      throw new HttpError(409,"INDEX_REWORK_LOCKED","L’indice est lié à une reprise en cours.");
     const previousSections = typeof previous.sections === "object" && previous.sections !== null
       ? previous.sections as Record<string, unknown>
       : {};
@@ -4800,7 +4806,7 @@ export async function repoValidateOfTechnicalPreparation(params: {
       )).gammeId;
       evaluation = preparationEvidence = await assertOfPreparationReady(tx, params.id, evaluation);
       await freezeInheritedPreparation(tx, evaluation, params.audit.user_id);
-      await tx.query(`INSERT INTO public.piece_version_preparation(piece_technique_version_id,decisions,approved_source_hash,approved_at,approved_by,updated_by)
+      if(!evaluation.of.technical_preparation?.index_rework) await tx.query(`INSERT INTO public.piece_version_preparation(piece_technique_version_id,decisions,approved_source_hash,approved_at,approved_by,updated_by)
         VALUES($1::uuid,$2::jsonb,$3,now(),$4,$4) ON CONFLICT(piece_technique_version_id) DO UPDATE
         SET approved_source_hash=excluded.approved_source_hash,approved_at=now(),approved_by=excluded.approved_by`,
         [evaluation.of.version_id,JSON.stringify(evaluation.decisions),evaluation.source_hash,params.audit.user_id]);
@@ -5008,6 +5014,8 @@ export async function repoValidateOfTechnicalPreparation(params: {
       gamme_id: technical.gamme_id,
       excluded_operations: technical.excluded_operations,
     });
+    const rework = preparationEvidence?.of.technical_preparation?.index_rework;
+    if(rework) await applyReworkEstimate(tx,params.id,rework);
     await tx.query(
       `UPDATE public.ordres_fabrication
           SET piece_technique_version_id = $2::uuid,

@@ -1,3 +1,4 @@
+import { reconcileReworkDemand } from "./index-rework-route";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
 import { formatCumpDecimal, parseCumpDecimal } from "../../stock/domain/cump-decimal";
@@ -48,8 +49,8 @@ export async function recordReceiptLaneAssignment(
   tx: Tx, receiptId: string, distribution: ReceiptLaneDistribution, actorId: number, qualityDecision: unknown,
 ): Promise<void> {
   if (!qualityDecision || typeof qualityDecision !== "object") throw new Error("RECEIPT_LANE_QUALITY_EVIDENCE_REQUIRED");
-  const receipt = (await tx.query<{ qty_ok: string }>(
-    "SELECT qty_ok::text FROM public.of_receipts WHERE id=$1::uuid FOR UPDATE", [receiptId])).rows[0];
+  const receipt = (await tx.query<{ qty_ok: string; rework?: number | null }>(
+    "SELECT qty_ok::text,(SELECT o.id::int FROM public.ordres_fabrication o WHERE o.id=r.of_id AND o.structure_path LIKE 'index-rework/%') rework FROM public.of_receipts r WHERE r.id=$1::uuid FOR UPDATE OF r", [receiptId])).rows[0];
   if (!receipt) throw new Error("RECEIPT_LANE_INTENT_RECEIPT_MISSING");
   const attributed = (await tx.query<{ quantity: string }>(
     "SELECT COALESCE(sum(quantity),0)::text AS quantity FROM public.production_receipt_lane_assignments WHERE receipt_id=$1::uuid", [receiptId])).rows[0];
@@ -57,6 +58,7 @@ export async function recordReceiptLaneAssignment(
     throw new HttpError(409, "RECEIPT_LANE_ALREADY_ASSIGNED", "La réception ne peut pas être affectée deux fois.");
   await tx.query(`INSERT INTO public.production_receipt_lane_assignments(receipt_id,quantity,distribution,actor_user_id,quality_decision)
     VALUES($1::uuid,$2,$3::jsonb,$4,$5::jsonb)`, [receiptId, distribution.received_quantity, JSON.stringify(distribution), actorId, JSON.stringify(qualityDecision)]);
+  if(receipt.rework) await reconcileReworkDemand(tx,receipt.rework,actorId);
   if (distribution.physical_routing_applied)
     await tx.query(`INSERT INTO public.production_receipt_lane_routes(receipt_id,quantity,destinations,actor_user_id)
       VALUES($1::uuid,$2,$3::jsonb,$4)`, [receiptId, distribution.received_quantity, JSON.stringify(distribution.destinations), actorId]);

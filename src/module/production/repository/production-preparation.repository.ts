@@ -1,3 +1,4 @@
+import { readReworkSheet, reworkRoute, verifyRework, type ReworkTicket } from "./index-rework-route";
 import { readIndexStock, readIndexDestinations } from "./index-stock.repository";
 import { isManualRework, type ReworkCentre } from "../domain/manual-rework";
 import { RETURN_AWARE_STOCK_SQL } from "../../stock/repository/customer-return-availability.sql";
@@ -85,6 +86,8 @@ export type PreparationOrder = {
   preparation_rules_version: number | null;
   version_selection_mode?: "AUTO" | "MANUAL";
   technical_preparation?: {
+    index_rework?: ReworkTicket;
+    index_rework_child?: number;
     self_inspection_sheet_id?: string | null;
     self_inspection_publication?: InspectionPublication | null;
     selected_gamme_id?: string;
@@ -400,12 +403,15 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     common_of_id:member.common_of_id, common_number:member.common_number,
   } : frozenSources?.symmetric_finishing;
   const rulesVersion = preparationRulesVersion(of);
-  const evidence = frozenSources && !frozenSources.quality_plan
+  const ticket = of.technical_preparation?.index_rework;
+  if(ticket) await verifyRework(tx,id,ticket,of.version_id,of.quantite_lancee);
+  const initialEvidence = frozenSources && !frozenSources.quality_plan
     ? {...frozenSources, ...(of.technical_preparation?.execution_quality ?? {
         quality_plan: rows[0].sources.quality_plan,
         characteristics: rows[0].sources.characteristics,
       })}
     : frozenSources ?? projectSupplierManufacturingPreparation(rows[0].sources);
+  const evidence = ticket && !frozenSources ? reworkRoute(initialEvidence,ticket) : initialEvidence;
   const {symmetric_finishing: _frozenFinishing, ...sharedSources} = evidence;
   const sharedHash = sourceHash({
     rules: rulesVersion,
@@ -528,7 +534,8 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     programming_reference_valid: sources.operations.some(
       (op) => op.numero_programme === decisions.programming?.reference,
     ),
-    stock_review_current:
+    index_rework: Boolean(ticket),
+    stock_review_current: Boolean(ticket) ||
       stockReview?.decision !== "REWORK" &&
       (of.technical_snapshot_sha256
         ? Boolean(stockReview)
@@ -536,6 +543,14 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     sheet_current: sheet?.state === "READY" || (rulesVersion >= 2 && Boolean(importedInspection(sources.documents))),
   };
   const items = evaluatePreparation(f, rulesVersion);
+  if (ticket || of.technical_preparation?.index_rework_child) {
+    const item = items.find(row=>row.key==="stock_compatibility");
+    if (item && ticket) item.detail = "Sortie de reprise vérifiée. Aucune matière supplémentaire à débiter.";
+    if (item && !ticket) {
+      item.status="BLOCKED";
+      item.detail="Reprise en cours. Attendez la réception et le contrôle des pièces avant de lancer un complément.";
+    }
+  }
   if (sources.version?.effective === false) {
     const index = items.find(item => item.key === 'index');
     if (index) { index.status = 'BLOCKED'; index.detail = 'La date d’effet de cet indice est future. Corrigez-la avant de valider.'; }
@@ -752,7 +767,8 @@ export async function repoPreparationWorkbench(id: number) {
   const index_stock = await readIndexStock(pool, preparation.of.piece_technique_id, preparation.of.version_id);
   const warehouses = index_stock.flatMap(v => v.lots.map((lot: { warehouse_id: string }) => lot.warehouse_id));
   const index_destinations = warehouses.length ? await readIndexDestinations(pool, [...new Set<string>(warehouses)]) : [];
-  const data = { ...preparation, index_stock, index_destinations };
+  const index_rework = await readReworkSheet(pool,id);
+  const data = { ...preparation, index_stock, index_destinations, ...(index_rework ? {index_rework} : {}) };
   const history = (await pool.query<{revision_code:string;reason:string;corrected_at:string}>(
     `SELECT r.revision_code,h.reason,h.corrected_at::text FROM public.of_preplan_dossier_revisions h
        JOIN public.of_revisions r ON r.id=h.revision_id WHERE h.of_id=$1 ORDER BY r.revision_rank DESC`, [id],
@@ -866,6 +882,8 @@ export async function repoSelectPreparationVersion(
   return withRealtimeOutboxTransaction(await pool.connect(), async (tx) => {
     const of = await loadPreparationOrder(tx, id, true);
     assertPreparationMutable(of, input.expected_updated_at);
+    if(of.technical_preparation?.index_rework || of.technical_preparation?.index_rework_child)
+      throw new HttpError(409,"INDEX_REWORK_LOCKED","L’indice est lié à une reprise en cours.");
     if(of.technical_preparation?.version_selection_mode==='MANUAL' && of.version_id && input.version_id!==of.version_id)
       throw new HttpError(409,'OF_DOSSIER_PINNED','L’indice et la révision de cet OF sont conservés. Complétez ce dossier ; un nouveau plan client suit son propre dossier.');
     if (of.technical_snapshot_sha256)
