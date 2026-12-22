@@ -607,6 +607,8 @@ export type ValidateArticleBodyDTO = z.infer<typeof validateArticleSchema>["body
 
 export const archiveArticleSchema = z.object({
   body: z.object({
+    archive_piece_id: z.string().uuid().optional(),
+    visa: z.literal(true).optional(),
     expected_row_version: positiveInt,
     reason: z.string().trim().min(3).max(500).optional().nullable(),
   }).strict(),
@@ -614,7 +616,11 @@ export const archiveArticleSchema = z.object({
 export type ArchiveArticleBodyDTO = z.infer<typeof archiveArticleSchema>["body"];
 
 export const reactivateArticleSchema = z.object({
-  body: z.object({ expected_row_version: positiveInt }).strict(),
+  body: z.object({
+    expected_row_version: positiveInt,
+    undo: z.object({ piece_id: z.string().uuid(), history_id: z.string().uuid(),
+      visa: z.literal(true), reason: z.string().trim().min(3).max(500) }).strict().optional(),
+  }).strict(),
 });
 export type ReactivateArticleBodyDTO = z.infer<typeof reactivateArticleSchema>["body"];
 

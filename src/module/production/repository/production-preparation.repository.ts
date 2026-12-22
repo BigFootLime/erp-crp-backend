@@ -1,3 +1,4 @@
+import { readIndexStock } from "./index-stock.repository";
 import { isManualRework, type ReworkCentre } from "../domain/manual-rework";
 import { RETURN_AWARE_STOCK_SQL } from "../../stock/repository/customer-return-availability.sql";
 import { pieceOperationSource, operationPackagingSql } from "../../gammes/repository/workshop-settings.sql";
@@ -747,7 +748,9 @@ export function repoOfImprovementReturns(id: number) {
 }
 
 export async function repoPreparationWorkbench(id: number) {
-  const data = await evaluateOfPreparation(pool, id);
+  const preparation = await evaluateOfPreparation(pool, id);
+  const index_stock = await readIndexStock(pool, preparation.of.piece_technique_id, preparation.of.version_id);
+  const data = { ...preparation, index_stock };
   const history = (await pool.query<{revision_code:string;reason:string;corrected_at:string}>(
     `SELECT r.revision_code,h.reason,h.corrected_at::text FROM public.of_preplan_dossier_revisions h
        JOIN public.of_revisions r ON r.id=h.revision_id WHERE h.of_id=$1 ORDER BY r.revision_rank DESC`, [id],

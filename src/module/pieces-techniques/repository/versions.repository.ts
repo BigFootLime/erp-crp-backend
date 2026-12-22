@@ -612,7 +612,19 @@ async function cloneTechnicalVersionTx(
       throw new HttpError(422,"IMPACT_REQUIRED","Indiquez l’impact technique du plan sans indice.")
     const noIndex=imported ? Boolean(body.sans_indice) : sameIndex && source.indice==="NA" && !source.indice_externe_original
     const planVersion=imported ? body.plan_version??null : routineEdit ? source.plan_version : null
-    if (imported && source.statut!=="APPLICABLE") {
+    if (imported && source.statut === "BROUILLON") {
+      // The parent piece is locked above. A retry or a second browser cannot branch
+      // from an earlier draft after another index has been created.
+      const candidate = await client.query<{ id: string; statut: string }>(
+        `SELECT id, statut FROM public.piece_technique_versions
+         WHERE piece_technique_id=$1 AND statut IN ('APPLICABLE','EN_VALIDATION','BROUILLON')
+         ORDER BY (statut <> 'BROUILLON') DESC, created_at DESC, id DESC LIMIT 1`, [pieceTechniqueId])
+      const latest = candidate.rows[0]
+      if (latest?.id !== sourceVersionId || latest.statut !== "BROUILLON" ||
+          (sameIndex && noIndex === (source.indice === "NA" && !source.indice_externe_original))) {
+        throw new HttpError(409,"PLAN_SOURCE","Pour changer d’indice, repartez du dernier brouillon hors validation ou du plan applicable.")
+      }
+    } else if (imported && source.statut!=="APPLICABLE") {
       const latest=await client.query("SELECT id FROM public.piece_technique_versions WHERE piece_technique_id=$1 AND statut IN ('APPLICABLE','OBSOLETE') ORDER BY (statut='APPLICABLE') DESC,created_at DESC,id DESC LIMIT 1",[pieceTechniqueId])
       if(source.statut!=="OBSOLETE" || latest.rows[0]?.id!==sourceVersionId)
         throw new HttpError(409,"PLAN_SOURCE","Repartez du plan applicable.")

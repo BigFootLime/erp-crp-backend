@@ -180,6 +180,8 @@ export type PieceTechnique = {
   plan_reference?: string | null
   created_by: number | null
   updated_by: number | null
+  creator_name?: string | null
+  editor_name?: string | null
 
   famille_id: string | null
   name_piece: string

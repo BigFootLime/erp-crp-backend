@@ -128,6 +128,8 @@ function mapCoreRow(row: PieceTechniqueCoreRow): PieceTechnique {
     plan_reference: row.plan_reference ?? null,
     created_by: row.created_by,
     updated_by: row.updated_by,
+    creator_name: row.creator_name,
+    editor_name: row.editor_name,
     famille_id: row.famille_id,
     name_piece: row.name_piece,
     code_piece: row.code_piece,
@@ -164,6 +166,8 @@ type PieceTechniqueCoreRow = {
   plan_reference?: string | null;
   created_by: number | null;
   updated_by: number | null;
+  creator_name?: string | null;
+  editor_name?: string | null;
   famille_id: string | null;
   name_piece: string;
   code_piece: string;
@@ -594,6 +598,8 @@ export async function repoGetPieceTechnique(id: string, includes: Set<string>, i
       )) AS plan_reference,
       p.created_by,
       p.updated_by,
+      (SELECT username FROM public.users WHERE id=p.created_by) AS creator_name,
+      (SELECT username FROM public.users WHERE id=p.updated_by) AS editor_name,
       p.famille_id::text AS famille_id,
       p.name_piece,
       p.code_piece,
