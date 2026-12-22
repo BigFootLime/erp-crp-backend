@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import {consumableRights} from './consumable-procurement.controller';
 import type { Request } from "express";
 import { canValidateTechnicalDossier } from "../domain/technical-dossier-approval";
@@ -203,7 +204,7 @@ export const getMachine = asyncHandler(async (req, res) => {
     return;
   }
   const intelligence = await svcGetMachineIntelligence(id);
-  const detail = { ...out, ...(intelligence ?? {}) };
+  const detail = { ...out, ...await recordHistory(req,"machines",id), ...(intelligence ?? {}) };
   res.json(requestHasMachineCapability(req, "costs") ? detail : redactMachineCosts(detail));
 });
 
@@ -357,7 +358,7 @@ export const getOrdreFabrication = asyncHandler(async (req, res) => {
     res.status(404).json({ error: "Not found" });
     return;
   }
-  res.json(out);
+  res.json({ ...out, ...await recordHistory(req,"ordres_fabrication",id) });
 });
 
 export const getOrdreFabricationTree = asyncHandler(async (req, res) => {

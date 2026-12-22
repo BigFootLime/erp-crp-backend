@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import type { Request, RequestHandler, Response } from "express"
 
 import { getDocumentStoragePath, resolveCerpStoragePath } from "../../../utils/cerpStorage"
@@ -177,7 +178,7 @@ export const getFournisseur: RequestHandler = async (req, res, next) => {
       res.status(404).json({ error: "Not found" })
       return
     }
-    res.json(out)
+    res.json({ ...out, ...await recordHistory(req,"fournisseurs",id) })
   } catch (err) {
     next(err)
   }

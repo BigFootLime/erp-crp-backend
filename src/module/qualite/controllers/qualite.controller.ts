@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import type { Request, RequestHandler } from "express";
 
 import { asyncHandler } from "../../../utils/asyncHandler";
@@ -129,7 +130,7 @@ export const getControl = asyncHandler(async (req, res) => {
     res.status(404).json({ error: "Not found" });
     return;
   }
-  res.json(out);
+  res.json({ ...out, ...await recordHistory(req,"quality_control",id) });
 });
 
 export const createControl = asyncHandler(async (req, res) => {
@@ -177,7 +178,7 @@ export const getNonConformity = asyncHandler(async (req, res) => {
     res.status(404).json({ error: "Not found" });
     return;
   }
-  res.json(out);
+  res.json({ ...out, ...await recordHistory(req,"non_conformity",id) });
 });
 
 export const createNonConformity = asyncHandler(async (req, res) => {
@@ -239,7 +240,7 @@ export const getAction = asyncHandler(async (req, res) => {
     res.status(404).json({ error: "Not found" });
     return;
   }
-  res.json(out);
+  res.json({ ...out, ...await recordHistory(req,"quality_action",id) });
 });
 
 export const createAction = asyncHandler(async (req, res) => {

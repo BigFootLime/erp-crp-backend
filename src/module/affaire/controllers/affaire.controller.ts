@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import type { Request, RequestHandler } from "express";
 import { HttpError } from "../../../utils/httpError";
 import { getClientIp, parseDevice } from "../../../utils/requestMeta";
@@ -104,7 +105,7 @@ export const getAffaire: RequestHandler = async (req, res, next) => {
       return;
     }
 
-    res.json({ affaire });
+    res.json({ affaire:{...affaire,...await recordHistory(req,"affaire",id)} });
   } catch (err) {
     next(err);
   }

@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import type { Request, RequestHandler } from "express"
 import { HttpError } from "../../../utils/httpError"
 import {
@@ -107,7 +108,12 @@ export const getLivraison: RequestHandler = async (req, res, next) => {
       res.status(404).json({ error: "Not found" })
       return
     }
-    res.json(out)
+    // Older clients parse the entire delivery response with a strict schema.
+    res.vary("Accept")
+    const includeHistory = req.get("Accept")?.split(",").some(
+      value => value.trim() === "application/vnd.cerp.record-history+json"
+    )
+    res.json(includeHistory ? { ...out, ...await recordHistory(req, "bon_livraison", id) } : out)
   } catch (e) {
     next(e)
   }

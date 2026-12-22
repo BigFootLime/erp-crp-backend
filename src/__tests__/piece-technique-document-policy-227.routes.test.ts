@@ -437,6 +437,7 @@ describe("#227 — idempotence de création : le double clic ne crée pas deux p
       | { key: string; requestHash: string; pieceId: string; core: Record<string, unknown> }
       | null = null;
     const transactionQueries: string[][] = [];
+    const auditActions: unknown[] = [];
     const releases: ReturnType<typeof vi.fn>[] = [];
     let advisoryTail = Promise.resolve();
 
@@ -481,6 +482,7 @@ describe("#227 — idempotence de création : le double clic ne crée pas deux p
       const query = vi.fn(async (sql: unknown, params?: unknown[]) => {
         const statement = String(sql);
         queries.push(statement);
+        if (statement.includes("INSERT INTO erp_audit_logs")) auditActions.push(params?.[2]);
         const authoritativePdf = authoritativePdfQueueDbMock(sql, params);
         if (authoritativePdf) return authoritativePdf;
         if (statement === "BEGIN") {
@@ -542,6 +544,33 @@ describe("#227 — idempotence de création : le double clic ne crée pas deux p
           };
           return { rows: [localCore], rowCount: 1 };
         }
+        // La création PT crée désormais son article brouillon dans la même transaction.
+        if (statement.includes("SELECT client_id, crp_plan_reference, designation") && localCore?.id === params?.[0]) {
+          return { rows: [{ ...localCore, crp_plan_reference: null }], rowCount: 1 };
+        }
+        if (statement.includes("FROM public.pieces_techniques pt") && statement.includes("LEFT JOIN LATERAL")) {
+          return { rows: [{ piece_exists: !!localCore, client_code: "045", plan_reference: body.plan_reference,
+            indice: body.indice_externe, version_interne: 1 }], rowCount: 1 };
+        }
+        if (statement.includes("FROM public.pieces_techniques WHERE id = $1::uuid LIMIT 1") && localCore?.id === params?.[0]) {
+          return { rows: [{ ok: 1 }], rowCount: 1 };
+        }
+        if (statement.includes("INSERT INTO public.articles (")) {
+          expect(params?.[8]).toBe(localCore?.id);
+          expect(params?.[14]).toBe("EN_DEVIS");
+          return { rows: [{ id: params?.[0], updated_at: localCore?.updated_at }], rowCount: 1 };
+        }
+        if (statement.includes("SELECT a.commercial_scope")) {
+          return { rows: [{ commercial_scope: null, internal_reference: null, article_category: "fabrique",
+            client_ids: [], categories: ["piece_fabriquee"] }], rowCount: 1 };
+        }
+        if (statement.includes("SELECT client_id FROM public.clients")) {
+          return { rows: [{ client_id: body.client_id }], rowCount: 1 };
+        }
+        if (statement.includes("UPDATE public.pieces_techniques SET article_id") && localCore) {
+          localCore.article_id = params?.[1];
+          return { rows: [], rowCount: 1 };
+        }
         if (statement.includes("INSERT INTO pieces_techniques_historique")) {
           return {
             rows: [{ id: "history-1", date_action: "2026-08-04T00:00:00.000Z" }],
@@ -593,9 +622,11 @@ describe("#227 — idempotence de création : le double clic ne crée pas deux p
     }
     expect(stored).toMatchObject({ key: idempotencyKey });
     const flattened = transactionQueries.flat();
+    expect(flattened.filter((query) => query.includes("INSERT INTO public.articles ("))).toHaveLength(1);
+    expect(flattened.filter((query) => query.includes("INSERT INTO public.article_technical_drafts("))).toHaveLength(1);
     expect(flattened.filter((query) => query === "COMMIT")).toHaveLength(1);
     expect(flattened.filter((query) => query === "ROLLBACK").length).toBeGreaterThanOrEqual(1);
-    expect(flattened.filter((query) => query.includes("INSERT INTO erp_audit_logs"))).toHaveLength(1);
+    expect(auditActions).toEqual(["stock.articles.create", "pieces-techniques.create"]);
     expect(releases).toHaveLength(2);
     releases.forEach((release) => expect(release).toHaveBeenCalledTimes(1));
   });

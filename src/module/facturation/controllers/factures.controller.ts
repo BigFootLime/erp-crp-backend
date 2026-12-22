@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import type { RequestHandler } from "express";
 import fs from "node:fs/promises";
 import db from "../../../config/database";
@@ -97,7 +98,7 @@ export const getFacture: RequestHandler = async (req, res, next) => {
       res.status(404).json({ error: "Not found" });
       return;
     }
-    res.json(out);
+    res.json({ ...out, ...await recordHistory(req,"facture",id) });
   } catch (err) {
     next(err);
   }
