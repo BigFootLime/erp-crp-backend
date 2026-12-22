@@ -1,3 +1,4 @@
+import { linkDeliveryReuse } from "./reuse-delivery-plan";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
@@ -196,7 +197,20 @@ export async function repoReusePreparationStock(
           "STOCK_DEMAND_CHANGED",
           "Le besoin de livraison ou de composant ne permet plus cette affectation.",
         );
-      reservationId = reserved.reservation_id;
+      if (!component.matched && demand.commande_ligne_id) {
+      await linkDeliveryReuse(tx, {
+        lineId: demand.commande_ligne_id,
+        targetVersion: of.version_id,
+        sourceVersion: lot.piece_technique_version_id,
+        articleId: lot.article_id,
+        batchId: input.stock_batch_id,
+        scope: lot.stock_scope,
+        lotId: lot.lot_id,
+        quantity: input.quantity,
+        reservationIds: reserved.reservation_ids,
+      });
+    }
+    reservationId = reserved.reservation_id;
       const remaining =
         Math.round((of.quantite_lancee - input.quantity) * 1000) / 1000;
       const ids = [id, ...children.map((c) => c.id)];

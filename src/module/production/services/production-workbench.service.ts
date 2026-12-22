@@ -1,3 +1,4 @@
+export { canRefuseIndex, repoRefuseIndex as svcRefuseIndex } from "../repository/index-refusal.repository";
 import { repoProductionWorklist } from "../repository/production-worklist.repository";
 import {
   repoOfImprovementReturns,
