@@ -9,6 +9,7 @@ export async function seedProductionWorkbenchFixture(
     child?: { piece: string; version: string; article: string };
     componentQuantity?: number;
     qualityDraft?: boolean;
+    indexImpact?: boolean;
   } = {},
 ) {
   const url = new URL(process.env.DATABASE_URL || "http://invalid");
@@ -55,9 +56,9 @@ export async function seedProductionWorkbenchFixture(
       [piece, article],
     );
     await tx.query(
-      `INSERT INTO public.piece_technique_versions(id,piece_technique_id,indice,plan_reference,statut,is_current,date_revision,date_validation,date_application,version_interne,code_metier,code_metier_normalise,document_requirements_frozen_at,document_requirements_policy)
-      VALUES($1::uuid,$2::uuid,'A',$3,'BROUILLON',true,now(),now(),CURRENT_DATE,1,$3,$3,now(),'NONE')`,
-      [version, piece, code],
+      `INSERT INTO public.piece_technique_versions(id,piece_technique_id,indice,plan_reference,statut,is_current,date_revision,date_validation,date_application,version_interne,code_metier,code_metier_normalise,document_requirements_frozen_at,document_requirements_policy,impact_interchangeabilite)
+      VALUES($1::uuid,$2::uuid,'A',$3,'BROUILLON',true,now(),now(),CURRENT_DATE,1,$3,$3,now(),'NONE',$4)`,
+      [version, piece, code, options.indexImpact ?? null],
     );
     if (!options.child) {
       const materialArticle = randomUUID();

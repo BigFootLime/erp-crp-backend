@@ -2422,86 +2422,88 @@ export async function repoArchiveArticle(
   includeCosts = false
 ): Promise<StockArticleDetail | null> {
   const client = await db.connect();
+  let exists: boolean;
   try {
     await client.query("BEGIN");
-    // Same lock order as draft completion (piece, article, stock).
-    const piece = body.archive_piece_id ? (await client.query<{statut: string; article_id: string | null}>(
-      "SELECT statut::text, article_id FROM public.pieces_techniques WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
-      [body.archive_piece_id]
-    )).rows[0] : null;
-    const currentRes = await client.query<{ code: string; row_version: number; is_active: boolean; piece_technique_id:string|null; article_category:string }>(
-      `SELECT code, row_version::int AS row_version, is_active, piece_technique_id, article_category
-       FROM public.articles WHERE id = $1::uuid FOR UPDATE`,
-      [articleId]
-    );
-    const current = currentRes.rows[0];
-    if (!current) {
-      await client.query("ROLLBACK");
-      return null;
-    }
-    if (body.expected_row_version !== current.row_version) {
-      throw new HttpError(409, "ARTICLE_VERSION_CONFLICT", "The Article changed since it was loaded.", {
-        expected_row_version: body.expected_row_version,
-        current_row_version: current.row_version,
-      });
-    }
-    if (!current.is_active) {
-      await client.query("COMMIT");
-      return repoGetArticle(articleId, includeCosts);
-    }
-    await assertArticleCompleted(client, articleId);
-    const joint = current.article_category === "fabrique" && !!current.piece_technique_id;
-    if (joint || body.archive_piece_id) {
-      if (!joint || !body.archive_piece_id || body.archive_piece_id !== current.piece_technique_id ||
-          !piece || piece.article_id !== articleId || !audit.user_id || !body.visa || !body.reason?.trim()) {
-        throw new HttpError(409, "ARTICLE_VISA_REQUIRED", "Vérifiez la pièce liée, renseignez le motif et confirmez votre visa.");
-      }
-      if (!["DRAFT", "ACTIVE", "OBSOLETE"].includes(piece.statut)) {
-        throw new HttpError(409, "PIECE_IN_PRODUCTION", "Une pièce en fabrication ne peut pas être archivée.");
-      }
-      await assertJointArchiveAvailable(client, articleId, body.archive_piece_id);
-      if (piece.statut !== "OBSOLETE") {
-        await client.query(`UPDATE public.pieces_techniques SET statut='OBSOLETE',en_fabrication='0',
-          updated_by=$2,updated_at=now() WHERE id=$1`, [body.archive_piece_id, audit.user_id]);
-        await client.query(`INSERT INTO public.pieces_techniques_historique
-          (piece_technique_id,user_id,ancien_statut,nouveau_statut,commentaire)
-          VALUES ($1,$2,$3,'OBSOLETE',$4)`, [body.archive_piece_id, audit.user_id, piece.statut, "Archivage conjoint " + articleId + " · " + body.reason]);
-        await insertAuditLog(client,audit,{action:"pieces-techniques.status",entity_type:"pieces_techniques",
-          entity_id:body.archive_piece_id,details:{from:piece.statut,to:"OBSOLETE",commentaire:body.reason,articleId}});
-      }
-    }
-    const usageCount = joint ? 0 : await countArticleUsages(client, articleId);
-    if (usageCount > 0) {
-      throw new HttpError(409, "ARTICLE_IN_USE", "An Article referenced by business records cannot be archived.", {
-        usage_count: usageCount,
-      });
-    }
-    await client.query(
-      `UPDATE public.articles
-       SET is_active = false,
-           archived_at = now(),
-           archived_by = $2,
-           archive_reason = $3,
-           row_version = row_version + 1,
-           updated_at = now(),
-           updated_by = $2
-       WHERE id = $1::uuid`,
-      [articleId, audit.user_id, body.reason ?? null]
-    );
-    await insertAuditLog(client, audit, {
-      action: "stock.articles.archive",
-      entity_type: "articles",
-      entity_id: articleId,
-      details: { code: current.code, piece_id: body.archive_piece_id, visa_by: body.visa ? audit.user_id : undefined, before: { is_active: true }, after: { is_active: false, reason: body.reason ?? null } },
-    });
+    exists = await archiveArticleWithinTransaction(client,articleId,body,audit);
     await client.query("COMMIT");
-    return repoGetArticle(articleId, includeCosts);
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
   } finally {
     client.release();
   }
+  return exists ? repoGetArticle(articleId,includeCosts) : null;
+}
+
+export async function archiveArticleWithinTransaction(
+  client: PoolClient, articleId: string, body: ArchiveArticleBodyDTO, audit: AuditContext
+): Promise<boolean> {
+  // Same lock order as draft completion (piece, article, stock).
+  const piece = body.archive_piece_id ? (await client.query<{statut: string; article_id: string | null}>(
+    "SELECT statut::text, article_id FROM public.pieces_techniques WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
+    [body.archive_piece_id]
+  )).rows[0] : null;
+  const currentRes = await client.query<{ code: string; row_version: number; is_active: boolean; piece_technique_id:string|null; article_category:string }>(
+    `SELECT code, row_version::int AS row_version, is_active, piece_technique_id, article_category
+     FROM public.articles WHERE id = $1::uuid FOR UPDATE`,
+    [articleId]
+  );
+  const current = currentRes.rows[0];
+  if (!current) return false;
+  if (body.expected_row_version !== current.row_version) {
+    throw new HttpError(409, "ARTICLE_VERSION_CONFLICT", "The Article changed since it was loaded.", {
+      expected_row_version: body.expected_row_version,
+      current_row_version: current.row_version,
+    });
+  }
+  if (!current.is_active) return true;
+  await assertArticleCompleted(client, articleId);
+  const joint = current.article_category === "fabrique" && !!current.piece_technique_id;
+  if (joint || body.archive_piece_id) {
+    if (!joint || !body.archive_piece_id || body.archive_piece_id !== current.piece_technique_id ||
+        !piece || piece.article_id !== articleId || !audit.user_id || !body.visa || !body.reason?.trim()) {
+      throw new HttpError(409, "ARTICLE_VISA_REQUIRED", "Vérifiez la pièce liée, renseignez le motif et confirmez votre visa.");
+    }
+    if (!["DRAFT", "ACTIVE", "OBSOLETE"].includes(piece.statut)) {
+      throw new HttpError(409, "PIECE_IN_PRODUCTION", "Une pièce en fabrication ne peut pas être archivée.");
+    }
+    await assertJointArchiveAvailable(client, articleId, body.archive_piece_id);
+    if (piece.statut !== "OBSOLETE") {
+      await client.query(`UPDATE public.pieces_techniques SET statut='OBSOLETE',en_fabrication='0',
+        updated_by=$2,updated_at=now() WHERE id=$1`, [body.archive_piece_id, audit.user_id]);
+      await client.query(`INSERT INTO public.pieces_techniques_historique
+        (piece_technique_id,user_id,ancien_statut,nouveau_statut,commentaire)
+        VALUES ($1,$2,$3,'OBSOLETE',$4)`, [body.archive_piece_id, audit.user_id, piece.statut, "Archivage conjoint " + articleId + " · " + body.reason]);
+      await insertAuditLog(client,audit,{action:"pieces-techniques.status",entity_type:"pieces_techniques",
+        entity_id:body.archive_piece_id,details:{from:piece.statut,to:"OBSOLETE",commentaire:body.reason,articleId}});
+    }
+  }
+  const usageCount = joint ? 0 : await countArticleUsages(client, articleId);
+  if (usageCount > 0) {
+    throw new HttpError(409, "ARTICLE_IN_USE", "An Article referenced by business records cannot be archived.", {
+      usage_count: usageCount,
+    });
+  }
+  await client.query(
+    `UPDATE public.articles
+     SET is_active = false,
+         archived_at = now(),
+         archived_by = $2,
+         archive_reason = $3,
+         row_version = row_version + 1,
+         updated_at = now(),
+         updated_by = $2
+     WHERE id = $1::uuid`,
+    [articleId, audit.user_id, body.reason ?? null]
+  );
+  await insertAuditLog(client, audit, {
+    action: "stock.articles.archive",
+    entity_type: "articles",
+    entity_id: articleId,
+    details: { code: current.code, piece_id: body.archive_piece_id, visa_by: body.visa ? audit.user_id : undefined, before: { is_active: true }, after: { is_active: false, reason: body.reason ?? null } },
+  });
+  return true;
 }
 
 export async function repoReactivateArticle(
