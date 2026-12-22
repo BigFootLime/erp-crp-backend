@@ -1,3 +1,4 @@
+import { canDeletePieceTechnique } from "../../pieces-techniques/pieces-techniques.permissions";
 import type { Request, RequestHandler, Response } from "express";
 import { articleReconfigurationSchema } from "../validators/article-reconfiguration.validators";
 import { reconfigureArticle } from "../services/article-reconfiguration.service";
@@ -770,6 +771,9 @@ export const archiveStockArticle: RequestHandler = async (req, res, next) => {
     const audit = buildAuditContext(req);
     const { id } = idParamSchema.parse({ params: req.params }).params;
     const body: ArchiveArticleBodyDTO = archiveArticleSchema.parse({ body: req.body }).body;
+    if (body.archive_piece_id && !canDeletePieceTechnique(req.user)) {
+      throw new HttpError(403, "PIECE_ARCHIVE_FORBIDDEN", "Le droit d’archiver la pièce technique est requis.");
+    }
     const out = await archiveStockArticleSVC(id, body, audit, includeArticleCosts(req));
     if (!out) {
       res.status(404).json({ error: "Not found" });
@@ -786,6 +790,9 @@ export const reactivateStockArticle: RequestHandler = async (req, res, next) => 
     const audit = buildAuditContext(req);
     const { id } = idParamSchema.parse({ params: req.params }).params;
     const body: ReactivateArticleBodyDTO = reactivateArticleSchema.parse({ body: req.body }).body;
+    if (body.undo && !canDeletePieceTechnique(req.user)) {
+      throw new HttpError(403, "PIECE_ARCHIVE_FORBIDDEN", "Le droit d’archiver la pièce technique est requis.");
+    }
     const out = await reactivateStockArticleSVC(id, body, audit, includeArticleCosts(req));
     if (!out) {
       res.status(404).json({ error: "Not found" });

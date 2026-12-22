@@ -725,6 +725,8 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       a.stock_managed,
       a.piece_technique_id::text AS piece_technique_id,
       pt.code_piece AS piece_code,
+      pt.statut::text AS piece_status,
+      EXISTS(SELECT 1 FROM public.article_technical_drafts d WHERE d.article_id = a.id) AS technical_draft,
       pt.designation AS piece_designation,
       ${pieceClientCodeSql()} AS piece_client_code,
       latest_version.plan_reference AS piece_plan_reference,
@@ -762,6 +764,8 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       COALESCE(bs.qty_total, 0)::float8 AS qty_total,
       COALESCE(bs.available_lots_count, 0)::int AS available_lots_count,
       COALESCE(bs.locations_count, 0)::int AS locations_count,
+      (SELECT username FROM public.users WHERE id=a.created_by) AS creator_name,
+      (SELECT username FROM public.users WHERE id=a.updated_by) AS editor_name,
       a.updated_at::text AS updated_at,
       a.created_at::text AS created_at
     FROM public.articles a
@@ -904,6 +908,8 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
         a.stock_managed,
         a.piece_technique_id::text AS piece_technique_id,
         pt.code_piece AS piece_code,
+        pt.statut::text AS piece_status,
+        EXISTS(SELECT 1 FROM public.article_technical_drafts d WHERE d.article_id = a.id) AS technical_draft,
         pt.designation AS piece_designation,
         ${pieceClientCodeSql()} AS piece_client_code,
         ${pieceClientCodeSql()} AS client_code,
@@ -926,6 +932,10 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
          ${commandeArticleIneligibilityCodeSql("a")} AS commande_client_ineligibility_code,
          a.row_version::int AS row_version,
          a.archived_at::text AS archived_at,
+         (SELECT jsonb_build_object('id',h.id,'previous',h.ancien_statut)
+          FROM public.pieces_techniques_historique h
+          WHERE h.piece_technique_id=pt.id AND ${jointArchiveProof}
+          LIMIT 1) AS joint_archive,
          a.archive_reason,
          CASE WHEN av.id IS NULL THEN NULL ELSE jsonb_build_object(
            'id', av.id::text,
@@ -979,6 +989,8 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
          COALESCE(bs.qty_total, 0)::float8 AS qty_total,
          COALESCE(bs.available_lots_count, 0)::int AS available_lots_count,
          COALESCE(bs.locations_count, 0)::int AS locations_count,
+         (SELECT username FROM public.users WHERE id=a.created_by) AS creator_name,
+         (SELECT username FROM public.users WHERE id=a.updated_by) AS editor_name,
          a.updated_at::text AS updated_at,
          a.created_at::text AS created_at
        FROM public.articles a
@@ -1942,6 +1954,7 @@ export async function repoUpdateArticle(
       });
     }
 
+    await assertArticleCompleted(client, id);
     if (Object.prototype.hasOwnProperty.call(patch, "sale_price_reference")) {
       await applyArticleSheetSalePriceTx(client, {
         article_id: id,
@@ -2128,6 +2141,14 @@ export async function repoUpdateArticle(
   }
 }
 
+// Caller holds the article row lock. Read the marker after acquiring that lock.
+async function assertArticleCompleted(client: PoolClient, id: string) {
+  const marker = await client.query("SELECT 1 FROM public.article_technical_drafts WHERE article_id = $1::uuid", [id]);
+  if (marker.rowCount) {
+    throw new HttpError(409, "ARTICLE_TECHNICAL_DRAFT", "Complétez la fiche article à partir de sa pièce technique avant de continuer.");
+  }
+}
+
 export async function repoValidateArticle(
   id: string,
   body: { expected_row_version: number },
@@ -2170,6 +2191,7 @@ export async function repoValidateArticle(
     if (current.row_version !== body.expected_row_version) {
       throw new HttpError(409, "ARTICLE_VERSION_CONFLICT", "L'article a été modifié depuis son chargement.");
     }
+    await assertArticleCompleted(client, id);
     if (current.status !== "EN_DEVIS") {
       throw new HttpError(409, "ARTICLE_NOT_DRAFT", "Seul un article brouillon peut être validé et mis en production.");
     }
@@ -2271,6 +2293,7 @@ const ARTICLE_WHERE_USED_CTE = `
       bom.created_at::text AS occurred_at
     FROM public.pieces_techniques_nomenclature bom
     JOIN article_context ac ON bom.child_article_id = ac.id
+      OR bom.child_piece_technique_id = ac.piece_technique_id
     LEFT JOIN public.piece_technique_versions parent_version ON parent_version.id = bom.parent_piece_technique_version_id
     LEFT JOIN public.pieces_techniques parent_piece ON parent_piece.id = bom.parent_piece_technique_id
 
@@ -2352,6 +2375,46 @@ async function countArticleUsages(client: PoolClient, articleId: string): Promis
   return result.rows[0]?.total ?? 0;
 }
 
+// Match the exact transaction, actor and reciprocal link. Never revive an independently obsolete piece.
+const jointArchiveProof = `NOT a.is_active AND a.archived_at IS NOT NULL
+  AND a.archived_at = h.date_action AND a.archived_by = h.user_id
+  AND pt.updated_at = a.archived_at AND pt.article_id = a.id AND pt.deleted_at IS NULL
+  AND pt.statut = 'OBSOLETE' AND h.ancien_statut IN ('ACTIVE','DRAFT') AND h.nouveau_statut='OBSOLETE'
+  AND h.commentaire = 'Archivage conjoint ' || a.id::text || ' · ' || a.archive_reason
+  AND NOT EXISTS(SELECT FROM public.piece_technique_versions later
+    WHERE later.piece_technique_id=pt.id AND later.updated_at > a.archived_at)
+  AND NOT EXISTS(SELECT FROM public.pieces_techniques_historique later
+    WHERE later.piece_technique_id=pt.id AND later.date_action > h.date_action)`;
+
+// A closed record remains visible in "Utilisations". Unknown states stay blocking.
+async function assertJointArchiveAvailable(client: PoolClient, article: string, piece: string) {
+  const hasLevels = await client.query("SELECT 1 FROM public.stock_levels WHERE article_id=$1 LIMIT 1", [article]);
+  const levels = hasLevels.rowCount ? await client.query(`SELECT id, (qty_total <> 0 OR qty_reserved <> 0 OR qty_depreciated <> 0) AS occupied
+      FROM public.stock_levels WHERE article_id=$1 ORDER BY id FOR UPDATE`, [article]) : { rows: [] };
+  if (levels.rows.some(level=>level.occupied)) {
+    throw new HttpError(409, "ARTICLE_STOCK_PRESENT", "Du stock subsiste sur cet article. Examinez les lots avant l’archivage.");
+  }
+  const uses = await client.query(`SELECT 1 WHERE
+    EXISTS(SELECT FROM public.pieces_techniques_nomenclature WHERE child_article_id=$1 OR child_piece_technique_id=$2)
+    OR EXISTS(SELECT FROM public.articles WHERE id<>$1 AND piece_technique_id=$2 AND is_active)
+    OR EXISTS(SELECT FROM public.ordres_fabrication WHERE (piece_technique_id=$2 OR article_id=$1) AND statut NOT IN ('CLOTURE','ANNULE'))
+    OR EXISTS(SELECT FROM public.stock_reservations WHERE article_id=$1 AND status='ACTIVE')
+    OR EXISTS(SELECT FROM public.devis_ligne l JOIN public.devis d ON d.id=l.devis_id
+      WHERE (l.article_id=$1 OR l.piece_technique_id=$2) AND d.statut NOT IN ('ACCEPTE','REFUSE','EXPIRE','ANNULE'))
+    OR EXISTS(SELECT FROM public.commande_ligne l JOIN public.commande_client c ON c.id=l.commande_id
+      WHERE (l.article_id=$1 OR l.piece_technique_id=$2) AND c.statut NOT IN ('ANNULE','ANNULEE','ARCHIVE','FACTURE','LIVRE','LIVREE','CLOTURE','CLOTUREE'))
+    OR EXISTS(SELECT FROM public.commande_fournisseur_ligne l JOIN public.commande_fournisseur c ON c.id=l.commande_id
+      WHERE (l.article_id=$1 OR l.piece_technique_id=$2) AND c.statut NOT IN ('CLOTUREE','ANNULEE','RECUE'))
+    OR EXISTS(SELECT FROM public.reception_fournisseur_lignes l JOIN public.receptions_fournisseurs r ON r.id=l.reception_id
+      WHERE (l.article_id=$1 OR l.stock_article_id=$1) AND r.status NOT IN ('CLOSED','CANCELLED'))
+    OR EXISTS(SELECT FROM public.stock_movement_lines l JOIN public.stock_movements m ON m.id=l.movement_id
+      WHERE l.article_id=$1 AND m.status NOT IN ('POSTED','CANCELLED'))
+    OR EXISTS(SELECT FROM public.bon_livraison_ligne_allocations x JOIN public.bon_livraison_ligne l ON l.id=x.bon_livraison_ligne_id
+      JOIN public.bon_livraison b ON b.id=l.bon_livraison_id WHERE x.article_id=$1 AND b.statut NOT IN ('DELIVERED','CANCELLED'))`,
+    [article,piece]);
+  if (uses.rowCount) throw new HttpError(409,"ARTICLE_IN_USE","Une nomenclature, une autre fiche active ou un dossier ouvert utilise encore cet article ou cette pièce.");
+}
+
 export async function repoArchiveArticle(
   articleId: string,
   body: ArchiveArticleBodyDTO,
@@ -2361,8 +2424,13 @@ export async function repoArchiveArticle(
   const client = await db.connect();
   try {
     await client.query("BEGIN");
-    const currentRes = await client.query<{ code: string; row_version: number; is_active: boolean }>(
-      `SELECT code, row_version::int AS row_version, is_active
+    // Same lock order as draft completion (piece, article, stock).
+    const piece = body.archive_piece_id ? (await client.query<{statut: string; article_id: string | null}>(
+      "SELECT statut::text, article_id FROM public.pieces_techniques WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
+      [body.archive_piece_id]
+    )).rows[0] : null;
+    const currentRes = await client.query<{ code: string; row_version: number; is_active: boolean; piece_technique_id:string|null; article_category:string }>(
+      `SELECT code, row_version::int AS row_version, is_active, piece_technique_id, article_category
        FROM public.articles WHERE id = $1::uuid FOR UPDATE`,
       [articleId]
     );
@@ -2381,7 +2449,28 @@ export async function repoArchiveArticle(
       await client.query("COMMIT");
       return repoGetArticle(articleId, includeCosts);
     }
-    const usageCount = await countArticleUsages(client, articleId);
+    await assertArticleCompleted(client, articleId);
+    const joint = current.article_category === "fabrique" && !!current.piece_technique_id;
+    if (joint || body.archive_piece_id) {
+      if (!joint || !body.archive_piece_id || body.archive_piece_id !== current.piece_technique_id ||
+          !piece || piece.article_id !== articleId || !audit.user_id || !body.visa || !body.reason?.trim()) {
+        throw new HttpError(409, "ARTICLE_VISA_REQUIRED", "Vérifiez la pièce liée, renseignez le motif et confirmez votre visa.");
+      }
+      if (!["DRAFT", "ACTIVE", "OBSOLETE"].includes(piece.statut)) {
+        throw new HttpError(409, "PIECE_IN_PRODUCTION", "Une pièce en fabrication ne peut pas être archivée.");
+      }
+      await assertJointArchiveAvailable(client, articleId, body.archive_piece_id);
+      if (piece.statut !== "OBSOLETE") {
+        await client.query(`UPDATE public.pieces_techniques SET statut='OBSOLETE',en_fabrication='0',
+          updated_by=$2,updated_at=now() WHERE id=$1`, [body.archive_piece_id, audit.user_id]);
+        await client.query(`INSERT INTO public.pieces_techniques_historique
+          (piece_technique_id,user_id,ancien_statut,nouveau_statut,commentaire)
+          VALUES ($1,$2,$3,'OBSOLETE',$4)`, [body.archive_piece_id, audit.user_id, piece.statut, "Archivage conjoint " + articleId + " · " + body.reason]);
+        await insertAuditLog(client,audit,{action:"pieces-techniques.status",entity_type:"pieces_techniques",
+          entity_id:body.archive_piece_id,details:{from:piece.statut,to:"OBSOLETE",commentaire:body.reason,articleId}});
+      }
+    }
+    const usageCount = joint ? 0 : await countArticleUsages(client, articleId);
     if (usageCount > 0) {
       throw new HttpError(409, "ARTICLE_IN_USE", "An Article referenced by business records cannot be archived.", {
         usage_count: usageCount,
@@ -2403,7 +2492,7 @@ export async function repoArchiveArticle(
       action: "stock.articles.archive",
       entity_type: "articles",
       entity_id: articleId,
-      details: { code: current.code, before: { is_active: true }, after: { is_active: false, reason: body.reason ?? null } },
+      details: { code: current.code, piece_id: body.archive_piece_id, visa_by: body.visa ? audit.user_id : undefined, before: { is_active: true }, after: { is_active: false, reason: body.reason ?? null } },
     });
     await client.query("COMMIT");
     return repoGetArticle(articleId, includeCosts);
@@ -2424,6 +2513,9 @@ export async function repoReactivateArticle(
   const client = await db.connect();
   try {
     await client.query("BEGIN");
+    if (body.undo) {
+      await client.query("SELECT id FROM public.pieces_techniques WHERE id=$1 FOR UPDATE", [body.undo.piece_id]);
+    }
     const currentRes = await client.query<{ code: string; row_version: number; is_active: boolean }>(
       `SELECT code, row_version::int AS row_version, is_active
        FROM public.articles WHERE id = $1::uuid FOR UPDATE`,
@@ -2439,6 +2531,28 @@ export async function repoReactivateArticle(
         expected_row_version: body.expected_row_version,
         current_row_version: current.row_version,
       });
+    }
+    await assertArticleCompleted(client, articleId);
+    if (body.undo) {
+      const undo = body.undo;
+      const history = await client.query<{ ancien_statut: "ACTIVE" | "DRAFT" }>(
+        `SELECT h.ancien_statut FROM public.articles a
+         JOIN public.pieces_techniques pt ON pt.id=a.piece_technique_id
+         JOIN public.pieces_techniques_historique h ON h.piece_technique_id=pt.id
+         WHERE a.id=$1 AND pt.id=$2 AND h.id=$3 AND ${jointArchiveProof}`,
+        [articleId, undo.piece_id, undo.history_id]);
+      const prior = history.rows[0]?.ancien_statut;
+      if (!prior || !audit.user_id) {
+        throw new HttpError(409,"ARTICLE_ARCHIVE_CHANGED","Ce visa ne correspond plus à l’archivage en cours. Rechargez la fiche.");
+      }
+      await assertJointArchiveAvailable(client,articleId,undo.piece_id);
+      await client.query(`UPDATE public.pieces_techniques SET statut=$2,en_fabrication='0',updated_by=$3,updated_at=now()
+        WHERE id=$1`,[undo.piece_id,prior,audit.user_id]);
+      await client.query(`INSERT INTO public.pieces_techniques_historique
+        (piece_technique_id,user_id,ancien_statut,nouveau_statut,commentaire)
+        VALUES ($1,$2,'OBSOLETE',$3,$4)`,[undo.piece_id,audit.user_id,prior,"Annulation "+undo.history_id+" · "+undo.reason]);
+      await insertAuditLog(client,audit,{action:"pieces-techniques.status",entity_type:"pieces_techniques",
+        entity_id:undo.piece_id,details:{from:"OBSOLETE",to:prior,commentaire:undo.reason,archive_id:undo.history_id,articleId}});
     }
     if (current.is_active) {
       await client.query("COMMIT");
@@ -2460,7 +2574,7 @@ export async function repoReactivateArticle(
       action: "stock.articles.reactivate",
       entity_type: "articles",
       entity_id: articleId,
-      details: { code: current.code, before: { is_active: false }, after: { is_active: true } },
+      details: { code: current.code, undo: body.undo, before: { is_active: false }, after: { is_active: true } },
     });
     await client.query("COMMIT");
     return repoGetArticle(articleId, includeCosts);
