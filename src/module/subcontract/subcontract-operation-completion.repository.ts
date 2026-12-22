@@ -15,7 +15,7 @@ type Db = Pick<PoolClient, 'query'>;
 
 // An older finished OF may still show TODO after a sorted return. A GET can
 // explain its physical shortage, but must never edit the historical record.
-async function inspectCompletion(tx: Db, operationId: string, inspectOnly: boolean) {
+async function inspectCompletion(tx: Db, operationId: string, inspectOnly: boolean, settleDamage = false) {
   const operation = (await tx.query<{status:string;active:boolean;kind:string|null;target:number;of_id:number}>(`
     SELECT op.status::text AS status,o.quantite_lancee::float8 AS target,o.id::int AS of_id,
       (o.statut::text <> 'ANNULE' AND ($2::boolean OR o.statut::text <> 'CLOTURE') AND
@@ -41,7 +41,7 @@ async function inspectCompletion(tx: Db, operationId: string, inspectOnly: boole
   const predecessors=await readSubcontractPredecessorsTx(tx,operationId);
   const target=provisionalServiceQuantity(operation.target,predecessors);
   if(predecessors.length&&!target.final)return null;
-  const evidence = completedSubcontractEvidence(target.quantity, await readSubcontractFlows(tx, [operationId]), inspectOnly);
+  const evidence = completedSubcontractEvidence(target.quantity, await readSubcontractFlows(tx, [operationId]), inspectOnly || settleDamage);
   if (!evidence) return null;
   if (evidence.isolatedQuantity) {
     // Older databases can still record the receipt. Leave the phase pending
@@ -92,8 +92,8 @@ export async function readSortedTreatmentBalances(tx:Db, ofId:number, includeHis
 /** Caller owns the transaction and planning revision lock. Only the complete
  * conforming population can finish here. Local
  * declarations are never created, replaced, or silently counted twice. */
-export async function syncClosedSubcontractOperationTx(tx: Db, operationId: string, actor: number) {
-  const result = await inspectCompletion(tx,operationId,false);
+export async function syncClosedSubcontractOperationTx(tx: Db, operationId: string, actor: number, settleDamage = false) {
+  const result = await inspectCompletion(tx,operationId,false,settleDamage);
   if (!result) return false;
   const { operation, evidence } = result;
   // Lock the current receipt decisions as well as the operation. A newer hold

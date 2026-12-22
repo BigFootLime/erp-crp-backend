@@ -117,6 +117,11 @@ export const subcontractReturnControlSchema = z.object({
   idempotencyKey: z.string().uuid(),
   expectedVersion: z.number().int().min(1),
   sourceIssueId: z.string().uuid(),
+  settlement: z.object({
+    kind: z.enum(["LOSS", "DAMAGED"]),
+    quantity: z.number().int().positive().max(999999999),
+    reason: z.string().trim().min(3).max(500),
+  }).strict().optional(),
   quantityGood: z.number().int().nonnegative().safe().optional(),
   goodAppearanceConfirmed: z.boolean().optional(),
   requirementsConfirmed: z.boolean().optional(),

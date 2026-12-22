@@ -530,25 +530,105 @@ describe.skipIf(!isolated)(
         },
       }, fixture.audit);
       const {repoCreateHistoricalImport} = await import("../../stock/repository/stock-historical-openings.repository");
-      const open = (status: "LIBERE" | "QUARANTAINE") => repoCreateHistoricalImport({
+      const open = (status: "LIBERE" | "QUARANTAINE",owner=material.clientId!) => repoCreateHistoricalImport({
         kind:"MP", article_id:need.articleId!, quantity:configured.needs[0].required, unite:"kg",
         traceability:{no_certificate:true,no_heat_number:true}, lot_number:randomUUID(),
-        historical_shelf:"OLD-TEST", historical_lot_status:status, owner_client_id:material.clientId!,
+        historical_shelf:"OLD-TEST", historical_lot_status:status, owner_client_id:owner,
       },fixture.audit,randomUUID());
       const accepted = await open("LIBERE");
       const quarantined = await open("QUARANTAINE");
+    const another=(await pool.query<{client_id:string}>(`INSERT INTO public.clients(client_id,client_code,company_name)
+      SELECT n::text,'V22-'||n,'V22 autre propriétaire' FROM generate_series(600,999) n
+      WHERE NOT EXISTS (SELECT 1 FROM public.clients WHERE client_id=n::text OR client_code='V22-'||n)
+      LIMIT 1 RETURNING client_id`)).rows[0].client_id;
+    const foreign = await open("LIBERE",another);
       const preview = await getOfMaterial(ofId);
       if (!preview.enabled) throw new Error("Missing coverage");
       const expected = preview.needs[0].candidates.find(c=>c.lot.id===accepted.lot_id);
       const blocked = preview.needs[0].candidates.find(c=>c.lot.id===quarantined.lot_id);
       expect(blocked?.reasons.length).toBeGreaterThan(0);
       expect(blocked?.lot.oldCustomerOpening).not.toBe(true);
+    const wrongOwner=preview.needs[0].candidates.find(c=>c.lot.id===foreign.lot_id);
+    expect(wrongOwner?.lot.oldCustomerOpening).not.toBe(true);
+    expect(wrongOwner?.reasons).toContain("Propriété client incompatible.");
+    await expect(confirmOfMaterial(ofId,{...key(preview.version), selections:[{needKey:need.key,batchId:wrongOwner!.lot.batchId,quantity:preview.needs[0].required}],futureSelections:[]},fixture.audit,false)).rejects.toMatchObject({status:expect.any(Number)});
       expect(expected?.lot.oldCustomerOpening).toBe(true);
       expect(expected?.reasons).toEqual([]);
       const command = {...key(preview.version), selections: [{needKey:need.key,batchId:expected!.lot.batchId,quantity:preview.needs[0].required}], futureSelections:[]};
       const result = await confirmOfMaterial(ofId,command,fixture.audit,false);
       expect(result.coverage.needs[0].reserved).toBe(preview.needs[0].required);
       expect((await pool.query("SELECT 1 FROM public.quality_control WHERE lot_id=$1",[accepted.lot_id])).rowCount).toBe(0);
+    });
+
+    it("sends customer material only once with a local mail sink and retries explicit refusal", async () => {
+      const fixture = await seedProductionWorkbenchFixture();
+      await pool.query("UPDATE public.pieces_techniques_operations SET type_operation='DECOUPE',designation='Découpe' WHERE gamme_id=$1",[fixture.gamme])
+      await prepareFixture(fixture);
+      const [ofId, otherOfId] = fixture.ids;
+      const material = await getOfMaterial(ofId);
+      if (!material.enabled) throw new Error("Le parcours matière doit être activé.");
+      const need = material.needs[0];
+      if (!need.articleId || !material.clientId) throw new Error("La matière et son client sont requis.");
+      const key = (version: string) => ({ expectedVersion: version, idempotencyKey: randomUUID() });
+      const configured = await configureOfMaterial(ofId, need.key, {
+        ...key(material.version), configuration: {
+          operationId: material.operations[0].id,
+          requirements: { grade: null, condition: null, ownerClientId: material.clientId, dimensions: {}, certificates: [], manualChecks: [] },
+          supplyMode: "CUSTOMER", allowPartial: false, supplierId: null, destinationId: null,
+          debitRule: { form: "UNIT", stockUnit: "kg", unitsPerBlank: 1, kerfPerBlank: 0, yieldValidated: true },
+        },
+      }, fixture.audit);
+      const date = new Date().toISOString().slice(0, 10);
+      const note = "Réception de bruts pour une recette fictive";
+      const prepared = await commandCustomerMaterial(ofId, {
+        ...key(configured.version), action: "PREPARE", needKey: need.key, quantity: 2, needDate: date, note,
+      }, fixture.audit);
+      const callId = prepared.coverage.customerCalls[0].id;
+      const { previewMaterialMail,sendMaterialMail }=await import("./customer-material-mail.repository");
+      const { createServer }=await import("node:http");
+      const { env }=process;
+      const original={...env};
+      const requests:string[]=[];
+      const sink=createServer((req,res)=>{
+        let payload="";
+        req.on("data",chunk=>{payload+=chunk.toString()});
+        req.on("end",()=>{
+          requests.push(payload);
+          res.writeHead(requests.length===1 ? 422 : 200,{"content-type":"application/json"});
+          res.end(JSON.stringify(requests.length===1?{error:"refus fictif"}:{id:"sink-v22"}));
+        });
+      });
+      await new Promise<void>((resolve, reject) => { sink.once("error", reject); sink.listen(0, "127.0.0.1", resolve); });
+      try {
+        const addr=sink.address();
+        if (!addr || typeof addr==="string") throw Error("local sink unavailable");
+        Object.assign(env,{RESEND_API_BASE_URL:"http://127.0.0.1:"+addr.port,RESEND_API_KEY:"fake-local",
+          RESEND_FROM:"atelier@example.local",CERP_E2E_MANAGED_STACK:"1",CERP_E2E_EMAIL_SINK:"1"});
+        await pool.query("UPDATE public.clients SET email='client@example.local' WHERE client_id=$1",[material.clientId]);
+        const preview=await previewMaterialMail(ofId,callId);
+        expect(preview.recipients).toContain("client@example.local");
+        expect(preview.message).toContain("2 kg");
+        const mail={...key(preview.version),callId,recipient:"client@example.local",subject:preview.subject,message:preview.message+"\nEssai <local>"};
+        await expect(sendMaterialMail(ofId,{...mail,recipient:"inconnu@example.local"},fixture.audit)).rejects.toMatchObject({code:"MATERIAL_MAIL_CHANGED"});
+        expect(requests).toHaveLength(0);
+        expect(await sendMaterialMail(ofId,mail,fixture.audit)).toMatchObject({state:"FAILED"});
+        expect((await previewMaterialMail(ofId,callId)).history[0]?.state).toBe("FAILED");
+        const retry={...mail,...key(preview.version)};
+        await Promise.all([sendMaterialMail(ofId,retry,fixture.audit),sendMaterialMail(ofId,retry,fixture.audit)]);
+        expect((await sendMaterialMail(ofId,retry,fixture.audit))).toMatchObject({state:"SENT",replayed:true});
+        expect(requests).toHaveLength(2);
+        expect(JSON.parse(requests[1])).toMatchObject({to:["client@example.local"],text:mail.message,html:expect.stringContaining("&lt;local&gt;")});
+        const after=await previewMaterialMail(ofId,callId);
+        expect(after.history.map(item=>item.state)).toEqual(["SENT","FAILED"]);
+        expect(after.eligible).toBe(false);
+        await expect(sendMaterialMail(ofId,{...mail,...key(after.version)},fixture.audit)).rejects.toMatchObject({code:"MATERIAL_MAIL_CHANGED"});
+        expect(requests).toHaveLength(2);
+      } finally {
+        sink.close();
+        for(const name of ["RESEND_API_BASE_URL","RESEND_API_KEY","RESEND_FROM","CERP_E2E_MANAGED_STACK","CERP_E2E_EMAIL_SINK"]){
+          if(original[name]===undefined)delete env[name];else env[name]=original[name];
+        }
+      }
     });
 
     it("reserves released customer material from a call exactly once", async () => {

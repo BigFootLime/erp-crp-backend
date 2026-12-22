@@ -166,12 +166,12 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     if (decision.opening && !decision.blocks.length && lot.oldOwnerConsistent && lot.stockScope==="OLD"
         && lot.ownerClientId && lot.ownerClientId===of.client_id && source?.active_material) {
       lot.oldCustomerOpening=true;
-      lot.grade ??= source.grade;
-      lot.condition ??= source.condition;
+      if (!lot.grade?.trim()) lot.grade = source.grade;
+      if (!lot.condition?.trim()) lot.condition = source.condition;
       const dimensions = {...lot.dimensions};
       for (const key of ["diametre_mm","largeur_mm","epaisseur_mm"] as const) {
         const value=source[key];
-        if (!(key in dimensions) && value !== null && Number.isFinite(value) && value > 0) dimensions[key]=value;
+        if (dimensions[key] == null && value !== null && Number.isFinite(value) && value > 0) dimensions[key]=value;
       }
       lot.dimensions=dimensions;
     }
@@ -379,7 +379,7 @@ export async function materialCommand<T>(ofId:number,type:string,body:{expectedV
     const current=await readMaterialTx(tx,ofId);
     if(current.version!==body.expectedVersion)throw new HttpError(409,"MATERIAL_COVERAGE_CHANGED","Le stock, le dossier ou un achat a changé. Actualisez la proposition avant de confirmer.");
     const response=await action(tx,current);
-    await preparationAudit(tx,audit,ofId,`production.of.material.${type.toLowerCase()}`,{request:body});
+    await preparationAudit(tx,audit,ofId,`production.of.material.${type.toLowerCase()}`,{request:type==='CUSTOMER_MAIL'?{idempotencyKey:body.idempotencyKey}:body});
     await tx.query("INSERT INTO public.of_material_commands(idempotency_key,actor_id,of_id,command_type,payload_hash,response) VALUES($1::uuid,$2,$3,$4,$5,$6::jsonb)",[body.idempotencyKey,audit.user_id,ofId,type,hash,JSON.stringify(response)]);
     return response;
   });

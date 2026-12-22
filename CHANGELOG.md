@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.100 · 22 décembre 2026
+
+- Demande de matière client avec historique des envois. Rapprochement des pièces confiées, des pertes et des retours isolés en sous-traitance. Tolérance de démarrage et profil des lots client OLD.
+
 ## 2.1.99 · 22 décembre 2026
 
 - L’OF peut être préparé sans fournisseur pour les prestations rattachées à une phase, y compris les procédés spéciaux et le brut fourni. Chaque bon engage son propre fournisseur. Les validations antérieures restent rattachées à leur règle.

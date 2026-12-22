@@ -5,6 +5,7 @@ import type { Request, RequestHandler } from "express";
 import { HttpError } from "../../../utils/httpError";
 import { buildContentDisposition } from "../../../shared/uploads/secure-download";
 import { CLIENT_DOCUMENT_POLICIES, CLIENT_DOCUMENT_POLICY_LABELS } from "../domain/document-policy";
+import { canWriteStockArticles } from "../../stock/stock-article.permissions";
 import { describePieceTechniquePermissions } from "../pieces-techniques.permissions";
 import {
   DraftInfrastructureMissing,
@@ -327,5 +328,5 @@ export const abandonPieceDraft: RequestHandler = async (req, res, next) => {
 /* ------------------------------ Capacités -------------------------------- */
 
 export const getPieceTechniquePermissions: RequestHandler = (req, res) => {
-  res.json(describePieceTechniquePermissions(req.user));
+  res.json({ ...describePieceTechniquePermissions(req.user), can_create_article_draft: canWriteStockArticles(req.user) });
 };

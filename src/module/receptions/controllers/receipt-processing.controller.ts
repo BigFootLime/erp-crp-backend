@@ -1,3 +1,4 @@
+import { roleHasStrictCommandeFournisseurCapability } from "../../commande-fournisseur/domain/commande-fournisseur-rbac";
 import { readReturnPrintReference } from "../repository/receipt-return-labels.repository";
 import type { Request } from "express";
 import { z } from "zod";
@@ -103,7 +104,7 @@ function returnControlIds(req: Request) {
 export const getReturnControl = asyncHandler(async (req, res) => {
   const scope = returnControlIds(req);
   const rights = await requireTreatmentReturnAccess(req);
-  res.json(await readReceiptReturnControl(...scope, rights.treatmentReturn, !rights.documents));
+  res.json(await readReceiptReturnControl(...scope, rights.treatmentReturn, !rights.documents, roleHasStrictCommandeFournisseurCapability(req.user?.role,"close")));
 });
 const returnLabelScope = z.object({
   ofId: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).refine(n => n <= 2147483647),
