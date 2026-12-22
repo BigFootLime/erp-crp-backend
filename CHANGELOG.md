@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.97 · 22 décembre 2026
+
+- Liaison transactionnelle des articles en devis pour les créateurs habilités, unicité des consommables client et poste manuel d’assemblage. Ordre automatique et repère distinct. Réservation des reprises client OLD avec contrôle du mouvement initial et maintien des exclusions. Filtrage avant pagination et certificat facultatif à la création du procédé.
+
 ## 2.1.96 · 22 décembre 2026
 
 - Création d’OF · La recherche de pièce ignore les espaces et tirets des codes et retrouve le code complet d’un article actif lié au client sélectionné. Les zéros initiaux sont conservés. Aucun changement de schéma.

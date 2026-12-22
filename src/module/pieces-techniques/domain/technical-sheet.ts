@@ -115,7 +115,7 @@ export function buildTechnicalSheet(source: unknown) {
             { key: "scope", label: "Source" },
           ],
           rows: bom.map((n) => ({
-            repere: n.repere,
+            repere: typeof n.repere === "string" && n.repere.trim() ? "Rep " + n.repere.trim().replace(/^(?:rep(?:ère)?|r)\s*(?=\d+$)/i, "") : null,
             ref: n.reference,
             designation: n.designation,
             indice: joined(n.indice, n.version),

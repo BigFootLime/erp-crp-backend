@@ -38,7 +38,7 @@ export function requireTraceability(value: unknown, material: boolean): Material
 
 export function articleTraceability(category: string, value?: MaterialTraceability): MaterialTraceability | null {
   // Les références de lots sont enregistrées à réception. Accepter les anciens clients.
-  if (category === "matiere" && value === undefined) return null;
+  if ((category === "matiere" || category === "traitement") && value === undefined) return null;
   if (category === "matiere" || category === "traitement") return requireTraceability(value, category === "matiere");
   if (value !== undefined) {
     throw new HttpError(422, "UNEXPECTED_TRACEABILITY", "Ces numéros sont réservés aux matières et procédés spéciaux.");

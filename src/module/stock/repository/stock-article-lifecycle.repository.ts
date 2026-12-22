@@ -892,6 +892,9 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
         a.commercial_scope,
         ARRAY(SELECT client_id FROM public.article_client_links c WHERE c.article_id=a.id ORDER BY client_id) AS client_ids,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',c.client_id,'code',c.client_code,'name',c.company_name) ORDER BY c.client_code) FROM public.article_client_links l JOIN public.clients c ON c.client_id=l.client_id WHERE l.article_id=a.id),'[]'::jsonb) AS associated_clients,
+        (SELECT jsonb_build_object('client_id',p.client_id,'client_name',c.company_name,'reference',p.reference,
+        'indice',p.indice,'sans_indice',p.sans_indice) FROM public.consumable_customer_parts p
+        JOIN public.clients c ON c.client_id=p.client_id WHERE p.article_id=a.id) AS customer_part,
         (SELECT tool_id FROM public.article_tool_links t WHERE t.article_id=a.id) AS tool_id,
         (SELECT stock_article_id::text FROM public.article_receipt_mp_links p WHERE p.article_id=a.id) AS receipt_mp_article_id,
         CASE WHEN ${normalizedArticleCategorySql("a.article_category")} = 'fabrique' THEN 'PIECE_TECHNIQUE' ELSE 'PURCHASED' END AS article_type,
@@ -1584,10 +1587,25 @@ export async function repoCreateArticleTx(
   }
 
   const traceability = articleTraceability(normalized.article_category, body.traceability);
-  const articleId = crypto.randomUUID();
+  // The PT is already locked by inheritTechnicalPieceIdentity. An explicit stock form
+  // may only complete its own untouched draft. A modified article uses the edit route.
+  const draft = normalized.piece_technique_id ? (await client.query<{id:string}>(`
+    SELECT a.id FROM public.articles a JOIN public.article_technical_drafts d ON d.article_id=a.id
+    WHERE a.piece_technique_id=$1 AND a.created_by=$2 AND a.row_version=d.initial_version
+      AND a.code=$3 AND a.article_category='fabrique' AND NOT a.is_active
+      AND a.archived_at IS NULL AND a.status='EN_DEVIS' FOR UPDATE OF a,d`,
+    [normalized.piece_technique_id, audit.user_id, generatedCode])).rows[0] : null;
+  const articleId = draft?.id ?? crypto.randomUUID();
 
   const res = await client.query<{ id: string; updated_at: string }>(
-    `
+    draft ? `
+      UPDATE public.articles SET designation=$3, designation_secondary=$4, family_code=$7,
+        stock_managed=$8, unite=$10, status=$15, projet_id=$16, lot_tracking=$17, is_sold=$18,
+        is_active=$19, notes=$20, updated_by=$21, updated_at=clock_timestamp(), traceability=$22::jsonb
+      WHERE id=$1::uuid AND code=$2 AND article_type=$5 AND article_category=$6 AND piece_technique_id=$9::uuid
+        AND root_article_id=$11::uuid AND parent_article_id IS NOT DISTINCT FROM $12::uuid
+        AND version_number=$13 AND plan_index=$14
+      RETURNING id::text AS id, updated_at::text AS updated_at` : `
       INSERT INTO public.articles (
         id,
         code, designation, designation_secondary, article_type, article_category, family_code, stock_managed, piece_technique_id, unite,
@@ -1627,8 +1645,16 @@ export async function repoCreateArticleTx(
   const createdRow = res.rows[0];
   const id = createdRow?.id;
   if (!id) throw new Error("Failed to create article");
+  if (draft) await client.query("DELETE FROM public.article_technical_drafts WHERE article_id=$1", [id]);
   await syncArticleCategories(client, id, normalized.article_categories, audit.user_id);
   await syncConsumablePolicyTx(client, id, consumablePolicyPatch(body), normalized);
+  if (body.customer_part) {
+    const p = body.customer_part;
+    const owner = await client.query("SELECT client_id FROM public.clients WHERE client_id=$1 AND archived_at IS NULL FOR SHARE", [p.client_id]);
+    if (!owner.rowCount) throw new HttpError(422, "OWNER_UNAVAILABLE", "Choisissez un client actif.");
+    await client.query(`INSERT INTO public.consumable_customer_parts(article_id, client_id, reference, indice, sans_indice)
+      VALUES ($1,$2,$3,$4,$5)`, [id,p.client_id,p.reference,p.indice,p.sans_indice]);
+  }
   await syncArticleCommercialTx(client, id, body, audit.user_id, true);
 
   await syncPieceTechniqueArticleLink(client, {
@@ -1658,7 +1684,7 @@ export async function repoCreateArticleTx(
   }
 
   await insertAuditLog(client, audit, {
-    action: "stock.articles.create",
+    action: draft ? "stock.articles.complete_draft" : "stock.articles.create",
     entity_type: "articles",
     entity_id: id,
     details: {
@@ -1765,6 +1791,9 @@ export async function repoCreateArticle(
       }
     }
     if (isPgUniqueViolation(err)) {
+      if ((err as {constraint?: string}).constraint === "consumable_customer_identity") {
+        throw new HttpError(409, "CUSTOMER_PART_DUPLICATE", "Un consommable existe déjà pour ce client, cette référence et cet indice.");
+      }
       /**
        * Matière : deux configurations identiques produisent volontairement la
        * MÊME référence. La collision n'est donc pas un incident technique, c'est

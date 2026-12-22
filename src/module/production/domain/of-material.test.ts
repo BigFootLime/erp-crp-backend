@@ -28,6 +28,12 @@ describe("Material coverage",()=>{
       expect(result.selections).toHaveLength(0);
       expect(result.candidates[0].reasons.join(" ")).toMatch(reason);
     }
+    const opening = {oldCustomerOpening:true, manualVerified:false};
+    expect(check(opening).selections[0].quantity).toBe(100);
+    for (const change of [{ownerClientId:"other"}, {quality:"BLOQUE"}, {qualityBlocks:["NC"]},
+      {available:0}, {certificates:[]}, {dimensions:{diameter:24}}]) {
+      expect(check({...opening,...change}).selections).toHaveLength(0);
+    }
     expect(check({}, { ...profile, barInventories: {} }).candidates[0].geometryPending).toBe(true);
     const short = { ...profile.barInventories!.b, bars: [1,2,3,4].map(n => ({ ...bar, id: String(n), lengthMm: 50 })) };
     expect(check({}, { ...profile, barInventories: { b: short } }).selections).toHaveLength(0);

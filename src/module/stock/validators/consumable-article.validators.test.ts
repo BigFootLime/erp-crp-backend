@@ -11,6 +11,20 @@ describe("consumable article contracts",()=>{
     expect(result.body.internal_reference).toBe("CRP-CARTON");
     expect(result.body.supplier_conditions?.[0].prix_unitaire).toBeNull();
   });
+  it("requires a customer and one explicit index choice for customer consumables",()=>{
+    const base={designation:"Carton",article_category:"achat",article_categories:["consommable"],family_code:"CONS"};
+    const choice={client_id:"901",reference:"A",indice:null,sans_indice:true};
+    const valid=(change:Record<string, unknown>,category="consommable")=>createArticleSchema.safeParse({
+      body:{...base,article_categories:[category],customer_part:{...choice,...change}},
+    }).success;
+    expect(valid({})).toBe(true);
+    expect(valid({client_id:""})).toBe(false);
+    expect(valid({reference:"  "})).toBe(false);
+    expect(valid({indice:"B"})).toBe(false);
+    expect(valid({sans_indice:false})).toBe(false);
+    expect(valid({indice:"B",sans_indice:false})).toBe(true);
+    expect(valid({}, "visserie")).toBe(false);
+  })
   it("does not silently change a supplier quality policy or pricing basis on an article edit",()=>{
     const patch=articleSupplierConditionSchema.parse({supplier_id:supplier,prix_unitaire:2});
     expect(patch).not.toHaveProperty("requiert_controle_reception");

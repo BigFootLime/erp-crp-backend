@@ -14,7 +14,7 @@ export type MaterialLot={
   id:string; batchId:string; articleId:string; code:string; unit:string|null; quality:string;
   available:number; receivedAt:string; stockScope?:string|null; grade:string|null; condition:string|null;
   ownerClientId:string|null; dimensions:Record<string,number>; certificates:string[];
-  manualVerified:boolean;
+  manualVerified:boolean; oldCustomerOpening?:boolean;
   stockLevelId?:string;levelAvailable?:number;
   qualityAvailable?:number;qualityBlocks?:string[];
   barInventory?:MaterialBarCoverage;
@@ -74,7 +74,9 @@ export function lotCompatibility(need:MaterialNeed,lot:MaterialLot):string[]{
   for(const [dimension,value] of Object.entries(need.requirements.dimensions))if(!Number.isFinite(lot.dimensions[dimension])||lot.dimensions[dimension]<value)
     reasons.push(`Dimension ${dimension} insuffisante ou non vérifiée.`);
   for(const certificate of need.requirements.certificates)if(!lot.certificates.some(c=>normalized(c)===normalized(certificate)))reasons.push(`Certificat ${certificate} manquant.`);
-  if(need.requirements.manualChecks.length&&!lot.manualVerified)reasons.push("Exigences particulières à vérifier explicitement.");
+  const customerOpening = lot.oldCustomerOpening && lot.stockScope === "OLD" && !!lot.ownerClientId
+    && lot.ownerClientId === need.requirements.ownerClientId;
+  if(need.requirements.manualChecks.length&&!lot.manualVerified&&!customerOpening)reasons.push("Exigences particulières à vérifier explicitement.");
   return reasons;
 }
 export function materialBalance(need:MaterialNeed){

@@ -300,6 +300,8 @@ describe.skipIf(!isolated)(
         await pool.query("UPDATE public.commande_ligne SET quantite=40 WHERE id=$1", [line]);
         await pool.query("UPDATE public.commande_ligne_affaire_allocation SET qty_ordered=40,qty_to_produce=40 WHERE commande_ligne_id=$1", [line]);
         await pool.query("UPDATE public.ordres_fabrication SET commande_id=$2,commande_ligne_id=$3,affaire_id=$4 WHERE id=$1", [deviationOfId,order,line,affair]);
+        const preparable = () => repoListDeliveryAffairs({ ...scope, q: "", state: "ALL", preparable: "1", pageSize: 1 });
+        expect(await preparable()).toMatchObject({total:1,items:[{available_qty:1, remaining_qty:40}]});
         const partial = async () => (await repoListDeliveryAffairs({ ...scope, q: "", state: "ALL" })).items[0];
         for (const state of ["PARTIALLY_AVAILABLE", "WAITING_STOCK"]) {
           await pool.query("UPDATE public.affaire SET delivery_readiness_state=$2 WHERE id=$1", [affair, state]);
@@ -329,6 +331,7 @@ describe.skipIf(!isolated)(
         await pool.query("UPDATE public.emplacements SET allow_outbound=false WHERE location_id=$1", [locationIds.get("DELIVERY")]);
         try {
           expect(await partial()).toMatchObject({ can_prepare: false, reserved_qty: 1, available_qty: 0, preparable_reservation_ids: [] });
+          expect(await preparable()).toMatchObject({ total:0, items:[] });
           expect((await repoListPreparationCart(scope)).total).toBe(0);
         } finally {
           await pool.query("UPDATE public.emplacements SET allow_outbound=true WHERE location_id=$1", [locationIds.get("DELIVERY")]);
@@ -508,6 +511,46 @@ describe.skipIf(!isolated)(
       await seedWorkbenchStock({...f,code:f.code+'-LAM'},35,'LIBERE',{articleId:primary,stockUnit:'kg',warehouseCode:'NEW-MP',technicalVersionId:null})
       expect((await read()).needs[0]).toMatchObject({articleId:alternative,reserved:configured.needs[0].required})
     })
+    it("reserves only an eligible OLD customer opening without manufacturing quality evidence", async () => {
+      const fixture = await seedProductionWorkbenchFixture();
+      await pool.query("UPDATE public.pieces_techniques_operations SET type_operation='DECOUPE',designation='Découpe' WHERE gamme_id=$1",[fixture.gamme])
+      await prepareFixture(fixture);
+      const [ofId, otherOfId] = fixture.ids;
+      const material = await getOfMaterial(ofId);
+      if (!material.enabled) throw new Error("Le parcours matière doit être activé.");
+      const need = material.needs[0];
+      if (!need.articleId || !material.clientId) throw new Error("La matière et son client sont requis.");
+      const key = (version: string) => ({ expectedVersion: version, idempotencyKey: randomUUID() });
+      const configured = await configureOfMaterial(ofId, need.key, {
+        ...key(material.version), configuration: {
+          operationId: material.operations[0].id,
+          requirements: { grade: null, condition: null, ownerClientId: material.clientId, dimensions: {}, certificates: [], manualChecks: ["Vérification qualité"] },
+          supplyMode: "CUSTOMER", allowPartial: false, supplierId: null, destinationId: null,
+          debitRule: { form: "UNIT", stockUnit: "kg", unitsPerBlank: 1, kerfPerBlank: 0, yieldValidated: true },
+        },
+      }, fixture.audit);
+      const {repoCreateHistoricalImport} = await import("../../stock/repository/stock-historical-openings.repository");
+      const open = (status: "LIBERE" | "QUARANTAINE") => repoCreateHistoricalImport({
+        kind:"MP", article_id:need.articleId!, quantity:configured.needs[0].required, unite:"kg",
+        traceability:{no_certificate:true,no_heat_number:true}, lot_number:randomUUID(),
+        historical_shelf:"OLD-TEST", historical_lot_status:status, owner_client_id:material.clientId!,
+      },fixture.audit,randomUUID());
+      const accepted = await open("LIBERE");
+      const quarantined = await open("QUARANTAINE");
+      const preview = await getOfMaterial(ofId);
+      if (!preview.enabled) throw new Error("Missing coverage");
+      const expected = preview.needs[0].candidates.find(c=>c.lot.id===accepted.lot_id);
+      const blocked = preview.needs[0].candidates.find(c=>c.lot.id===quarantined.lot_id);
+      expect(blocked?.reasons.length).toBeGreaterThan(0);
+      expect(blocked?.lot.oldCustomerOpening).not.toBe(true);
+      expect(expected?.lot.oldCustomerOpening).toBe(true);
+      expect(expected?.reasons).toEqual([]);
+      const command = {...key(preview.version), selections: [{needKey:need.key,batchId:expected!.lot.batchId,quantity:preview.needs[0].required}], futureSelections:[]};
+      const result = await confirmOfMaterial(ofId,command,fixture.audit,false);
+      expect(result.coverage.needs[0].reserved).toBe(preview.needs[0].required);
+      expect((await pool.query("SELECT 1 FROM public.quality_control WHERE lot_id=$1",[accepted.lot_id])).rowCount).toBe(0);
+    });
+
     it("reserves released customer material from a call exactly once", async () => {
       const fixture = await seedProductionWorkbenchFixture();
       await pool.query("UPDATE public.pieces_techniques_operations SET type_operation='DECOUPE',designation='Découpe' WHERE gamme_id=$1",[fixture.gamme])
