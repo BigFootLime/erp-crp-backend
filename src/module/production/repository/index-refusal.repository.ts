@@ -1,3 +1,4 @@
+import { relabelIndex } from "./index-relabel.repository";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
@@ -24,11 +25,11 @@ export async function repoRefuseIndex(id: number, input: IndexRefusal, audit: Au
   // The endpoint also requires the OF quality decision capability. Access to
   // Production alone cannot confer Stock posting or lot quality permissions.
   if (!canRefuseIndex(audit.user_role))
-    throw new HttpError(403, "STOCK_FORBIDDEN", "La mise en prison exige les droits de transfert et de décision qualité.");
+    throw new HttpError(403, "STOCK_FORBIDDEN", "Le transfert exige les droits de transfert et de décision qualité.");
   await withRealtimeOutboxTransaction(await pool.connect(), async tx => {
     await lockStockLaneTopology(tx);
     const command = await beginStockCommand(tx, {audit, command_type:"LOT_QUALITY_CHANGE",
-      idempotency_key: "index-refusal:"+input.idempotency_key, request_payload: {id, input}});
+      idempotency_key: (input.disposition==="DIRECT"?"index-direct:":"index-refusal:")+input.idempotency_key, request_payload: {id, input}});
     if (command.existing) return;
     const of = await loadPreparationOrder(tx, id, true);
     assertPreparationMutable(of, input.expected_updated_at);
@@ -38,11 +39,12 @@ export async function repoRefuseIndex(id: number, input: IndexRefusal, audit: Au
     if (!old || old.same_index !== false || !["OBSOLETE","APPLICABLE"].includes(old.status)) changed();
     const positions: Position[] = old.lots;
     const expected = new Map(input.batches.map(b=>[b.id,b.quantity]));
-    const targets = new Map(input.destinations.map(d=>[d.warehouse_id,String(d.emplacement_id)]));
+    const addresses=input.disposition==="REFUSAL"?input.destinations:[];
+    const targets = new Map(addresses.map(d=>[d.warehouse_id,String(d.emplacement_id)]));
     const warehouses = [...new Set(positions.map(b=>b.warehouse_id))];
     if (!positions.length || expected.size !== input.batches.length || expected.size !== positions.length ||
-        targets.size !== input.destinations.length || targets.size !== warehouses.length) changed();
-    const destinations = await readIndexDestinations(tx, warehouses, true);
+        (input.disposition==="REFUSAL" && (targets.size !== addresses.length || targets.size !== warehouses.length))) changed();
+    const destinations = input.disposition==="REFUSAL" ? await readIndexDestinations(tx, warehouses, true) : [];
     const lots = await tx.query<{id:string; updated_at:string}>(`
       SELECT id,updated_at::text FROM public.lots
       WHERE article_id=$1 AND piece_technique_version_id=$2 ORDER BY id FOR UPDATE`, [old.article_id, old.version_id]);
@@ -65,6 +67,18 @@ export async function repoRefuseIndex(id: number, input: IndexRefusal, audit: Au
       if (!pos || !row.src || row.level_id!==pos.level_id || row.lot_id!==pos.id ||
           pos.state!=="LIBERE" || pos.reserved!==0 || pos.quantity!==row.qty ||
           pos.available!==row.qty || row.qty!==expected.get(row.id)) changed();
+    }
+    if (input.disposition==="DIRECT") {
+      const maps=await relabelIndex(tx,{audit,source:old,target:{...of,version_id:of.version_id},positions:all.rows,
+        id,key:command.key,correlation:command.correlation_id,note:"Équivalence technique · "+of.numero+" · ancien indice "+old.indice+" · "+input.reason});
+      const result={from:old.version_id,to:of.version_id,maps,reason:input.reason,visa:audit.user_id};
+      await preparationAudit(tx,audit,id,"production.preparation.stock.relabel",result);
+      await completeStockCommand(tx,{audit,command,command_type:"LOT_QUALITY_CHANGE",
+        resource_type:"stock_movement",resource_id:maps[0].movements[0],result_payload:result});
+      return;
+    }
+    for (const row of all.rows) {
+      const pos=positions.find(p=>p.batch_id===row.id)!;
       const dst=destinations.find(d=>d.warehouse_id===pos.warehouse_id && d.id===targets.get(pos.warehouse_id));
       if (!dst || dst.id===row.src) changed();
       const key=command.key+":"+row.id;
@@ -72,7 +86,7 @@ export async function repoRefuseIndex(id: number, input: IndexRefusal, audit: Au
         source_document_id:String(id),reason_code:"CLIENT_REFUSAL",notes:note,idempotency_key:key+":create",
         lines:[{article_id:old.article_id,lot_id:pos.id,qty:row.qty,src_magasin_id:row.magasin,
           src_emplacement_id:Number(row.src),dst_magasin_id:dst.magasin_id,dst_emplacement_id:Number(dst.id)}]},
-        audit,{client:tx});
+        audit,{client:tx,trusted_source_flow:true});
       const posted=await repoPostMovement(draft.movement.id,{},audit,key+":post",tx);
       if (posted?.movement.status!=="POSTED") changed();
       movements.push(draft.movement.id);

@@ -175,7 +175,10 @@ export const indexRefusalSchema = z.object({
   destinations: z.array(z.object({warehouse_id: uuid, emplacement_id: z.number().int().positive().safe()}).strict()).min(1).max(100),
   batches: z.array(z.object({id:uuid,quantity:z.number().int().positive().safe()}).strict()).min(1).max(250),
 }).strict();
-export type IndexRefusal = z.infer<typeof indexRefusalSchema>;
+export const indexActionSchema = z.discriminatedUnion("disposition", [
+  indexRefusalSchema, indexRefusalSchema.omit({destinations:true}).extend({disposition:z.literal("DIRECT"),visa:z.literal(true)}).strict()
+]);
+export type IndexRefusal = z.infer<typeof indexActionSchema>;
 
 export const stockReuseSchema = z
   .object({

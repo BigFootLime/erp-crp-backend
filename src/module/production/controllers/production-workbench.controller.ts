@@ -13,7 +13,7 @@ import { svcGenerateInspectionTemplate } from '../services/production-workbench.
 import { svcProductionWorkbenchConfig } from "../services/production-workbench.service";
 import { z } from "zod";
 import { svcSynchronizePreparationChildren } from "../services/production-workbench.service";
-import { indexRefusalSchema, stockReuseSchema } from "../validators/production-workbench.validators";
+import { indexActionSchema, stockReuseSchema } from "../validators/production-workbench.validators";
 import { canRefuseIndex, svcRefuseIndex, svcReusePreparationStock } from "../services/production-workbench.service";
 import {
   programmingTaskSchema,
@@ -89,9 +89,9 @@ export const prepareOperationProgramming = asyncHandler(async (req,res) => {
     operationProgrammingSchema.parse(req.body),buildAuditContext(req))));
 });
 export const reusePreparationStock = asyncHandler(async (req, res) => {
-  if (req.body?.disposition === "REFUSAL") {
+  if (req.body?.disposition === "REFUSAL" || req.body?.disposition === "DIRECT") {
     const id = ofIdParamSchema.parse({params: req.params}).params.id;
-    const input = indexRefusalSchema.parse(req.body);
+    const input = indexActionSchema.parse(req.body);
     res.json(await presentPreparation(req, () => svcRefuseIndex(id, input, buildAuditContext(req))));
     return;
   }

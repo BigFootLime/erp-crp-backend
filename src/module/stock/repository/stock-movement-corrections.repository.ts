@@ -497,6 +497,8 @@ export async function repoPreviewMovementCompensation(
     [id]
   );
   const built = buildCompensatingMovementBody(detail, body);
+  if (["OF_INDEX_CHANGE","OF_INDEX_REFUSAL"].includes(detail.movement.source_document_type ?? ""))
+    throw new HttpError(409,"INDEX_MOVEMENT_LINKED","Cette opération fait partie d’une décision d’indice. Une compensation isolée est interdite.");
   if (detail.movement.source_document_type === "BON_LIVRAISON" && await customerReturnOwnsMovement(db, id))
     built.blockers.push(returnCompensationBlocker);
   if(await consumableWithdrawalOwnsMovement(db,id))built.blockers.push({code:'CONSUMABLE_WITHDRAWAL_CORRECTION_REQUIRED',message:'Ce mouvement est lié à un prélèvement OF. Sa correction doit rapprocher la sortie et la réservation consommée.'});
