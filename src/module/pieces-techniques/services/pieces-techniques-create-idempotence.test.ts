@@ -59,7 +59,8 @@ describe("#309 — service de création idempotente", () => {
       audit,
       "wizard-309-key-01",
       pieceTechniqueCreateRequestHash(body),
-      pieceTechniqueCreateCompatibleRequestHashes(body)
+      pieceTechniqueCreateCompatibleRequestHashes(body),
+      { createArticleDraft: false }
     );
   });
 

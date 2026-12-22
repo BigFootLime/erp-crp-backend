@@ -263,6 +263,11 @@ export type StockArticleListItem = {
   stock_managed: boolean;
   piece_technique_id: string | null;
   piece_code: string | null;
+  piece_status?: string | null;
+  technical_draft?: boolean;
+  joint_archive?: { id: string; previous: "ACTIVE" | "DRAFT" } | null;
+  creator_name?: string | null;
+  editor_name?: string | null;
   piece_designation: string | null;
   piece_client_code: string | null;
   piece_plan_reference: string | null;

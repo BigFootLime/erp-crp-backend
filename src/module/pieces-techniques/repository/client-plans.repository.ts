@@ -146,7 +146,17 @@ export async function checkPlanReview(tx:PoolClient,v:PieceTechniqueVersionRow) 
     WHERE l.entity_type='PIECE_TECHNIQUE_VERSION' AND l.entity_id=$1 AND l.link_role='PLAN_CLIENT'`,[v.id])
   if(!clean.rowCount) conflict("Importez et validez le plan client de cette version avant publication.")
   const state=await planBalance(tx,v.piece_technique_id,v.id)
-  if(state.definition.source_status!=="APPLICABLE"){
+  if (state.definition.source_status === "BROUILLON") {
+    // First publication after a client index change during preparation. A superseded
+    // draft, another open validation or an existing release requires a fresh review.
+    const candidates = await tx.query<{ id: string; statut: string }>(
+      `SELECT id, statut FROM public.piece_technique_versions
+       WHERE piece_technique_id=$1 AND statut IN ('APPLICABLE','EN_VALIDATION','BROUILLON')
+       ORDER BY (statut <> 'BROUILLON') DESC, created_at DESC, id DESC LIMIT 2`, [v.piece_technique_id])
+    const [target, source] = candidates.rows
+    if (!v.impact_interchangeabilite || target?.id !== v.id || source?.id !== state.definition.source_id ||
+        source?.statut !== "BROUILLON") conflict("La pièce a changé. Vérifiez le dernier indice avant publication.")
+  } else if(state.definition.source_status!=="APPLICABLE"){
     const latest=await tx.query("SELECT id FROM public.piece_technique_versions WHERE piece_technique_id=$1 AND statut IN ('APPLICABLE','OBSOLETE') ORDER BY (statut='APPLICABLE') DESC,created_at DESC,id DESC LIMIT 1",[v.piece_technique_id])
     if(state.definition.source_status!=="OBSOLETE" || latest.rows[0]?.id!==state.definition.source_id) conflict("Repartez du plan applicable.")
   }
