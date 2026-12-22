@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 // src/module/client/controllers/client.controller.ts
 import { Request, RequestHandler } from "express";
 import { HttpError } from "../../../utils/httpError";
@@ -135,7 +136,7 @@ export const getClientById: RequestHandler = async (req, res, next) => {
       res.status(404).json({ message: "Client not found" });
       return;
     }
-    res.json(row);
+    res.json({ ...row, ...await recordHistory(req,"clients",routeParam(req, "id")) });
   } catch (e) {
     next(e);
   }

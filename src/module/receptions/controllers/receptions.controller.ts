@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import type { Request, RequestHandler, Response } from "express"
 import { requireTreatmentReturnAccess } from "./receipt-processing.controller"
 
@@ -155,6 +156,7 @@ export const getReception: RequestHandler = async (req, res, next) => {
     const lines = req.query.include_service_receipts === "1" ? out.lines : out.lines.filter(line => line.article_id !== null)
     res.json({
       ...out,
+      ...await recordHistory(req,"receptions_fournisseurs",id),
       lines: req.terminal ? lines.map(line => line.processing?.operatorControl
         ? { ...line, processing: { ...line.processing, operatorControl: undefined } }
         : line) : lines,

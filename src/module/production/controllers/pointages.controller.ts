@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import type { Request } from "express";
 
 import { asyncHandler } from "../../../utils/asyncHandler";
@@ -71,7 +72,7 @@ export const getPointage = asyncHandler(async (req, res) => {
     res.status(404).json({ error: "Not found" });
     return;
   }
-  res.json(out);
+  res.json({ ...out, ...await recordHistory(req,"production_pointages",id) });
 });
 
 export const createPointageManual = asyncHandler(async (req, res) => {

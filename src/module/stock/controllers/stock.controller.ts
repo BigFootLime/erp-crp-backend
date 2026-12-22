@@ -1,3 +1,4 @@
+import { recordHistory } from "../../../shared/provenance/record-history";
 import { canDeletePieceTechnique } from "../../pieces-techniques/pieces-techniques.permissions";
 import type { Request, RequestHandler, Response } from "express";
 import { articleReconfigurationSchema } from "../validators/article-reconfiguration.validators";
@@ -247,7 +248,7 @@ export const getStockInventorySession: RequestHandler = async (req, res, next) =
       res.status(404).json({ error: "Not found" });
       return;
     }
-    res.json(out);
+    res.json({ ...out, ...await recordHistory(req,"stock_inventory_sessions",id) });
   } catch (err) {
     next(err);
   }
@@ -1185,7 +1186,7 @@ export const getStockMovement: RequestHandler = async (req, res, next) => {
       res.status(404).json({ error: "Not found" });
       return;
     }
-    res.json(out);
+    res.json({ ...out, ...await recordHistory(req,"stock_movements",id) });
   } catch (err) {
     next(err);
   }
