@@ -1,4 +1,6 @@
 import type { DebitRule, MaterialRequirements } from './of-material';
+import { canonicalizeStockUnitCode } from "../../../shared/stock-unit";
+import { isMachiningOperation } from "./machining-group";
 export type MaterialArticleDefaults = {
     traceability?: import("../../stock/validators/traceability").MaterialTraceability | null;
     active_material?: boolean;
@@ -52,6 +54,26 @@ export function frozenCuttingOperations(
     return operations.filter(op => op.status !== 'CANCELLED' && phases.get(String(op.phase)) === 'DECOUPE')
         .map(op => ({ id: op.id, phase: op.phase, sourceId: byId.get(op.id) ?? null }));
 }
+
+export function firstMachiningOperationForPrecutStock<T extends { id: string; phase: number; status: string }>(
+    operations: readonly T[],
+    frozen: unknown,
+): T | undefined {
+    if (!Array.isArray(frozen) || frozen.some(operation => operation?.type_operation === "DECOUPE")) return;
+    const active = operations.filter(operation => operation.status !== "CANCELLED");
+    const firstPhase = Math.min(...active.map(operation => operation.phase));
+    const candidates = active.filter(operation => operation.phase === firstPhase);
+    const definitions = frozen.filter(operation => String(operation?.phase) === String(firstPhase));
+    if (candidates.length === 1 && definitions.length === 1 && isMachiningOperation(definitions[0].type_operation)) {
+        return candidates[0];
+    }
+}
+
+export function isPrecutUnitRule(rule: DebitRule | null | undefined): boolean {
+    return rule?.form === "UNIT" && canonicalizeStockUnitCode(rule.stockUnit) === "u"
+        && rule.unitsPerBlank === 1 && rule.kerfPerBlank === 0 && (rule.piecesPerBlank ?? 1) === 1;
+}
+
 /** Suggestions do not constitute reviewed technical or quality evidence. */
 export function proposeMaterialConfiguration(purchase: MaterialPurchaseDefaults, article: MaterialArticleDefaults | undefined, operations: Array<{
     id: string;

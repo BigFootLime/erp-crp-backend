@@ -25,7 +25,7 @@ import {assertMaterialOriginLimit,missingPhysicalMaterial} from '../domain/of-ma
 import {materialPurchasePreparations} from '../domain/purchase-preparation';
 import {readPurchasePreparationsTx,savePurchasePreparationsTx} from './purchase-preparation.repository';
 import {fetchFournisseurMini,assertFournisseurCommandable} from '../../commande-fournisseur/repository/commande-fournisseur.repository';
-import {frozenCuttingOperations,proposeMaterialConfiguration} from '../domain/material-configuration-proposal';
+import {firstMachiningOperationForPrecutStock,frozenCuttingOperations,isPrecutUnitRule,proposeMaterialConfiguration} from '../domain/material-configuration-proposal';
 import {readMaterialConfigurationDefaults} from './material-configuration-defaults.repository';
 import {readWipMaterialOpeningProjectionTx} from '../wip-material-opening/wip-material-opening.repository';
 import {effectivePreparationVersionSql} from './effective-preparation-version.sql';
@@ -134,6 +134,7 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     ? frozenCuttingOperations(dossier.operations,defaults.operations,of.frozen_operations)
     : draftOperations.filter(op=>op.type_operation==='DECOUPE');
   const cuttingOperationIds=cuttingOperations.map(op=>op.id);
+  const firstMachining = of.hash ? firstMachiningOperationForPrecutStock(dossier.operations, of.frozen_operations) : undefined;
   const articles=defaults.articles;
   const lots=(await tx.query<Candidate>(`SELECT l.id::text,b.id::text AS "batchId",l.article_id::text AS "articleId",l.lot_code AS code,a.unite AS unit,l.lot_status AS quality,
     GREATEST(0,LEAST(b.qty_total-b.qty_reserved-b.qty_depreciated,s.qty_total-s.qty_reserved-s.qty_depreciated))::float8 AS available,s.id::text AS "stockLevelId",GREATEST(0,s.qty_total-s.qty_reserved-s.qty_depreciated)::float8 AS "levelAvailable",
@@ -220,7 +221,12 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     const p=articleId===primary.article_id?primary:{...primary,article_id:articleId,fournisseur_id:null,pu_achat:null,designation:undefined,nom:undefined};
     const row=saved.find(n=>n.source_ref===p.id&&n.technical_version_id===of.revision&&!n.superseded_at);
     const article=articles.find(a=>a.id===p.article_id);
-    const configurationProposal=proposeMaterialConfiguration(p,article,cuttingOperations,of.client_id);
+    const proposal=proposeMaterialConfiguration(p,article,cuttingOperations,of.client_id);
+    const precutOperationId = firstMachining && !article?.source_bar_length_mm && isPrecutUnitRule(proposal.debitRule)
+      ? firstMachining.id : null;
+    const configurationProposal = precutOperationId
+      ? {...proposal, operationId: precutOperationId, sources: [...proposal.sources, "Bruts unitaires déjà découpés"]}
+      : proposal;
     const proposed=(previewConfiguration||alternatives.length>0)&&!row&&(configurationProposal.operationId||previewConfiguration==='launch-quantity'||alternatives.length>0)&&configurationProposal.debitRule?.form!=='SHEET'?configurationProposal:null;
     const requirements=row?.requirements??proposed?.requirements??emptyRequirements();
     const debitRule=row?.debit_rule??proposed?.debitRule??null;
@@ -254,8 +260,9 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     if(!operation)blockers.push(cuttingOperationIds.length
       ?"Choisir l’opération de découpe qui consomme la matière."
       :"Aucune opération de type Découpe. Vérifier la gamme puis revalider le dossier de l’OF.");
-    else if(row&&consumed===0&&!cuttingOperationIds.includes(operation.id))
-      blockers.push("Rattacher la matière à une opération de type Découpe dans la définition matière de l’OF.");
+    else if(row&&consumed===0&&!cuttingOperationIds.includes(operation.id)&&
+      !(operation.id===precutOperationId&&isPrecutUnitRule(row.debit_rule)))
+      blockers.push("Rattacher la matière à la phase de découpe ou confirmer le brut prédécoupé sur la première phase d’usinage.");
     if(!need.articleId)blockers.push("Renseigner l’article matière dans la définition technique.");
     if(!need.unit||need.unit.toUpperCase()!==article?.unite?.toUpperCase())blockers.push("Compléter l’unité de stock et la règle de conversion.");
     if(expected.some(p=>p.unite?.trim().toUpperCase()!==need.unit?.trim().toUpperCase()))blockers.push("Vérifier la conversion des approvisionnements déjà affectés à ce besoin.");
@@ -275,7 +282,7 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
       debitRule,reviewed:!!row?.specification_reviewed_at,supplierId,destinationId:currentChoice?currentChoice.destinationId??null:row?.destination_id??null,
       catalog,price,currency:catalog?.devise??"EUR",blockers,reservations:attached,promises:expected,
       sourceBarLengthMm:article?.source_bar_length_mm??null,
-      configurationProposal,
+      configurationProposal, precutOperationId,
       cutting:cuttingForPurchase(p,dossier.quantity),
       rowVersion:row?.row_version??null,consumptionAdjustment,openingConsumed,shortfallAccepted,
       consumptionOrigins:openingConsumed>0?["CUTOVER_OPENING" as const]:[]};
@@ -414,8 +421,9 @@ export async function configureOfMaterial(ofId:number,sourceRef:string,body:{exp
     const hasDebit=need.consumed>0||current.debits.some(d=>d.sources.some((s:{reservationId:string})=>need.reservations.some(r=>r.id===s.reservationId)));
     if(hasDebit&&need.id&&(c.operationId!==need.operationId||materialPropertiesFingerprint(c.debitRule)!==materialPropertiesFingerprint(need.debitRule)||c.supplyMode!==need.supplyMode||materialPropertiesFingerprint(c.requirements)!==materialPropertiesFingerprint(need.requirements)))
       throw new HttpError(409,'MATERIAL_DEBIT_DEFINITION_FROZEN','Un débit est déjà tracé : son opération, sa conversion, ses exigences et son origine sont conservées. Faites traiter la modification des pièces déjà fabriquées par les méthodes et la qualité.');
-    if(!current.cuttingOperationIds.includes(c.operationId)&&!(hasDebit&&need.id&&c.operationId===need.operationId))
-      throw new HttpError(422,'MATERIAL_CUTTING_OPERATION_REQUIRED','Choisissez une opération de type Découpe dans la gamme validée de cet OF.');
+    const confirmedPrecut = c.operationId === need.precutOperationId && isPrecutUnitRule(c.debitRule);
+    if(!current.cuttingOperationIds.includes(c.operationId)&&!confirmedPrecut&&!(hasDebit&&need.id&&c.operationId===need.operationId))
+      throw new HttpError(422,'MATERIAL_CUTTING_OPERATION_REQUIRED','Choisissez une phase Découpe ou une première phase d’usinage compatible avec des bruts prédécoupés unitaires.');
     if(current.customerCalls.some(call=>call.need_id===need.id&&call.status!=='CANCELLED')&&(c.supplyMode!=='CUSTOMER'||c.requirements.ownerClientId!==need.requirements.ownerClientId))
       throw new HttpError(409,'CUSTOMER_MATERIAL_CALL_ACTIVE','Un appel client existe : conservez son propriétaire et son origine, ou annulez l’appel non réceptionné avant de modifier la fourniture.');
     if(c.supplyMode==="CUSTOMER"&&(!current.clientId||c.requirements.ownerClientId!==current.clientId))throw new HttpError(422,"MATERIAL_OWNER_REQUIRED","La matière fournie par le client doit conserver ce client propriétaire.");

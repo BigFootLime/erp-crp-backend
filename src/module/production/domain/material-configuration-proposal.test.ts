@@ -1,8 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { materialRequirementForPieces } from "./of-material";
-import { frozenCuttingOperations, proposeMaterialConfiguration } from "./material-configuration-proposal";
+import { firstMachiningOperationForPrecutStock, frozenCuttingOperations, isPrecutUnitRule, proposeMaterialConfiguration } from "./material-configuration-proposal";
 
 describe("material cutting proposal", () => {
+  it("réserve les bruts prédécoupés sur le premier usinage de la gamme figée", () => {
+    const first = { id: "fraiser", phase: 10, status: "TODO" };
+    const last = { id: "reprendre", phase: 20, status: "TODO" };
+    const frozen = [{ phase: 20, type_operation: "REPRISE" }, { phase: "10", type_operation: "FRAISAGE" }];
+
+    expect(firstMachiningOperationForPrecutStock([last, first], frozen)).toEqual(first);
+    expect(firstMachiningOperationForPrecutStock([last, first], [...frozen, { phase: 30, type_operation: "DECOUPE" }])).toBeUndefined();
+    expect(firstMachiningOperationForPrecutStock([last, first], [...frozen, { phase: 10, type_operation: "CONTROLE" }])).toBeUndefined();
+    expect(firstMachiningOperationForPrecutStock([last, first], [{ phase: 10, type_operation: "CONTROLE" }, frozen[0]])).toBeUndefined();
+    expect(firstMachiningOperationForPrecutStock([last, first], null)).toBeUndefined();
+  });
+
+  it("limite le cas prédécoupé aux bruts gérés à la pièce sans perte de débit", () => {
+    const unit = { form: "UNIT", stockUnit: "PCE", unitsPerBlank: 1, kerfPerBlank: 0, yieldValidated: true } as const;
+    expect(isPrecutUnitRule(unit)).toBe(true);
+    expect(isPrecutUnitRule({ ...unit, stockUnit: "mm" })).toBe(false);
+    expect(isPrecutUnitRule({ ...unit, form: "BAR" })).toBe(false);
+    expect(isPrecutUnitRule({ ...unit, kerfPerBlank: 2 })).toBe(false);
+    expect(isPrecutUnitRule({ ...unit, unitsPerBlank: 0.5 })).toBe(false);
+    expect(isPrecutUnitRule({ ...unit, piecesPerBlank: 2 })).toBe(false);
+  });
   it("ne propose que les phases de découpe de la révision figée et conserve le rattachement valide", () => {
     const operations = [10,20,30,40,50].map(phase => ({id:String(phase),phase,status:phase===40?"CANCELLED":"TODO"}));
     const cuts = frozenCuttingOperations(operations,operations.map(op=>({id:op.id,sourceId:"pt-"+op.id})),[
