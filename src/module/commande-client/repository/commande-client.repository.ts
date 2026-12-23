@@ -4647,7 +4647,8 @@ async function computeCommandeStockAnalysis(db: PoolClient, params: {
       status: requestedQty > 0 ? "NONE" as const : "FULL" as const,
     };
 
-    const assemblyPlan = params.assembly_feature_enabled && r.article_id && r.piece_technique_id && allocation.shortage_qty > 0
+    const makeToOrderAssembly = r.manufacturing_mode === "ASSEMBLY" && r.assembly_supply_strategy === "MAKE_TO_ORDER";
+    const assemblyPlan = (makeToOrderAssembly || params.assembly_feature_enabled) && r.article_id && r.piece_technique_id && allocation.shortage_qty > 0
       ? await planAssemblyRequirements(db, {
           root_article_id: r.article_id,
           root_piece_technique_id: r.piece_technique_id,

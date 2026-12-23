@@ -272,7 +272,7 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
     const cut = ready.operations.find(o=>o.id===f.operation)!;
     expect(cut.availableQuantity).toBe(0);
     if (good === 38) {
-      expect(cut.blockers.map(b=>b.code)).toContain("FULL_MATERIAL_REQUIRED");
+      expect(cut.blockers.map(b=>b.code)).toContain("QUANTITY_UNAVAILABLE");
       return;
     }
     expect(cut.blockers.map(b=>b.code)).toEqual(["QUANTITY_COMPLETE"]);
@@ -311,7 +311,7 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
       .rejects.toMatchObject({ code: "MATERIAL_OF_CLOSED" });
   }, 45_000);
 
-  it("refuse de démarrer avec seulement trois bruts sur quatre réservés", async () => {
+  it("exige la confirmation du débit partiel avant de démarrer sur trois bruts réservés", async () => {
     const { f, request } = await prepare(140, 35, 4);
     request.selections[0].quantity = 3 * blankLength;
     const partial = await confirmOfMaterial(f.ofId, request, audit, false);
@@ -319,11 +319,18 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
     await transaction(pool, tx => confirmOfScheduleTx(tx, f.ofId, actor), true);
     const ready = await readOperationReadinessTx(pool, f.ofId);
     const cut = ready.operations.find(o => o.id === f.operation)!;
-    expect(cut).toMatchObject({ targetQuantity: 4, availableQuantity: 3, canStart: false });
-    expect(cut.blockers.map(b => b.code)).toContain("FULL_MATERIAL_REQUIRED");
+    expect(cut).toMatchObject({ targetQuantity: 4, availableQuantity: 3, canStart: true });
+    expect(cut.warnings).toEqual(expect.arrayContaining([expect.objectContaining({ code: "BLANK_SHORTFALL" })]));
     await expect(repoStartExecution({ body: { of_id: f.ofId, operation_id: f.operation, activity_code: "PRODUCTION" },
       operatorUserId: actor, idempotencyKey: randomUUID(), audit, source: "ADAPTER" }))
-      .rejects.toMatchObject({ code: "OPERATION_NOT_READY" });
+      .rejects.toMatchObject({ code: "OPERATION_WARNINGS_REQUIRED" });
+    const execution = await repoStartExecution({
+      body: { of_id: f.ofId, operation_id: f.operation, activity_code: "PRODUCTION",
+        expected_readiness_version: ready.version, acknowledged_warning_codes: cut.warnings.map(warning => warning.code) },
+      operatorUserId: actor, idempotencyKey: randomUUID(), audit, source: "ADAPTER",
+    });
+    expect(execution.id).toBeTruthy();
+    expect((await readMaterialTx(pool, f.ofId)).needs[0]).toMatchObject({ reserved: 3000, consumed: 0, missing: 1000 });
   }, 45_000);
 
   it("pointe plusieurs OF, refuse un doublon et reprend une découpe terminée sans déclaration", async () => {

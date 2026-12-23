@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.8 · 23 décembre 2026
+
+- Les ensembles fabriqués à la commande créent les besoins de leurs sous-OF. Les composants conformes sont affectés à l’assemblage parent et son dossier peut être validé avec le droit de visa technique.
+
 ## 3.0.7 · 23 décembre 2026
 
 - Un brut prédécoupé géré à la pièce peut être réservé sur la première phase d’usinage d’une gamme figée sans découpe. La réservation conserve le lot et les contrôles de disponibilité et de conformité.
