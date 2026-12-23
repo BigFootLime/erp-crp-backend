@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.7 · 23 décembre 2026
+
+- Un brut prédécoupé géré à la pièce peut être réservé sur la première phase d’usinage d’une gamme figée sans découpe. La réservation conserve le lot et les contrôles de disponibilité et de conformité.
+
 ## 2.1.100 · 22 décembre 2026
 
 - Demande de matière client avec historique des envois. Rapprochement des pièces confiées, des pertes et des retours isolés en sous-traitance. Tolérance de démarrage et profil des lots client OLD.

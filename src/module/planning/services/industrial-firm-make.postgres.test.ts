@@ -202,6 +202,13 @@ describe.skipIf(!isolated)("firm demand to technically validated OF", () => {
       configuration: { operationId: operation.id, requirements: { grade: null, condition: null, ownerClientId: null, dimensions: {}, certificates: [], manualChecks: [] }, supplyMode: "PURCHASE", supplierId: null, destinationId: null, allowPartial: false, debitRule: { form: "UNIT", stockUnit: "PCE", unitsPerBlank: 1, kerfPerBlank: 0, yieldValidated: true } },
     });
     expect(reserved.material_required).toBe(true);
+    const held = await pool.query(
+      `SELECT r.qty_reserved::float8 AS quantity, r.stock_batch_id::text AS batch, n.operation_id::text AS operation
+       FROM public.stock_reservations r JOIN public.of_material_needs n ON n.id=r.material_need_id
+       WHERE r.of_id=$1 AND r.status='ACTIVE' AND n.superseded_at IS NULL`,
+      [ofId],
+    );
+    expect(held.rows).toEqual([{ quantity: launchQuantity, batch: materialStock.batch, operation: operation.id }]);
     const placement = ready.result.placements.find((item: { article_id: string; requested: string; operations: unknown[] }) => item.article_id === article && item.requested === due)!;
     expect(placement.operations).toMatchObject([{phase:10},{phase:20,resource:"machine:"+finishingMachine}]);
     expect(placement.operations[0].resource).not.toBe(placement.operations[1].resource);
