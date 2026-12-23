@@ -12,6 +12,8 @@ import {savePurchasePreparationsTx} from './purchase-preparation.repository';
 
 export async function reserveMaterialSelectionTx(tx:PoolClient,ofId:number,number:string,need:Awaited<ReturnType<typeof readMaterialTx>>['needs'][number],
   lot:Candidate,selectionQuantity:number,key:string,audit:AuditContext){
+  if(need.precutOperationId && need.operationId===need.precutOperationId && !Number.isInteger(selectionQuantity))
+    throw new HttpError(422,'MATERIAL_PRECUT_WHOLE_UNITS','Réservez un nombre entier de bruts prédécoupés.');
   const step=barBlankStep(need);
   const physical=step&&need.barInventories?physicalMaterialSelection(need,lot.batchId,selectionQuantity):undefined;
   if(physical&&physical.quantity!==selectionQuantity)throw new HttpError(409,'MATERIAL_FRAGMENTED_SELECTION','Actualisez les longueurs proposées sur les barres physiques.');
@@ -50,10 +52,12 @@ export async function confirmOfMaterial(ofId:number,body:MaterialConfirmation,au
       const futureSelections=body.futureSelections.filter(s=>s.needKey===need.key);
       let futureTotal=quantity(futureSelections.reduce((sum,s)=>sum+s.quantity,0));
       const missing=materialBalance(need).missing,step=barBlankStep(need)/1000;
+      const precut = !!need.precutOperationId && need.operationId === need.precutOperationId;
       if(body.automaticFutureAllocation){
         for(const source of need.futureSupplies){
           if(!source.automatic||!eligibleFutureIds.has(source.id)||futureSelections.some(selection=>selection.lineId===source.id))continue;
-          const assigned=quantity(Math.min(missing-total-futureTotal,source.available));
+          const available=Math.min(missing-total-futureTotal,source.available);
+          const assigned=precut ? Math.floor(available) : quantity(available);
           if(assigned<=0)continue;
           futureSelections.push({needKey:need.key,lineId:source.id,quantity:assigned,requirementsReviewed:true});
           futureTotal=quantity(futureTotal+assigned);
@@ -66,6 +70,8 @@ export async function confirmOfMaterial(ofId:number,body:MaterialConfirmation,au
         return gain<=0||materialSelectionCoverage(need,[{...s,quantity:quantity(Math.max(0,s.quantity-.001))}])===gain;
       }))throw new HttpError(409,'MATERIAL_FRAGMENTED_SELECTION','Réservez les longueurs proposées pour obtenir des bruts entiers sur chaque lot.');
       for(const selection of futureSelections){
+        if(precut && !Number.isInteger(selection.quantity))
+          throw new HttpError(422,'MATERIAL_PRECUT_WHOLE_UNITS','Affectez un nombre entier de bruts prédécoupés.');
         const candidate=need.futureSupplies.find(s=>s.id===selection.lineId);
         if(!selection.requirementsReviewed||!candidate||candidate.reasons.length||selection.quantity>candidate.available)
           throw new HttpError(409,'MATERIAL_FUTURE_SUPPLY_CHANGED','L’approvisionnement attendu n’est plus compatible ou disponible. Relisez la proposition.');
