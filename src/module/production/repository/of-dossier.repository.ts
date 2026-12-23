@@ -10,14 +10,23 @@ import {readForecastState} from '../../planning/repository/planning-forecast.rep
 import {earliestReplenishmentTarget,readReplenishmentPlanningTargets} from '../../planning/repository/planning-replenishment-targets.repository';
 import { pendingOfDocumentReview, readCurrentOfDocuments } from "./of-dossier-documents.repository";
 import { COMMITTED_OPERATION_JOINS } from "./of-operation-progress.sql";
+import { assemblySnapshotSql } from "./assembly-output.repository";
 
 export type DossierDb=Pick<PoolClient,"query">;
 export async function materialWorkflowEnabled(tx:DossierDb=pool) {
   return (await tx.query<{enabled:boolean}>("SELECT enabled FROM public.app_feature_flags WHERE key='PRODUCTION_MATERIAL_WORKFLOW'")).rows[0]?.enabled===true;
 }
+async function dossierWorkflow(tx: DossierDb, id: number) {
+  const material = await materialWorkflowEnabled(tx);
+  const assembly = !material && (await tx.query<{ assembly: boolean }>(
+    `SELECT ${assemblySnapshotSql("o")} AS assembly FROM public.ordres_fabrication o WHERE o.id=$1`, [id],
+  )).rows[0]?.assembly === true;
+  return { material, assembly };
+}
 export async function readOfDossierTx(tx:DossierDb,id:number) {
   const row=(await tx.query(`SELECT o.id::bigint::int,o.statut::text AS status,o.technical_readiness,o.technical_snapshot_sha256,
     o.piece_technique_version_id::text,o.quantite_lancee::float8,o.updated_at::text,o.numero,
+    ${assemblySnapshotSql("o")} AS assembly_dossier,
     CASE WHEN cc.order_type='INTERNE' THEN NULL ELSE cl.delai_client::text END AS customer_due,
     CASE WHEN cc.order_type='INTERNE' THEN COALESCE(cl.delai_interne,cl.delai_client)::text ELSE cl.delai_interne::text END AS internal_due,o.date_lancement_reelle::text,o.date_fin_reelle::text,o.preparation_rules_version
     FROM public.ordres_fabrication o LEFT JOIN public.commande_client cc ON cc.id=o.commande_id
@@ -49,7 +58,7 @@ export async function readOfDossierTx(tx:DossierDb,id:number) {
   const internalDue=replenishmentTarget ? earliestReplenishmentTarget(row.internal_due,replenishmentTarget) : row.internal_due;
   const version=createHash("sha256").update(JSON.stringify([row.updated_at,dossier.sourceHash,operations.map(o=>[o.id,o.start,o.end,o.status]),validation])).digest("hex");
   const warnings = row.preparation_rules_version == null ? [] : (await evaluateOfPreparation(tx,id)).warnings;
-  return {enabled:true,ofId:id,number:row.numero,version,executionStatus:row.status,technicalReadiness:row.technical_readiness,
+  return {enabled:true,assemblyDossier:row.assembly_dossier===true,ofId:id,number:row.numero,version,executionStatus:row.status,technicalReadiness:row.technical_readiness,
     quantity:row.quantite_lancee,...dossier,warnings,validation,operations,forecastState:await readForecastState(tx),forecastIssues:forecast?.issues??[],
     dates:{customerDue:row.customer_due,internalDue,committedStart:starts[0]??null,committedEnd:ends.at(-1)??null,
       forecastEnd:forecast?.end??null,actualStart:row.date_lancement_reelle,actualEnd:row.date_fin_reelle}};
@@ -68,7 +77,10 @@ export async function repoOfDossier(id:number) {
   const tx=await pool.connect();
   try {
     await tx.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    const result=await materialWorkflowEnabled(tx)?await readReviewDossierTx(tx,id):{enabled:false as const};
+    const workflow = await dossierWorkflow(tx, id);
+    const result = workflow.material || workflow.assembly
+      ? await readReviewDossierTx(tx, id)
+      : { enabled: false as const };
     await tx.query("COMMIT");
     return result;
   } catch(error) {await tx.query("ROLLBACK");throw error;} finally {tx.release();}
@@ -99,7 +111,8 @@ export async function repoCompleteOfDossier(id:number,body:{expectedVersion:stri
     // Same lock order as central planning: planning revision before the OF.
     await tx.query("SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE");
     await tx.query("SELECT id FROM public.ordres_fabrication WHERE id=$1 FOR UPDATE",[id]);
-    if(!await materialWorkflowEnabled(tx)) throw new HttpError(409,"MATERIAL_WORKFLOW_DISABLED","Le parcours matière n’est pas activé.");
+    const workflow = await dossierWorkflow(tx, id);
+    if (!workflow.material && !workflow.assembly) throw new HttpError(409,"MATERIAL_WORKFLOW_DISABLED","Le parcours matière n’est pas activé.");
     const payloadHash=createHash("sha256").update(JSON.stringify([id,body.expectedVersion,...(body.materialReviewVersion?[body.materialReviewVersion]:[])])).digest("hex");
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[body.idempotencyKey]);
     const replay=(await tx.query("SELECT * FROM public.of_material_commands WHERE idempotency_key=$1::uuid",[body.idempotencyKey])).rows[0];
