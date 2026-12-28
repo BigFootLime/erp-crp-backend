@@ -1,5 +1,13 @@
 # Database Patches
 
+## Besoins composants des anciens OF de montage
+
+Appliquer `20261228_legacy_assembly_component_requirements.sql` avec le lanceur de livraison, sur sauvegardes restaurables. Le script reprend les commandes fermes fabriquées à la commande dont le lot de génération est dépourvu de besoins. Chaque ligne de la nomenclature figée doit correspondre à un sous-OF du même arbre avec le même article fabriqué, la version figée et la quantité exacte. Le patch crée uniquement les besoins ouverts. La réception conforme accroche ensuite le lot au besoin de l’OF parent par le circuit standard.
+
+Prévoir une période sans saisie atelier sur ces dossiers. La recherche utilise les index existants des arbres, réceptions et besoins. Le verrouillage prend les OF candidats et leurs enfants dans l’ordre des identifiants, avec quatre secondes au plus par attente et vingt-cinq secondes par instruction. Toute erreur annule la transaction. Sur PostgreSQL isolé, appliquer puis rejouer le SQL. Contrôler les quantités, le lot en piste Assemblage et les écritures de réception après rejeu. Exécuter le script `.verify.sql` sur chaque cible.
+
+Les montages déjà engagés, les nomenclatures mixtes, les dossiers partiellement rattrapés, les quantités divergentes et les OF déjà réceptionnés ou couverts par un regroupement demandent une vérification métier. En cas de retour applicatif, conserver les besoins créés. L’API 3.0.8 sait les utiliser. Après réception ou prélèvement, leur suppression romprait le lien avec les lots et le journal. Pour une restauration des données, employer la sauvegarde de livraison dans une base neuve selon le runbook.
+
 ## Programme ponctuel
 
 Appliquer `20261221_programme_ponctuel.sql` après les migrations des plans clients et avant l’API associée au [parcours de finalisation](production/finalisation-pt.md). Le patch ajoute une colonne texte facultative de 60 caractères à `pieces_techniques_operations` et à `of_operations`. Il ne recopie aucune valeur historique et ne modifie aucun droit.
