@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.9 · 28 décembre 2026
+
+- Rétablissement des besoins composants des anciens OF de montage à partir de leur nomenclature figée. La réception réserve le lot au parent en conservant les écritures de stock existantes.
+
 ## 3.0.8 · 23 décembre 2026
 
 - Les ensembles fabriqués à la commande créent les besoins de leurs sous-OF. Les composants conformes sont affectés à l’assemblage parent et son dossier peut être validé avec le droit de visa technique.
