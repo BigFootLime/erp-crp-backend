@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   assertOperationalLotQualityEligibility,
+  lockFinishedPackagingQuality,
   assertReceiptLotQualityEligibility,
   readOperationalLotQualityEligibility,
   recordDirectLotQualityConsumption,
@@ -21,6 +22,7 @@ function queryClient(input: {
   pending?: boolean;
   openNc?: number;
   committed?: number;
+  activeUnconsumed?: number;
   articleUnit?: string | null;
   controlUnit?: string | null;
   expiryAt?: string | null;
@@ -40,6 +42,7 @@ function queryClient(input: {
       return { rows: input.historicalOpening ? [{ movement_id: LOT_ID, ...input.historicalOpening }] : [] };
     }
     if (sql.includes("FROM public.consumable_receipt_admissions")) return { rows: [] };
+    if (sql.includes('AS active_unconsumed')) return { rows: [{ active_unconsumed: String(input.activeUnconsumed ?? 0) }] };
     if (sql.includes("FROM public.stock_reservations")) return input.committed ? { rows: [{ qty: String(input.committed) }] } : { rows: [] };
     if (sql.includes("FROM public.non_conformity nc")) return { rows: [{ total: input.openNc ?? 0 }] };
     if (sql.includes("FROM public.quality_release_decision")) {
@@ -50,6 +53,35 @@ function queryClient(input: {
   });
   return { query };
 }
+
+describe("conditionnement des quantités déjà réservées", () => {
+  const lock = (input: Parameters<typeof queryClient>[0]) =>
+    lockFinishedPackagingQuality(queryClient(input) as never, LOT_ID);
+
+  it("emballe la pièce réservée à la livraison sans libérer une seconde pièce", async () => {
+    const input = { released: 1, committed: 1, activeUnconsumed: 1 };
+    const check = await lock(input);
+    expect(() => check(1)).not.toThrow();
+    expect(() => check(2)).toThrow();
+    await expect(assertOperationalLotQualityEligibility({
+      client: queryClient(input) as never, lotId: LOT_ID, qty: 1, purpose: "RESERVE",
+    })).rejects.toMatchObject({ code: "QUALITY_NOT_ELIGIBLE" });
+  });
+
+  it("ne crédite ni une réservation déjà consommée ni une sortie directe", async () => {
+    const check = await lock({ released: 10, consumed: 2, committed: 6, activeUnconsumed: 3 });
+    expect(() => check(5)).not.toThrow();
+    expect(() => check(6)).toThrow();
+    const spent = await lock({ released: 1, committed: 1 });
+    expect(() => spent(1)).toThrow();
+  });
+
+  it.each([{ status: "QUARANTAINE" as const }, { status: "BLOQUE" as const }, { pending: true },
+    { openNc: 1 }, { expiryAt: "2001-01-01" }, { withoutControl: true }])(
+    "conserve les blocages de qualité %o", async (input) => {
+      await expect(lock({ ...input, committed: 1, activeUnconsumed: 1 })).rejects.toMatchObject({ code: "QUALITY_NOT_ELIGIBLE" });
+    });
+});
 
 describe("operational Quality 360 gate", () => {
   it("plafonne le retour de 4 à ses 2 libérées, même après un second contrôle ou une sortie partielle", async () => {

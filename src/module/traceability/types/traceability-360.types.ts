@@ -109,6 +109,7 @@ export type TraceabilitySearchResponse = {
   term: string;
   hits: TraceabilitySearchHit[];
   has_more: boolean;
+  partial?: boolean;
   limit: number;
   offset: number;
   searched_types: TraceabilityNodeType[];

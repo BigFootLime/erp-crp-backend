@@ -27,6 +27,7 @@ import { enqueueProductionOfChanged } from "./production-realtime.repository";
 import type { AuditContext } from "./production.repository";
 import {
   evaluatePreparation,
+  materialDecisionMode,
   preparationOperationIssues,
   isPreparationReady,
   preparationWarnings,
@@ -704,6 +705,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     shared_approved:
       sharedReady && profile?.approved_source_hash === sharedHash,
     rules_version: rulesVersion,
+    material_decision: materialDecisionMode(f, rulesVersion),
     source_hash: sharedHash,
     stock_hash: stockHash,
     sheet_hash: publication?.issued_hash ?? sheetHash,

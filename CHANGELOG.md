@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.11 · 29 décembre 2026
+
+- Traçabilité retrouve les OF terminés par numéro court et signale les recherches partielles. Les entrées de stock restent consultables avec les anciennes références de mouvement UUID.
+- Le conditionnement tient compte des réservations existantes sans double déduction. Le lecteur contrôle le rang de chaque colis avant de proposer le lot.
+- Les gammes attribuent les phases de dix en dix. La première Gestion matière est insérée en tête. Le dossier de préparation précise les choix matière autorisés.
+
 ## 3.0.9 · 28 décembre 2026
 
 - Rétablissement des besoins composants des anciens OF de montage à partir de leur nomenclature figée. La réception réserve le lot au parent en conservant les écritures de stock existantes.

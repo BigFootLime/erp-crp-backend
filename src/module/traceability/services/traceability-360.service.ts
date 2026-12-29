@@ -411,6 +411,7 @@ export async function svcSearchTraceability(params: {
     term,
     hits: result.hits,
     has_more: result.has_more,
+    ...(result.partial && { partial: true }),
     limit,
     offset,
     searched_types: result.searched_types,

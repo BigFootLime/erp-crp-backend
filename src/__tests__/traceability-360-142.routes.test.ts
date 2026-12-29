@@ -509,6 +509,22 @@ describe("#142 performance", () => {
     expect(res.body.coverage.complete).toBe(false);
   });
 
+  it.each(["42P01", "42501", "42703"])("conserve l’OF si une autre source est indisponible (%s)", async code => {
+    mocks.poolQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("SELECT 'affaire' AS type")) throw Object.assign(new Error("source indisponible"), { code });
+      if (sql.includes("SELECT 'of' AS type")) return { rows: [
+        { type:"of", id:"9876", code:"OF-2026-000157", status:"TERMINE", label:"Essai de recherche" },
+      ] };
+      return { rows: [] };
+    });
+    const res = await request(app).get(`${BASE}/search?q=157&types=of,affaire`);
+    expect(res.status).toBe(200);
+    expect(res.body.partial).toBe(true);
+    expect(res.body.searched_types).toEqual(["of"]);
+    expect(res.body.hits).toMatchObject([{ type:"of", id:"9876", code:"OF-2026-000157",status:"TERMINE" }]);
+    expect(JSON.stringify(res.body)).not.toContain("source indisponible");
+  });
+
   it("survit à une table absente sans casser toute la chaîne", async () => {
     mocks.poolQuery.mockImplementation(async (sql: string) => {
       const text = String(sql);

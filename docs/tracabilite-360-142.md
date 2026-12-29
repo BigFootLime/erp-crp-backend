@@ -103,3 +103,23 @@ La génération accepte une clé UUID facultative `idempotency_key` pour identif
 Le PDF préparé est conservé dans `asbuilt-staging` sur le volume des documents. Si le déplacement final échoue après validation en base, le téléchargement autorisé contrôle la taille et l’empreinte puis réessaie de publier les mêmes octets. L’accès exige la correspondance entre le lot, la version générée et le document. Une empreinte incohérente entraîne un refus et doit être investiguée. Préserver la zone de préparation avec le coffre lors des sauvegardes. Une erreur de communication à la validation exige de vérifier la version en base avant toute suppression manuelle de fichier de préparation.
 
 Les contrôles utilisent `asbuilt-142.hardening.test.ts`, `ged-antivirus-quarantine.test.ts`, `subcontract-work-packages.postgres.integration.test.ts`, `mes-chain-audit.postgres.test.ts` et les deux variantes de `e2e/mes-non-conformity.spec.ts`. Un diagnostic d’historique doit conserver les mouvements et les versions archivées, y compris les anciens noms de fichiers.
+
+## Recherche d’un OF terminé
+
+Les recherches `157`, `000157`, `OF 157` et `OF-157` comparent la séquence
+du numéro métier, même après clôture. Les correspondances de séquence passent
+avant les sous-chaînes, puis l’année la plus récente vient en tête. L’identifiant
+interne ne sert qu’à ouvrir le dossier retenu. Les résultats restent filtrés
+par les droits et les familles demandées.
+
+Une affaire historique sans colonne `numero` garde sa référence grâce à
+`affaire-identity.sql.ts`. Sur erreur de schéma ou de droit d’une branche SQL,
+la recherche isole les sources défaillantes dans le même périmètre et renvoie
+`partial: true` et les `searched_types` effectivement disponibles. Le client
+signale la recherche incomplète et laisse le choix explicite. Une erreur
+générale ne doit pas être interprétée comme une liste vide.
+
+Dans le détail Stock, la comparaison de la référence documentaire des
+mouvements de réception et de transfert accepte `stock_movements.doc_id` de
+type UUID ou texte. Les vérifications d’intégrité, de lot et de quantité
+restent applicables. Aucune conversion physique de colonne n’est nécessaire.

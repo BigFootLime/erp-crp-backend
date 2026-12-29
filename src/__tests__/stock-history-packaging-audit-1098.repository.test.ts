@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { coverageFingerprint } from '../module/production/domain/of-material';
 
 const fixture = vi.hoisted(() => ({
+    checkPacked: vi.fn(), packed: 0, shipped: 0,
     query: vi.fn(), release: vi.fn(), enqueue: vi.fn(), quality: vi.fn(),
     activeLabel: vi.fn(), entity: vi.fn(), label: vi.fn(), labelAudit: vi.fn(),
     scope: 'OLD', remaining: 12, previous: null as null | { id: string; request_hash: string },
@@ -9,7 +10,7 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock('../config/database', () => ({ default: { connect: async () => ({ query: fixture.query, release: fixture.release }) } }));
 vi.mock('../shared/realtime/realtime-outbox.service', () => ({ enqueueAuditNew: fixture.enqueue }));
-vi.mock('../module/qualite/repository/quality-operational-gate.repository', () => ({ assertOperationalLotQualityEligibility: fixture.quality }));
+vi.mock('../module/qualite/repository/quality-operational-gate.repository', () => ({ lockFinishedPackagingQuality: fixture.quality }));
 vi.mock('../module/identification/identification.repository', () => ({
     repoFindActiveLabel: fixture.activeLabel, repoFindEntity: fixture.entity,
     repoInsertLabel: fixture.label, repoInsertAudit: fixture.labelAudit,
@@ -29,7 +30,7 @@ const packaging = { idempotencyKey: '00000000-0000-4000-8000-000000000202', quan
 beforeEach(() => {
     vi.resetAllMocks();
     fixture.scope = 'OLD'; fixture.remaining = 12; fixture.previous = null; fixture.auditFailure = false;
-    fixture.enqueue.mockResolvedValue(undefined); fixture.quality.mockResolvedValue(undefined);
+    fixture.enqueue.mockResolvedValue(undefined); fixture.packed = 0; fixture.shipped = 0; fixture.quality.mockResolvedValue(fixture.checkPacked);
     fixture.activeLabel.mockResolvedValue({ id: 'existing-label' });
     fixture.query.mockImplementation(async (raw: string, values: unknown[] = []) => {
         const sql = raw.replace(/\s+/g, ' ').trim();
@@ -45,8 +46,8 @@ beforeEach(() => {
         if (sql.startsWith('SELECT COALESCE(origin_stock_scope')) return { rows: [{ scope: fixture.scope }] };
         if (sql.startsWith('INSERT INTO public.old_stock_document_references')) return { rows: [{ id: 'reference-1' }] };
         if (sql.startsWith('SELECT o.id::int AS')) return { rows: [{ ofId: 92, number: 'OF-92', hash: 'frozen-technical-hash', policy: { mode: 'GLOBAL', lotSize: null }, received: fixture.remaining, versionId: null }] };
-        if (sql.startsWith('SELECT l.id::text,l.lot_code')) return { rows: [{ id: lotId, label: 'LOT-101', articleCode: 'ART-101', articleDesignation: 'Fictive part', scope: 'NEW', physical: fixture.remaining, index: 'A', internalVersion: 1 }] };
-        if (sql.startsWith('SELECT p.id::text,p.quantity')) return { rows: [] };
+        if (sql.startsWith('SELECT l.id::text,l.lot_code')) return { rows: [{ id: lotId, label: 'LOT-101', articleCode: 'ART-101', articleDesignation: 'Fictive part', scope: 'NEW', physical: fixture.remaining - fixture.shipped, index: 'A', internalVersion: 1 }] };
+        if (sql.startsWith('SELECT p.id::text,p.quantity')) return { rows: fixture.packed ? [{ quantity: fixture.packed, voided: false }] : [] };
         if (sql.startsWith('INSERT INTO public.finished_lot_packaging')) return { rows: [{ id: 'packaging-1' }] };
         return { rows: [] };
     });
@@ -93,11 +94,23 @@ describe('historical OLD references use the canonical transactional audit', () =
 describe('finished packaging preserves quality and audit atomicity', () => {
     it('commits packaging and its ACTION audit without moving physical stock', async () => {
         await expect(createFinishedPackaging(lotId, packaging, actor)).resolves.toEqual({ id: 'packaging-1', replayed: false });
-        expect(fixture.quality).toHaveBeenCalledWith(expect.objectContaining({ lotId, qty: 10, purpose: 'RESERVE' }));
+        expect(fixture.quality).toHaveBeenCalledWith(expect.anything(), lotId);
+        expect(fixture.checkPacked).toHaveBeenCalledWith(10);
         expect(auditValues()).toMatchObject({ 0: actor, 1: 'ACTION', 2: 'stock.finished-packaging.create', 4: 'LOT', 5: lotId });
         expect(JSON.parse(String(auditValues()[13]))).toEqual({ packagingId: 'packaging-1', portions: [10], reason: packaging.reason });
         expect(fixture.enqueue).toHaveBeenCalledOnce(); expect(statements().at(-1)).toBe('COMMIT');
         expect(statements().some(s => /^\s*(UPDATE|INSERT)\s+(?:INTO\s+)?public\.stock_(?:batches|ledger|movements)/.test(s))).toBe(false);
+    });
+    it('compte aussi les pièces déjà emballées qui restent dans le lot et ignore les expéditions', async () => {
+        fixture.packed = 5; fixture.shipped = 3;
+        await createFinishedPackaging(lotId, { ...packaging, quantity: 2 }, actor);
+        expect(fixture.checkPacked).toHaveBeenCalledWith(4);
+    });
+    it('ne produit aucune étiquette si le cumul dépasse la quantité libérée', async () => {
+        fixture.checkPacked.mockImplementationOnce(() => { throw new Error('Dépassement'); });
+        await expect(createFinishedPackaging(lotId, packaging, actor)).rejects.toThrow('Dépassement');
+        expect(statements().at(-1)).toBe('ROLLBACK');
+        expect(fixture.activeLabel).not.toHaveBeenCalled();
     });
     it('replays existing packaging before touching quality or writing a second audit', async () => {
         fixture.previous = { id: 'packaging-1', request_hash: coverageFingerprint({ lotId, body: packaging, actor }) };

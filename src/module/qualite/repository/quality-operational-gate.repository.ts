@@ -378,6 +378,34 @@ async function inspectOperationalLotQualityEligibility(params: {
   };
 }
 
+/**
+ * Packaging changes neither stock nor reservations. The same finished pieces
+ * can be packed AND set aside for delivery. Lock eligibility first, as for a
+ * shipment, then check the packed balance after the caller locks the batches.
+ * Never give credit for consumed, expired or released reservations.
+ */
+export async function lockFinishedPackagingQuality(client: Queryable, lotId: string) {
+  const decision = await assertOperationalLotQualityEligibility({ client, lotId, qty: 0, purpose: "RESERVE" });
+  const committed = decision.already_committed_qty;
+  // The above gate already holds the lot and reservation rows in this transaction.
+  const active = committed > 0 ? (await client.query<{ active_unconsumed: string }>(`
+    SELECT COALESCE(sum(GREATEST(0, r.qty_reserved - r.qty_consumed)), 0)::text AS active_unconsumed
+      FROM public.stock_reservations r
+     WHERE r.lot_id = $1::uuid AND r.status = 'ACTIVE'
+       AND (r.expires_at IS NULL OR r.expires_at > now())
+  `, [lotId])).rows[0] : undefined;
+  const overlap = Math.min(committed, numeric(active?.active_unconsumed));
+  return (packedInStock: number) => {
+    if (!Number.isFinite(packedInStock) || packedInStock <= 0) {
+      throw new HttpError(409, "PACKAGING_QUANTITY_CHANGED", "La quantité à conditionner a changé. Actualisez le lot.");
+    }
+    assertQualityEligibility({
+      ...decision.target,
+      qty_requested: committed + Math.max(0, packedInStock - overlap),
+    }, decision.purpose, new Date(decision.evaluated_at));
+  };
+}
+
 export async function readOperationalLotQualityEligibility(params:{client:Queryable;lotId:string;qty:number;unit?:string|null;purpose:QualityEligibilityPurpose}){
   return inspectOperationalLotQualityEligibility({...params,lockRows:false});
 }

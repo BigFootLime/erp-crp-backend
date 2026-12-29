@@ -7,7 +7,7 @@ import {
   assertGammePublishable,
   assertMachineFamilyConsistent,
   assertMachineSelectable,
-  assertPhaseAvailable,
+  assertExpectedPhase,
   assertProgramNumberRequirement,
   assertRateSupersedes,
   buildOperationDesignation,
@@ -20,12 +20,12 @@ import {
   operationMinutes,
   methodesCapabilitiesFor,
   minutesToHours,
-  nextPhaseNumber,
+  phaseForPosition,
   normalizeProgramNumber,
   pickApplicableRate,
   resolveOperationDesignation,
   roleHasMethodesCapability,
-  suggestInsertPhase,
+  planOperationInsertion,
   type CostCenterRate,
   type CostCenterRef,
   type MachineFamilyRef,
@@ -146,39 +146,34 @@ describe("Méthodes — formules de temps", () => {
 })
 
 describe("Méthodes — numérotation des phases", () => {
-  it("produit 10, 20, 30… sur une gamme vierge puis remplie", () => {
-    expect(nextPhaseNumber([])).toBe(10)
-    expect(nextPhaseNumber([10])).toBe(20)
-    expect(nextPhaseNumber([10, 20])).toBe(30)
+  const rows = [
+    { id: "usine", type_operation: "FRAISAGE" },
+    { id: "controle", type_operation: "CONTROLE" },
+  ]
+
+  it("attribue 10 à la première ligne et avance par dizaines dans l’ordre réel", () => {
+    expect(planOperationInsertion([], null)).toEqual({ index: 0, phase: 10 })
+    expect(planOperationInsertion(rows, null)).toEqual({ index: 2, phase: 30 })
+    expect(planOperationInsertion(rows, "usine")).toEqual({ index: 1, phase: 20 })
+    expect(planOperationInsertion(rows, "controle")).toEqual({ index: 2, phase: 30 })
   })
 
-  it("repart de max(phase) + 10 même quand l'ordre de saisie est désordonné", () => {
-    expect(nextPhaseNumber([30, 10, 20])).toBe(40)
-    expect(nextPhaseNumber([10, null, 55, undefined])).toBe(65)
+  it("place la première gestion matière en tête même si on la crée en dernier", () => {
+    expect(planOperationInsertion(rows, null, "DECOUPE")).toEqual({ index: 0, phase: 10 })
+    expect(planOperationInsertion(rows, "usine", "DECOUPE")).toEqual({ index: 0, phase: 10 })
+    const existing = [{ id: "scie", type_operation: "DECOUPE" }, ...rows]
+    expect(planOperationInsertion(existing, "scie", "DECOUPE")).toEqual({ index: 1, phase: 20 })
+    expect(planOperationInsertion(existing, null, "DECOUPE")).toEqual({ index: 3, phase: 40 })
   })
 
-  it("propose un entier libre pour une insertion, sans renuméroter l'existant", () => {
-    expect(suggestInsertPhase(10, 20)).toBe(15)
-    expect(suggestInsertPhase(null, 20)).toBe(10)
-    expect(suggestInsertPhase(30, null)).toBe(40)
-    expect(suggestInsertPhase(null, null)).toBe(10)
-  })
-
-  it("renvoie null quand aucun entier libre n'existe : la renumérotation reste explicite", () => {
-    expect(suggestInsertPhase(10, 11)).toBeNull()
-    expect(suggestInsertPhase(10, 10)).toBeNull()
-  })
-
-  it("refuse une phase déjà utilisée", () => {
-    expectHttpError(() => assertPhaseAvailable([10, 20], 20), "PHASE_ALREADY_USED", 409)
-    expect(() => assertPhaseAvailable([10, 20], 30)).not.toThrow()
-    // Modification d'une opération qui garde sa propre phase.
-    expect(() => assertPhaseAvailable([10, 20], 20, 20)).not.toThrow()
-  })
-
-  it("refuse une phase non entière ou hors bornes", () => {
-    expectHttpError(() => assertPhaseAvailable([], 0), "PHASE_INVALID", 422)
-    expectHttpError(() => assertPhaseAvailable([], 12.5), "PHASE_INVALID", 422)
+  it("refuse une ancre absente même en tête, une phase imposée et un dépassement", () => {
+    expectHttpError(() => planOperationInsertion(rows, "absent", "DECOUPE"), "OPERATION_NOT_FOUND", 409)
+    expectHttpError(() => assertExpectedPhase(15, 20), "PHASE_AUTOMATIC", 409)
+    expectHttpError(() => assertExpectedPhase(40, 20), "PHASE_AUTOMATIC", 409)
+    expect(() => assertExpectedPhase(20, 20)).not.toThrow()
+    expect(() => assertExpectedPhase(undefined, 20)).not.toThrow()
+    expectHttpError(() => phaseForPosition(100_000), "PHASE_RANGE_EXHAUSTED", 422)
+    expectHttpError(() => phaseForPosition(0), "PHASE_RANGE_EXHAUSTED", 422)
   })
 })
 

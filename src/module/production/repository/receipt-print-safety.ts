@@ -2,6 +2,8 @@
 // bags. Never infer that all labels remain valid from a lot total alone. A
 // movement between internal stock locations leaves the bags intact. Match
 // both posted legs to their canonical transfer, never only its reason or size.
+// doc_id is uuid on historical installations and text on fresh ones. It also
+// stores non-UUID document numbers in text databases. Compare both as text.
 export function receiptStillIntactSql(movement: "movement" | "m", lot: "lot" | "l" = "lot") {
   return `(${movement}.qty>0 AND ${movement}.posted_at IS NOT NULL
     AND ${movement}.qty <= (SELECT SUM(b.qty_total) FROM public.stock_batches b WHERE b.lot_id=${lot}.id)
@@ -16,11 +18,11 @@ export function receiptStillIntactSql(movement: "movement" | "m", lot: "lot" | "
           FROM public.stock_movements transfer
           JOIN public.stock_movement_lines route ON route.movement_id=transfer.id AND route.line_no=issued.line_no
           JOIN public.stock_movements arrival ON arrival.correlation_id=transfer.correlation_id
-            AND arrival.doc_type='STOCK_TRANSFER_INTERNAL' AND arrival.doc_id=transfer.id::text
+            AND arrival.doc_type='STOCK_TRANSFER_INTERNAL' AND arrival.doc_id::text=transfer.id::text
             AND arrival.movement_type='IN' AND arrival.status='POSTED'
           JOIN public.stock_movement_lines received ON received.movement_id=arrival.id AND received.line_no=route.line_no
           WHERE departure.movement_type='OUT' AND departure.doc_type='STOCK_TRANSFER_INTERNAL'
-            AND transfer.correlation_id=departure.correlation_id AND transfer.id::text=departure.doc_id
+            AND transfer.correlation_id=departure.correlation_id AND transfer.id::text=departure.doc_id::text
             AND transfer.movement_type='TRANSFER' AND transfer.status='POSTED'
             AND transfer.qty=departure.qty AND arrival.qty=departure.qty
             AND arrival.article_id=departure.article_id AND transfer.article_id=departure.article_id
