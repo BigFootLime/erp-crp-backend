@@ -321,8 +321,11 @@ export async function resolveIdentification(input: ResolveIdentificationDTO, act
   const timestampResult = validateClientScanTimestamp(new Date(input.client_scanned_at));
   if (timestampResult !== "OK") return recordScan(input, actor, { ok: false, result_code: timestampResult, message: timestampResult === "FUTURE_TIMESTAMP" ? "L'horloge du terminal est en avance de plus de cinq minutes." : "La lecture hors ligne date de plus de sept jours.", requires_online_confirmation: true });
 
-  const packaging=await repoResolvePackagingLabel(input.code);
-  if(packaging?.invalid)return recordScan(input,actor,{ok:false,result_code:'INVALIDATED',message:'Étiquette de conditionnement annulée ou inconnue. Vérifiez le contenant.',requires_online_confirmation:true});
+  const packaging = await repoResolvePackagingLabel(input.code);
+  if (packaging?.invalid) return recordScan(input, actor, {
+    ok: false, result_code: "INVALIDATED", message: "Étiquette de conditionnement annulée ou inconnue. Vérifiez le contenant.",
+    requires_online_confirmation: true,
+  });
   let publicId: string;
   try { publicId = packaging?.label?.public_id??parseIdentificationPayload(input.code); }
   catch {
@@ -348,11 +351,19 @@ export async function resolveIdentification(input: ResolveIdentificationDTO, act
     message: entity.entity_type === "STOCK_MATERIAL_BAR" && entity.status === "SOLDE"
       ? "Barre soldée. Consultez sa traçabilité ou scannez la nouvelle étiquette."
       : `${forbidden} : l'action demandée est interdite.`, requires_online_confirmation: true, label_id: label.id, entity_type: label.entity_type, entity_id: label.entity_id });
+  // Only after the usual label, flow, entity and permission checks.
+  const traceType = entity.entity_type === "STOCK_MATERIAL_BAR" ? "material_bar"
+    : packaging && entity.entity_type === "STOCK_LOT" ? "lot" : null;
+  const target = traceType && input.flow === "TRACEABILITY"
+    ? "/traceabilite?type=" + traceType + "&id=" + encodeURIComponent(entity.entity_id)
+    : entity.entity_type === "STOCK_MATERIAL_BAR" && entity.parent_entity_id
+      ? targetRoute("STOCK_LOT", entity.parent_entity_id) : targetRoute(label.entity_type, label.entity_id);
   return recordScan(input, actor, {
-    ok: true, result_code: "RESOLVED", message: "Identifiant vérifié. Confirmez l'action dans le module métier.",
-    requires_online_confirmation: true, target_route: entity.entity_type === "STOCK_MATERIAL_BAR" && input.flow === "TRACEABILITY"
-      ? "/traceabilite?type=material_bar&id=" + encodeURIComponent(entity.entity_id)
-      : entity.entity_type === "STOCK_MATERIAL_BAR" && entity.parent_entity_id ? targetRoute("STOCK_LOT", entity.parent_entity_id) : targetRoute(label.entity_type, label.entity_id),
+    ok: true, result_code: "RESOLVED",
+    message: packaging
+      ? `Colis ${packaging.index}/${packaging.count} · ${packaging.quantity} ${packaging.quantity === 1 ? "pièce" : "pièces"}.`
+      : "Identifiant vérifié. Confirmez l'action dans le module métier.",
+    requires_online_confirmation: true, target_route: target,
     label: presentLabel(label), entity: { type: entity.entity_type, id: entity.entity_id, code: entity.canonical_code, label: entity.label, status: entity.status },
     label_id: label.id, entity_type: label.entity_type, entity_id: label.entity_id,
   });

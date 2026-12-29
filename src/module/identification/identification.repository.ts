@@ -55,11 +55,23 @@ export type StoredScanEvent = {
 };
 
 type Queryer = Pick<PoolClient, "query">;
-export async function repoResolvePackagingLabel(code:string):Promise<{label:IdentificationLabelRow|null;invalid:boolean}|null>{
- const match=/^CERP-PACK:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([1-9]\d*)$/i.exec(code.trim());if(!match)return null;
- const row=(await pool.query<{lot_id:string;count:number;voided:boolean}>(`SELECT p.lot_id::text,jsonb_array_length(p.portion_quantities) AS count,v.id IS NOT NULL AS voided FROM public.finished_lot_packaging p LEFT JOIN public.finished_packaging_voids v ON v.packaging_id=p.id WHERE p.id=$1::uuid`,[match[1]])).rows[0];
- if(!row||row.voided||!Number.isSafeInteger(Number(match[2]))||Number(match[2])>row.count)return {label:null,invalid:true};
- return {label:await repoFindActiveLabel('STOCK_LOT',row.lot_id),invalid:false};
+export async function repoResolvePackagingLabel(code: string) {
+  const match = /^CERP-PACK:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}):([1-9]\d*)$/i.exec(code.trim());
+  if (!match) return null;
+  const index = Number(match[2]);
+  const invalid = { label: null, invalid: true } as const;
+  if (!Number.isSafeInteger(index) || index > 1000) return invalid;
+  const row = (await pool.query<{ lot_id: string; count: number; quantity: string | null }>(`
+    SELECT p.lot_id::text, jsonb_array_length(p.portion_quantities) AS count,
+           p.portion_quantities->>($2::int - 1) AS quantity
+      FROM public.finished_lot_packaging p
+     WHERE p.id=$1::uuid
+       AND NOT EXISTS (SELECT 1 FROM public.finished_packaging_voids v WHERE v.packaging_id=p.id)
+  `, [match[1], index])).rows[0];
+  const quantity = Number(row?.quantity);
+  if (!row || index > row.count || !Number.isSafeInteger(quantity) || quantity <= 0) return invalid;
+  const label = await repoFindActiveLabel("STOCK_LOT", row.lot_id);
+  return label ? { label, invalid: false as const, index, count: row.count, quantity } : invalid;
 }
 
 export function identificationRequestHash(commandType: string, payload: unknown): string {
