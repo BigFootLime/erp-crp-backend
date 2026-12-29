@@ -13,6 +13,7 @@
 // `LIMIT`, recherche insensible à la casse et aux accents via `unaccent` quand
 // l'extension existe, `lower()` sinon.
 
+import { affaireIdentitySql } from "../../../shared/affaire-identity.sql";
 import pool from "../../../config/database";
 import type { DocumentParents } from "../services/traceability-source-access";
 import { visibleDocumentByCode } from "./traceability-neighbors.repository";
@@ -99,6 +100,11 @@ type SearchBranch = {
  * `$1` = motif LIKE préfixé/suffixé de `%`, déjà normalisé côté service.
  * `match(col)` applique la même normalisation à la colonne cible.
  */
+const affair = affaireIdentitySql("af");
+// A typed number can denote several years. Never equate it to the database id.
+const shortOfMatch = `substring(lower(o.numero) from '^of-[0-9]{4}-0*([1-9][0-9]{0,13})$')
+  = substring($2 from '^(?:of[- ]?)?0*([1-9][0-9]{0,13})$')`;
+
 const BRANCHES: SearchBranch[] = [
   {
     type: "lot",
@@ -148,11 +154,11 @@ const BRANCHES: SearchBranch[] = [
              o.statut::text AS status,
              COALESCE(o.date_lancement_reelle::text, o.date_lancement_prevue::text) AS date,
              NULLIF(CONCAT_WS(' · ', p.code_piece, af.reference), '') AS context,
-             CASE WHEN ${m("o.numero")} = $2 THEN 0 ELSE 1 END AS rank
+             CASE WHEN ${m("o.numero")} = $2 THEN 0 WHEN ${shortOfMatch} THEN 1 ELSE 2 END AS rank
         FROM public.ordres_fabrication o
         LEFT JOIN public.pieces_techniques p ON p.id = o.piece_technique_id
         LEFT JOIN public.affaire af ON af.id = o.affaire_id
-       WHERE ${m("o.numero")} LIKE $1
+       WHERE ${m("o.numero")} LIKE $1 OR ${shortOfMatch}
        ORDER BY rank, o.id DESC
        LIMIT 25`,
   },
@@ -248,14 +254,14 @@ const BRANCHES: SearchBranch[] = [
   {
     type: "affaire",
     sql: (m) => `
-      SELECT 'affaire' AS type, af.id::text AS id, COALESCE(NULLIF(trim(af.reference),''),NULLIF(trim(af.numero),'')) AS code,
-             COALESCE(c.company_name, COALESCE(NULLIF(trim(af.reference),''),NULLIF(trim(af.numero),''))) AS label,
+      SELECT 'affaire' AS type, af.id::text AS id, ${affair.code} AS code,
+             COALESCE(c.company_name, ${affair.code}) AS label,
              af.statut AS status, af.date_ouverture::text AS date,
-             CONCAT_WS(' · ',af.type_affaire,NULLIF(af.numero,COALESCE(NULLIF(trim(af.reference),''),NULLIF(trim(af.numero),'')))) AS context,
-             CASE WHEN ${m("af.reference")} = $2 OR ${m("af.numero")} = $2 THEN 0 ELSE 1 END AS rank
+             CONCAT_WS(' · ',af.type_affaire,${affair.extra}) AS context,
+             CASE WHEN ${m("af.reference")} = $2 OR ${m(affair.alternate)} = $2 THEN 0 ELSE 1 END AS rank
         FROM public.affaire af
         LEFT JOIN public.clients c ON c.client_id = af.client_id
-       WHERE ${m("af.reference")} LIKE $1 OR ${m("af.numero")} LIKE $1
+       WHERE ${m("af.reference")} LIKE $1 OR ${m(affair.alternate)} LIKE $1
        ORDER BY rank, af.date_ouverture DESC
        LIMIT 25`,
   },
@@ -386,6 +392,7 @@ export type SearchParams = {
 export type SearchResult = {
   hits: TraceabilitySearchHit[];
   has_more: boolean;
+  partial?: boolean;
   searched_types: TraceabilityNodeType[];
 };
 
@@ -412,19 +419,28 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
   const normalized = term.toLowerCase();
   const like = `%${normalized.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
 
-  const sql = `
-    ${branches.map((b) => `(${b.sql(match)})`).join("\n UNION ALL \n")}
-  `;
-
-  let rows: Row[] = [];
-  try {
-    const res = branches.length ? await pool.query(sql, [like, normalized]) : undefined;
-    rows = (res?.rows ?? []) as Row[];
-  } catch (err) {
-    const code = (err as { code?: string } | null)?.code;
-    if (code !== "42P01" && code !== "42501" && code !== "42703") throw err;
-    rows = [];
+  // One query when every source is available. If an optional relation, column
+  // or grant is missing, isolate only the offending branches. Never broaden
+  // the authorized type list or trust an empty result from a failed UNION.
+  const rows: Row[] = [];
+  const searched: TraceabilityNodeType[] = [];
+  async function search(group: SearchBranch[]): Promise<void> {
+    if (!group.length) return;
+    const sql = group.map(branch => `(${branch.sql(match)})`).join("\n UNION ALL \n");
+    try {
+      const result = await pool.query(sql, [like, normalized]);
+      rows.push(...(result?.rows ?? []));
+      searched.push(...group.map(branch => branch.type));
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code !== "42P01" && code !== "42501" && code !== "42703") throw error;
+      if (group.length === 1) return;
+      const middle = Math.floor(group.length / 2);
+      await search(group.slice(0, middle));
+      await search(group.slice(middle));
+    }
   }
+  await search(branches);
 
   const all: TraceabilitySearchHit[] = [];
   if (withDocuments && params.documentParents) {
@@ -463,9 +479,11 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
   // occur inside OF-2026-… or LOT-2026-…. Surface both full codes for a
   // human choice without treating the shared suffix as a unique scan.
   const logistics = /^[0-9]{2}-[0-9]{5,19}$/.test(normalized);
+  const ofSequence = /^(?:of[- ]?)?0*([1-9][0-9]{0,13})$/.exec(normalized)?.[1];
   const rank = (hit: (typeof all)[number]) => {
     const code = hit.code.toLowerCase();
     if (code === normalized || hit.type === "material_bar" || (hit.type === "lot" && exactLots.has(hit.id))) return 0;
+    if (ofSequence && hit.type === "of" && /^of-[0-9]{4}-0*([1-9][0-9]*)$/.exec(code)?.[1] === ofSequence) return 1;
     if (logistics && ((hit.type === "bon_livraison" && code === "bl-" + normalized)
       || (hit.type === "reception_fournisseur" && code === "rf-" + normalized))) return 1;
     return 2;
@@ -473,6 +491,10 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
   all.sort((a, b) => {
     const delta = rank(a) - rank(b);
     if (delta !== 0) return delta;
+    // Keep an explicit choice when the same short number exists in multiple years.
+    if (ofSequence && a.type === "of" && b.type === "of" && rank(a) === 1) {
+      return b.code.slice(3, 7).localeCompare(a.code.slice(3, 7));
+    }
     const startsA = a.code.toLowerCase().startsWith(normalized) ? 0 : 1;
     const startsB = b.code.toLowerCase().startsWith(normalized) ? 0 : 1;
     if (startsA !== startsB) return startsA - startsB;
@@ -483,6 +505,7 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
   return {
     hits: page,
     has_more: all.length > params.offset + params.limit,
-    searched_types: [...branches.map(b=>b.type),...(withDocuments?["document" as const]:[])],
+    ...(searched.length < branches.length && { partial: true }),
+    searched_types: [...searched, ...(withDocuments ? ["document" as const] : [])],
   };
 }

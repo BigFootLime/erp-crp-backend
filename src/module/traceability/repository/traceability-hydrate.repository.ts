@@ -9,6 +9,7 @@
 // `stored_name` ni aucun chemin serveur : un chemin de stockage n'est pas une
 // donnée métier et n'a rien à faire dans un DTO public.
 
+import { affaireIdentitySql } from "../../../shared/affaire-identity.sql";
 import pool from "../../../config/database";
 import { PLANNED_OPERATION_HOURS_SQL } from "../../production/domain/planned-operation-duration";
 
@@ -448,8 +449,8 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   },
   affaire: {
     cast: "bigint",
-    sql: `SELECT a.id::text AS id,  COALESCE(NULLIF(trim(a.reference),''),NULLIF(trim(a.numero),'')) AS code,
-                 concat_ws(' · ',COALESCE(NULLIF(trim(a.reference),''),NULLIF(trim(a.numero),'')),NULLIF(a.numero,COALESCE(NULLIF(trim(a.reference),''),NULLIF(trim(a.numero),'')))) AS label,
+    sql: `SELECT a.id::text AS id, ${affaireIdentitySql("a").code} AS code,
+                 concat_ws(' · ',${affaireIdentitySql("a").code},${affaireIdentitySql("a").extra}) AS label,
                  a.statut AS status, a.date_ouverture::text AS date,
                  NULL::float8 AS qty, NULL::text AS unit,
                  a.type_affaire AS meta_type_affaire
