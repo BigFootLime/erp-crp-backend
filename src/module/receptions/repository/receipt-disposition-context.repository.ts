@@ -45,7 +45,7 @@ export async function readSubcontractReceiptOrigin(
 ): Promise<SubcontractReceiptOrigin | null> {
   if (!lineId || !lotId) return null;
   const result = await tx.query<SubcontractReceiptOrigin>(
-    `SELECT r.id::text AS "receiptLineId", r.line_no AS "lineNumber", rf.reception_no AS "receiptNumber",
+    `SELECT rf.id::text AS "receiptId", r.id::text AS "receiptLineId", r.line_no AS "lineNumber", rf.reception_no AS "receiptNumber",
            b.id::text AS "originId", issue.id::text AS "issueId",
            COALESCE(src.lot_code,'Encours '||f.numero||' · phase '||prev.phase::text) AS "issueLotCode",
            tr.lot_code AS "returnLotCode", b.quantity::float8 AS "originQty",

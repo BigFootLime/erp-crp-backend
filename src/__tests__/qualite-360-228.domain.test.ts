@@ -845,6 +845,18 @@ describe("#228 taille d'échantillon", () => {
 
 describe("#228 évaluation d'un échantillon", () => {
   it.each([
+    [20.5, -0.1, 0.1, 20.4, "OK"],
+    [20.5, -0.1, 0.1, 20.6, "OK"],
+    [20.5, -0.1, 0.1, 20.600001, "NOK"],
+    [0.1, 0.2, 0.25, 0.3, "OK"],
+    [0.3, -0.2, -0.1, 0.2, "OK"],
+    [0.3, -0.2, -0.1, 0.20000000000000004, "NOK"],
+  ] as const)("respecte les limites exactes de %s [%s, %s] pour %s", (nominal, tolerance_min, tolerance_max, value, result) => {
+    const spec = { ...characteristic(), nominal, tolerance_min, tolerance_max };
+    expect(evaluateSample(spec, sample({ value_numeric: value })).result).toBe(result);
+  });
+
+  it.each([
     [20, "OK", "OK"],
     [19.95, "OK", "OK"],
     [20.05, "OK", "OK"],

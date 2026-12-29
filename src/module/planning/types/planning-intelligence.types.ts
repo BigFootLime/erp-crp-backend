@@ -22,6 +22,9 @@ export type PlanningStopCause = {
 };
 
 export type PlanningCapacityOf = {
+  focus_date?: string;
+  completed?: boolean;
+  blocked_slot?: boolean;
   event_id: string;
   of_id: number | null;
   of_numero: string | null;

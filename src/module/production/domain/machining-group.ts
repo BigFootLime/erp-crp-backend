@@ -27,18 +27,24 @@ export type CommonMachiningOperation = {
   label: string;
 };
 
+export const MACHINING_OPERATION_TYPES: readonly string[] = ["FRAISAGE", "TOURNAGE", "REPRISE", "USINAGE"];
+
 export function isMachiningOperation(type: string | null) {
-  return type === "FRAISAGE" || type === "TOURNAGE" || type === "REPRISE" || type === "USINAGE";
+  return type !== null && MACHINING_OPERATION_TYPES.includes(type);
 }
 
-function machiningSignature(operation: MachiningGroupOperation) {
+export function machiningSignature(operation: MachiningGroupOperation) {
   const definition = operation.definition;
   if (!definition || !isMachiningOperation(operation.type)) return null;
+  const programs = definition.programmes_complementaires ?? [];
+  if (!Array.isArray(programs) || programs.some(program => typeof program !== "string" || !program.trim())) return null;
   const machineIds: unknown = definition.machine_ids;
   return JSON.stringify([
     operation.type, operation.label.trim(), definition.machine_family_code ?? null,
     definition.machine_id ?? null, Array.isArray(machineIds) ? [...machineIds].sort() : [],
-    definition.numero_programme ?? null, definition.cf_id ?? null, definition.consignes ?? null,
+    definition.numero_programme ?? null, programs, definition.programme_ponctuel ?? null,
+    definition.cf_id ?? null, definition.consignes ?? null,
+    operation.setup, operation.unit, operation.base, operation.coefficient,
     definition.tp ?? null, definition.tf_unit ?? null, definition.qte ?? null, definition.coef ?? null,
   ]);
 }
@@ -82,6 +88,6 @@ export function evaluateMachiningGrouping(
     }
   }
   if (!operations.length)
-    throw new HttpError(409, "MACHINING_GROUP_NO_COMMON_OPERATION", "Il reste besoin d’au moins une opération d’usinage compatible entre les deux OF.");
+    throw new HttpError(409, "MACHINING_GROUP_NO_COMMON_OPERATION", "Aucune phase d’usinage commune. Comparez les programmes dans l’ordre, les consignes, les machines et les temps des deux OF.");
   return { baseMachiningStarted, baseDispatchUncertain, baseMachiningUncertain, operations };
 }

@@ -1,15 +1,17 @@
+import { OBSERVED_OPERATOR_SECONDS_SQL } from "./operation-observed-time.sql";
 import { applyReworkEstimate } from "./index-rework-route";
 import { OPERATION_IDENTITY_SQL, OPERATION_IDENTITY_JOINS, phaseIdentity } from "./operation-identity.sql";
 import { individualOperationConflict } from "./machining-series.repository"
 import { WORKSHOP_INSTRUCTION_JOINS } from "./workshop-instructions.sql";
 import type { CutPlan } from '../domain/of-cut-plan';
-import { OF_FLOW_JOINS, ofReceiptStateSql } from "./of-flow.sql";
+import { commonOutputSql, ofFlowJoinsSql, ofReceiptStateSql } from "./of-flow.sql";
 import { confirmDraftCutPlanTx, saveCutPlanTx } from './of-cut-plan.repository';
 import { publishPreparationDefinitionTx } from "./preparation-publication.repository";
 import { completePreparedDossierTx } from "./of-dossier.repository";
 import { readOfDeliveryAffairs } from './of-document-commercial.repository';
 import {preparationAudit} from './production-preparation.repository';
 import {synchronizeDraftChildrenTx} from './preparation-children.repository';
+import { applyWorkstationRoute, lockWorkstationRoute } from "./workstation-assignment.repository";
 import type { PoolClient } from "pg";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -82,7 +84,9 @@ import {
   persistAndReserveAssemblyComponents,
 } from "../../commande-client/repository/commande-client.repository";
 import { reconcileCommandeForOf } from "../../commande-client/repository/commande-production-milestone.repository";
-import { PLANNED_OPERATION_DURATION_MINUTES_SQL } from "../domain/planned-operation-duration";
+import { activeOfOperationSql } from "./active-of-operation.sql";
+import { lockOf } from "./of-versioning.repository";
+import { PLANNED_OPERATION_DURATION_MINUTES_SQL, PLANNED_OPERATION_HOURS_SQL } from "../domain/planned-operation-duration";
 import { enqueueProductionOfChanged, productionRealtimeActionFromAudit } from "./production-realtime.repository";
 import { findAssetIdsByStorageKeys } from "../../operational-media/repository/operational-media.repository";
 import { promoteOperationalImage } from "../../operational-media/services/operational-media-promotion.service";
@@ -91,7 +95,7 @@ import {assertMaterialOperationStartTx,usesOperationReadiness,lockMaterialExecut
 import { releaseOfCancellationCommitmentsTx } from "./of-prelaunch-cancellation.repository";
 import {assertUrgencyRecoveryStartTx} from './urgency-recovery-gate.repository';
 import { assertMachiningGroupAdditionalQuantityEditable } from './machining-group-guards.repository';
-import { readSymmetricOfMemberTx, registerSymmetricFinishingOperationTx } from "./symmetric-of-split.repository";
+import { readSymmetricOfMemberTx, registerSymmetricFinishingOperationTx, symmetricSplitInstalled } from "./symmetric-of-split.repository";
 
 export type AuditContext = {
   user_id: number;
@@ -152,7 +156,7 @@ async function evaluateOfReadiness(tx: DbQueryer, ofId: number): Promise<OfReadi
       jsonb_typeof(o.technical_snapshot) = 'object' AS technical_snapshot_present,
       statement_timestamp()::text AS evaluated_at,
       (SELECT count(*)::int FROM public.of_operations op WHERE op.of_id = o.id
-        AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)) AS operation_count,
+        AND ${activeOfOperationSql("op")} AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)) AS operation_count,
       -- A cancelled or archived planning event is historical noise, not
       -- reservable execution capacity. Keep this aligned with the planning
       -- module's active-event predicates.
@@ -160,9 +164,14 @@ async function evaluateOfReadiness(tx: DbQueryer, ofId: number): Promise<OfReadi
         WHERE pe.of_id = o.id
           AND pe.end_ts > pe.start_ts
           AND pe.archived_at IS NULL
-          AND pe.status <> 'CANCELLED') AS planned_event_count,
+          AND pe.status <> 'CANCELLED'
+          AND (pe.of_operation_id IS NULL OR EXISTS (
+            SELECT 1 FROM public.of_operations slot_op
+             WHERE slot_op.id=pe.of_operation_id AND slot_op.of_id=o.id
+               AND ${activeOfOperationSql("slot_op")}
+          ))) AS planned_event_count,
       (SELECT count(DISTINCT op.id)::int FROM public.of_operations op
-        WHERE op.of_id = o.id AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)
+        WHERE op.of_id = o.id AND ${activeOfOperationSql("op")} AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)
         AND EXISTS (
           SELECT 1 FROM public.operation_dossiers d
           JOIN public.operation_dossier_versions dv ON dv.dossier_id = d.id
@@ -2456,6 +2465,7 @@ export async function repoCreatePoste(params: {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    const assignment=await lockWorkstationRoute(client,params.body.workstation_assignment);
 
     type Row = {
       id: string;
@@ -2527,7 +2537,7 @@ export async function repoCreatePoste(params: {
       action: "production.postes.create",
       entity_type: "postes",
       entity_id: row.id,
-      details: { code: row.code, label: row.label },
+      details: { code: row.code, label: row.label, ...await applyWorkstationRoute(client,assignment,row,params.audit.user_id) },
     });
 
     await client.query("COMMIT");
@@ -2551,7 +2561,7 @@ export async function repoCreatePoste(params: {
   } catch (err) {
     await client.query("ROLLBACK");
     if (isPgUniqueViolation(err)) {
-      throw new HttpError(409, "POSTE_CODE_EXISTS", "A poste with this code already exists");
+      throw new HttpError(409, "POSTE_CODE_EXISTS", "Ce code de poste existe déjà. Recherchez le poste ou choisissez un autre code.");
     }
     throw err;
   } finally {
@@ -2568,6 +2578,7 @@ export async function repoUpdatePoste(params: {
   try {
     await client.query("BEGIN");
 
+    const assignment=await lockWorkstationRoute(client,params.patch.workstation_assignment);
     const before = await client.query<{ id: string; archived_at: string | null }>(
       `SELECT id::text AS id, archived_at::text AS archived_at FROM postes WHERE id = $1::uuid FOR UPDATE`,
       [params.id]
@@ -2650,7 +2661,7 @@ export async function repoUpdatePoste(params: {
       action: "production.postes.update",
       entity_type: "postes",
       entity_id: row.id,
-      details: { code: row.code, label: row.label },
+      details: { code: row.code, label: row.label, ...await applyWorkstationRoute(client,assignment,row,params.audit.user_id) },
     });
 
     await client.query("COMMIT");
@@ -2674,7 +2685,7 @@ export async function repoUpdatePoste(params: {
   } catch (err) {
     await client.query("ROLLBACK");
     if (isPgUniqueViolation(err)) {
-      throw new HttpError(409, "POSTE_CODE_EXISTS", "A poste with this code already exists");
+      throw new HttpError(409, "POSTE_CODE_EXISTS", "Ce code de poste existe déjà. Recherchez le poste ou choisissez un autre code.");
     }
     throw err;
   } finally {
@@ -2687,6 +2698,7 @@ export async function repoArchivePoste(params: { id: string; audit: AuditContext
   try {
     await client.query("BEGIN");
 
+    await lockWorkstationRoute(client);
     const exists = await client.query<{ id: string }>(
       `SELECT id::text AS id FROM postes WHERE id = $1::uuid FOR UPDATE`,
       [params.id]
@@ -2947,6 +2959,7 @@ async function selectOfOperation(q: DbQueryer, params: {
     temps_total_planned: number;
     planned_duration_minutes: number;
     temps_total_real: number;
+    observed_operator_seconds: number | null;
     status: OfOperation["status"];
     started_at: string | null;
     ended_at: string | null;
@@ -2985,9 +2998,10 @@ async function selectOfOperation(q: DbQueryer, params: {
         op.tf_unit::float8 AS tf_unit,
         op.qte::float8 AS qte,
         op.coef::float8 AS coef,
-        op.temps_total_planned::float8 AS temps_total_planned,
+        ${PLANNED_OPERATION_HOURS_SQL}::float8 AS temps_total_planned,
         ${PLANNED_OPERATION_DURATION_MINUTES_SQL} AS planned_duration_minutes,
         op.temps_total_real::float8 AS temps_total_real,
+        ${OBSERVED_OPERATOR_SECONDS_SQL} AS observed_operator_seconds,
         op.status::text AS status,
         op.started_at::text AS started_at,
         op.ended_at::text AS ended_at,
@@ -3053,6 +3067,7 @@ async function selectOfOperation(q: DbQueryer, params: {
     temps_total_planned: Number(row.temps_total_planned),
     planned_duration_minutes: Number(row.planned_duration_minutes),
     temps_total_real: Number(row.temps_total_real),
+    observed_operator_seconds: row.observed_operator_seconds ?? null,
     status: row.status,
     started_at: row.started_at,
     ended_at: row.ended_at,
@@ -3071,6 +3086,8 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
     type_operation: string | null;
     consignes: string | null;
     numero_programme: string | null;
+    origine_temps: OfOperation["origine_temps"] | null;
+    programmes_complementaires: string[];
     programme_ponctuel: string | null;
     plan_reference: string | null;
     indice_externe: string | null;
@@ -3093,6 +3110,7 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
     temps_total_planned: number;
     planned_duration_minutes: number;
     temps_total_real: number;
+    observed_operator_seconds: number | null;
     status: OfOperation["status"];
     started_at: string | null;
     ended_at: string | null;
@@ -3120,8 +3138,9 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
         op.phase::int AS phase,
         op.designation,
         ${OPERATION_IDENTITY_SQL},
-        workshop.kind AS type_operation, workshop.instruction AS consignes, workshop.program AS numero_programme, workshop.ponctuel AS programme_ponctuel,
-        (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE')) AS active_revision,
+        workshop.kind AS type_operation, workshop.instruction AS consignes, workshop.program AS numero_programme, workshop.ponctuel AS programme_ponctuel, workshop.extra_programs AS programmes_complementaires,
+        workshop.time_origin AS origine_temps,
+        TRUE AS active_revision,
         declaration.good AS declared_good,
         declaration.processed AS declared_processed,
         op.cf_id::text AS cf_id,
@@ -3136,9 +3155,10 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
         op.tf_unit::float8 AS tf_unit,
         op.qte::float8 AS qte,
         op.coef::float8 AS coef,
-        op.temps_total_planned::float8 AS temps_total_planned,
+        ${PLANNED_OPERATION_HOURS_SQL}::float8 AS temps_total_planned,
         ${PLANNED_OPERATION_DURATION_MINUTES_SQL} AS planned_duration_minutes,
         op.temps_total_real::float8 AS temps_total_real,
+        ${OBSERVED_OPERATOR_SECONDS_SQL} AS observed_operator_seconds,
         op.status::text AS status,
         op.started_at::text AS started_at,
         op.ended_at::text AS ended_at,
@@ -3183,7 +3203,7 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
         LIMIT 1
       ) open_log ON TRUE
       WHERE op.of_id = $1::bigint
-        AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)
+        AND ${activeOfOperationSql("op")} AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)
       ORDER BY op.phase ASC, op.id ASC
     `,
     [params.of_id, userId]
@@ -3197,6 +3217,8 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
     type_operation: row.type_operation,
     consignes: row.consignes,
     numero_programme: row.numero_programme,
+    ...(row.origine_temps ? { origine_temps: row.origine_temps } : {}),
+    programmes_complementaires: row.programmes_complementaires,
     ...phaseIdentity(row),
     programme_ponctuel: row.programme_ponctuel,
     active_revision: row.active_revision,
@@ -3217,6 +3239,7 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
     temps_total_planned: Number(row.temps_total_planned),
     planned_duration_minutes: Number(row.planned_duration_minutes),
     temps_total_real: Number(row.temps_total_real),
+    observed_operator_seconds: row.observed_operator_seconds ?? null,
     status: row.status,
     started_at: row.started_at,
     ended_at: row.ended_at,
@@ -3227,6 +3250,7 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
 }
 
 export async function repoListOrdresFabrication(filters: ListOfQueryDTO): Promise<Paginated<OrdreFabricationListItem>> {
+  const flowJoins = ofFlowJoinsSql(await symmetricSplitInstalled(pool));
   const where: string[] = [];
   const values: unknown[] = [];
   const push = (v: unknown) => {
@@ -3265,7 +3289,7 @@ export async function repoListOrdresFabrication(filters: ListOfQueryDTO): Promis
       FROM ordres_fabrication o
       JOIN pieces_techniques pt ON pt.id = o.piece_technique_id
       LEFT JOIN clients c ON c.client_id = o.client_id
-      ${filters.flow_stage ? OF_FLOW_JOINS : ""}
+      ${filters.flow_stage ? flowJoins : ""}
       ${whereSql}
     `,
     values
@@ -3349,7 +3373,7 @@ export async function repoListOrdresFabrication(filters: ListOfQueryDTO): Promis
       JOIN pieces_techniques pt ON pt.id = o.piece_technique_id
       LEFT JOIN clients c ON c.client_id = o.client_id
       LEFT JOIN production_group pg ON pg.id = o.production_group_id
-      ${OF_FLOW_JOINS}
+      ${flowJoins}
       ${whereSql}
       ORDER BY ${orderBy} ${orderDir}, o.id ${orderDir}
       LIMIT $${values.length + 1}
@@ -3568,7 +3592,7 @@ export async function repoGetOrdreFabricationTree(id: number): Promise<OrdreFabr
           COUNT(*) FILTER (WHERE op.status = 'DONE') AS done_ops
         FROM of_operations op
         WHERE op.of_id = e.id
-          AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)
+          AND ${activeOfOperationSql("op")} AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)
       ) ops ON TRUE
       ORDER BY e.path_ids ASC
     `,
@@ -3899,10 +3923,8 @@ export async function repoUpdateOrdreFabrication(params: {
       }
     }
 
-    // A completed OF may only be archived once every declared good part is
-    // backed by the immutable receipt ledger and its posted stock movement.
-    // The receipt remains a separate, explicit command because its location
-    // and quality decision cannot be inferred safely at closure time.
+    // Closing a production order requires a posted receipt for each good part.
+    // The common source of a pair has no receipt. Validate its split instead.
     if (statutChanges && currentStatut === "TERMINE" && requestedStatut === "CLOTURE") {
       const subcontractOpen = await client.query<{ id: string }>(
         `SELECT p.id FROM public.subcontract_work_packages p JOIN public.of_operations o ON o.id=p.of_operation_id
@@ -3911,30 +3933,36 @@ export async function repoUpdateOrdreFabrication(params: {
       if (subcontractOpen.rows[0]) throw new HttpError(409, "OF_SUBCONTRACT_PACKAGE_OPEN", "Clôture OF refusée : un dossier de sous-traitance reste ouvert.", { package_id: subcontractOpen.rows[0].id });
       const { assertTreatmentClosureTx } = await import("./production-loss.repository");
       await assertTreatmentClosureTx(client,params.id,params.audit.user_id);
-      const receiptStateRes = await client.query<{
-        received_qty_ok: number;
-        invalid_receipt_count: number;
-      }>(
-        ofReceiptStateSql("$1::bigint"),
-        [params.id]
-      );
-      const receivedQtyOk = Number(receiptStateRes.rows[0]?.received_qty_ok ?? 0);
-      const invalidReceiptCount = Number(receiptStateRes.rows[0]?.invalid_receipt_count ?? 0);
       const declaredQtyOk = Number(ofRow.quantite_bonne);
-      const remainingQtyOk = Math.max(0, declaredQtyOk - receivedQtyOk);
-
-      if (invalidReceiptCount > 0 || remainingQtyOk > 1e-9) {
-        throw new HttpError(
-          409,
-          "OF_RECEIPT_INCOMPLETE",
-          "Reception stock incomplete : enregistrez les pieces bonnes avant de cloturer l'OF.",
-          {
-            declared_qty_ok: declaredQtyOk,
-            received_qty_ok: receivedQtyOk,
-            remaining_qty_ok: remainingQtyOk,
-            invalid_receipt_count: invalidReceiptCount,
-          }
-        );
+      const common = await symmetricSplitInstalled(client)
+        ? (await client.query<{ separated: number | null; valid: boolean }>(commonOutputSql("$1::bigint"), [params.id])).rows[0]
+        : undefined;
+      if (common && (declaredQtyOk > 0 || common.separated !== null)) {
+        if (common.separated === null)
+          throw new HttpError(409, "SYMMETRIC_SPLIT_WAITING", "Choisissez l’autocontrôle rempli et confirmez la séparation avant de clôturer l’OF commun.");
+        if (!common.valid || common.separated !== declaredQtyOk)
+          throw new HttpError(409, "SYMMETRIC_SPLIT_OUTPUT_CONFLICT", "Vérifiez la dernière phase, les pièces bonnes et la séparation avant de clôturer l’OF commun.");
+      } else {
+        const receiptStateRes = await client.query<{
+          received_qty_ok: number;
+          invalid_receipt_count: number;
+        }>(ofReceiptStateSql("$1::bigint"), [params.id]);
+        const receivedQtyOk = Number(receiptStateRes.rows[0]?.received_qty_ok ?? 0);
+        const invalidReceiptCount = Number(receiptStateRes.rows[0]?.invalid_receipt_count ?? 0);
+        const remainingQtyOk = Math.max(0, declaredQtyOk - receivedQtyOk);
+        if (invalidReceiptCount > 0 || remainingQtyOk > 1e-9) {
+          throw new HttpError(
+            409,
+            "OF_RECEIPT_INCOMPLETE",
+            "Enregistrez les pièces bonnes en stock avant de clôturer l’OF.",
+            {
+              declared_qty_ok: declaredQtyOk,
+              received_qty_ok: receivedQtyOk,
+              remaining_qty_ok: remainingQtyOk,
+              invalid_receipt_count: invalidReceiptCount,
+            }
+          );
+        }
       }
     }
 
@@ -4096,12 +4124,13 @@ export async function repoUpdateOrdreFabricationOperation(params: {
 }): Promise<OfOperation | null> {
   const client = await pool.connect();
   const updated = await withRealtimeOutboxTransaction(client, async (client) => {
+    await lockOf(client, params.of_id);
     const materialExecution=await lockMaterialExecutionTx(client,params.of_id);
     if(materialExecution&&(params.patch.status==='RUNNING'||params.patch.status==='DONE'))
       throw new HttpError(409,'OPERATION_EXECUTION_REQUIRED','Utilisez Démarrer ou Terminer dans l’atelier pour conserver les quantités et les contrôles de cette opération.');
-    const before = await client.query<{ id: string; status: OfOperation["status"] }>(
+    const before = await client.query<{ id: string; status: OfOperation["status"]; active_revision: boolean }>(
       `
-        SELECT id::text AS id, status::text AS status
+        SELECT id::text AS id, status::text AS status, ${activeOfOperationSql("of_operations")} AS active_revision
         FROM of_operations
         WHERE of_id = $1::bigint AND id = $2::uuid
         FOR UPDATE
@@ -4122,6 +4151,9 @@ export async function repoUpdateOrdreFabricationOperation(params: {
 
     const p = params.patch;
 
+    if (existing.active_revision === false) {
+      throw new HttpError(409, "OF_REVISION_OBSOLETE", "La gamme a changé. Actualisez l’OF et choisissez la phase en cours.");
+    }
     const wantsResourceChange = p.poste_id !== undefined || p.machine_id !== undefined;
     if (wantsResourceChange) {
       const ofRes = await client.query<{ commande_id: string | null }>(
@@ -4211,6 +4243,7 @@ export async function repoStartOfOperationTimeLog(params: {
   const client = await pool.connect();
   try {
     const updated = await withRealtimeOutboxTransaction(client, async (client) => {
+    await lockOf(client, params.of_id);
     const materialAuthorization=await assertMaterialOperationStartTx(client,params.of_id,params.op_id,undefined,params.body.machine_id);
     const ofRes = await client.query<{ id: string; statut: string }>(
       `
@@ -4235,10 +4268,11 @@ export async function repoStartOfOperationTimeLog(params: {
       );
     }
 
-    const op = await client.query<{ id: string; machine_id: string | null; status: string; series_owner:string|null }>(
+    const op = await client.query<{ id: string; machine_id: string | null; status: string; series_owner:string|null; active_revision:boolean }>(
       `
         SELECT id::text AS id, machine_id::text AS machine_id, status::text AS status
           ,to_jsonb(of_operations)->>'machining_series_leader_id' AS series_owner
+          ,${activeOfOperationSql("of_operations")} AS active_revision
         FROM of_operations
         WHERE of_id = $1::bigint AND id = $2::uuid
         FOR UPDATE
@@ -4248,6 +4282,9 @@ export async function repoStartOfOperationTimeLog(params: {
     const existing = op.rows[0];
     if (!existing) {
       return false;
+    }
+    if (existing.active_revision === false) {
+      throw new HttpError(409, "OF_REVISION_OBSOLETE", "La gamme a changé. Actualisez l’OF et choisissez la phase en cours.");
     }
     if (existing.series_owner) individualOperationConflict()
     if (existing.status === "DONE") {
@@ -4478,9 +4515,11 @@ export async function repoReorderOfOperations(params: {
 }): Promise<OrdreFabricationDetail | null> {
   const client = await pool.connect();
   const updated = await withRealtimeOutboxTransaction(client, async (client) => {
+    await lockOf(client, params.of_id);
     const ofRes = await client.query<{ id: string; statut: string; updated_at: string | null }>(
       `
-        SELECT id::text AS id, statut::text AS statut, updated_at::text AS updated_at
+        SELECT id::text AS id, statut::text AS statut,
+          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at
         FROM ordres_fabrication
         WHERE id = $1::bigint
         FOR UPDATE
@@ -4516,6 +4555,7 @@ export async function repoReorderOfOperations(params: {
         SELECT id::text AS id, phase::int AS phase, status::text AS status
         FROM of_operations
         WHERE of_id = $1::bigint
+          AND ${activeOfOperationSql("of_operations")}
         ORDER BY phase ASC, id ASC
         FOR UPDATE
       `,
@@ -4542,10 +4582,10 @@ export async function repoReorderOfOperations(params: {
       );
     }
 
-    // Passe 1 : décalage temporaire pour libérer les phases cibles (UNIQUE (of_id, phase)).
+    // Only the active operations just locked may participate in this swap.
     await client.query(
-      `UPDATE of_operations SET phase = phase + 1000000 WHERE of_id = $1::bigint`,
-      [params.of_id]
+      `UPDATE of_operations SET phase = phase + 1000000 WHERE of_id = $1::bigint AND id = ANY($2::uuid[])`,
+      [params.of_id, [...existingIds]]
     );
     // Passe 2 : phases finales.
     for (const op of params.body.operations) {

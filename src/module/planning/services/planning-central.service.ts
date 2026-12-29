@@ -401,6 +401,18 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
 
 /** Read the complete OF and necessary programming tasks, independently of the selected UI view. */
 export async function createOfAutoSimulation(ofId:number,earliestStart:string,autoAssign:boolean,audit:AuditContext,key:string){
+  // A duration update can land between the read-only OF snapshot and the
+  // simulation. Nothing has been presented or committed on this 409. Rebuild
+  // the complete task set once. Never alter or replay a reviewed proposal.
+  try {
+    return await previewCompleteOf(ofId, earliestStart, autoAssign, audit, key);
+  } catch (error) {
+    if (!(error instanceof HttpError) || error.status !== 409 || error.code !== 'PLANNING_SIMULATION_OBSOLETE') throw error;
+    return previewCompleteOf(ofId, earliestStart, autoAssign, audit, key);
+  }
+}
+
+async function previewCompleteOf(ofId:number,earliestStart:string,autoAssign:boolean,audit:AuditContext,key:string){
  const from=earliestStart,to=new Date(Date.parse(from)+42*86400000).toISOString();
  const tx=await pool.connect();let tasks:CentralSnapshot['tasks'];let revision:string;
  try{

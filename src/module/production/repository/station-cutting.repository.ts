@@ -57,7 +57,8 @@ export async function assertCuttingTarget(
       `SELECT op.machine_id,EXISTS(SELECT 1 FROM public.of_material_needs n
     WHERE n.of_id=op.of_id AND n.operation_id=op.id AND n.need_kind='MATIERE' AND n.superseded_at IS NULL
       AND n.technical_version_id=o.piece_technique_version_id) AS material_operation
-    FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id WHERE op.of_id=$1 AND op.id=$2::uuid AND ${INDEPENDENT_OF_SQL}`,
+    FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id WHERE op.of_id=$1 AND op.id=$2::uuid AND ${INDEPENDENT_OF_SQL}
+      AND (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'))`,
       [ofId, operationId],
     )
   ).rows[0];
@@ -100,7 +101,8 @@ export async function cuttingPointageTx(
       `SELECT p.id::text FROM public.production_pointages p
     JOIN public.of_operations op ON op.id=p.operation_id AND op.of_id=p.of_id
     WHERE p.of_id=$1 AND p.operation_id=$2::uuid AND p.operator_user_id=$3 AND p.status='RUNNING'
-      AND (op.machine_id IS NULL OR p.machine_id=op.machine_id)`,
+      AND p.activity_code='PRODUCTION' AND (op.machine_id IS NULL OR p.machine_id=op.machine_id)
+    FOR SHARE OF p`,
       [ofId, operationId, station.user.id],
     )
   ).rows[0];

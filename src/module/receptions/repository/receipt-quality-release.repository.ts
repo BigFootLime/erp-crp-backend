@@ -8,10 +8,16 @@ export async function lockReceiptReleaseScope(
 ) {
   if (!lineId) return null;
   const line = (
-    await tx.query<{ id: string; quantity: number; unit: string }>(
-      `SELECT id::text,(qty_received*COALESCE(stock_conversion_coef,1))::float8 AS quantity,stock_unit AS unit
-     FROM public.reception_fournisseur_lignes
-     WHERE id=$1::uuid AND processing_policy='PIECES_CONTROLE_EMBALLAGE' FOR UPDATE`,
+    await tx.query<{ id: string; quantity: number; unit: string | null }>(
+      `SELECT l.id::text,(l.qty_received*COALESCE(l.stock_conversion_coef,1))::float8 AS quantity,
+       CASE
+         WHEN l.stock_conversion_coef>0 AND upper(trim(l.stock_unit))=upper(trim(a.unite)) THEN l.stock_unit
+         WHEN (l.stock_conversion_coef IS NULL OR l.stock_conversion_coef=1)
+           AND (l.stock_unit IS NULL OR upper(trim(l.stock_unit))=upper(trim(a.unite)))
+           AND upper(trim(l.unite))=upper(trim(a.unite)) THEN a.unite
+       END AS unit
+     FROM public.reception_fournisseur_lignes l LEFT JOIN public.articles a ON a.id=l.article_id
+     WHERE l.id=$1::uuid AND l.processing_policy='PIECES_CONTROLE_EMBALLAGE' FOR UPDATE OF l`,
       [lineId],
     )
   ).rows[0];
@@ -25,6 +31,10 @@ export async function assertReceiptReleaseAvailable(
   unit: string,
 ) {
   if (!line) return;
+  if (!line.unit?.trim() || unit.trim().toUpperCase() !== line.unit.trim().toUpperCase()) {
+    throw new HttpError(409, "RECEIPT_RELEASE_UNIT_MISMATCH",
+      "Vérifiez les unités de la réception et de l’article, puis la conversion vers le stock avant de valider le contrôle.");
+  }
   // Pending dispositions already represent a physical return/scrap; closing the
   // NC is required for dossier closure, not for reserving this rejected quantity.
   const disposed = Number(
@@ -39,8 +49,8 @@ export async function assertReceiptReleaseAvailable(
     ).rows[0].quantity,
   );
   if (
-    unit.trim().toUpperCase() !== line.unit?.trim().toUpperCase() ||
-    released + disposed > line.quantity + 0.000001
+    !Number.isFinite(released) || released < 0 || !Number.isFinite(line.quantity) ||
+    !Number.isFinite(disposed) || released + disposed > line.quantity + 0.000001
   ) {
     throw new HttpError(
       409,

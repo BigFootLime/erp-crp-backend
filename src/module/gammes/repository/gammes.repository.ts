@@ -248,9 +248,12 @@ for (const pair of copiedOps.rows) {
   operationIds?.set(pair.old_id, pair.new_id)
   await tx.query(
     `INSERT INTO public.workshop_operation_settings(piece_operation_id,settings,reason,updated_by)
-     SELECT $2::uuid,jsonb_build_object('control_options',settings->'control_options'),reason,$3
+     SELECT $2::uuid,CASE WHEN settings ? 'control_options' THEN jsonb_build_object('control_options',settings->'control_options') ELSE '{}'::jsonb END
+       || CASE WHEN jsonb_typeof(settings->'origine_temps')='string' THEN jsonb_build_object('origine_temps',settings->'origine_temps') ELSE '{}'::jsonb END
+       || CASE WHEN settings ? 'programmes_complementaires' THEN jsonb_build_object('programmes_complementaires',settings->'programmes_complementaires') ELSE '{}'::jsonb END
+       || CASE WHEN settings ? 'packaging_policy' THEN jsonb_build_object('packaging_policy',settings->'packaging_policy') ELSE '{}'::jsonb END,reason,$3
        FROM public.workshop_operation_settings
-      WHERE piece_operation_id=$1::uuid AND settings ? 'control_options'`,
+      WHERE piece_operation_id=$1::uuid AND settings ?| ARRAY['control_options','programmes_complementaires','packaging_policy','origine_temps']`,
     [pair.old_id, pair.new_id, userId],
   )
 }

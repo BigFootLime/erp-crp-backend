@@ -1,3 +1,4 @@
+import { customerReleaseSql, supplierDisposalSql } from "./supplier-nc-evidence.sql"
 import type { PoolClient } from "pg"
 import { SUBCONTRACT_CUSTOMER_RELEASE, SUBCONTRACT_QUARANTINE_STOCK } from "./receipt-subcontract-stock-evidence"
 
@@ -29,18 +30,14 @@ export async function readReturnExits(tx:Pick<PoolClient,"query">, lineId:string
       AND accepted.event_type=$3 AND accepted.details->>'originId'=origin.id::text
       AND accepted.details->>'sourceIssueId'=origin.issue_event_id::text
       AND accepted.details->>'quarantineLotId'=nc.lot_id::text
-      AND accepted.details->>'quarantineOutboundMovementId'=sent.id::text
-      AND accepted.details->'quantity'=to_jsonb(sent.qty)
-      AND sent.reason_code='SUBCONTRACT_CUSTOMER_CONCESSION' AND sent.movement_type='OUT'
-      AND sent.source_document_id=nc.id::text
+      AND sent.source_document_id=nc.id::text AND ${customerReleaseSql("accepted","sent",false)}
     WHERE q.receipt_line_id=$1::uuid AND q.event_type=$2 AND q.details->>'destination'='QUARANTINE'
       AND NOT EXISTS (SELECT 1 FROM public.stock_movements rev WHERE rev.reversal_of_id=sent.id AND rev.status='POSTED')
-      AND (accepted.id IS NOT NULL OR (sent.source_document_id=nc.reference AND EXISTS(
+      AND EXISTS(
         SELECT 1 FROM public.non_conformity_dispositions d
         WHERE d.non_conformity_id=nc.id AND d.stock_movement_id=sent.id AND d.qty=ml.qty
           AND upper(trim(d.unite))=upper(trim(ml.unite))
-          AND ((d.disposition_type='RETURN_SUPPLIER' AND sent.movement_type='OUT' AND sent.reason_code='NC_RETURN_SUPPLIER')
-            OR (d.disposition_type='SCRAP' AND sent.movement_type='SCRAP' AND sent.reason_code='NC_SCRAP')))))`,
+          AND ((accepted.id IS NOT NULL AND d.disposition_type='USE_AS_IS') OR ${supplierDisposalSql("d","sent")}))`,
     [lineId,SUBCONTRACT_QUARANTINE_STOCK,SUBCONTRACT_CUSTOMER_RELEASE])
   return result.rows
 }

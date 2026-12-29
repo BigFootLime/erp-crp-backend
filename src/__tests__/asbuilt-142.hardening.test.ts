@@ -11,7 +11,21 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const testRoot = await vi.hoisted(async () => {
+  const {tmpdir}=await import("node:os")
+  const {join}=await import("node:path")
+  const {mkdtemp}=await import("node:fs/promises")
+  const dir=await mkdtemp(join(tmpdir(),"cerp-asbuilt-test-"))
+  vi.stubEnv("CERP_DOCUMENTS_ROOT",join(dir,"documents"))
+  vi.stubEnv("CERP_TMP_ROOT",join(dir,"tmp"))
+  return dir
+})
+afterAll(async()=>{
+  vi.unstubAllEnvs()
+  if(path.basename(testRoot).startsWith("cerp-asbuilt-test-")) await fs.rm(testRoot,{recursive:true,force:true})
+})
 
 const mocks = vi.hoisted(() => ({
   poolQuery: vi.fn(),
@@ -70,21 +84,21 @@ vi.mock("../module/asbuilt/repository/asbuilt.repository", async (importOriginal
     repoListNonConformitiesForLot: vi.fn(async () => []),
     repoListPackVersions: vi.fn(async () => []),
     repoCountNcForLot: vi.fn(async () => ({ open: 0, overdue: 0 })),
-    repoGetUserLabel: vi.fn(async () => "Jean Testeur"),
+    repoGetUserLabel: vi.fn(async (id:number) => id===1?"Compte auteur":"Personne désignée"),
     repoAllocateAsbuiltVersionTx: mocks.allocateVersion,
     repoInsertDocumentsClientTx: mocks.insertDocument,
     repoInsertAsbuiltPackVersionTx: mocks.insertPackVersion,
   };
 });
 
-import { getTmpRootPath, ensureDocumentStoragePath } from "../utils/cerpStorage";
-import { svcGenerateAsbuiltPack } from "../module/asbuilt/services/asbuilt.service";
+import { ensureDocumentStoragePath } from "../utils/cerpStorage";
+import { svcGenerateAsbuiltPack, svcResolveAsbuiltDocument } from "../module/asbuilt/services/asbuilt.service";
 
 const LOT_ID = "11111111-1111-4111-8111-111111111111";
 const PDF = Buffer.from("%PDF-1.4\ncontenu de test\n");
 const EXPECTED_SHA = crypto.createHash("sha256").update(PDF).digest("hex");
 
-const stagingDir = getTmpRootPath("asbuilt-staging");
+const stagingDir = ensureDocumentStoragePath("asbuilt-staging");
 const docsDir = ensureDocumentStoragePath("asbuilt");
 
 async function listStaging(): Promise<string[]> {
@@ -228,6 +242,34 @@ describe("#142 as-built — génération nominale", () => {
 });
 
 describe("#142 as-built — échecs et nettoyage", () => {
+  it("retrouve le même PDF sans régénérer si la promotion est interrompue après validation", async () => {
+    const move = vi.spyOn(fs, "rename").mockRejectedValueOnce(Object.assign(new Error("volume occupé"), { code: "EBUSY" }));
+    try {
+      const out = await svcGenerateAsbuiltPack({lotId:LOT_ID, actorUserId:1, body:{}, role:"Responsable Qualite"});
+      expect(out).toMatchObject({version:1,publication_pending:true});
+      const doc = {lotId:LOT_ID,documentId:out.pdf_document_id};
+      expect(await listStaging()).toEqual([doc.documentId + ".pdf.part"]);
+      mocks.poolQuery.mockResolvedValue({rows:[],rowCount:0});
+      await expect(svcResolveAsbuiltDocument({...doc,lotId:crypto.randomUUID()})).rejects.toMatchObject({status:404});
+      expect(await listStaging()).toHaveLength(1);
+      mocks.poolQuery.mockResolvedValue({rows:[{pdf_sha256:EXPECTED_SHA,pdf_size_bytes:PDF.byteLength,document_name:"DOSSIER_LOT_0001_V1.pdf"}],rowCount:1});
+      const stored = await svcResolveAsbuiltDocument(doc);
+      expect(stored.name).toBe("DOSSIER_LOT_0001_V1.pdf");
+      expect(await fs.readFile(stored.filePath)).toEqual(PDF);
+      expect(await listStaging()).toEqual([]);
+      expect(mocks.insertPackVersion).toHaveBeenCalledOnce();
+      await fs.writeFile(stored.filePath,Buffer.alloc(PDF.length,65));
+      await expect(svcResolveAsbuiltDocument(doc)).rejects.toMatchObject({status:409,code:"ASBUILT_INTEGRITY"});
+    } finally { move.mockRestore(); }
+  });
+
+  it("n’attribue jamais le dossier au signataire pressenti à la place du compte auteur",async()=>{
+    const result=await svcGenerateAsbuiltPack({lotId:LOT_ID,actorUserId:1,body:{signataire_user_id:2},role:"Responsable Qualite"});
+    expect(mocks.insertPackVersion.mock.calls[0][1]).toMatchObject({actorUserId:1,signataireUserId:2});
+    expect(mocks.renderPdf.mock.calls[0][0]).toMatchObject({authorLabel:"Compte auteur",signataireLabel:"Personne désignée"});
+    await fs.unlink(path.join(docsDir,result.pdf_document_id+".pdf"));
+  });
+
   it("ne laisse AUCUN fichier orphelin quand la transaction échoue", async () => {
     mocks.insertPackVersion.mockRejectedValue(new Error("insert failed"));
 

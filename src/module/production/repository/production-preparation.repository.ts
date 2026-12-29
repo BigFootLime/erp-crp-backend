@@ -1,8 +1,9 @@
+import { compatibleSubcontractVersionsSql } from "../../subcontract/subcontract-version.sql";
 import { readReworkSheet, reworkRoute, verifyRework, type ReworkTicket } from "./index-rework-route";
 import { readIndexStock, readIndexDestinations } from "./index-stock.repository";
 import { isManualRework, type ReworkCentre } from "../domain/manual-rework";
 import { RETURN_AWARE_STOCK_SQL } from "../../stock/repository/customer-return-availability.sql";
-import { pieceOperationSource, operationPackagingSql } from "../../gammes/repository/workshop-settings.sql";
+import { pieceOperationSource, operationPackagingSql, operationProgramsSql, operationTimeOriginSql } from "../../gammes/repository/workshop-settings.sql";
 import { linkPublishedInspection, type InspectionBeforePublication, type InspectionPublication } from "../domain/inspection-publication";
 import {readProcurementWarningsTx} from '../../planning/repository/planning-procurement-readiness';
 import { applicableBomScopeSql } from "../../pieces-techniques/repository/bom-version-scope.sql";
@@ -10,7 +11,7 @@ import { prepareOperationResources } from './workstation-defaults.repository';
 import { projectSupplierManufacturingPreparation } from '../domain/supplier-manufacturing-preparation';
 import { readSymmetricOfMemberTx } from './symmetric-of-split.repository';
 import { readGammePublicationBlockersTx } from "../../gammes/repository/gamme-operations.repository";
-import { needsProgramming, programmingPreparationCurrent, type ProgrammingPreparation } from '../domain/operation-programming';
+import { needsProgramming, programmingPreparationCurrent, programmingSourceHash, type ProgrammingPreparation } from '../domain/operation-programming';
 import { effectivePreparationVersionSql } from "./effective-preparation-version.sql";
 import { readImprovementReturns } from "./improvement-returns.repository";
 import { importedInspection } from "../domain/imported-inspection";
@@ -19,6 +20,8 @@ import type { PoolClient } from "pg";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
+import { precutPreparationCandidate } from "../domain/material-configuration-proposal";
+import { lastCutMaterial } from "./last-cut-material.repository";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import { enqueueProductionOfChanged } from "./production-realtime.repository";
 import type { AuditContext } from "./production.repository";
@@ -29,6 +32,7 @@ import {
   preparationWarnings,
   programmingDecisionDefined,
   PREPARATION_RULES_VERSION,
+  QUANTITY_CONFIRMATION_RULES_VERSION,
   preparationRulesVersion,
   sourceHash,
   type PreparationDecisions,
@@ -110,7 +114,8 @@ export type PreparationOrder = {
 // Missing prices use the legacy representation so existing draft fingerprints
 // and matching inspection sheets survive the additive schema change.
 export const TECHNICAL_PURCHASE_SNAPSHOT_SQL = `
-  (to_jsonb(p) - 'forfait_ht' - 'minimum_facturation_ht' - 'alternative_article_ids')
+  (to_jsonb(p) - 'forfait_ht' - 'minimum_facturation_ht' - 'alternative_article_ids' - 'planned_blank_count' - 'usable_blank_count')
+  || jsonb_strip_nulls(jsonb_build_object('planned_blank_count',p.planned_blank_count,'usable_blank_count',p.usable_blank_count))
   || CASE WHEN cardinality(p.alternative_article_ids)>0 THEN jsonb_build_object('alternative_article_ids',p.alternative_article_ids) ELSE '{}'::jsonb END
   || jsonb_strip_nulls(jsonb_build_object('forfait_ht', p.forfait_ht, 'minimum_facturation_ht', p.minimum_facturation_ht))
 `;
@@ -358,7 +363,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
              ELSE '{}'::jsonb END
         || CASE WHEN p.type_achat IN ('SOUS_TRAITANCE','TRAITEMENT') AND EXISTS(
           SELECT 1 FROM public.article_subcontract_definition d JOIN public.articles a ON a.id=d.article_id
-          WHERE d.article_id=p.article_id AND d.piece_technique_version_id=$1::uuid
+          WHERE d.article_id=p.article_id AND d.piece_technique_version_id IN (${compatibleSubcontractVersionsSql("$1")})
             AND d.piece_technique_id=$2::uuid AND d.material_provider='SUPPLIER' AND a.code LIKE 'ST-%'
         ) THEN jsonb_build_object('supplier_material',true) ELSE '{}'::jsonb END
         || CASE WHEN p.type_achat='CONSOMMABLE' THEN
@@ -374,7 +379,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
       'documents',COALESCE((SELECT jsonb_agg(to_jsonb(docs) ORDER BY docs.id,docs.role) FROM docs),'[]'),
       'operations',COALESCE((SELECT jsonb_agg(
         to_jsonb(op) - ARRAY['amelioration_id','amelioration_continue','machine_ids','programmation_minutes','gamme_source_operation_id']
-        || ${operationPackagingSql("op")}
+        || ${operationPackagingSql("op")} || ${operationProgramsSql("op")} || ${operationTimeOriginSql("op")}
         || CASE WHEN op.type_operation='CONTROLE' AND op_workshop.settings ? 'control_options'
              THEN jsonb_build_object('control_options',op_workshop.settings->'control_options') ELSE '{}'::jsonb END
         || jsonb_strip_nulls(jsonb_build_object('machine_ids',op.machine_ids,'programmation_minutes',op.programmation_minutes))
@@ -442,9 +447,10 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     ).rows[0] ?? null;
   const previous = await loadPreviousPreparation(tx, of);
   const previousReview = previous?.stock_review;
-  // Quantities matter when a decision concerned actual available lots. With no
-  // lots, a repeat order of a different size can carry over the same review.
-  const inheritedStockReview: StockReview | null = !ownStockReview && previous && previousReview?.decision === "NO_REUSE"
+  // A review of a previous order never confirms a new order's quantity.
+  // Keep the historical rule for already approved dossiers.
+  const inheritedStockReview: StockReview | null = rulesVersion < QUANTITY_CONFIRMATION_RULES_VERSION
+    && !ownStockReview && previous && previousReview?.decision === "NO_REUSE"
     && (candidates.length === 0 || of.quantite_lancee === previous.quantite_lancee)
     && previousReview.source_hash === stockHashForQuantity(previous.quantite_lancee)
     ? { ...previousReview, source_hash: stockHash, inherited_from_of_id: previousReview.inherited_from_of_id ?? previous.id }
@@ -536,6 +542,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     ),
     index_rework: Boolean(ticket),
     stock_review_current: Boolean(ticket) ||
+      (rulesVersion < QUANTITY_CONFIRMATION_RULES_VERSION || of.quantite_lancee > 0) &&
       stockReview?.decision !== "REWORK" &&
       (of.technical_snapshot_sha256
         ? Boolean(stockReview)
@@ -582,7 +589,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
   const programmingTask =
     (
       await tx.query(
-        `SELECT p.id::text,p.assignee_id,p.estimated_hours::float8,p.status,p.program_reference,p.updated_at::text,concat_ws(' ',u.name,u.surname) AS assignee_name,
+        `SELECT p.id::text,p.assignee_id,p.estimated_hours::float8,p.study_hours::float8,p.status,p.program_reference,p.updated_at::text,concat_ws(' ',u.name,u.surname) AS assignee_name,
           COALESCE((to_jsonb(p)->>'progress_percent')::int,CASE WHEN p.status='DONE' THEN 100 ELSE 0 END) AS progress_percent
     FROM public.piece_version_programming_tasks p JOIN public.users u ON u.id=p.assignee_id WHERE p.piece_technique_version_id=$1::uuid
       AND CASE WHEN $3::boolean THEN p.id=$2::uuid AND (p.of_id IS NULL OR p.of_id=$4::bigint) ELSE p.of_id IS NULL END`,
@@ -638,7 +645,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     const notRequired = current ? saved?.mode === 'NOT_REQUIRED'
       : plannedHours === 0 || (plannedHours === null && knownProgram);
     const estimatedHours = current ? saved!.estimated_hours : notRequired ? 0 : plannedHours;
-    return {operation_id: op.id, designation: op.designation, operation_hash: sourceHash(op),
+    return {operation_id: op.id, designation: op.designation, operation_hash: programmingSourceHash(op),
       estimated_hours: estimatedHours,
       status: notRequired ? 'NOT_REQUIRED' as const : estimatedHours != null ? 'PREPARED' as const : 'TODO' as const,
       inherited_from_of_id: current ? saved?.inherited_from_of_id : undefined};
@@ -673,6 +680,8 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
   items.push({key:'resources',label:'Ressources de fabrication',scope:'OF',required:!of.technical_snapshot_sha256,
     status:resourceIssues.length?'MISSING':'READY',detail:resourceIssues.length?resourceIssues.map(operation=>`${operation.label} : ${operation.issue}`).join(' · '):'Postes habituels et familles de machines disponibles. Le choix des créneaux reste à faire dans le planning.'});
   return {
+    precut_candidate: of.statut === "BROUILLON" && !of.technical_snapshot_sha256 && !finishing && !f.index_rework
+      ? precutPreparationCandidate(routingOperations) : null,
     resource_preparation:resourcePreparation,
     gamme_id: sources.gamme?.id ?? null,
     improvement_flags: improvementFlags,
@@ -768,7 +777,13 @@ export async function repoPreparationWorkbench(id: number) {
   const warehouses = index_stock.flatMap(v => v.lots.map((lot: { warehouse_id: string }) => lot.warehouse_id));
   const index_destinations = warehouses.length ? await readIndexDestinations(pool, [...new Set<string>(warehouses)]) : [];
   const index_rework = await readReworkSheet(pool,id);
-  const data = { ...preparation, index_stock, index_destinations, ...(index_rework ? {index_rework} : {}) };
+  const previous_material = preparation.of.statut === "BROUILLON" && !preparation.of.technical_snapshot_sha256
+    ? await lastCutMaterial(pool, preparation.of) : null;
+  // Explain a missing current PDF without silently reusing one issued for
+  // a different quantity, technical decision or version.
+  const inspection_outdated = !preparation.sheet && !preparation.imported_inspection &&
+    (await pool.query("SELECT 1 FROM public.of_self_inspection_sheets WHERE of_id=$1 AND state='READY' LIMIT 1",[id])).rows.length>0;
+  const data = { ...preparation, inspection_outdated, previous_material, index_stock, index_destinations, ...(index_rework ? {index_rework} : {}) };
   const history = (await pool.query<{revision_code:string;reason:string;corrected_at:string}>(
     `SELECT r.revision_code,h.reason,h.corrected_at::text FROM public.of_preplan_dossier_revisions h
        JOIN public.of_revisions r ON r.id=h.revision_id WHERE h.of_id=$1 ORDER BY r.revision_rank DESC`, [id],
@@ -932,6 +947,8 @@ export async function repoReviewPreparationStock(
     const of = await loadPreparationOrder(tx, id, true);
     assertPreparationMutable(of, input.expected_updated_at);
     const evaluation = await evaluateOfPreparation(tx, id);
+    if (evaluation.rules_version >= QUANTITY_CONFIRMATION_RULES_VERSION && !(of.quantite_lancee > 0))
+      throw new HttpError(409, "OF_QUANTITY_REQUIRED", "Indiquez une quantité à fabriquer supérieure à zéro.");
     if (evaluation.stock_hash !== input.source_hash)
       throw new HttpError(
         409,
@@ -954,6 +971,7 @@ export async function repoReviewPreparationStock(
       "production.preparation.stock.review",
       {
         decision: "NO_REUSE",
+        quantite_lancee: of.quantite_lancee,
         reason: input.reason,
         source_hash: input.source_hash,
       },

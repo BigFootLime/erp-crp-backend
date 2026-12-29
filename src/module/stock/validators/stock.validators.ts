@@ -1,3 +1,4 @@
+import { isMaterialDimensionMm } from "../../../shared/codes/material-article-code";
 import { traceabilityError, traceabilitySchema } from "./traceability";
 import { subcontractDefinitionSchema } from "./subcontract-definition";
 import { createCatalogueSchema } from "../../fournisseurs/validators/fournisseurs.validators";
@@ -25,6 +26,16 @@ export type ArticleSupplierCondition = z.infer<typeof articleSupplierConditionSc
 const uuid = z.string().guid();
 
 const positiveInt = z.coerce.number().int().positive();
+
+const dimensionMm = z.preprocess(
+  value => typeof value === "string" && /^\d+(?:[.,]\d{1,3})?$/.test(value.trim())
+    ? Number(value.trim().replace(",", ".")) : value,
+  z.number().refine(isMaterialDimensionMm, "Saisissez une cote positive avec trois décimales au maximum.")
+);
+const nullableDimensionMm = z.preprocess(
+  value => value === "" || value == null ? null : value,
+  dimensionMm.nullable()
+);
 
 const optionalPositiveInt = z.preprocess(
   (value) => (value === "" || value === null || value === undefined ? undefined : value),
@@ -108,16 +119,17 @@ export const listArticlesQuerySchema = z.object({
   nuance_id: articleFacet,
   etat_id: articleFacet,
   sous_etat_id: articleFacet,
-  largeur_mm: articleFacet,
-  epaisseur_mm: articleFacet,
-  longueur_mm: articleFacet,
-  hauteur_mm: articleFacet,
-  diametre_mm: articleFacet,
+  largeur_mm: dimensionMm.optional(),
+  epaisseur_mm: dimensionMm.optional(),
+  longueur_mm: dimensionMm.optional(),
+  hauteur_mm: dimensionMm.optional(),
+  diametre_mm: dimensionMm.optional(),
   client_id: z.string().trim().regex(/^[0-9]{3}$/).optional(),
   client_code: z.string().trim().min(1).max(40).optional(),
   article_type: articleTypeSchema.optional(),
   article_category: articleCategorySchema.optional(),
   business_category: z.string().trim().min(1).max(60).optional(),
+  subcontract_version_id: z.string().guid().optional(),
   status: articleWorkflowStatusSchema.optional(),
   projet_id: z.coerce.number().int().positive().optional(),
   family_code: z.string().trim().min(1).max(40).optional(),
@@ -326,15 +338,15 @@ export const previewMaterialArticleCodeSchema = z.object({
       client_proprietaire_id: z.string().trim().regex(/^[0-9]{3}$/).optional().nullable(),
       reference_suffix: z.string().trim().min(1).max(60).optional().nullable(),
       barre_a_decouper: z.boolean().optional().default(false),
-      longueur_barre_source_mm: nullablePositiveInt.optional(),
-      longueur_coupe_mm: nullablePositiveInt.optional(),
-      longueur_brut_mm: nullablePositiveInt.optional(),
-      longueur_mm: nullablePositiveInt.optional(),
-      largeur_mm: nullablePositiveInt.optional(),
-      hauteur_mm: nullablePositiveInt.optional(),
-      epaisseur_mm: nullablePositiveInt.optional(),
-      diametre_mm: nullablePositiveInt.optional(),
-      largeur_plat_mm: nullablePositiveInt.optional(),
+      longueur_barre_source_mm: nullableDimensionMm.optional(),
+      longueur_coupe_mm: nullableDimensionMm.optional(),
+      longueur_brut_mm: nullableDimensionMm.optional(),
+      longueur_mm: nullableDimensionMm.optional(),
+      largeur_mm: nullableDimensionMm.optional(),
+      hauteur_mm: nullableDimensionMm.optional(),
+      epaisseur_mm: nullableDimensionMm.optional(),
+      diametre_mm: nullableDimensionMm.optional(),
+      largeur_plat_mm: nullableDimensionMm.optional(),
     })
     .strict(),
 });
@@ -364,21 +376,21 @@ const articleMatiereSchema = z
      */
     reference_suffix: z.string().trim().min(1).max(60).optional().nullable(),
     barre_a_decouper: z.boolean().optional().default(false),
-    longueur_barre_source_mm: nullablePositiveInt.optional(),
-    longueur_coupe_mm: nullablePositiveInt.optional(),
-    longueur_brut_mm: nullablePositiveInt.optional(),
+    longueur_barre_source_mm: nullableDimensionMm.optional(),
+    longueur_coupe_mm: nullableDimensionMm.optional(),
+    longueur_brut_mm: nullableDimensionMm.optional(),
     quantite_lineaire_totale_mm: nullablePositiveNumber.optional(),
     /**
      * Champs historiques conservés pendant la transition. Ils ne portent plus
      * l'invariant erroné « barre à découper => longueur théorique obligatoire ».
      */
-    longueur_mm: nullablePositiveInt.optional(),
-    longueur_unitaire_mm: nullablePositiveInt.optional(),
-    largeur_mm: nullablePositiveInt.optional(),
-    hauteur_mm: nullablePositiveInt.optional(),
-    epaisseur_mm: nullablePositiveInt.optional(),
-    diametre_mm: nullablePositiveInt.optional(),
-    largeur_plat_mm: nullablePositiveInt.optional(),
+    longueur_mm: nullableDimensionMm.optional(),
+    longueur_unitaire_mm: nullableDimensionMm.optional(),
+    largeur_mm: nullableDimensionMm.optional(),
+    hauteur_mm: nullableDimensionMm.optional(),
+    epaisseur_mm: nullableDimensionMm.optional(),
+    diametre_mm: nullableDimensionMm.optional(),
+    largeur_plat_mm: nullableDimensionMm.optional(),
   })
   .strict();
 
@@ -405,6 +417,22 @@ const articleProcurementSchema = z
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "min_stock must be less than or equal to max_stock", path: ["max_stock"] });
     }
   });
+
+const articlePurchasePriceSchema = z.preprocess(
+  value => {
+    if (typeof value !== "string") return value;
+    const match = /^(\d+)(?:[,.](\d{1,6}))?$/.exec(value.trim());
+    if (!match) return value;
+    const whole = match[1].replace(/^0+(?=\d)/, "");
+    const decimal = (match[2] ?? "").replace(/0+$/, "");
+    const exact = decimal ? whole + "." + decimal : whole;
+    const price = Number(exact);
+    // The JSON numeric representation must round-trip without changing the amount.
+    return String(price) === exact ? price : value;
+  },
+  z.number({ error:"Saisissez un prix exact avec six décimales au maximum." }).min(0).lt(10_000_000_000).refine(price=>price===Number(price.toFixed(6)),
+    "Le prix d’achat accepte six décimales au maximum.").optional().nullable()
+);
 
 const articleSalePriceSchema = z.preprocess(
   (value) => typeof value === "string" && value.trim() !== "" ? Number(value.replace(",", ".")) : value,
@@ -455,6 +483,7 @@ export const createArticleSchema = z.object({
       lot_tracking: z.boolean().optional(),
       is_sold: z.boolean().optional().default(false),
       sale_price_reference: articleSalePriceSchema,
+      purchase_price_reference: articlePurchasePriceSchema,
       is_active: z.boolean().optional().default(true),
       notes: z.string().trim().min(1).optional().nullable(),
       traceability: traceabilitySchema.optional(),
@@ -577,6 +606,7 @@ export const updateArticleSchema = z.object({
       lot_tracking: z.boolean().optional(),
       is_sold: z.boolean().optional(),
       sale_price_reference: articleSalePriceSchema,
+      purchase_price_reference: articlePurchasePriceSchema,
       confirm_sale_price_overwrite: z.boolean().optional().default(false),
       sale_price_change_reason: z.string().trim().min(3).max(500).optional().nullable(),
       notes: z.string().trim().min(1).optional().nullable(),

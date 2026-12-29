@@ -1,3 +1,7 @@
+import { generateReceptionCode } from "../../../shared/codes/code-generator.service"
+import { canonicalizeStockUnitCode } from "../../../shared/stock-unit"
+import { customerMaterialAdmission } from "./customer-material-admission"
+import { directSupplierBarSql } from "./receipt-article-context"
 import { lotProperties } from '../../stock/repository/heat-lot'
 import type { PoolClient } from "pg"
 import { readOffStockSurplusTx } from './off-stock-surplus.repository'
@@ -177,19 +181,6 @@ async function ensureReceptionExists(tx: DbQueryer, id: string): Promise<boolean
   return Boolean(res.rows[0]?.ok)
 }
 
-function receptionNoFromSeq(n: number): string {
-  const padded = String(n).padStart(8, "0")
-  return `RF-${padded}`
-}
-
-async function reserveReceptionNo(client: Pick<PoolClient, "query">): Promise<string> {
-  const res = await client.query<{ n: string }>(`SELECT nextval('public.reception_fournisseur_no_seq')::text AS n`)
-  const raw = res.rows[0]?.n
-  const n = raw ? Number(raw) : NaN
-  if (!Number.isFinite(n)) throw new Error("Failed to reserve reception number")
-  return receptionNoFromSeq(n)
-}
-
 type ReceptionRow = {
   confirmation_state?: "DRAFT" | "CONFIRMED" | null
   id: string
@@ -337,6 +328,7 @@ type ReceiptRow = {
   reception_id: string
   reception_line_id: string
   stock_movement_id: string
+  movement_no?: string | null
   qty: number
   created_at: string
   created_by: number | null
@@ -707,16 +699,18 @@ export async function repoGetReception(id: string, treatmentActor?: number): Pro
   const receipts = !treatmentActor ? await db.query<ReceiptRow>(
     `
       SELECT
-        id::text AS id,
-        reception_id::text AS reception_id,
-        reception_line_id::text AS reception_line_id,
-        stock_movement_id::text AS stock_movement_id,
-        qty::float8 AS qty,
-        created_at::text AS created_at,
-        created_by
-      FROM public.reception_fournisseur_stock_receipts
-      WHERE reception_id = $1::uuid
-      ORDER BY created_at DESC, id DESC
+        r.id::text AS id,
+        r.reception_id::text AS reception_id,
+        r.reception_line_id::text AS reception_line_id,
+        r.stock_movement_id::text AS stock_movement_id,
+        m.movement_no,
+        r.qty::float8 AS qty,
+        r.created_at::text AS created_at,
+        r.created_by
+      FROM public.reception_fournisseur_stock_receipts r
+      LEFT JOIN public.stock_movements m ON m.id = r.stock_movement_id
+      WHERE r.reception_id = $1::uuid
+      ORDER BY r.created_at DESC, r.id DESC
     `,
     [id]
   ) : { rows: [] }
@@ -759,7 +753,7 @@ export async function repoGetReception(id: string, treatmentActor?: number): Pro
 
 export async function repoCreateReception(body: CreateReceptionBodyDTO, audit: AuditContext,transactionClient?:PoolClient): Promise<ReceptionFournisseur> {
   const execute=async (tx:PoolClient) => {
-    const receptionNo = await reserveReceptionNo(tx)
+    const receptionNo = await generateReceptionCode(tx)
 
     // #172 — rattachement facultatif à une commande fournisseur : même fournisseur, et la
     // commande doit avoir été réellement envoyée (jamais de réception sur un brouillon).
@@ -842,7 +836,9 @@ export async function repoCreateReception(body: CreateReceptionBodyDTO, audit: A
 /** Trusted orchestration from a customer material call. Receipt lines, lots,
  * inspections, documents and later IN posting use the existing receipt flow. */
 export async function createCustomerMaterialReceiptTx(tx:PoolClient,input:{traceability:CreateLotForLineBodyDTO['traceability'];callId:string;clientId:string;articleId:string;designation:string;quantity:number;unit:string;date:string;reference:string;note:string},audit:AuditContext){
-  const receptionNo=await reserveReceptionNo(tx)
+  if (canonicalizeStockUnitCode(input.unit)==="u" && !Number.isInteger(input.quantity))
+    throw new HttpError(422,"MATERIAL_PRECUT_WHOLE_UNITS","Réceptionnez un nombre entier de bruts.")
+  const receptionNo=await generateReceptionCode(tx)
   const reception=(await tx.query<{id:string;reception_no:string}>(`INSERT INTO public.receptions_fournisseurs
     (reception_no,origin_type,client_proprietaire_id,fournisseur_id,status,reception_date,supplier_reference,commentaire,created_by,updated_by)
     VALUES($1,'CUSTOMER',$2,NULL,'OPEN',$3::date,$4,$5,$6,$6) RETURNING id::text,reception_no`,
@@ -1161,6 +1157,26 @@ export async function repoCreateLotForLine(
     const lotCode = await generateStockLotCode(tx, article.rows[0]?.article_category)
     const properties = await lotProperties(tx, line.article_id, article.rows[0]?.article_category ?? '', line.owner_client_id, lotCode, body.traceability)
     const supplierLotCode = body.supplier_lot_code ?? line.supplier_lot_code ?? null
+    const directBar = article.rows[0]?.article_category === "matiere" && line.processing_policy === "STANDARD" &&
+      (await tx.query<{ quantity:number; unit:string; profile:Record<string, unknown> }>(`
+        SELECT round(rl.qty_received*rl.stock_conversion_coef,3)::float8 AS quantity, rl.stock_unit AS unit,
+          jsonb_strip_nulls(jsonb_build_object('grade',nu.code,'condition',et.code,
+            'diametre_mm',mp.diametre_mm,'largeur_mm',mp.largeur_mm,'epaisseur_mm',mp.epaisseur_mm)) AS profile
+        FROM public.reception_fournisseur_lignes rl JOIN public.receptions_fournisseurs r ON r.id=rl.reception_id
+        JOIN public.commande_fournisseur_ligne l ON l.id=rl.commande_fournisseur_ligne_id AND l.article_id=rl.article_id
+        JOIN public.commande_fournisseur c ON c.id=l.commande_id AND c.fournisseur_id=r.fournisseur_id
+        JOIN public.articles a ON a.id=rl.article_id
+        JOIN public.articles_matiere mp ON mp.article_id=a.id
+        LEFT JOIN public.stock_nuances nu ON nu.id=mp.nuance_id
+        LEFT JOIN public.stock_etats et ON et.id=mp.etat_id
+        WHERE rl.id=$1 AND r.origin_type='SUPPLIER' AND rl.stock_managed AND NOT rl.processing_reconciliation_required
+          AND rl.stock_conversion_coef>0 AND lower(trim(rl.stock_unit))='mm' AND ${directSupplierBarSql}`, [lineId])).rows[0]
+    const clientAdmission = line.receipt_owner_client_id && line.processing_policy === "STANDARD"
+      ? await customerMaterialAdmission(tx,lineId) : null
+    const admission = clientAdmission || directBar
+    const barProfile = clientAdmission?.bar ? clientAdmission.profile : directBar ? directBar.profile : null
+    const initialStatus = admission ? "LIBERE" : line.processing_policy === "PIECES_CONTROLE_EMBALLAGE" ? "QUARANTAINE" : "EN_ATTENTE"
+    const admissionNote = clientAdmission ? "Réception directe de matière appartenant au client." : directBar ? "Entrée directe de barres à réception." : null
 
     let lotId: string
     try {
@@ -1191,10 +1207,11 @@ export async function repoCreateLotForLine(
           body.manufactured_at ?? null,
           body.expiry_at ?? null,
           body.notes ?? null,
-          line.processing_policy==='PIECES_CONTROLE_EMBALLAGE'?'QUARANTAINE':'EN_ATTENTE',
-          null,
+          initialStatus,
+          admissionNote,
           audit.user_id,
-          line.owner_client_id, JSON.stringify(properties),
+          line.owner_client_id, JSON.stringify(barProfile ? { ...properties, received_bar_profile: barProfile }
+            : clientAdmission ? {...properties,received_unit_profile:clientAdmission.profile} : properties),
         ]
       )
       lotId = ins.rows[0]?.id ?? ""
@@ -1219,11 +1236,17 @@ export async function repoCreateLotForLine(
       [lotId, supplierLotCode, audit.user_id, lineId, properties.crp_lot_code ?? null, properties.traceability ?? null]
     )
 
+    if (admission) {
+      await tx.query("UPDATE public.reception_fournisseur_lignes SET receipt_quality_required=false WHERE id=$1", [lineId])
+      await tx.query(`INSERT INTO public.consumable_receipt_admissions(receipt_line_id,lot_id,quantity,unit,created_by)
+        VALUES($1,$2,$3,$4,$5)`, [lineId,lotId,admission.quantity,admission.unit,audit.user_id])
+    }
+
     await insertAuditLog(tx, audit, {
       action: "receptions.lines.create_lot",
       entity_type: "lots",
       entity_id: lotId,
-      details: { reception_id: receptionId, line_id: lineId, lot_code: lotCode, crp_lot_code: properties.crp_lot_code, lot_status: line.processing_policy==='PIECES_CONTROLE_EMBALLAGE'?'QUARANTAINE':'EN_ATTENTE' },
+      details: { reception_id: receptionId, line_id: lineId, lot_code: lotCode, crp_lot_code: properties.crp_lot_code, lot_status: initialStatus, direct_bar_admission: Boolean(barProfile), direct_customer_admission: Boolean(clientAdmission) },
     })
 
     const detail = await selectLineDetail(tx, lineId)

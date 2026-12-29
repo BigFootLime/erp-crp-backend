@@ -1,3 +1,5 @@
+import { assertToolReceiptNotPostedTx } from "../repository/tool-receipt-guard"
+import { attachToolMovement, toolMovementReplay, type ToolMovementTarget } from "../repository/tool-movement.repository"
 import crypto from "node:crypto"
 import fs from "node:fs/promises"
 
@@ -32,7 +34,7 @@ import type {
   UpdateOutilInput,
 } from "../validators/outil.validator"
 
-type SortieStockPayload = {
+type SortieStockPayload = ToolMovementTarget & {
   id_outil: number
   quantite: number
   utilisateur: string
@@ -63,7 +65,7 @@ type ReapproPayload = {
   affaire_id?: number | null
 }
 
-type ScanSortiePayload = {
+type ScanSortiePayload = ToolMovementTarget & {
   reference_fabricant: string
   quantite: number
   utilisateur: string
@@ -74,7 +76,7 @@ type ScanSortiePayload = {
   affaire_id?: number | null
 }
 
-type ScanEntreePayload = {
+type ScanEntreePayload = ToolMovementTarget & {
   reference_fabricant: string
   quantite: number
   utilisateur: string
@@ -452,6 +454,8 @@ export const outilService = {
 
     const client = await db.connect()
     return withRealtimeOutboxTransaction(client, async () => {
+      const request = await toolMovementReplay(client, "ISSUE", payload)
+      if (request?.toolId) return { success: true }
       await outilRepository.removeFromStock(client, id_outil, quantite)
       const movement = await outilRepository.logMouvementStock(client, {
         id_outil,
@@ -462,8 +466,9 @@ export const outilService = {
         reason: payload.reason ?? null,
         source: payload.source ?? "manual",
         note: payload.note ?? null,
-        affaire_id: payload.affaire_id ?? null,
+        affaire_id: payload.affaire_id && payload.affaire_id <= 2147483647 ? payload.affaire_id : null,
       })
+      await attachToolMovement(client, movement.id, payload, request)
       await enqueueEntityChanged(client, {
         entityType: "OUTIL",
         entityId: String(id_outil),
@@ -485,6 +490,8 @@ export const outilService = {
 
     const client = await db.connect()
     return withRealtimeOutboxTransaction(client, async () => {
+      const request = await toolMovementReplay(client, "RETURN", payload)
+      if (request?.toolId) return { success: true }
       const exists = await outilRepository.exists(id_outil)
       if (!exists) throw new HttpError(404, "OUTIL_NOT_FOUND", "Outil introuvable")
 
@@ -498,8 +505,9 @@ export const outilService = {
         reason: payload.reason ?? "retour_outil",
         source: payload.source ?? "retour",
         note: payload.note ?? null,
-        affaire_id: payload.affaire_id ?? null,
+        affaire_id: payload.affaire_id && payload.affaire_id <= 2147483647 ? payload.affaire_id : null,
       })
+      await attachToolMovement(client, movement.id, payload, request)
       await enqueueEntityChanged(client, {
         entityType: "OUTIL",
         entityId: String(id_outil),
@@ -522,8 +530,8 @@ export const outilService = {
 
     const client = await db.connect()
     return withRealtimeOutboxTransaction(client, async () => {
-      // Do this before any stock mutation: production does not yet carry the
-      // test-only receipt ledger and must fail explicitly rather than partially.
+      // Le registre des achats reste optionnel selon la base. En son absence,
+      // refuser l'opération avant de toucher au stock.
       await requireReceiptSchema(client)
       const hash = crypto.createHash("sha256").update(JSON.stringify({ ...payload, utilisateur: undefined, user_id: undefined })).digest("hex")
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`outillage-receipt:${payload.user_id ?? 0}:${payload.idempotency_key}`])
@@ -532,8 +540,9 @@ export const outilService = {
         if (replay.rows[0].request_hash !== hash) throw new HttpError(409, "IDEMPOTENCY_KEY_REUSED", "Clé d'idempotence réutilisée avec une autre réception.")
         return { ...(replay.rows[0].result as object), idempotent_replay: true }
       }
-      const supplier = await client.query(`SELECT 1 FROM fournisseurs f JOIN fournisseur_domaine_lien dl ON dl.fournisseur_id=f.id AND dl.domaine_code='outillage' WHERE f.id=$1::uuid AND f.actif=true`, [fournisseur_id])
+      const supplier = await client.query(`SELECT 1 FROM fournisseurs f JOIN fournisseur_domaine_lien dl ON dl.fournisseur_id=f.id AND dl.domaine_code='outillage' WHERE f.id=$1::uuid AND f.actif=true AND f.status NOT IN ('archive','inactif')`, [fournisseur_id])
       if (!supplier.rows[0]) throw new HttpError(422, "OUTILLAGE_SUPPLIER_INVALID", "Le fournisseur maître doit être actif et qualifié Outillage.")
+      await assertToolReceiptNotPostedTx(client,"direct",id_outil,fournisseur_id,payload.reception_ref)
       await outilRepository.addToStock(client, id_outil, quantite)
       const movement = await outilRepository.logMouvementStock(client, {
         id_outil,
@@ -541,17 +550,23 @@ export const outilService = {
         type: "entrée",
         utilisateur,
         user_id: payload.user_id ?? null,
-        reason: payload.reason ?? "reappro",
+        reason: "Réception fournisseur · " + payload.reception_ref +
+          (payload.reason && !["reappro", "reception_outillage"].includes(payload.reason) ? " · " + payload.reason : ""),
         source: payload.source ?? "manual",
         note: payload.note ?? null,
-        affaire_id: payload.affaire_id ?? null,
+        affaire_id: payload.affaire_id && payload.affaire_id <= 2147483647 ? payload.affaire_id : null,
         id_fournisseur: null,
         prix_unitaire: null,
       })
-      await client.query(`INSERT INTO outillage_tool_actual_purchase_prices(id_outil,fournisseur_id,prix_unitaire_ht,devise,unite,purchased_at,purchase_source_ref,created_by,quantite)
-        VALUES($1,$2::uuid,$3,$4,$5,$6::date,$7,$8,$9)`, [id_outil, fournisseur_id, prix_unitaire_ht, payload.devise, payload.unite, payload.purchased_at, payload.reception_ref, payload.user_id ?? null, quantite])
+      if (payload.affaire_id) await attachToolMovement(client, movement.id, payload, null)
+      const evidence = await client.query<{id:string}>(`INSERT INTO outillage_tool_actual_purchase_prices(id_outil,fournisseur_id,prix_unitaire_ht,devise,unite,purchased_at,purchase_source_ref,created_by,quantite)
+        VALUES($1,$2::uuid,$3,$4,$5,$6::date,$7,$8,$9)
+        ON CONFLICT (id_outil,fournisseur_id,purchase_source_ref) DO NOTHING RETURNING id`, [id_outil, fournisseur_id, prix_unitaire_ht, payload.devise, payload.unite, payload.purchased_at, payload.reception_ref, payload.user_id ?? null, quantite])
+      if(!evidence.rows.length) {
+        throw new HttpError(409,"TOOL_RECEIPT_ALREADY_RECORDED","Ce bon a déjà été enregistré pour cet outil et ce fournisseur. Vérifiez le journal avant de poursuivre.")
+      }
       await repoInsertAuditLog({ user_id: payload.user_id ?? null, tx: client, ip: null, user_agent: null, device_type: null, os: null, browser: null,
-        body: { event_type: "ACTION", action: "outillage.receipt.recorded", entity_type: "OUTIL", entity_id: String(id_outil), details: { fournisseur_id, reception_ref: payload.reception_ref, quantite, prix_unitaire_ht, devise: payload.devise, unite: payload.unite, purchased_at: payload.purchased_at } } })
+        body: { event_type: "ACTION", action: "outillage.receipt.recorded", entity_type: "OUTIL", entity_id: String(id_outil), details: { movement_id:movement.id, purchase_id:evidence.rows[0].id, fournisseur_id, reception_ref: payload.reception_ref, quantite, prix_unitaire_ht, devise: payload.devise, unite: payload.unite, purchased_at: payload.purchased_at } } })
       await enqueueEntityChanged(client, {
         entityType: "OUTIL",
         entityId: String(id_outil),
@@ -560,7 +575,7 @@ export const outilService = {
         at: new Date(movement.date).toISOString(),
         invalidateKeys: ["outils", "outils-low-stock", "outils-summary", "outils-recent-movements", "outil-pricing"],
       }, { deduplicationKey: `outillage:movement:${movement.id}` })
-      const result = { success: true, id_outil, reception_ref: payload.reception_ref, actual_purchase_price_recorded: true }
+      const result = { success: true, id_outil, movement_id:movement.id, purchase_id:evidence.rows[0].id, reception_ref: payload.reception_ref, actual_purchase_price_recorded: true }
       await client.query(`INSERT INTO outillage_tool_receipt_idempotence(actor_id,idempotency_key,request_hash,result) VALUES($1,$2,$3,$4::jsonb)`, [payload.user_id ?? 0, payload.idempotency_key, hash, JSON.stringify(result)])
       return { ...result, idempotent_replay: false }
     })
@@ -575,6 +590,8 @@ export const outilService = {
 
     const client = await db.connect()
     return withRealtimeOutboxTransaction(client, async () => {
+      const request = await toolMovementReplay(client, "SCAN_ISSUE", payload)
+      if (request?.toolId) return { id_outil: request.toolId, reference_fabricant, quantite }
       const outil = await outilRepository.findByReferenceFabricant(reference_fabricant, client)
       if (!outil) throw new HttpError(404, "OUTIL_NOT_FOUND", `Aucun outil pour la reference fabricant: ${reference_fabricant}`)
 
@@ -589,8 +606,9 @@ export const outilService = {
         reason: payload.reason ?? "scan",
         source: payload.source ?? "scan",
         note: payload.note ?? null,
-        affaire_id: payload.affaire_id ?? null,
+        affaire_id: payload.affaire_id && payload.affaire_id <= 2147483647 ? payload.affaire_id : null,
       })
+      await attachToolMovement(client, movement.id, payload, request)
       await enqueueEntityChanged(client, {
         entityType: "OUTIL",
         entityId: String(id_outil),
@@ -621,6 +639,8 @@ export const outilService = {
 
     const client = await db.connect()
     return withRealtimeOutboxTransaction(client, async () => {
+      const request = await toolMovementReplay(client, "SCAN_IN", payload)
+      if (request?.toolId) return { id_outil: request.toolId, reference_fabricant, quantite }
       const outil = await outilRepository.findByReferenceFabricant(reference_fabricant, client)
       if (!outil) throw new HttpError(404, "OUTIL_NOT_FOUND", `Aucun outil pour la reference fabricant: ${reference_fabricant}`)
 
@@ -635,7 +655,7 @@ export const outilService = {
         reason: payload.reason ?? "scan",
         source: payload.source ?? "scan",
         note: payload.note ?? null,
-        affaire_id: payload.affaire_id ?? null,
+        affaire_id: payload.affaire_id && payload.affaire_id <= 2147483647 ? payload.affaire_id : null,
         id_fournisseur: payload.id_fournisseur ?? null,
         prix_unitaire: payload.prix ?? null,
       })
@@ -643,6 +663,7 @@ export const outilService = {
       if (payload.prix !== undefined && payload.id_fournisseur !== undefined) {
         await outilRepository.insertHistoriquePrix(client, id_outil, Number(payload.prix), Number(payload.id_fournisseur))
       }
+      await attachToolMovement(client, movement.id, payload, request)
       await enqueueEntityChanged(client, {
         entityType: "OUTIL",
         entityId: String(id_outil),

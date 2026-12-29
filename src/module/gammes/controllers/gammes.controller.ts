@@ -165,7 +165,8 @@ export const deleteGammeOperation: RequestHandler = async (req, res, next) => {
       parseUuidRouteParam(req.params, "gammeId"),
       parseUuidRouteParam(req.params, "operationId"),
       body.expected_updated_at,
-      audit
+      audit,
+      body.renumber
     )
     res.status(204).send()
   } catch (err) {

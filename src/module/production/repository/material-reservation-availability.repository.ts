@@ -1,5 +1,5 @@
 import type { DossierDb } from './of-dossier.repository';
-import type { readMaterialTx } from './of-material.repository';
+import type { readMaterialCoverageTx } from './of-material.repository';
 import { lotCompatibility, materialReservedCapacity, quantity } from '../domain/of-material';
 import { physicalMaterialInventoryBlockers } from '../domain/of-material-bars';
 import { readOperationalLotQualityEligibility } from '../../qualite/repository/quality-operational-gate.repository';
@@ -8,7 +8,7 @@ export type MaterialReservationAvailability = Map<string, { usable: number; rese
 
 /** Same eligibility for the operation gate and the planning projection. A held
  * reservation is not automatically usable after a quarantine or definition change. */
-export async function readMaterialReservationAvailabilityTx(tx: DossierDb, material: Awaited<ReturnType<typeof readMaterialTx>>) {
+export async function readMaterialReservationAvailabilityTx(tx: DossierDb, material: Awaited<ReturnType<typeof readMaterialCoverageTx>>) {
   const result: MaterialReservationAvailability = new Map();
   const quality = new Map<string, Awaited<ReturnType<typeof readOperationalLotQualityEligibility>>>();
   for (const need of material.needs) {

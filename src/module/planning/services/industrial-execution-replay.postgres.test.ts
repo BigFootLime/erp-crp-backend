@@ -57,6 +57,56 @@ describe.skipIf(!isolated)(
     });
     afterAll(() => pool.end());
 
+    it("laisse finir le recalcul d’atelier puis rend la main même si la file n’avance plus", async () => {
+      const tx = await pool.connect();
+      const query = vi.spyOn(pool,"query").mockImplementation(tx.query.bind(tx) as typeof pool.query);
+      try {
+        await tx.query("BEGIN");
+        await tx.query("UPDATE public.industrial_plan_runs SET status='QUEUED',created_at=now() WHERE id=$1",[runId]);
+        await tx.query("UPDATE public.app_feature_flags SET enabled=true WHERE key='PRODUCTION_MATERIAL_WORKFLOW'");
+        await tx.query("UPDATE public.planning_forecast_state SET last_error=NULL WHERE singleton");
+        await tx.query(`INSERT INTO public.planning_recalculation_jobs(entity_table,entity_id,source_revision)
+          SELECT 'commande_fournisseur',$1,revision FROM public.planning_central_settings WHERE singleton`,[randomUUID()]);
+        await tx.query("SET LOCAL ROLE cerp_app");
+        expect(await transactions.industrialRunById(runId)).toMatchObject({status:"QUEUED",awaiting_capacity:true});
+        expect(await transactions.processIndustrialRun({waitForForecast:true})).toBe(false);
+        await tx.query("RESET ROLE");
+        await tx.query("UPDATE public.industrial_plan_runs SET created_at=now()-interval '36 seconds' WHERE id=$1",[runId]);
+        expect(await transactions.industrialRunById(runId)).toMatchObject({awaiting_capacity:false});
+        await tx.query("UPDATE public.industrial_plan_runs SET created_at=now() WHERE id=$1",[runId]);
+        await tx.query("UPDATE public.planning_forecast_state SET last_error='UNAVAILABLE' WHERE singleton");
+        expect(await transactions.industrialRunById(runId)).toMatchObject({awaiting_capacity:false});
+        await tx.query("UPDATE public.planning_forecast_state SET last_error=NULL WHERE singleton");
+        await tx.query("UPDATE public.app_feature_flags SET enabled=false WHERE key='PRODUCTION_MATERIAL_WORKFLOW'");
+        expect(await transactions.industrialRunById(runId)).toMatchObject({awaiting_capacity:false});
+        await tx.query("UPDATE public.app_feature_flags SET enabled=true WHERE key='PRODUCTION_MATERIAL_WORKFLOW'");
+        await tx.query("UPDATE public.planning_recalculation_jobs SET processed_at=now() WHERE processed_at IS NULL");
+        expect(await transactions.industrialRunById(runId)).toMatchObject({awaiting_capacity:false});
+      } finally {
+        query.mockRestore();
+        await tx.query("ROLLBACK");
+        tx.release();
+      }
+    });
+
+    it("relit la décision avec les seuls droits de lecture et ajout de l’application", async () => {
+      const tx = await pool.connect();
+      const transaction = vi.spyOn(transactions,"industrialTx").mockImplementationOnce(work => work(tx));
+      try {
+        await tx.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
+        await tx.query("SET LOCAL ROLE cerp_app");
+        const access = (await tx.query("SELECT has_table_privilege('public.industrial_proposal_executions','UPDATE') AS editable")).rows[0];
+        expect(access.editable).toBe(false);
+        await expect(executeIndustrialProposals(runId, command, audit)).resolves.toMatchObject({
+          replayed:true, outcomes:[{status:"REVIEW", proposal_index:0, reason:"Contrôle historique"}],
+        });
+      } finally {
+        transaction.mockRestore();
+        await tx.query("ROLLBACK");
+        tx.release();
+      }
+    });
+
     it("rereads the committed receipt after a concurrent execution lock timed out", async () => {
       const timeout = Object.assign(new Error("lock timeout"), { code: "55P03" });
       const transaction = vi.spyOn(transactions, "industrialTx").mockRejectedValueOnce(timeout);

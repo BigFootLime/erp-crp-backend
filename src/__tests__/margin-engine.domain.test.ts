@@ -153,6 +153,43 @@ describe("margin engine formulas", () => {
     expect(compareMargins(quoted, standard, updated, partialActual).variances.actual_vs_standard.available).toBe(false);
   });
 
+  it("compare les coûts de l’OF au devis après solde même si la vente reste à rapprocher", () => {
+    const make = (cost: string, basis: MarginCalculationInput["basis"]) => ({
+      ...input([...MARGIN_COST_CATEGORIES.map(na), provided("MATERIAL", cost)], basis),
+      scope_type: "OF" as const,
+    });
+    const target = make("60.10", "QUOTED");
+    const standard = calculateMargin(make("62.60", "STANDARD"));
+    const updated = calculateMargin(make("62.60", "UPDATED"));
+    const finished = make("65.22", "ACTUAL");
+    const quoted = calculateMargin({...target,measurements:{of_state:"TERMINE",of_quote_source:"ISSUED"}});
+    const actual = calculateMargin({...finished,revenue:null});
+    expect(compareMargins(quoted, standard, updated, actual).variances.actual_vs_quoted).toMatchObject({
+      available:true,cost_ht:"5.12",gross_margin_ht:null,
+    });
+    const all = compareMargins(quoted, standard, updated, calculateMargin(finished));
+    expect(all.variances.actual_vs_quoted).toMatchObject({available:true,cost_ht:"5.12",gross_margin_ht:"-5.12"});
+    const missing = calculateMargin({...finished,costs:[provided("MATERIAL","62.60")]});
+    expect(compareMargins(quoted, standard, updated, missing).variances.actual_vs_quoted)
+      .toMatchObject({available:false,cost_ht:null,gross_margin_ht:null});
+    for(const measurements of [
+      {of_state:"EN_COURS",of_quote_source:"ISSUED"},
+      {of_state:"TERMINE",of_quote_source:"AMBIGUOUS"},
+      {of_state:"TERMINE",of_quote_source:"MANUAL"},
+    ]) {
+      expect(compareMargins(calculateMargin({...target,measurements}), standard, updated, actual)
+        .variances.actual_vs_quoted).toMatchObject({available:false,cost_ht:null});
+    }
+    for (const key of ["open_time_count", "unreconciled_time_count", "invalid_receipt_count", "reversed_receipt_count"]) {
+      const inconsistent=calculateMargin({...finished,measurements:{[key]:1}});
+      expect(compareMargins(quoted, standard, updated, inconsistent).variances.actual_vs_quoted)
+        .toMatchObject({available:false,cost_ht:null,gross_margin_ht:null});
+    }
+    const other=calculateMargin({...finished,scope_ref:"67"});
+    expect(compareMargins(quoted, standard, updated, other).variances.actual_vs_quoted)
+      .toMatchObject({available:false,cost_ht:null});
+  });
+
   it("publishes reliability and a server-side waterfall without inventing missing steps", () => {
     const complete = MARGIN_COST_CATEGORIES.map(na);
     const actual = calculateMargin(input([

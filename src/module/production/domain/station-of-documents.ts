@@ -16,6 +16,18 @@ const roles = new Set(["PLAN_CLIENT", "PLAN_FABRICATION", "GAMME_DOC", "FICHE_RE
 const formats = new Set(["application/pdf", "image/png", "image/jpeg"]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+// Only an internal attachment belonging to this machine may be opened.
+// The download endpoint checks Production access and the association again.
+export function stationMachineFilePath(machineId: unknown, document: Raw) {
+  if (typeof machineId !== "string" || !uuid.test(machineId) || document.machine_id !== machineId ||
+      typeof document.id !== "string" || !uuid.test(document.id) || document.stored !== true ||
+      typeof document.mime_type !== "string" || !formats.has(document.mime_type) ||
+      typeof document.sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(document.sha256)) return null;
+  const bytes = Number(document.size_bytes);
+  if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > 52428800) return null;
+  return `/production/machines/${machineId}/documents/${document.id}/download`;
+}
+
 // Only a pinned version id is a valid download reference. Never expose a row
 // by spreading JSON, or use a client-supplied path, title, or document id.
 export function stationOfFiles(rows?: readonly Raw[] | null) {

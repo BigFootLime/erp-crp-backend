@@ -20,6 +20,7 @@ import type {
   IndustrialProposal,
   IndustrialResult,
 } from "../types/industrial-plan.types";
+import type { DecisionAccess } from "./industrial-decision-access";
 import type { IndustrialExecutionCommand } from "../validators/industrial-execution.validators";
 import type { AuditContext } from "../repository/planning.repository";
 import { tryLaunchSimpleFirmOrderViaNativeWorkflowTx } from "../repository/industrial-native-order-launch.repository";
@@ -270,8 +271,13 @@ async function executeIndustrialProposalsOnce(
   runId: string,
   command: IndustrialExecutionCommand,
   audit: AuditContext,
+  access?: DecisionAccess,
 ) {
   return industrialTx(async (tx) => {
+    if (access && !access.supervise) throw new HttpError(403, "PLANNING_CAPABILITY_REQUIRED", "La supervision du planning est requise.");
+    // Receipts are append-only for cerp_app. FOR SHARE requires UPDATE
+    // privileges. The run lock, transaction isolation and both unique keys
+    // serialize concurrent decisions without locking prior receipts.
     const replay = (
       await tx.query<{
         request_hash: string;
@@ -285,7 +291,7 @@ async function executeIndustrialProposalsOnce(
         `SELECT request_hash,result,proposal_index,status,target_type,target_id,reason
          FROM public.industrial_proposal_executions
          WHERE created_by=$1 AND request_key=($2::text || ':' || proposal_index::text)
-         ORDER BY proposal_index FOR SHARE`,
+         ORDER BY proposal_index`,
         [audit.user_id, command.request_key],
       )
     ).rows;
@@ -309,6 +315,9 @@ async function executeIndustrialProposalsOnce(
           "INDUSTRIAL_EXECUTION_KEY_CONFLICT",
           "Cette clé correspond à une autre décision.",
         );
+      if (access && replay.some(x => (x.target_type === "OF" && !access.readOf)
+        || (x.target_type === "COMMANDE_FOURNISSEUR" && !access.readBuy)))
+        throw new HttpError(403,"INDUSTRIAL_TARGET_FORBIDDEN","La décision existe déjà. Actualisez le calcul pour consulter son état.");
       return {
         run_id: runId,
         replayed: true,
@@ -317,8 +326,9 @@ async function executeIndustrialProposalsOnce(
           status: x.status,
           target_type: x.target_type,
           target_id: x.target_id,
-          reason: x.reason,
-          result: x.result,
+          reason: !access || (access.readOf && access.readBuy) || x.target_type === "OF" || x.target_type === "COMMANDE_FOURNISSEUR"
+            ? x.reason : null,
+          ...(access ? {} : { result: x.result }),
         })),
       };
     }
@@ -332,9 +342,16 @@ async function executeIndustrialProposalsOnce(
           "PROPOSAL_NOT_FOUND",
           "La proposition sélectionnée n’existe plus.",
         );
+      // Check the requested action before consulting open orders, even if the outcome is a review.
+      if (access && proposal.kind === "MAKE" && !access.make)
+        throw new HttpError(403, "INDUSTRIAL_MAKE_FORBIDDEN", "La création de l’OF nécessite une habilitation de production.");
+      if (access && proposal.kind === "BUY" && !access.buy)
+        throw new HttpError(403, "INDUSTRIAL_BUY_FORBIDDEN", "La création des commandes fournisseurs est réservée aux acheteurs habilités.");
+      if (access && proposal.kind === "BUY" && command.supplier_id && !access.suppliers)
+        throw new HttpError(403, "INDUSTRIAL_SUPPLIER_FORBIDDEN", "L’accès à l’annuaire fournisseurs est nécessaire.");
       const prior = (
         await tx.query(
-          "SELECT 1 FROM public.industrial_proposal_executions WHERE run_id=$1::uuid AND proposal_index=$2 FOR SHARE",
+          "SELECT 1 FROM public.industrial_proposal_executions WHERE run_id=$1::uuid AND proposal_index=$2",
           [runId, index],
         )
       ).rowCount;
@@ -357,7 +374,7 @@ async function executeIndustrialProposalsOnce(
         const reason =
           blocked ??
           (openOrder
-            ? `L’ordre ${openOrder} est déjà ouvert pour ce besoin. Vérifiez sa couverture avant tout lancement supplémentaire.`
+            ? "Un ordre est déjà ouvert pour ce besoin. Vérifiez la quantité qu’il couvre avant de relancer."
             : null) ??
           "Sous-traitance : promesse fournisseur et coût à confirmer.";
         await persist(tx, {
@@ -369,6 +386,8 @@ async function executeIndustrialProposalsOnce(
           hash,
           audit,
           reason,
+          // A covering order is a reference for the buyer, never a new target of this decision.
+          result: openOrder ? { covered_by: openOrder } : undefined,
         });
         outcomes.push({ proposal_index: index, status: "REVIEW", reason });
         continue;
@@ -548,7 +567,7 @@ async function executeIndustrialProposalsOnce(
           fournisseur_id: command.supplier_id,
           devise: "EUR",
           date_besoin: proposal.due,
-          note_interne: `PDP validé ${run.id}, proposition ${index}. Commande créée en brouillon : prix et promesse fournisseur à confirmer.`,
+          note_interne: `Besoin du ${proposal.due.split("-").reverse().join("/")} · ${a.code}. Commande créée en brouillon, prix et promesse fournisseur à confirmer.`,
           frais_port_ht: 0,
           tva_frais_pct: 20,
           lignes: [
@@ -627,12 +646,13 @@ export async function executeIndustrialProposals(
   runId: string,
   command: IndustrialExecutionCommand,
   audit: AuditContext,
+  access?: DecisionAccess,
 ) {
   // Each retry takes a new snapshot. OF/OA writes, the PDF outbox, and the
   // execution receipt all belong to the same database transaction.
   for (let attempt = 1; ; attempt++) {
     try {
-      return await executeIndustrialProposalsOnce(runId, command, audit);
+      return await executeIndustrialProposalsOnce(runId, command, audit, access);
     } catch (error) {
       const { code, constraint } = error as {
         code?: string;

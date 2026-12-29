@@ -4,7 +4,8 @@ export type StockReservationSourceType =
   | "COMMANDE_LIGNE"
   | "OF"
   | "BON_LIVRAISON_LIGNE"
-  | "AFFAIRE";
+  | "AFFAIRE"
+  | "BAR_QUARANTINE";
 
 export type StockReservationListItem = {
   id: string;

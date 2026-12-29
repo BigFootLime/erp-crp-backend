@@ -1,4 +1,5 @@
 import pool from "../../../config/database";
+import { PLANNED_OPERATION_HOURS_SQL } from "../../production/domain/planned-operation-duration";
 import { HttpError } from "../../../utils/httpError";
 import type { StationContext } from "../../production/middlewares/station-authorization.middleware";
 import { svcDossier } from "../../production/services/station.service";
@@ -60,8 +61,12 @@ export async function operatorDossier(
       [ofId, terminal.machine_id],
     ),
     pool.query(
-      `SELECT id::text,phase,designation,status::text,machine_id::text,notes,temps_total_planned::float8,temps_total_real::float8
-      FROM public.of_operations WHERE of_id=$1 AND (revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=revision_id AND r.statut='ACTIVE')) ORDER BY phase,id`,
+      `SELECT op.id::text,op.phase,op.designation,op.status::text,op.machine_id::text,op.notes,
+              ${PLANNED_OPERATION_HOURS_SQL}::float8 AS temps_total_planned,op.temps_total_real::float8
+       FROM public.of_operations op JOIN public.ordres_fabrication o ON o.id=op.of_id
+       WHERE op.of_id=$1 AND (op.revision_id IS NULL OR EXISTS(
+         SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'
+       )) ORDER BY op.phase,op.id`,
       [ofId],
     ),
   ]);

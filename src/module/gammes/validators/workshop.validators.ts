@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { timeOriginSchema } from "../domain/operation-time-origin"
 import { packagingPolicySchema } from "../../stock/domain/finished-packaging"
 
 const minutes = z.number().finite().min(0).max(100_000)
@@ -8,6 +9,8 @@ export const workshopPreview = z.object({
   temps_unitaire_minutes: minutes,
   consignes: z.string().trim().max(4000).nullable(),
   numero_programme: z.string().trim().max(60).nullable(),
+  origine_temps: timeOriginSchema.nullish(),
+  programmes_complementaires: z.array(z.string().trim().min(1).max(60)).max(19).optional(),
   packaging_policy: packagingPolicySchema.optional(),
 }).strict()
 export const workshopApply = workshopPreview.extend({

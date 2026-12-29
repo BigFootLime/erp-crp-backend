@@ -4,7 +4,7 @@ import type { CentralTask } from '../types/planning-central.types';
 import type { AuditContext } from '../repository/planning.repository';
 
 const ports = vi.hoisted(() => ({ query: vi.fn(), confirm: vi.fn(), snapshot: vi.fn(), sync: vi.fn(), audit: vi.fn(), bookings: vi.fn() }));
-vi.mock('../../../config/database', () => ({default:{}}));
+vi.mock('../../../config/database', () => ({default:{connect: async()=>({query:ports.query,release:vi.fn()})}}));
 vi.mock('../repository/planning-command.repository', () => ({
   withPlanningCommand: (_a:unknown,_key:string,_name:string,_input:unknown,run:(tx:unknown)=>unknown) => run({query:ports.query}),
 }));
@@ -18,12 +18,12 @@ vi.mock('../repository/planning.repository', () => ({
 }));
 vi.mock('../../production/repository/machining-series.repository', () => ({activeSeriesLinks: async()=>[]}));
 vi.mock('../../production/repository/production-preparation.repository', () => ({PROGRAMMING_ASSIGNEE_PREDICATE_SQL:''}));
-vi.mock('../../production/repository/symmetric-of-split.repository', () => ({}));
+vi.mock('../../production/repository/symmetric-of-split.repository', () => ({ readSymmetricOfMemberTx: async()=>null }));
 vi.mock('../repository/cutting-surplus.repository', () => ({}));
 vi.mock('../repository/recovery-planning-permission.repository', () => ({}));
 vi.mock('../../audit-logs/repository/audit-logs.repository', () => ({repoInsertAuditLog: ports.audit}));
 vi.mock('./client-urgency-scope', () => ({ scopeClientUrgency: (s:unknown)=>s,assertUrgencyResult: (r:unknown)=>r }));
-import { previewOfAdvance, applyCentralSimulation } from './planning-central.service';
+import { previewOfAdvance, applyCentralSimulation, createOfAutoSimulation } from './planning-central.service';
 
 const request = { ofId:56, token:'b'.repeat(64), revision:'12' };
 const audit = {user_id:7} as AuditContext;
@@ -74,6 +74,37 @@ describe('simulation et application de l’avancement',()=>{
     value.resources[0].availability.push(future);
     return value;
   }
+  it('reconstruit une seule fois la proposition auto si les durées sont révisées pendant la lecture',async()=>{
+    let planReads = 0;
+    ports.snapshot.mockImplementation(async (options:{completeOf?:boolean})=>{
+      if (options.completeOf) planReads++;
+      const value=unplanned();
+      if(planReads===1) value.revision='11';
+      if(planReads>1) value.tasks[0].version='v2';
+      return value;
+    });
+    const preview=await createOfAutoSimulation(56,slot.start,true,audit,'initial-simulation');
+    expect(preview.revision).toBe('12');
+    expect(planReads).toBe(2);
+    expect(preview.intent.changes).toEqual([{taskId:task.id,expectedVersion:'v2',earliestStart:slot.start,autoAssign:true}]);
+    expect(ports.query.mock.calls.filter(([sql])=>sql.includes('INSERT INTO public.planning_simulations'))).toHaveLength(1);
+    expect(movements()).toHaveLength(0);
+  });
+  it('demande au planificateur de recalculer lorsque la nouvelle lecture est aussi périmée',async()=>{
+    ports.snapshot.mockImplementation(async()=>({...unplanned(),revision:'11'}));
+    await expect(createOfAutoSimulation(56,slot.start,true,audit,'busy-simulation'))
+      .rejects.toMatchObject({status:409,code:'PLANNING_SIMULATION_OBSOLETE'});
+    expect(ports.snapshot.mock.calls.filter(([options])=>options.completeOf)).toHaveLength(2);
+    expect(saved).toBeUndefined();
+    expect(movements()).toHaveLength(0);
+  });
+  it('ne retente pas une simulation en cas de refus métier',async()=>{
+    ports.snapshot.mockImplementation(async()=>snapshot());
+    await expect(createOfAutoSimulation(56,slot.start,true,audit,'already-scheduled'))
+      .rejects.toMatchObject({status:409,code:'PLANNING_OF_ALREADY_PLACED'});
+    expect(ports.snapshot.mock.calls.filter(([options])=>options.completeOf)).toHaveLength(1);
+    expect(saved).toBeUndefined();
+  });
   it('ne réserve rien en proposant la fin la plus proche et rejoue les choix sur le même moteur',async()=>{
     ports.snapshot.mockImplementation(async()=>unplanned());
     const booking={resourceId:'machine:1',start:'2027-03-26T15:40:00.000Z',end:future.end};

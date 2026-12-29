@@ -163,6 +163,19 @@ export function hoursToMinutes(hours: number | null | undefined): number | null 
 /* 3) Formules de temps — jamais saisies manuellement                         */
 /* -------------------------------------------------------------------------- */
 
+// L'ancien calcul réutilisait un sous-total arrondi à quatre décimales.
+// À la lecture, rétablir les minutes du cycle seulement si les valeurs
+// stockées suivent exactement cet arrondi. Ne pas réécrire les coûts passés.
+export function operationMinutes(row: { tp:number; tf_unit:number; qte:number; coef:number; temps_fabrication:number; temps_total:number }) {
+  const product = row.tf_unit * row.qte * row.coef;
+  const fromCycle = row.temps_fabrication === round(product, DERIVED_HOUR_DECIMALS);
+  const oldTotal = fromCycle && row.temps_total === round(row.tp + row.temps_fabrication, DERIVED_HOUR_DECIMALS);
+  return {
+    temps_fabrication_minutes: hoursToMinutes(fromCycle ? product : row.temps_fabrication),
+    temps_final_minutes: hoursToMinutes(oldTotal ? row.tp + product : row.temps_total),
+  };
+}
+
 export type OperationTimeInput = {
   /** Temps de préparation, en heures décimales. */
   temps_preparation: number;
@@ -194,8 +207,11 @@ export function computeOperationTimes(input: OperationTimeInput): OperationTimeR
   const qte = assertFiniteNonNegative(input.quantite_base, "quantité de base");
   const coef = assertFiniteNonNegative(input.coefficient, "coefficient");
 
-  const tempsFabrication = round(tf * qte * coef, DERIVED_HOUR_DECIMALS);
-  const tempsFinal = round(tp + tempsFabrication, DERIVED_HOUR_DECIMALS);
+  // La colonne du sous-total a quatre décimales. Le total et le tarif partent
+  // des valeurs complètes comme lors de la création d'un OF.
+  const production = tf * qte * coef;
+  const tempsFabrication = round(production, DERIVED_HOUR_DECIMALS);
+  const tempsFinal = round(tp + production, HOUR_STORAGE_DECIMALS);
   return { temps_fabrication: tempsFabrication, temps_final: tempsFinal };
 }
 
@@ -514,9 +530,13 @@ export function freezeRate(rate: CostCenterRate | null): FrozenRate {
  * Un nouveau tarif ne réécrit jamais l'ancien : il le clôt. Sa date d'effet doit
  * donc être strictement postérieure à celle du tarif ouvert.
  */
-export function assertRateSupersedes(current: CostCenterRate | null, nextEffectiveAt: string): void {
+export function assertRateSupersedes(current: Pick<CostCenterRate, "date_effet"> | null, nextEffectiveAt: string): void {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(nextEffectiveAt)) {
     throw new HttpError(422, "RATE_DATE_INVALID", "La date d'effet doit être au format AAAA-MM-JJ.");
+  }
+  const parsed = new Date(nextEffectiveAt + "T00:00:00Z");
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== nextEffectiveAt) {
+    throw new HttpError(422, "RATE_DATE_INVALID", "Indiquez une date d'effet valide.");
   }
   if (!current) return;
   if (nextEffectiveAt <= current.date_effet) {

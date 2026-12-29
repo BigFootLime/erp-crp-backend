@@ -1,3 +1,4 @@
+import { assertLotNotIsolated } from "../../stock/repository/bar-release-guard";
 import type {PoolClient} from "pg";
 import {HttpError} from "../../../utils/httpError";
 
@@ -11,6 +12,7 @@ export async function applyMaterialLotDecision(tx:PoolClient,input:{execution:Ma
     ORDER BY control_date DESC,id DESC LIMIT 1`,[e.lot_id])).rows[0];
   if(latest?.id!==e.id)throw new HttpError(409,"QUALITY_CONTROL_SUPERSEDED","Un contrôle plus récent existe pour ce lot. Ouvrez-le avant de décider de sa disponibilité.");
   const status=input.decision==="REJECT"?"BLOQUE":input.released>0?"LIBERE":"QUARANTAINE";
+  if(status==="LIBERE")await assertLotNotIsolated(tx,e.lot_id);
   const note=input.released>0?`Qualité : ${input.released} ${input.unit} libéré(s). Seule cette quantité est utilisable. Décision ${input.decisionId}.`:`Qualité : ${status==="BLOQUE"?"lot refusé":"lot en attente de disposition"}. Décision ${input.decisionId}.`;
   await tx.query("UPDATE public.lots SET lot_status=$2,lot_status_note=$3,updated_at=now(),updated_by=$4 WHERE id=$1::uuid",[e.lot_id,status,note,input.actorId]);
   await tx.query(`INSERT INTO public.stock_lot_event_log(lot_id,event_type,old_values,new_values,actor_user_id,correlation_id)

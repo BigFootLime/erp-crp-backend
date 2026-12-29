@@ -1,3 +1,4 @@
+import { readSubcontractFlows } from "../../subcontract/subcontract-flow.repository";
 import { treatmentExitProvenSql } from "./receipt-treatment-exit.sql";
 import { assertDeliveryNoteTx } from "./receipt-delivery-note.repository";
 import { readMissingReceiptDocuments } from "./receipt-subcontract-documents";
@@ -84,6 +85,7 @@ export type ProcessingLine = {
   openNc: number;
   treatmentExitProven?: boolean;
   isolatedForSupplierNc?: number;
+  customerAccepted?: number;
   controlId: string | null;
   blocking: string[];
   stage: ReturnType<typeof receiptProcessingState>["stage"];
@@ -165,7 +167,7 @@ export async function readProcessingLine(
         SELECT COALESCE(sum(LEAST(bal.isolated, nc.qty)),0)::float8 FROM public.non_conformity nc
         JOIN public.lots quarantine ON quarantine.id=nc.lot_id AND quarantine.lot_status='QUARANTAINE'
         JOIN LATERAL (
-          SELECT sum(b.qty_total) AS isolated FROM public.stock_batches b
+          SELECT sum(GREATEST(0,b.qty_total-b.qty_depreciated)) AS isolated FROM public.stock_batches b
           JOIN public.stock_levels level ON level.id=b.stock_level_id
           JOIN public.emplacements place ON place.location_id=level.location_id AND place.location_type='QUARANTINE'
           WHERE b.lot_id=quarantine.id
@@ -238,11 +240,22 @@ export async function readProcessingLine(
       "La reprise de cette réception doit être vérifiée et justifiée.",
     );
   const subcontract = await readReceiptSubcontract(tx, lineId);
-  if (subcontract && !subcontract.linked) {
+  if (subcontract && !subcontract.linked && !subcontract.supplierMaterial) {
     const message = "missingDispatch" in subcontract && subcontract.missingDispatch
       ? "Aucun départ de pièces n’est enregistré pour cette ligne fournisseur."
       : "Rattachez le retour aux lots expédiés du dossier de sous-traitance.";
     blocking.push(message);
+  }
+  let customerAccepted = 0;
+  if (row.acceptedConcession > 0 && subcontract?.linked && subcontract.links.length) {
+    // Approved parts belong to a separate lot. The dispatch ledger caps each
+    // origin once, including any more recent control or hold on that lot.
+    const operations = [...new Set<string>(subcontract.links.map(link => link.of_operation_id))];
+    const flows = await readSubcontractFlows(tx, operations);
+    const released = flows.flatMap(flow => flow.returns).filter(entry => entry.receiptLineId === lineId)
+      .reduce((sum, entry) => sum + entry.released, 0);
+    customerAccepted = Math.max(0, Math.min(row.acceptedConcession, released - accepted));
+    accepted = Math.min(row.received, released);
   }
   if (subcontract?.linked && row.openNc>0 && await receiptTransferInstalled(tx)) {
     row.treatmentExitProven = !!(await tx.query(
@@ -270,8 +283,8 @@ export async function readProcessingLine(
   ).rows;
   const transferred=await receiptTransferred(tx,lineId);
   const finished = row.treatmentFinished ?? 0;
-  const { operatorKind, operatorRequirements, materialCertificateExpected, acceptedConcession, ...line } = row;
-  accepted = Math.min(row.received, Math.max(accepted, acceptedConcession));
+  const { operatorKind, operatorRequirements, materialCertificateExpected, acceptedConcession: _acceptedConcession, ...line } = row;
+  if (customerAccepted > 0) line.customerAccepted = customerAccepted;
   const material = row.flowContext?.material;
   const grade = material?.grade?.trim() || null;
   const materialState = requiredOperatorState(material?.state?.trim() || null, operatorRequirements);
@@ -322,8 +335,8 @@ export async function readProcessingLine(
       if (progress.stage === "TO_PACK" || progress.stage === "TO_STOCK") progress.stage = "TO_CONTROL";
     }
   }
-  const documentKind = row.flowContext?.treatment ? "treatment"
-    : row.flowContext?.material && row.stockManaged && row.originType === "SUPPLIER" ? "material" : null;
+  const documentKind = subcontract?.supplierMaterial ? "supplier" : row.flowContext?.treatment ? "treatment"
+    : subcontract?.crpMaterial ? "crp" : row.flowContext?.material && row.stockManaged && row.originType === "SUPPLIER" ? "material" : null;
   const missingReceiptDocuments = operatorMissingDocuments ?? (documentKind && row.receiptStatus === "OPEN" && progress.stage !== "DONE"
     ? await readMissingReceiptDocuments(tx, row.receptionId, lineId, documentKind)
     : []);

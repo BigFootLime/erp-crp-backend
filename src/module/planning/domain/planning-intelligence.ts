@@ -1,3 +1,4 @@
+import { civilDate } from "./planning-civil-date";
 import type {
   PlanningAction,
   PlanningCapacityCell,
@@ -72,6 +73,7 @@ export type PlanningCapacityRawRow = {
   available_minutes: number | null;
   unavailable_minutes: number;
   calendar_count: number;
+  blocked_slot?: boolean;
   calendar_freshness_at: string | null;
   planned_event: PlanningIntelligenceEventRow | null;
   planned_minutes: number;
@@ -79,6 +81,7 @@ export type PlanningCapacityRawRow = {
 };
 
 export type PlanningIntelligenceSnapshot = {
+  completions?: { count: number; latest: string | null };
   events: PlanningIntelligenceEventRow[];
   pointages: PlanningIntelligencePointageRow[];
   quantities: PlanningQuantityRow[];
@@ -121,16 +124,28 @@ function uniqueBy<T>(items: T[], key: (item: T) => string): T[] {
   });
 }
 
+function isCompleted(event: PlanningIntelligenceEventRow) {
+  return event.operation_status === "DONE" || !!event.operation_ended_at;
+}
+
+function releasedInAdvance(event: PlanningIntelligenceEventRow) {
+  return !!event.operation_ended_at && Date.parse(event.operation_ended_at) <= Date.parse(event.start_ts);
+}
+
 function buildMetrics(params: {
+  from: string;
+  to: string;
   snapshot: PlanningIntelligenceSnapshot;
   now: Date;
   agedWipDays: number;
 }): PlanningExecutionIntelligence["kpis"] {
   const { snapshot, now, agedWipDays } = params;
+  const from = Date.parse(params.from);
+  const to = Date.parse(params.to);
   const dueEvents = uniqueBy(
     snapshot.events.filter((event) => {
       const due = Date.parse(event.end_ts);
-      return Number.isFinite(due) && due <= now.getTime() && event.event_status !== "CANCELLED";
+      return due >= from && due < to && due <= now.getTime() && event.event_status !== "CANCELLED";
     }),
     (event) => event.operation_id ?? event.event_id
   );
@@ -139,12 +154,15 @@ function buildMetrics(params: {
     return Date.parse(event.operation_ended_at) <= Date.parse(event.end_ts);
   }).length;
 
-  const completedOperations = uniqueBy(
-    snapshot.events.filter((event) => Boolean(event.operation_id && event.operation_ended_at)),
+  const completedCount = snapshot.completions?.count ?? uniqueBy(
+    snapshot.events.filter((event) => {
+      const finish = Date.parse(event.operation_ended_at ?? "");
+      return event.operation_id && finish >= from && finish < to;
+    }),
     (event) => event.operation_id as string
-  );
+  ).length;
   const operations = uniqueBy(
-    snapshot.events.filter((event) => Boolean(event.operation_id)),
+    snapshot.events.filter((event) => event.operation_id && Date.parse(event.start_ts) < to && Date.parse(event.end_ts) > from),
     (event) => event.operation_id as string
   );
   const knownPlanned = operations.filter((event) => typeof event.planned_hours === "number" && event.planned_hours > 0);
@@ -160,6 +178,7 @@ function buildMetrics(params: {
   const scrapDenominator = quantity ? quantity.qty_good + quantity.qty_scrap : 0;
   const scrapValue = quantity && scrapDenominator > 0 ? round((quantity.qty_scrap / scrapDenominator) * 100) : null;
   const freshness = latest([
+    snapshot.completions?.latest,
     ...snapshot.events.map((row) => row.updated_at),
     ...snapshot.pointages.map((row) => row.updated_at),
     ...snapshot.quantities.map((row) => row.freshness_at),
@@ -178,9 +197,9 @@ function buildMetrics(params: {
       missing: dueEvents.length ? [] : ["Aucune opération planifiée arrivée à échéance sur la période."],
     }),
     throughput: metric({
-      value: completedOperations.length,
+      value: completedCount,
       unit: "opérations terminées",
-      numerator: completedOperations.length,
+      numerator: completedCount,
       denominator: null,
       definition: "Nombre d'opérations distinctes dont la fin réelle appartient à la période.",
       source: ["public.of_operations.ended_at"],
@@ -233,7 +252,8 @@ function buildMetrics(params: {
       numerator: knownPlanned.length ? round(plannedHours) : null,
       denominator: operations.length || null,
       definition: "Somme des temps prévus strictement positifs des opérations distinctes planifiées sur la période.",
-      source: ["public.of_operations.temps_total_planned"],
+      source: ["public.of_operations.tp", "public.of_operations.tf_unit", "public.of_operations.qte",
+        "public.of_operations.coef", "public.ordres_fabrication.quantite_lancee"],
       freshness_at: freshness,
       reliability: !operations.length ? "UNAVAILABLE" : knownPlanned.length === operations.length ? "VERIFIED" : "PARTIAL",
       missing: operations.length > knownPlanned.length ? [`${operations.length - knownPlanned.length} opération(s) sans temps prévu explicite.`] : [],
@@ -252,7 +272,7 @@ function buildMetrics(params: {
   };
 }
 
-function buildCapacity(rows: PlanningCapacityRawRow[]): PlanningCapacityCell[] {
+function buildCapacity(rows: PlanningCapacityRawRow[], timezone:string): PlanningCapacityCell[] {
   const groups = new Map<string, PlanningCapacityCell>();
   for (const row of rows) {
     const key = `${row.machine_id}:${row.week_start}`;
@@ -280,10 +300,18 @@ function buildCapacity(rows: PlanningCapacityRawRow[]): PlanningCapacityCell[] {
       };
       groups.set(key, cell);
     }
+    // The slot remains evidence of the promised date, even when the work was
+    // finished before the slot started and no longer needs the machine.
+    if (row.planned_event && releasedInAdvance(row.planned_event)) continue;
+    const completed = !!row.planned_event && isCompleted(row.planned_event);
+    const blocked = row.blocked_slot && !completed;
+    if (blocked) cell.state = 'BOTTLENECK';
     cell.planned_minutes += row.planned_minutes;
     cell.actual_minutes += row.actual_minutes;
     if (row.planned_event) {
+      const day = civilDate(row.planned_event.start_ts, timezone);
       cell.drilldown.push({
+        focus_date: day < cell.week_start ? cell.week_start : day,
         event_id: row.planned_event.event_id,
         of_id: row.planned_event.of_id,
         of_numero: row.planned_event.of_numero,
@@ -294,6 +322,8 @@ function buildCapacity(rows: PlanningCapacityRawRow[]): PlanningCapacityCell[] {
         start_ts: row.planned_event.start_ts,
         end_ts: row.planned_event.end_ts,
         status: row.planned_event.event_status,
+        ...(blocked ? { blocked_slot: true } : {}),
+        ...(completed ? { completed: true } : {}),
       });
     }
   }
@@ -307,6 +337,7 @@ function buildCapacity(rows: PlanningCapacityRawRow[]): PlanningCapacityCell[] {
       continue;
     }
     cell.utilization_pct = round((cell.planned_minutes / cell.available_minutes) * 100, 1);
+    if (cell.state === 'BOTTLENECK') continue;
     if (cell.utilization_pct > 120) cell.state = "BOTTLENECK";
     else if (cell.utilization_pct > 100) cell.state = "OVERLOADED";
     else if (cell.utilization_pct >= 80) cell.state = "LOADED";
@@ -341,10 +372,11 @@ function buildConflicts(snapshot: PlanningIntelligenceSnapshot, now: Date): Plan
   const conflicts: PlanningConflict[] = [];
   const byMachine = new Map<string, PlanningIntelligenceEventRow[]>();
   for (const event of snapshot.events) {
-    if (!event.machine_id) continue;
+    if (!event.machine_id || releasedInAdvance(event)) continue;
     const bucket = byMachine.get(event.machine_id) ?? [];
     bucket.push(event);
     byMachine.set(event.machine_id, bucket);
+    if (isCompleted(event)) continue;
     if (event.machine_available === false) {
       conflicts.push({
         id: `resource:${event.event_id}`,
@@ -377,7 +409,9 @@ function buildConflicts(snapshot: PlanningIntelligenceSnapshot, now: Date): Plan
     for (let index = 1; index < events.length; index += 1) {
       const previous = events[index - 1];
       const current = events[index];
-      if (Date.parse(current.start_ts) >= Date.parse(previous.end_ts)) continue;
+      if (isCompleted(previous) && isCompleted(current)) continue;
+      if (Date.parse(current.start_ts) >= Math.min(Date.parse(previous.end_ts),
+        previous.operation_ended_at ? Date.parse(previous.operation_ended_at) : Infinity)) continue;
       if (!current.allow_overlap && !previous.allow_overlap) continue;
       conflicts.push({
         id: `overlap:${previous.event_id}:${current.event_id}`,
@@ -388,7 +422,8 @@ function buildConflicts(snapshot: PlanningIntelligenceSnapshot, now: Date): Plan
         machine_id: machineId,
         machine_code: current.machine_code ?? previous.machine_code,
         event_ids: [previous.event_id, current.event_id],
-        of_ids: [previous.of_id, current.of_id].filter((value): value is number => typeof value === "number"),
+        of_ids: [previous, current].filter(event => !isCompleted(event)).map(event => event.of_id)
+          .filter((value): value is number => typeof value === "number"),
       });
     }
   }
@@ -441,24 +476,38 @@ function buildActions(params: {
       explanation: conflict.next_action,
       owner_role: conflict.code === "LONG_RUNNING_EXECUTION" ? "SUPERVISOR" : "PLANNER",
       due_at: conflict.severity === "CRITICAL" ? params.now.toISOString() : null,
-      action_path: conflict.of_ids[0] ? `/production/ordres-fabrication/${conflict.of_ids[0]}` : "/planning",
+      action_path: conflict.of_ids[0] ? `/production/of/${conflict.of_ids[0]}` : "/production/planning",
       machine_id: conflict.machine_id,
       of_id: conflict.of_ids[0] ?? null,
       operation_id: null,
     });
   }
   for (const cell of params.capacity.filter((row) => row.state === "OVERLOADED" || row.state === "BOTTLENECK")) {
+    const pending = cell.drilldown.filter(item => !item.completed);
+    if (!pending.length && cell.drilldown.length) continue;
+    const blocked = pending.find(item => item.blocked_slot);
+    const target = blocked ?? pending.find(item => item.of_id && item.of_numero) ?? pending[0];
+    const week = new Date(cell.week_start + 'T12:00Z').toLocaleDateString('fr-FR', { timeZone: 'UTC', day: 'numeric', month: 'short' });
+    const focus = target?.of_id && target.of_numero
+      ? new URLSearchParams({focusOf: String(target.of_id), q: target.of_numero, at: target.focus_date ?? cell.week_start}) : null;
+    if (target?.operation_id) focus?.set("operation", target.operation_id);
+    const operation = target?.of_numero ? target.of_numero + (target.phase == null ? "" : " · phase " + target.phase) : "l’OF";
+    const issue = cell.available_minutes === 0 ? 'Aucune capacité'
+      : blocked ? 'Créneau indisponible' : `Charge à ${cell.utilization_pct?.toLocaleString('fr-FR')} %`;
     actions.push({
       id: `capacity:${cell.machine_id}:${cell.week_start}`,
       priority: cell.state === "BOTTLENECK" ? "P0" : "P1",
-      title: `${cell.machine_code} à ${cell.utilization_pct ?? "?"} % la semaine du ${cell.week_start}`,
-      explanation: "Ouvrir le drill-down, arbitrer les OF et replanifier avec une capacité réelle validée.",
+      title: `${issue} · ${cell.machine_code} · semaine du ${week}`,
+      explanation: blocked || cell.available_minutes === 0
+        ? `Déplacer ${operation} sur un créneau ouvert ou choisir une autre machine.`
+        : "Comparer les OF de la semaine et déplacer les opérations les moins urgentes.",
       owner_role: "PLANNER",
       due_at: `${cell.week_start}T00:00:00.000Z`,
-      action_path: `/planning?machine_id=${encodeURIComponent(cell.machine_id)}&week=${encodeURIComponent(cell.week_start)}`,
+      action_path: focus ? `/production/planning?${focus}`
+        : target?.of_id ? `/production/of/${target.of_id}` : '/production/planning',
       machine_id: cell.machine_id,
-      of_id: cell.drilldown[0]?.of_id ?? null,
-      operation_id: cell.drilldown[0]?.operation_id ?? null,
+      of_id: target?.of_id ?? null,
+      operation_id: target?.operation_id ?? null,
     });
   }
   const cutoff = params.now.getTime() - params.agedWipDays * 86_400_000;
@@ -470,7 +519,7 @@ function buildActions(params: {
       explanation: "Identifier le blocage, affecter un responsable et dater la prochaine action.",
       owner_role: "SUPERVISOR",
       due_at: row.due_date,
-      action_path: `/production/ordres-fabrication/${row.of_id}`,
+      action_path: `/production/of/${row.of_id}`,
       machine_id: row.machine_id,
       of_id: row.of_id,
       operation_id: row.operation_id,
@@ -503,10 +552,10 @@ export function buildPlanningExecutionIntelligence(params: {
   now?: Date;
 }): PlanningExecutionIntelligence {
   const now = params.now ?? new Date();
-  const capacity = buildCapacity(params.snapshot.capacity);
+  const capacity = buildCapacity(params.snapshot.capacity,params.timezone);
   const conflicts = buildConflicts(params.snapshot, now);
   const stopCauses = buildStops(params.snapshot.pointages);
-  const kpis = buildMetrics({ snapshot: params.snapshot, now, agedWipDays: params.agedWipDays });
+  const kpis = buildMetrics({ ...params, now });
   const warnings = uniqueBy(
     [
       ...capacity.flatMap((cell) => cell.missing),
@@ -524,6 +573,7 @@ export function buildPlanningExecutionIntelligence(params: {
       ? "PARTIAL"
       : "VERIFIED";
   const freshness = latest([
+    params.snapshot.completions?.latest,
     ...params.snapshot.events.map((row) => row.updated_at),
     ...params.snapshot.pointages.map((row) => row.updated_at),
     ...params.snapshot.quantities.map((row) => row.freshness_at),

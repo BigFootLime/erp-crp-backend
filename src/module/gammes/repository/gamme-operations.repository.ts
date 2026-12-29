@@ -1,5 +1,6 @@
 import { isManualRework } from "../../production/domain/manual-rework";
-import { defaultControlOptions, pieceOperationSource, operationPackagingSql, saveDraftControlOptions, saveDraftPackaging } from "./workshop-settings.sql"
+import { resolveTimeOrigin, type TimeOrigin } from "../domain/operation-time-origin"
+import { saveDraftTimeOrigin, defaultControlOptions, pieceOperationSource, operationPackagingSql, saveDraftControlOptions, saveDraftPackaging, saveDraftPrograms } from "./workshop-settings.sql"
 import type { PackagingPolicy } from "../../stock/domain/finished-packaging"
 // Opérations de gamme — création, modification, suppression, numérotation,
 // réordonnancement et publication.
@@ -12,6 +13,9 @@ import type { PackagingPolicy } from "../../stock/domain/finished-packaging"
 //   - `taux_horaire` est FIGÉ depuis le tarif du centre de frais, jamais saisi ;
 //   - `temps_total` et `cout_mo` sont CALCULÉS, jamais reçus du client.
 
+import type { SubcontractPurchase } from "../validators/gammes.validators";
+import { OPERATION_HAS_PURCHASE_SQL, OPERATION_PURCHASES_FROM_SQL } from "./operation-purchases.sql";
+import { attachSubcontractTx } from "./subcontract-attachment.repository";
 import type { PoolClient } from "pg";
 import { preparationOperationIssues } from "../../production/domain/preparation-rules";
 import type { PhysicalConversion } from "../../production/domain/physical-operation-quantities";
@@ -35,6 +39,7 @@ import {
   computeLabourCost,
   computeOperationTimes,
   hoursToMinutes,
+  operationMinutes,
   minutesToHours,
   nextPhaseNumber,
   PHASE_MAX,
@@ -57,6 +62,8 @@ import type { ControlOptions, OperationTypeDTO, ReorderOperationsBodyDTO } from 
 
 export const OP_COLS = `
   o.id::text AS id, o.piece_technique_id::text AS piece_technique_id, o.gamme_id::text AS gamme_id,
+  ARRAY(SELECT purchase.id::text ${OPERATION_PURCHASES_FROM_SQL}
+    AND purchase.type_achat='SOUS_TRAITANCE' ORDER BY purchase.id) AS subcontract_purchase_ids,
   o.ordre, o.phase, o.designation, o.designation_2, o.designation_auto, o.type_operation,
   o.conversion_input_qty, o.conversion_output_qty,
   o.machine_id::text AS machine_id, o.poste_id::text AS poste_id, o.cf_id::text AS cf_id,
@@ -64,7 +71,10 @@ export const OP_COLS = `
   o.machine_ids, o.programmation_minutes::float8 AS programmation_minutes, o.amelioration_continue,
   ARRAY(SELECT m.name FROM public.machines m
     WHERE m.id = ANY(COALESCE(o.machine_ids, ARRAY[o.machine_id])) ORDER BY m.name,m.id) AS machine_names,
-  COALESCE((SELECT jsonb_agg(jsonb_build_object('achat_id',p.id,'article_id',a.id,'traceability',a.traceability,'alternative_article_ids',p.alternative_article_ids,'code',a.code,'designation',a.designation,'quantite',p.quantite,'unite',p.unite_prix,'longueur_mm',p.longueur_mm,'quantite_pieces',p.quantite_pieces,'coefficient_chute',p.coefficient_chute) ORDER BY a.code,p.id)
+  COALESCE((SELECT jsonb_agg(jsonb_build_object('achat_id',p.id,'article_id',a.id,'traceability',a.traceability,'alternative_article_ids',p.alternative_article_ids,'code',a.code,'designation',a.designation,'quantite',p.quantite,
+      'unite',COALESCE(NULLIF(btrim(p.unite_prix),''),a.unite),'longueur_mm',COALESCE(p.longueur_mm,p.quantite_brut_mm),
+      'quantite_pieces',p.quantite_pieces,'coefficient_chute',p.coefficient_chute,
+      'planned_blank_count',p.planned_blank_count,'usable_blank_count',p.usable_blank_count) ORDER BY a.code,p.id)
     FROM public.pieces_techniques_achats p JOIN public.articles a ON a.id=p.article_id
     JOIN public.pieces_techniques_operations linked ON linked.id=p.gamme_operation_id
     WHERE p.type_achat='MATIERE'
@@ -98,6 +108,8 @@ const OP_JOIN_COLS = `
 export type GammeOperationDTO = {
   packaging_policy?: PackagingPolicy | null;
   control_options?: ControlOptions;
+  origine_temps?: TimeOrigin | null;
+  programmes_complementaires?: string[];
   workshop_override?: boolean;
   workshop_revision?: string;
   machine_ids: string[] | null;
@@ -107,7 +119,8 @@ export type GammeOperationDTO = {
   preparation_issues?: string[];
   prix_vente_horaire: number|null;
   procedes_speciaux?: Array<{traceability?:import("../../stock/validators/traceability").MaterialTraceability|null;achat_id:string|null;article_id:string;code:string;designation:string;fournisseur_nom:string|null;fournisseur_id:string|null}>;
-  matieres?: Array<{alternative_article_ids?:string[];traceability?:import("../../stock/validators/traceability").MaterialTraceability|null;achat_id:string;article_id:string;code:string;designation:string;quantite:number;unite:string|null;longueur_mm?:number|null;quantite_pieces?:number|null;coefficient_chute?:number|null}>;
+  subcontract_purchase_ids?: string[];
+  matieres?: Array<{alternative_article_ids?:string[];traceability?:import("../../stock/validators/traceability").MaterialTraceability|null;achat_id:string;article_id:string;code:string;designation:string;quantite:number;unite:string|null;longueur_mm?:number|null;quantite_pieces?:number|null;coefficient_chute?:number|null;planned_blank_count?:number|null;usable_blank_count?:number|null}>;
   id: string;
   piece_technique_id: string;
   gamme_id: string | null;
@@ -168,6 +181,8 @@ function mapOperation(row: Record<string, unknown>, at: string): GammeOperationD
   const tauxSource = (row.taux_horaire_source as string | null) ?? null;
   const tauxConnu = tauxSource === "ABSENT" || tauxSource === null ? null : toNum(row.taux_horaire, 0);
   const tempsTotal = toNum(row.temps_total, 0);
+  const inputTimes = { tp:toNum(row.tp, 0), tf_unit:toNum(row.tf_unit, 0), qte:toNum(row.qte, 1),
+    coef:toNum(row.coef, 1), temps_fabrication:toNum(row.temps_fabrication, 0), temps_total:tempsTotal };
   const machineStatus = (row.machine_status as string | null) ?? null;
   const machineArchived = (row.machine_archived_at as string | null) ?? null;
   const validFrom = (row.machine_valid_from as string | null) ?? null;
@@ -229,22 +244,19 @@ function mapOperation(row: Record<string, unknown>, at: string): GammeOperationD
     machine_family_code: (row.machine_family_code as string | null) ?? null,
     machine_family_libelle: (row.machine_family_libelle as string | null) ?? null,
     packaging_policy: (row.packaging_policy as PackagingPolicy | null) ?? null,
+    ...(row.origine_temps ? { origine_temps: row.origine_temps as TimeOrigin } : {}),
+    ...(Array.isArray(row.programmes_complementaires) ? { programmes_complementaires: row.programmes_complementaires as string[] } : {}),
     ...(row.type_operation === "CONTROLE" ? { control_options: (row.control_options as ControlOptions | null) ?? defaultControlOptions } : {}),
     workshop_override: row.workshop_override === true,
     workshop_revision: row.workshop_revision as string | undefined,
     famille_programme_requis: Boolean(row.famille_programme_requis),
     programme_ponctuel: (row.programme_ponctuel as string | null) ?? null,
     numero_programme: (row.numero_programme as string | null) ?? null,
-    tp: toNum(row.tp, 0),
-    tf_unit: toNum(row.tf_unit, 0),
-    qte: toNum(row.qte, 1),
-    coef: toNum(row.coef, 1),
-    temps_fabrication: toNum(row.temps_fabrication, 0),
-    temps_total: tempsTotal,
-    temps_preparation_minutes: hoursToMinutes(toNum(row.tp, 0)),
-    temps_unitaire_minutes: hoursToMinutes(toNum(row.tf_unit, 0)),
-    temps_fabrication_minutes: hoursToMinutes(toNum(row.temps_fabrication, 0)),
-    temps_final_minutes: hoursToMinutes(tempsTotal),
+    ...inputTimes,
+    temps_preparation_minutes: hoursToMinutes(inputTimes.tp),
+    temps_unitaire_minutes: hoursToMinutes(inputTimes.tf_unit),
+    ...operationMinutes(inputTimes),
+    subcontract_purchase_ids: Array.isArray(row.subcontract_purchase_ids) ? row.subcontract_purchase_ids : [],
     matieres: Array.isArray(row.matieres) ? row.matieres : [],
     procedes_speciaux: Array.isArray(row.procedes_speciaux) ? row.procedes_speciaux : [],
     prix_vente_horaire: row.prix_vente_horaire==null?null:toNum(row.prix_vente_horaire),
@@ -408,6 +420,8 @@ export async function repoListGammeOperations(gammeId: string): Promise<GammeOpe
   if (gamme.rowCount === 0) throw new HttpError(404, "NOT_FOUND", "Gamme introuvable");
   const res = await db.query(
     `SELECT ${OP_COLS}, ${OP_JOIN_COLS}, (${operationPackagingSql("o")})->'packaging_policy' AS packaging_policy,
+            o_workshop.settings->>'origine_temps' AS origine_temps,
+            o_workshop.settings->'programmes_complementaires' AS programmes_complementaires,
             o_workshop.settings->'control_options' AS control_options, o_workshop.settings ? 'values' AS workshop_override,
        concat(o_source.updated_at::text,'/',o_workshop.updated_at::text) AS workshop_revision
        FROM ${pieceOperationSource("o")}
@@ -477,8 +491,11 @@ export async function repoNextPhase(gammeId: string, afterOperationId: string | 
 /* -------------------------------------------------------------------------- */
 
 export type OperationWriteInput = {
+  subcontract_purchase?: SubcontractPurchase;
   packaging_policy?: PackagingPolicy | null;
   control_options?: ControlOptions;
+  origine_temps?: TimeOrigin | null;
+  programmes_complementaires?: string[];
   machine_ids?: string[];
   programmation_minutes?: number | null;
   amelioration_continue?: string | null;
@@ -633,11 +650,17 @@ async function resolveOperation(
 
   // La famille vient du choix explicite, sinon du RÉFÉRENTIEL de la machine,
   // sinon de celui du centre de frais. Jamais d'un libellé ni d'un code.
-  const familyCode = input.machine_family_code !== undefined
+  const familyCode = typeOperation === "DECOUPE" && retargeting && machineIds?.length
+    ? "DECOUPE"
+    : input.machine_family_code !== undefined
     ? input.machine_family_code ?? machine?.machine_family_code ?? costCenter?.machine_family_code ?? null
     : input.machine_ids !== undefined || cfId !== existing?.cf_id
       ? costCenter?.machine_family_code ?? machine?.machine_family_code ?? null
       : existing?.machine_family_code ?? machine?.machine_family_code ?? costCenter?.machine_family_code ?? null;
+  if (typeOperation === "DECOUPE" && retargeting && machineIds?.length
+    && (costCenter?.machine_family_code && costCenter.machine_family_code !== familyCode
+      || input.machine_family_code && input.machine_family_code !== familyCode))
+    throw new HttpError(422, "MACHINE_FAMILY_MISMATCH", "Choisissez des machines et un centre compatibles avec la découpe.");
   const family = await loadFamily(tx, familyCode);
   assertFamilySelectable(family, familyCode);
   assertMachineFamilyConsistent(machine, familyCode);
@@ -795,6 +818,8 @@ async function resolveOperation(
 async function reloadOperation(operationId: string): Promise<GammeOperationDTO> {
   const res = await db.query(
     `SELECT ${OP_COLS}, ${OP_JOIN_COLS}, (${operationPackagingSql("o")})->'packaging_policy' AS packaging_policy,
+            o_workshop.settings->>'origine_temps' AS origine_temps,
+            o_workshop.settings->'programmes_complementaires' AS programmes_complementaires,
             o_workshop.settings->'control_options' AS control_options
        FROM ${pieceOperationSource("o")} ${OP_JOINS} WHERE o_source.id = $1`,
     [operationId]
@@ -884,7 +909,10 @@ export async function repoCreateGammeOperation(
       ]
     );
     createdId = res.rows[0].id;
+    await saveDraftTimeOrigin(client, createdId, input.origine_temps, audit.user_id);
     await saveDraftPackaging(client,createdId,input.type_operation ?? null,input.packaging_policy,audit.user_id);
+    await saveDraftPrograms(client, createdId, resolved.numero_programme, input.type_operation ?? null,
+      input.programmes_complementaires, audit.user_id);
     await saveDraftControlOptions(client, createdId, input.type_operation ?? null, input.control_options, audit.user_id);
     if (insertion) {
       const order = insertion.rows.map(row => row.id);
@@ -897,11 +925,14 @@ export async function repoCreateGammeOperation(
         [order, gammeId, PHASE_STEP, audit.user_id],
       );
     }
+    const purchase = await attachSubcontractTx(client, gamme, createdId, input.type_operation, input.subcontract_purchase, audit);
     await insertAudit(client, audit, "gammes.operations.create", "gamme_operation", createdId, {
+      purchase,
       gamme_id: gammeId,
       phase: resolved.phase,
       machine_family_code: resolved.machine_family_code,
       numero_programme: resolved.numero_programme,
+      origine_temps: input.origine_temps,
       programme_ponctuel: input.programme_ponctuel?.trim() || null,
       taux_horaire_source: resolved.taux_horaire_source,
       machine_ids: input.machine_ids,
@@ -990,6 +1021,9 @@ export async function repoUpdateGammeOperation(
       type_operation: (current.type_operation as OperationTypeDTO | null) ?? null,
     };
 
+    if (input.type_operation !== undefined && input.type_operation !== existing.type_operation) {
+      await requireUnlinkedOperation(client, operationId);
+    }
     const resolved = await resolveOperation(client, gammeId, input, existing);
 
     await client.query(
@@ -1046,12 +1080,23 @@ export async function repoUpdateGammeOperation(
         input.programme_ponctuel?.trim() || null,
       ]
     );
+    const origin = resolveTimeOrigin(input.origine_temps, resolved.tp !== existing.tp || resolved.tf_unit !== existing.tf_unit);
+    await saveDraftTimeOrigin(client, operationId, origin, audit.user_id);
     await saveDraftPackaging(client,operationId,input.type_operation !== undefined ? input.type_operation : existing.type_operation,input.packaging_policy,audit.user_id);
+    await saveDraftPrograms(client, operationId, resolved.numero_programme,
+      input.type_operation === undefined ? existing.type_operation : input.type_operation,
+      input.programmes_complementaires, audit.user_id,
+      resolved.numero_programme !== existing.numero_programme || (input.type_operation !== undefined && input.type_operation !== existing.type_operation));
     await saveDraftControlOptions(client, operationId, input.type_operation === undefined ? existing.type_operation : input.type_operation, input.control_options, audit.user_id);
+    const purchase = await attachSubcontractTx(client, gamme, operationId,
+      input.type_operation === undefined ? existing.type_operation : input.type_operation, input.subcontract_purchase, audit);
     await insertAudit(client, audit, "gammes.operations.update", "gamme_operation", operationId, {
+      purchase,
       gamme_id: gammeId,
       phase_avant: existing.phase,
       phase_apres: resolved.phase,
+      origine_temps: origin,
+      programmes_complementaires: input.programmes_complementaires,
       programme_ponctuel: input.programme_ponctuel,
       machine_ids: input.machine_ids,
       programmation_minutes: input.programmation_minutes,
@@ -1069,11 +1114,86 @@ export async function repoUpdateGammeOperation(
   return reloadOperation(operationId);
 }
 
+type OrderedOperation = { id: string; phase: number | null; updated_at: string }
+
+async function lockOperationOrder(client: PoolClient, gammeId: string) {
+  const existing = await client.query<OrderedOperation>(
+    `SELECT id::text AS id, phase, updated_at::text AS updated_at
+       FROM public.pieces_techniques_operations WHERE gamme_id = $1 ORDER BY ordre NULLS LAST, phase NULLS LAST, id FOR UPDATE`,
+    [gammeId]
+  );
+  return existing.rows;
+}
+
+function checkPhaseSnapshot(rows: OrderedOperation[], renumber: NonNullable<ReorderOperationsBodyDTO["renumber"]>) {
+  const expected = new Map(renumber.expected_operations.map(row => [row.id, row.updated_at]));
+  if (expected.size !== rows.length || expected.size !== renumber.expected_operations.length ||
+    rows.some(row => !expected.has(row.id))) {
+    throw new HttpError(409, "CONCURRENT_MODIFICATION", "La gamme a changé. Rechargez-la avant de renuméroter les phases.");
+  }
+  for (const row of rows) {
+    assertOptimisticVersion({ expectedUpdatedAt: expected.get(row.id), currentUpdatedAt: row.updated_at, label: "la phase" });
+  }
+}
+
+async function writeOperationOrder(client: PoolClient, gammeId: string, order: string[], rows: OrderedOperation[], audit: AuditContext, renumber: boolean) {
+  let phaseChanges: Array<{ id: string; before: number | null; phase: number }> = [];
+  if (renumber) {
+    if (order.length * PHASE_STEP > PHASE_MAX) {
+      throw new HttpError(422, "PHASE_RANGE_EXHAUSTED", "Cette gamme a trop de phases pour être renumérotée de dix en dix.");
+    }
+    const byId = new Map(rows.map(row => [row.id, row]));
+    phaseChanges = order.flatMap((id, index) => {
+      const before = byId.get(id)!.phase;
+      const phase = (index + 1) * PHASE_STEP;
+      return before === phase ? [] : [{ id, before, phase }];
+    });
+    if (phaseChanges.length) {
+      const engagement = await client.query(
+        "SELECT 1 FROM public.of_operations WHERE source_piece_operation_id = ANY($1::uuid[]) LIMIT 1",
+        [phaseChanges.map(row => row.id)],
+      );
+      if (engagement.rowCount) {
+        throw new HttpError(409, "GAMME_OPERATION_IN_USE", "Une phase à renuméroter est déjà utilisée par un OF. Créez une révision de la gamme.");
+      }
+      // Reserve unused numbers before the final assignment. The partial
+      // unique index checks each update and purchase links follow by UUID.
+      const occupied = new Set([...rows.map(row => row.phase), ...phaseChanges.map(row => row.phase)]);
+      let temporary = PHASE_MAX;
+      for (const change of phaseChanges) {
+        while (temporary > 0 && occupied.has(temporary)) temporary--;
+        if (!temporary) throw new HttpError(422, "PHASE_RANGE_EXHAUSTED", "Aucun numéro libre pour renuméroter cette gamme.");
+        await client.query("UPDATE public.pieces_techniques_operations SET phase = $1 WHERE id = $2", [temporary--, change.id]);
+      }
+    }
+  }
+
+  for (let index = 0; index < order.length; index += 1) {
+    const phase = (index + 1) * PHASE_STEP;
+    await client.query(
+      `UPDATE public.pieces_techniques_operations
+          SET ordre = $1, phase = CASE WHEN $5 THEN $1 ELSE phase END, updated_at = now(), updated_by = $4
+        WHERE id = $2 AND gamme_id = $3`,
+      [phase, order[index], gammeId, audit.user_id, renumber]
+    );
+  }
+  return phaseChanges;
+}
+
+async function requireUnlinkedOperation(client: PoolClient, operationId: string) {
+  const purchase = await client.query(OPERATION_HAS_PURCHASE_SQL, [operationId]);
+  if (purchase.rowCount) {
+    throw new HttpError(409, "OPERATION_HAS_PURCHASE",
+      "Un achat est rattaché à cette phase. Ouvrez le dossier en modification, puis déplacez ou détachez l’achat dans la nomenclature.");
+  }
+}
+
 export async function repoDeleteGammeOperation(
   gammeId: string,
   operationId: string,
   expectedUpdatedAt: string | null | undefined,
-  audit: AuditContext
+  audit: AuditContext,
+  renumber?: ReorderOperationsBodyDTO["renumber"],
 ): Promise<void> {
   const client = await db.connect();
   try {
@@ -1126,24 +1246,19 @@ export async function repoDeleteGammeOperation(
       );
     }
 
-    await client.query(`DELETE FROM public.pieces_techniques_operations WHERE id = $1`, [operationId]);
-    // Les phases restantes ne sont PAS renumérotées : seul l'ordre d'affichage
-    // est resserré, pour rester 10, 20, 30… sans trou visuel.
-    const remaining = await client.query<{ id: string }>(
-      `SELECT id::text AS id FROM public.pieces_techniques_operations
-        WHERE gamme_id = $1 ORDER BY ordre NULLS LAST, phase NULLS LAST, id`,
-      [gammeId]
-    );
-    for (let index = 0; index < remaining.rows.length; index += 1) {
-      await client.query(`UPDATE public.pieces_techniques_operations SET ordre = $1 WHERE id = $2`, [
-        (index + 1) * 10,
-        remaining.rows[index].id,
-      ]);
-    }
+    await requireUnlinkedOperation(client, operationId);
+    const rows = await lockOperationOrder(client, gammeId);
+    if (renumber) checkPhaseSnapshot(rows, renumber);
+
+    await client.query("DELETE FROM public.pieces_techniques_operations WHERE id = $1", [operationId]);
+    const remaining = rows.filter(row => row.id !== operationId);
+    // Un ancien client qui ne présente pas le nouveau plan de phases ne doit pas les modifier.
+    const phaseChanges = await writeOperationOrder(client, gammeId, remaining.map(row => row.id), remaining, audit, Boolean(renumber));
 
     await insertAudit(client, audit, "gammes.operations.delete", "gamme_operation", operationId, {
       gamme_id: gammeId,
       phase: current.phase,
+      phase_changes: phaseChanges,
     });
     await client.query("COMMIT");
   } catch (error) {
@@ -1170,12 +1285,8 @@ export async function repoReorderGammeOperations(
     const gamme = await loadGammeContext(client, gammeId, true);
     assertGammeEditable(gamme.statut);
 
-    const existing = await client.query<{ id: string; phase: number | null; updated_at: string }>(
-      `SELECT id::text AS id, phase, updated_at::text AS updated_at
-         FROM public.pieces_techniques_operations WHERE gamme_id = $1 ORDER BY id FOR UPDATE`,
-      [gammeId]
-    );
-    const known = new Set(existing.rows.map((row) => row.id));
+    const rows = await lockOperationOrder(client, gammeId);
+    const known = new Set(rows.map((row) => row.id));
     const received = new Set(order);
     if (received.size !== order.length) {
       throw new HttpError(422, "REORDER_DUPLICATE", "La liste de réordonnancement contient un doublon.");
@@ -1188,54 +1299,8 @@ export async function repoReorderGammeOperations(
       );
     }
 
-    let phaseChanges: Array<{ id: string; before: number | null; phase: number }> = [];
-    if (renumber) {
-      const expected = new Map(renumber.expected_operations.map(row => [row.id, row.updated_at]));
-      if (expected.size !== order.length || expected.size !== renumber.expected_operations.length ||
-        existing.rows.some(row => !expected.has(row.id))) {
-        throw new HttpError(409, "CONCURRENT_MODIFICATION", "La gamme a changé. Rechargez-la avant de renuméroter les phases.");
-      }
-      for (const row of existing.rows) {
-        assertOptimisticVersion({ expectedUpdatedAt: expected.get(row.id), currentUpdatedAt: row.updated_at, label: "la phase" });
-      }
-      if (order.length * PHASE_STEP > PHASE_MAX) {
-        throw new HttpError(422, "PHASE_RANGE_EXHAUSTED", "Cette gamme a trop de phases pour être renumérotée de dix en dix.");
-      }
-      const byId = new Map(existing.rows.map(row => [row.id, row]));
-      phaseChanges = order.flatMap((id, index) => {
-        const before = byId.get(id)!.phase;
-        const phase = (index + 1) * PHASE_STEP;
-        return before === phase ? [] : [{ id, before, phase }];
-      });
-      if (phaseChanges.length) {
-        const engagement = await client.query(
-          "SELECT 1 FROM public.of_operations WHERE source_piece_operation_id = ANY($1::uuid[]) LIMIT 1",
-          [phaseChanges.map(row => row.id)],
-        );
-        if (engagement.rowCount) {
-          throw new HttpError(409, "GAMME_OPERATION_IN_USE", "Une phase à renuméroter est déjà utilisée par un OF. Créez une révision de la gamme.");
-        }
-        // Reserve unused numbers before the final assignment. The partial
-        // unique index checks each update and purchase links follow by UUID.
-        const occupied = new Set([...existing.rows.map(row => row.phase), ...phaseChanges.map(row => row.phase)]);
-        let temporary = PHASE_MAX;
-        for (const change of phaseChanges) {
-          while (temporary > 0 && occupied.has(temporary)) temporary--;
-          if (!temporary) throw new HttpError(422, "PHASE_RANGE_EXHAUSTED", "Aucun numéro libre pour renuméroter cette gamme.");
-          await client.query("UPDATE public.pieces_techniques_operations SET phase = $1 WHERE id = $2", [temporary--, change.id]);
-        }
-      }
-    }
-
-    for (let index = 0; index < order.length; index += 1) {
-      const phase = (index + 1) * PHASE_STEP;
-      await client.query(
-        `UPDATE public.pieces_techniques_operations
-            SET ordre = $1, phase = CASE WHEN $5 THEN $1 ELSE phase END, updated_at = now(), updated_by = $4
-          WHERE id = $2 AND gamme_id = $3`,
-        [phase, order[index], gammeId, audit.user_id, Boolean(renumber)]
-      );
-    }
+    if (renumber) checkPhaseSnapshot(rows, renumber);
+    const phaseChanges = await writeOperationOrder(client, gammeId, order, rows, audit, Boolean(renumber));
     await insertAudit(client, audit, "gammes.operations.reorder", "gamme", gammeId, {
       count: order.length, ...(renumber && { phase_changes: phaseChanges }),
     });

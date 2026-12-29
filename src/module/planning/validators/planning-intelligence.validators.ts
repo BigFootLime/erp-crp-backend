@@ -15,6 +15,13 @@ const ianaTimezone = z.string().trim().min(1).max(80).refine((value) => {
   }
 }, "Unknown IANA timezone");
 
+function civilTime(ms: number, timeZone: string) {
+  const local = new Intl.DateTimeFormat("en-CA", { timeZone, year:"numeric", month:"2-digit",
+    day:"2-digit", hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23" }).formatToParts(ms);
+  const number = (name: string) => Number(local.find(part => part.type === name)?.value);
+  return Date.UTC(number("year"), number("month")-1, number("day"), number("hour"), number("minute"), number("second"), new Date(ms).getUTCMilliseconds());
+}
+
 export const planningIntelligenceQuerySchema = z
   .object({
     from: dateTime,
@@ -32,7 +39,9 @@ export const planningIntelligenceQuerySchema = z
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["to"], message: "'from' must be before 'to'" });
       return;
     }
-    if (to - from > 13 * 7 * 24 * 60 * 60 * 1000) {
+    // Thirteen calendar weeks can include an extra hour in the autumn.
+    if (!Number.isFinite(from) || !Number.isFinite(to) || !ianaTimezone.safeParse(value.timezone).success) return;
+    if (civilTime(to, value.timezone) - civilTime(from, value.timezone) > 13 * 7 * 24 * 60 * 60 * 1000) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["to"], message: "Period is limited to 13 weeks" });
     }
   });

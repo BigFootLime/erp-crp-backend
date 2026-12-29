@@ -24,7 +24,7 @@ import type { CentralWindow } from "../validators/planning-central.validators";
 import {readForecastState} from './planning-forecast.repository';
 import {readSymmetricPlanningLinksTx} from '../../production/repository/symmetric-of-split.repository';
 import {hydrateDurationEstimates,readLearningState} from './duration-learning.repository';
-import {readPlanningCoverageTx} from './planning-coverage.repository';
+import {readPlanningCoverageTx, type SnapshotCoverage} from './planning-coverage.repository';
 import {emptyPlanningCoverage} from '../domain/planning-material-coverage';
 import {hydrateExternalPlanning} from './planning-external.repository';
 import {earliestReplenishmentTarget,readReplenishmentPlanningTargets} from './planning-replenishment-targets.repository';
@@ -234,7 +234,13 @@ export async function readAdditionalCapacityBookings(
   return rows.map(row => ({ resourceId: row.resource_id, start: row.start_ts.toISOString(), end: row.end_ts.toISOString() }));
 }
 
-export async function readCentralResources(tx: CentralQuery, from: string, to: string, includeAvailability = true): Promise<Resource[]> {
+/** Extra details for the capacity report only. They are never exposed on a planning resource. */
+export type MachineCalendarBasis = { openings: Resource["availability"]; updatedAt: string | null };
+
+export async function readCentralResources(
+  tx: CentralQuery, from: string, to: string, includeAvailability = true,
+  machineCalendars?: Map<string, MachineCalendarBasis>,
+): Promise<Resource[]> {
   const {rows} = await tx.query<Row>(`
     WITH resources AS (
       SELECT 'machine:'||m.id::text AS id,'MACHINE'::text AS kind,m.name AS label,'machine:'||m.id::text AS capacity_id,
@@ -249,7 +255,7 @@ export async function readCentralResources(tx: CentralQuery, from: string, to: s
           OR EXISTS(SELECT 1 FROM public.erp_settings s WHERE s.key='production.workstation_defaults'
             AND s.value_json->'programmer_user_ids' @> jsonb_build_array(u.id))
     )
-    SELECT r.*, m.code AS machine_code, to_jsonb(m)->>'type' AS machine_type, c.timezone,c.working_days,c.day_start::text,c.day_end::text,c.id IS NOT NULL AS calendar_configured,
+    SELECT r.*, m.code AS machine_code, to_jsonb(m)->>'type' AS machine_type, c.timezone,c.working_days,c.day_start::text,c.day_end::text,c.id IS NOT NULL AS calendar_configured, c.updated_at::text AS calendar_updated_at,
       (SELECT s.value_json FROM public.erp_settings s WHERE s.key=$3) AS working_hours,
       (SELECT (s.value_json->>'expectedPeople')::int FROM public.erp_settings s WHERE s.key=$4) AS expected_people,
       COALESCE(rc.version,mc.version,0)::text||':'||c.updated_at::text AS version,
@@ -290,7 +296,7 @@ export async function readCentralResources(tx: CentralQuery, from: string, to: s
   const now = new Date();
   now.setUTCSeconds(0,0);
   const expectedPeople = num(rows[0]?.expected_people);
-  const crew = expectedPeople > 0 && includeAvailability && Date.parse(to) > now.getTime() && Date.parse(from) < now.getTime() + 26 * 3600000
+  const crew = expectedPeople > 0 && !machineCalendars && includeAvailability && Date.parse(to) > now.getTime() && Date.parse(from) < now.getTime() + 26 * 3600000
     ? await readWorkshopPresence(tx) : null;
   const staffing = crew?.known && crew.people.length < expectedPeople
     ? { start: now.toISOString(), end: crew.validUntil, effectiveRate: crew.people.length / expectedPeople }
@@ -322,7 +328,13 @@ export async function readCentralResources(tx: CentralQuery, from: string, to: s
       if (!cache.has(key)) cache.set(key,includeAvailability && source.shifts.length ? expandCalendar(source,from,to) : []);
       return cache.get(key)!;
     };
-    const display = machineCode && Array.isArray(row.working_days) ? intervals({
+    if (machineCalendars && row.kind === 'MACHINE' && row.calendar_configured === true) {
+      machineCalendars.set(String(row.id), {
+        openings: intervals({ ...calendar, closures: [] }),
+        updatedAt: str(row.calendar_updated_at),
+      });
+    }
+    const display = !machineCalendars && machineCode && Array.isArray(row.working_days) ? intervals({
       ...calendar,
       shifts: row.working_days.map(day => ({ weekday:Number(day)%7, ...MACHINE_DISPLAY_WINDOW })),
       closures: [],
@@ -490,7 +502,9 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
     for (const task of placed) task.requiresPlanningConfirmation = pending.has(task.ofId!) || (confirmations.get(task.ofId!)?.required ?? false);
   }
   attachCuttingSurplus(tasks, await readCuttingSurplusProofs(tx, ofIds));
-  await hydratePlanningSupply(tx,tasks,inspection?.signals);
+  const projection: SnapshotCoverage | undefined = includeCoverage && query.include_coverage !== false
+    ? { now: new Date().toISOString(), byOrder: new Map() } : undefined;
+  await hydratePlanningSupply(tx, tasks, inspection?.signals, projection);
   // Historical transfers covered the previous cycle. A restarted successor
   // must wait for the newly added pieces when forecasting the complete batch.
   const byTaskId=new Map(tasks.map(task=>[task.id,task]));
@@ -500,7 +514,7 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
       edge.transferQuantity=null;edge.releasedQuantity=0;
     }
   }
-  const coverage = includeCoverage && query.include_coverage !== false ? await readPlanningCoverageTx(tx,tasks,new Date().toISOString()) : emptyPlanningCoverage();
+  const coverage = projection ? await readPlanningCoverageTx(tx, tasks, projection.now, projection) : emptyPlanningCoverage();
   return {apiVersion:2,revision:settings.revision,generatedAt:new Date().toISOString(),stale:false,activation:settings.activation,
     tasks,resources,dependencies,...coverage,forecastState:await readForecastState(tx),
     ...(settings.activation==='LEARN'?{learningState:await readLearningState(tx)}:{}),total:num(rows[0]?.total),

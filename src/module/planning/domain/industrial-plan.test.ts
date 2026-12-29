@@ -97,6 +97,21 @@ describe("Industrial PIC/PDP/CBN", () => {
       quantity: 112, required_good_quantity: 100, expected_good_quantity: 100,
     });
   });
+  it.each([
+    {pieces:"140", yieldPerBlank:35, length:"1000", expected:4000},
+    {pieces:"141", yieldPerBlank:35, length:"1000", expected:5000},
+    {pieces:"3", yieldPerBlank:1/3, length:"12.3", expected:110.7},
+    {pieces:"140", yieldPerBlank:35, length:"1000", expected:5000, planned:105, usable:100},
+    {pieces:"3", yieldPerBlank:1, length:"500", expected:2500, planned:5, usable:3},
+  ])("converts $pieces finished pieces into whole cut blanks before adding the planned losses",({pieces,yieldPerBlank,length,expected,planned,usable})=>{
+    const input=source()
+    input.articles.push({...article("MAT","BUY"),unit:"MM"})
+    input.bom=[{parent:"ASSEMBLY",child:"MAT",factor:length,
+      cutting:{piecesPerBlank:yieldPerBlank,planned:planned??null,usable:usable??null,coefficient:"1"}}]
+    input.demand=[demand("line",pieces)]
+    const result=calculateIndustrialPlan(input)
+    expect(result.proposals.find(p=>p.article==="MAT")).toMatchObject({quantity:expected})
+  })
   it("grosses up only the net good pieces, rounds to whole starts and sizes components from the gross OF", () => {
     const input = source();
     input.articles[0].yieldPercent = "90";

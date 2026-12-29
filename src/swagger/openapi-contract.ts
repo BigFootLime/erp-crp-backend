@@ -16,6 +16,7 @@ import { stockValueAdjustmentOperation } from './stock-value-adjustment-contract
 import { supplierInvoiceHeaderOperation } from './supplier-invoice-header-contract';
 import { materialInvoiceReconciliationOperation } from './material-invoice-reconciliation-contract';
 import { supplierRecommendationOperation } from './supplier-recommendation-contract';
+import { mesOperatorOperation } from "./mes-operator-contract";
 import { stockLanesOperation } from './stock-lanes-contract';
 import { productionReceiptLanesOperation } from './production-receipt-lanes-contract';
 import { manufacturingCostBasisOperation } from './manufacturing-cost-basis-contract';
@@ -401,6 +402,8 @@ function generatedOperation(route: GeneratedRouteContract): OpenApiOperation {
       } } },
     },
   }
+  const mesOperation = mesOperatorOperation(key,operation);
+  if (mesOperation !== operation) return mesOperation;
   if (route.path.startsWith("/auth/tablet-pin/qr/")) return tabletQrOperation(route.path, operation);
   if (route.path.startsWith("/stock/matiere-nuances")) return nuanceLibraryOperation(key, materialReferentialOperation(key, operation));
   if (route.path.startsWith("/stock/matiere-etats") || route.path.startsWith("/stock/matiere-sous-etats") || route.path === "/stock/matiere-referential-capabilities") return materialReferentialOperation(key, operation);

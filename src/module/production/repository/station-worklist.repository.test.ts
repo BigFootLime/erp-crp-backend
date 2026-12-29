@@ -55,8 +55,9 @@ describe("repoWorklist", () => {
     await repoResolveScan('OF-2026-0007', true);
     const [sql, values] = mocks.query.mock.calls[0] as [string, unknown[]];
     expect(values).toEqual(['OF-2026-0007', null, null, true]);
-    expect(sql.match(/mn\.technical_version_id=o\.piece_technique_version_id/g)).toHaveLength(2);
-    expect(sql.match(/NOT \$4::boolean/g)).toHaveLength(2);
+    expect(sql.match(/mn\.technical_version_id=o\.piece_technique_version_id/g)).toHaveLength(1);
+    expect(sql.match(/NOT \$4::boolean/g)).toHaveLength(1);
+    expect(sql).not.toContain("ORDER BY op.phase LIMIT 1");
   });
   it.each([
     ["OF-2026-0007/30", "OF-2026-0007", 30, null],

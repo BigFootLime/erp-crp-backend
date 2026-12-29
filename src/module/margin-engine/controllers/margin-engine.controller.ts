@@ -82,6 +82,9 @@ export const createMarginSnapshot: RequestHandler = async (req, res, next) => {
     const query = marginReadQuerySchema.parse(req.query);
     const created = await svcCreateMarginSnapshot(
       SCOPE_MAP[params.scopeType], params.scopeRef, body.basis, query.as_of, buildAuditContext(req),
+      body.idempotency_key && body.expected_calculation_hash
+        ? { idempotency_key: body.idempotency_key, expected_calculation_hash: body.expected_calculation_hash }
+        : undefined,
     );
     res.status(201).json(created);
   } catch (error) { next(error); }
@@ -92,6 +95,7 @@ export const listMarginSnapshots: RequestHandler = async (req, res, next) => {
     const params = marginScopeParamsSchema.parse(req.params);
     const query = marginSnapshotListQuerySchema.parse(req.query);
     const items = await svcListMarginSnapshots(SCOPE_MAP[params.scopeType], params.scopeRef, query);
+    res.setHeader('Cache-Control','no-store');
     res.json({ items });
   } catch (error) { next(error); }
 };

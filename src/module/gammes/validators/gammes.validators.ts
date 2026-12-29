@@ -3,6 +3,7 @@ import { packagingPolicySchema } from "../../stock/domain/finished-packaging"
 // GPAO B2.2 — validators des gammes + opérations de gamme.
 import type { RequestHandler } from "express"
 import { z } from "zod"
+import { timeOriginSchema } from "../domain/operation-time-origin"
 import { uuidRouteParam } from "../../../utils/routeParams"
 import { LABOUR_OPERATION_TYPES } from "../../production/domain/workstation-defaults"
 
@@ -106,6 +107,16 @@ const rejectedInputs = z
   })
   .partial()
 
+const subcontractPurchase = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("EXISTING"), line_id: uuid, article_id: uuid }).strict(),
+  z.object({
+    kind: z.literal("NEW"), article_id: uuid,
+    quantity: z.number().positive().max(1_000_000),
+    unit_price: z.number().min(0).max(999_999_999).nullable(),
+  }).strict(),
+])
+export type SubcontractPurchase = z.infer<typeof subcontractPurchase>
+
 const operationCore = z
   .object({
     numero_operation: z.coerce.number().int().min(1).max(999_999).optional(),
@@ -119,6 +130,7 @@ const operationCore = z
       output: z.number().int().min(1).max(1_000_000),
     }).strict().optional().nullable(),
     type_operation: operationTypeSchema.optional().nullable(),
+    subcontract_purchase: subcontractPurchase.optional(),
     machine_family_code: machineFamilyCode.optional().nullable(),
     machine_ids: z.array(uuid).max(100).refine(ids => new Set(ids).size === ids.length, "Machines en double").optional(),
     programmation_minutes: z.number().finite().min(0).max(600000).optional().nullable(),
@@ -143,6 +155,8 @@ const operationCore = z
     consignes: z.string().max(4000).optional().nullable(),
     packaging_policy: packagingPolicySchema.optional().nullable(),
     control_options: controlOptionsSchema.optional(),
+    origine_temps: timeOriginSchema.nullish(),
+    programmes_complementaires: z.array(z.string().trim().min(1).max(60)).max(19).optional(),
   })
   .merge(rejectedInputs)
 
@@ -167,8 +181,15 @@ export const updateGammeOperationSchema = z.object({
 })
 export type UpdateGammeOperationBodyDTO = z.infer<typeof updateGammeOperationSchema>["body"]
 
+const confirmedRenumber = z.object({
+  expected_operations: z.array(z.object({ id: uuid, updated_at: z.string().trim().min(1) })).min(1),
+})
+
 export const deleteGammeOperationSchema = z.object({
-  body: z.object({ expected_updated_at: z.string().trim().min(1, "expected_updated_at est obligatoire") }),
+  body: z.object({
+    expected_updated_at: z.string().trim().min(1, "expected_updated_at est obligatoire"),
+    renumber: confirmedRenumber.optional(),
+  }),
 })
 
 export const operationIdParamSchema = z.object({
@@ -188,9 +209,7 @@ export const publishGammeSchema = z.object({
 
 export const reorderOperationsSchema = z.object({ body: z.object({
   order: z.array(uuid).min(1),
-  renumber: z.object({
-    expected_operations: z.array(z.object({ id: uuid, updated_at: z.string().trim().min(1) })).min(1),
-  }).optional(),
+  renumber: confirmedRenumber.optional(),
 }) })
 export type ReorderOperationsBodyDTO = z.infer<typeof reorderOperationsSchema>["body"]
 

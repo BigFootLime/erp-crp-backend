@@ -182,6 +182,7 @@ export const stationScanSchema = z.object({
    * jamais.
    */
   code: z.string().trim().min(1).max(200),
+  choose_phase: z.boolean().optional(),
   material_only: z.boolean().optional().default(false),
 });
 export type StationScanDTO = z.infer<typeof stationScanSchema>;
@@ -242,8 +243,22 @@ export const enrollDeviceSchema = z
   });
 export type EnrollDeviceDTO = z.infer<typeof enrollDeviceSchema>;
 
+export const tabletAssignmentSchema = z.object({
+  home: z.enum(["ERP","CUTTING","WORKSHOP","FIXED"]),
+  machine_id: uuid.nullable(),
+  expected: z.object({
+    operator_home: z.enum(["CUTTING","WORKSHOP"]).nullable(),
+    assignment_mode: z.enum(["MOBILE","FIXED"]),
+    machine_id: uuid.nullable(),
+  }).strict(),
+}).strict().refine(value=>(value.home==="FIXED")===Boolean(value.machine_id), {
+  path:["machine_id"],message:"Choisissez une machine uniquement pour le poste fixe.",
+});
+export type TabletAssignmentDTO = z.infer<typeof tabletAssignmentSchema>;
+
 export const updateDeviceSchema = z
   .object({
+    tablet_assignment: tabletAssignmentSchema.optional(),
     label: label.optional(),
     site: z.string().trim().max(80).nullish(),
     workshop_zone: z.string().trim().max(80).nullish(),
@@ -253,6 +268,7 @@ export const updateDeviceSchema = z
     auto_lock_seconds: z.number().int().min(30).max(3600).optional(),
     session_max_seconds: z.number().int().min(300).max(86400).optional(),
   })
+  .refine(v=>!v.tablet_assignment || Object.keys(v).length===1,"Enregistrez l’affectation séparément.")
   .refine((v) => Object.keys(v).length > 0, "Aucune modification demandée.");
 export type UpdateDeviceDTO = z.infer<typeof updateDeviceSchema>;
 
@@ -260,6 +276,7 @@ export const revokeDeviceSchema = z.object({ reason });
 export type RevokeDeviceDTO = z.infer<typeof revokeDeviceSchema>;
 
 export const listDevicesQuerySchema = z.object({
+  device_id: uuid.optional(),
   status: z.enum(["ACTIVE", "DISABLED", "REVOKED"]).optional(),
   workshop_zone: z.string().trim().max(80).optional(),
   q: z.string().trim().max(120).optional(),

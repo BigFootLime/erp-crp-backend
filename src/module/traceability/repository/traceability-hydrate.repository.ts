@@ -10,6 +10,7 @@
 // donnée métier et n'a rien à faire dans un DTO public.
 
 import pool from "../../../config/database";
+import { PLANNED_OPERATION_HOURS_SQL } from "../../production/domain/planned-operation-duration";
 
 import {
   NODE_TYPE_FAMILY,
@@ -100,6 +101,8 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
                  COALESCE(l.manufactured_at::text, l.received_at::text, l.created_at::text) AS date,
                  NULL::float8 AS qty, a.unite AS unit,
                  a.code AS meta_article_code, a.designation AS meta_article_designation,
+                 l.material_properties #>> '{traceability,heat_number}' AS meta_heat_number,
+                 l.material_properties #>> '{traceability,certificate_reference}' AS meta_certificate_reference,
                  l.supplier_lot_code AS meta_supplier_lot_code
             FROM public.lots l
             LEFT JOIN public.articles a ON a.id = l.article_id
@@ -138,10 +141,10 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   of: {
     cast: "bigint",
     sql: `SELECT o.id::text AS id, o.numero AS code,
-                 ('OF ' || o.numero) AS label,
+                 CASE WHEN o.numero ~* '^OF[- ]' THEN o.numero ELSE 'OF ' || o.numero END AS label,
                  o.statut::text AS status,
                  COALESCE(o.date_lancement_reelle::text, o.date_lancement_prevue::text, o.created_at::text) AS date,
-                 o.quantite_lancee::float8 AS qty, NULL::text AS unit,
+                 o.quantite_lancee::float8 AS qty, 'pièce'::text AS unit,
                  o.generation_level::text AS meta_level, o.structure_path AS meta_structure_path,
                  o.technical_snapshot_sha256 AS meta_snapshot_sha256,
                  o.parent_of_id::text AS meta_parent_of_id, o.root_of_id::text AS meta_root_of_id,
@@ -151,14 +154,15 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   },
   of_operation: {
     cast: "uuid",
-    sql: `SELECT op.id::text AS id, ('PH' || LPAD(op.phase::text, 2, '0')) AS code,
-                 ('PH' || LPAD(op.phase::text, 2, '0') || ' — ' || COALESCE(op.designation, '')) AS label,
+    sql: `SELECT op.id::text AS id, ('PH' || LPAD(op.phase::text, GREATEST(2, length(op.phase::text)), '0')) AS code,
+                 ('PH' || LPAD(op.phase::text, GREATEST(2, length(op.phase::text)), '0') || ' — ' || COALESCE(op.designation, '')) AS label,
                  op.status::text AS status,
                  COALESCE(op.ended_at::text, op.started_at::text, op.created_at::text) AS date,
-                 op.qte::float8 AS qty, NULL::text AS unit,
-                 op.temps_total_planned::text AS meta_temps_planned,
+                 NULL::float8 AS qty, NULL::text AS unit,
+                 ${PLANNED_OPERATION_HOURS_SQL}::text AS meta_temps_planned,
                  op.temps_total_real::text AS meta_temps_real
             FROM public.of_operations op
+            JOIN public.ordres_fabrication o ON o.id=op.of_id
            WHERE op.id = ANY($1::uuid[])`,
   },
   pointage: {
@@ -196,7 +200,7 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
     sql: `SELECT r.id::text AS id, ('REC-' || SUBSTRING(r.id::text, 1, 8)) AS code,
                  'Réception de production' AS label,
                  r.quality_status AS status, r.created_at::text AS date,
-                 r.qty_ok::float8 AS qty, NULL::text AS unit,
+                 r.qty_ok::float8 AS qty, 'pièce'::text AS unit,
                  r.qty_scrap::float8 AS meta_qty_scrap, r.qty_rework::float8 AS meta_qty_rework
             FROM public.of_receipts r
            WHERE r.id = ANY($1::uuid[])`,
@@ -209,18 +213,48 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
             FROM public.of_material_consumptions c
            WHERE c.id = ANY($1::uuid[])`,
   },
+  material_bar: {
+    cast: "uuid",
+    sql: `SELECT bar.id::text AS id,
+          bar.receipt_bar_code AS code,
+          concat_ws(' · ',l.lot_code,a.code,
+            CASE WHEN bar.retired_at IS NULL AND bar.remaining_length_mm>0 THEN concat_ws(' · ',m.code,e.code) END) AS label,
+          CASE WHEN bar.retired_at IS NOT NULL OR bar.remaining_length_mm=0 THEN 'Soldée'
+               WHEN e.location_type='QUARANTINE' THEN 'En Prison'
+               WHEN EXISTS (SELECT 1 FROM public.stock_material_bar_reservations h
+                 JOIN public.stock_reservations r ON r.id=h.reservation_id
+                 WHERE h.bar_id=bar.id AND h.remaining_length_mm>0 AND r.status='ACTIVE' AND r.source_type='BAR_QUARANTINE') THEN 'En quarantaine'
+               WHEN bar.depreciated_length_mm>0 THEN 'Bloquée' ELSE l.lot_status::text END AS status,
+          bar.updated_at::text AS date,bar.remaining_length_mm::float8 AS qty,'mm'::text AS unit,
+          bar.initial_length_mm::float8 AS meta_initial_mm, l.lot_code AS meta_lot_code, l.id::text AS meta_lot_id,
+          l.lot_status::text AS meta_lot_status
+       FROM public.stock_material_bars bar JOIN public.stock_batches batch ON batch.id=bar.stock_batch_id
+       JOIN public.lots l ON l.id=batch.lot_id JOIN public.articles a ON a.id=l.article_id
+       JOIN public.stock_levels s ON s.id=batch.stock_level_id
+       LEFT JOIN public.emplacements e ON e.location_id=s.location_id LEFT JOIN public.magasins m ON m.id=e.magasin_id
+       WHERE bar.id=ANY($1::uuid[])`,
+  },
   stock_movement: {
     cast: "uuid",
     sql: `SELECT m.id::text AS id, COALESCE(m.movement_no, 'MVT-' || SUBSTRING(m.id::text, 1, 8)) AS code,
-                 (m.movement_type::text || ' ' || COALESCE(m.movement_no, '')) AS label,
+                 (CASE WHEN m.source_document_type='MATERIAL_BAR_ISOLATION' AND m.reason_code='MISE_EN_PRISON' THEN 'Mise en Prison'
+                       WHEN m.source_document_type='MATERIAL_BAR_ISOLATION' AND m.reason_code='SORTIE_PRISON' THEN 'Sortie de Prison'
+                       WHEN m.reason_code='SUBCONTRACT_QUARANTINE' THEN 'Mise en quarantaine'
+                       WHEN m.reason_code='NC_RETURN_SUPPLIER' THEN 'Retour fournisseur'
+                       WHEN m.reason_code='SUBCONTRACT_CUSTOMER_CONCESSION' THEN 'Sortie sous dérogation'
+                       WHEN m.reason_code='NC_SCRAP' THEN 'Mise au rebut'
+                       WHEN m.reason_code='PRELEVEMENT_CONSOMMABLE' THEN concat('Prélèvement · ',coalesce(a.internal_reference,a.code,a.designation),' ·')
+                       WHEN m.reason_code='PALETTE_TERMINEE' THEN concat('Stock global soldé · ',coalesce(a.internal_reference,a.code,a.designation),' ·')
+                       ELSE m.movement_type::text END || ' ' || COALESCE(m.movement_no, '')) AS label,
                  m.status AS status,
                  COALESCE(m.posted_at::text, m.effective_at::text) AS date,
-                 m.qty::float8 AS qty, NULL::text AS unit,
+                 m.qty::float8 AS qty, a.unite AS unit,
                  m.movement_type::text AS meta_movement_type,
                  m.source_document_type AS meta_source_document_type,
                  m.reversal_of_id::text AS meta_reversal_of_id,
                  m.reason_code AS meta_reason_code
             FROM public.stock_movements m
+            LEFT JOIN public.articles a ON a.id=m.article_id
            WHERE m.id = ANY($1::uuid[])`,
   },
   reservation: {
@@ -228,9 +262,10 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
     sql: `SELECT r.id::text AS id, ('RES-' || SUBSTRING(r.id::text, 1, 8)) AS code,
                  ('Réservation ' || COALESCE(r.source_type, '')) AS label,
                  r.status AS status, r.created_at::text AS date,
-                 r.qty_reserved::float8 AS qty, NULL::text AS unit,
+                 r.qty_reserved::float8 AS qty, a.unite AS unit,
                  r.source_type AS meta_source_type
             FROM public.stock_reservations r
+            LEFT JOIN public.articles a ON a.id=r.article_id
            WHERE r.id = ANY($1::uuid[])`,
   },
   fournisseur: {
@@ -264,7 +299,7 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   reception_ligne: {
     cast: "uuid",
     sql: `SELECT rl.id::text AS id,
-                 (r.reception_no || '-' || LPAD(rl.line_no::text, 3, '0')) AS code,
+                 (r.reception_no || '-' || LPAD(rl.line_no::text, GREATEST(3, length(rl.line_no::text)), '0')) AS code,
                  COALESCE(rl.designation, a.designation, a.code, 'Ligne de réception') AS label,
                  r.status AS status, r.reception_date::text AS date,
                  rl.qty_received::float8 AS qty, rl.unite AS unit,
@@ -311,7 +346,7 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   non_conformity: {
     cast: "uuid",
     sql: `SELECT nc.id::text AS id, nc.reference AS code,
-                 ('NC ' || nc.reference) AS label, nc.status::text AS status,
+                 (CASE WHEN nc.reference LIKE 'NC-%' THEN nc.reference ELSE 'NC ' || nc.reference END) AS label, nc.status::text AS status,
                  nc.detection_date::text AS date, nc.qty::float8 AS qty, nc.unite AS unit,
                  nc.severity::text AS meta_severity, nc.due_date::text AS meta_due_date,
                  nc.origin AS meta_origin, nc.confidentiality AS meta_confidentiality
@@ -372,7 +407,7 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   },
   bon_livraison: {
     cast: "uuid",
-    sql: `SELECT bl.id::text AS id, bl.numero AS code, ('BL ' || bl.numero) AS label,
+    sql: `SELECT bl.id::text AS id, bl.numero AS code, 'Bon de livraison'::text AS label,
                  bl.statut AS status,
                  COALESCE(bl.date_livraison::text, bl.date_expedition::text, bl.date_creation::text) AS date,
                  NULL::float8 AS qty, NULL::text AS unit,
@@ -384,7 +419,7 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   bon_livraison_ligne: {
     cast: "uuid",
     sql: `SELECT bll.id::text AS id,
-                 (bl.numero || '-' || LPAD(bll.ordre::text, 3, '0')) AS code,
+                 (bl.numero || '-' || LPAD(bll.ordre::text, GREATEST(3, length(bll.ordre::text)), '0')) AS code,
                  COALESCE(bll.designation, bll.code_piece, 'Ligne BL') AS label,
                  bl.statut AS status, bl.date_creation::text AS date,
                  bll.quantite::float8 AS qty, bll.unite AS unit,
@@ -413,7 +448,8 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   },
   affaire: {
     cast: "bigint",
-    sql: `SELECT a.id::text AS id, a.reference AS code, ('Affaire ' || a.reference) AS label,
+    sql: `SELECT a.id::text AS id,  COALESCE(NULLIF(trim(a.reference),''),NULLIF(trim(a.numero),'')) AS code,
+                 concat_ws(' · ',COALESCE(NULLIF(trim(a.reference),''),NULLIF(trim(a.numero),'')),NULLIF(a.numero,COALESCE(NULLIF(trim(a.reference),''),NULLIF(trim(a.numero),'')))) AS label,
                  a.statut AS status, a.date_ouverture::text AS date,
                  NULL::float8 AS qty, NULL::text AS unit,
                  a.type_affaire AS meta_type_affaire
@@ -459,11 +495,12 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   },
   asbuilt_pack: {
     cast: "uuid",
-    sql: `SELECT p.id::text AS id, ('AS-BUILT v' || p.version::text) AS code,
-                 ('Dossier as-built version ' || p.version::text) AS label,
+    sql: `SELECT p.id::text AS id, ('Dossier V' || p.version::text) AS code,
+                 ('Dossier de lot · V' || p.version::text) AS label,
                  p.status AS status, p.generated_at::text AS date,
                  NULL::float8 AS qty, NULL::text AS unit,
-                 p.version::text AS meta_version
+                 p.version::text AS meta_version, p.lot_fg_id::text AS meta_lot_id,
+                 CASE WHEN p.status='GENERATED' THEN p.pdf_document_id::text END AS meta_pdf_document_id
             FROM public.asbuilt_pack_versions p
            WHERE p.id = ANY($1::uuid[])`,
   },
@@ -532,6 +569,8 @@ export async function repoHydrateNodesBatched(
 
           // RGPD : le pointage reste une preuve, l'identité de l'opérateur est
           // un droit à part. On remplace, on ne supprime pas la preuve.
+          if (type === "asbuilt_pack" && meta && !caps.asbuilt_download) delete meta.pdf_document_id;
+          if (type === "delivery_proof" && meta && !caps.personal_data_read) delete meta.received_by_name;
           if (type === "pointage" && meta) {
             const operatorId = num(meta.operator_user_id);
             const operatorLabel = str(meta.operator_label);

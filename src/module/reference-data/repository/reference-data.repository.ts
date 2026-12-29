@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 
 import db from "../../../config/database";
+import { appendCostCenterRateTx, inspectRateChange } from "../../methodes/repository/cost-center-rate-write";
 import { HttpError } from "../../../utils/httpError";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import {
@@ -246,7 +247,7 @@ async function buildComparison(queryer: Queryer, changes: ReferenceChange[]): Pr
 
 async function validateReferenceDependencies(
   queryer: Queryer,
-  input: Pick<ReferenceChangeInput, "effective_from" | "changes">
+  input: Pick<ReferenceChangeInput, "effective_from" | "effective_to" | "changes">
 ): Promise<void> {
   for (const change of input.changes) {
     if (change.dataset_code === "UNIT_CONVERSIONS") {
@@ -277,18 +278,10 @@ async function validateReferenceDependencies(
     }
 
     if (change.dataset_code === "HOURLY_RATES") {
-      const latest = await queryer.query<{ date_effet: string }>(
-        `SELECT date_effet::text FROM public.production_cost_center_rates
-          WHERE cf_id=$1::uuid ORDER BY date_effet DESC LIMIT 1`,
-        [change.record_key]
-      );
-      if (latest.rows[0] && latest.rows[0].date_effet >= input.effective_from) {
-        throw new HttpError(
-          409,
-          "NON_MONOTONIC_HOURLY_RATE",
-          "Le nouveau taux doit prendre effet après la dernière version existante."
-        );
-      }
+      await inspectRateChange(queryer, {
+        centerId: change.record_key, amount: change.value.amount, currency: change.value.currency,
+        from: input.effective_from, through: input.effective_to,
+      }, "reference");
     }
   }
 }
@@ -459,29 +452,10 @@ async function applyCanonicalChange(
 ): Promise<void> {
   switch (change.dataset_code) {
     case "HOURLY_RATES": {
-      const center = await tx.query(`SELECT id FROM public.centres_frais WHERE id=$1::uuid FOR UPDATE`, [change.record_key]);
-      if (!center.rows[0]) throw new HttpError(404, "COST_CENTER_NOT_FOUND", "Centre de frais introuvable.");
-      const previous = await tx.query<{ id: string; date_effet: string; date_fin: string | null }>(
-        `SELECT id::text, date_effet::text, date_fin::text FROM public.production_cost_center_rates
-          WHERE cf_id=$1::uuid ORDER BY date_effet DESC LIMIT 1 FOR UPDATE`, [change.record_key]
-      );
-      if (previous.rows[0] && previous.rows[0].date_effet >= input.effective_from) {
-        throw new HttpError(409, "NON_MONOTONIC_HOURLY_RATE", "Le nouveau taux doit prendre effet après la dernière version existante.");
-      }
-      const inserted = await tx.query<{ id: string }>(
-        `INSERT INTO public.production_cost_center_rates
-          (cf_id,taux_horaire,devise,date_effet,date_fin,source,commentaire,created_by)
-         VALUES ($1::uuid,$2,$3,$4::date,$5::date,$6,$7,$8) RETURNING id::text`,
-        [change.record_key, change.value.amount, change.value.currency, input.effective_from, input.effective_to,
-          input.source, input.reason, actorId]
-      );
-      if (previous.rows[0]?.date_fin == null) {
-        await tx.query(
-          `UPDATE public.production_cost_center_rates
-              SET date_fin=$2::date - 1, superseded_at=now(), superseded_by=$3::uuid
-            WHERE id=$1::uuid`, [previous.rows[0].id, input.effective_from, inserted.rows[0].id]
-        );
-      }
+      await appendCostCenterRateTx(tx, {
+        centerId: change.record_key, amount: change.value.amount, currency: change.value.currency,
+        from: input.effective_from, through: input.effective_to, source: input.source, comment: input.reason, actor: actorId,
+      }, "reference");
       return;
     }
     case "PRODUCTION_CALENDARS": {

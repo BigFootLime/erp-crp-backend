@@ -62,7 +62,7 @@ export async function applyMaterialBarReceiptTx(tx: Db, plan: MaterialBarReceipt
   for (const [index, length] of plan.lengths.entries()) {
     const barId = randomUUID();
     createdIds.push(barId);
-    const code = codes[index] ?? null;
+    const code = codes[index];
     await tx.query(`INSERT INTO public.stock_material_bars(id,stock_batch_id,initial_length_mm,remaining_length_mm,created_by,updated_by,receipt_bar_code)
       VALUES($1::uuid,$2::uuid,$3,$3,$4,$4,$5)`, [barId,current.batch.id,length,actor,code]);
     await tx.query(`INSERT INTO public.stock_material_bar_events(bar_id,command_key,action,stock_movement_id,before_state,after_state,reason,created_by)

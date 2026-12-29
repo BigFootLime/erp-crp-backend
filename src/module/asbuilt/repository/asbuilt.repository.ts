@@ -3,11 +3,13 @@ import path from "node:path"
 
 import type { PoolClient } from "pg"
 
+import { NC_EXIT_JOINS, NC_EXIT_MATCH, SUPPLIER_NC_RECEIPT_JOINS, postedMovementSql } from "../../receptions/repository/supplier-nc-evidence.sql"
 import pool from "../../../config/database"
 import { ensureDocumentStoragePath } from "../../../utils/cerpStorage"
 import { HttpError } from "../../../utils/httpError"
 
 import type {
+  AsBuiltGenerateResult,
   AsBuiltBonLivraisonLite,
   AsBuiltLotHeader,
   AsBuiltNonConformityLite,
@@ -69,12 +71,30 @@ export async function repoListOfsForLot(lotId: string): Promise<AsBuiltOfLite[]>
     piece_technique_id: string
     piece_code: string
     piece_designation: string
+    link_kind: "OUTPUT" | "SUBCONTRACT_RETURN"
+    receipt_number: string | null
+    received_qty: number | null
+    received_unit: string | null
+    source_nc_id: string | null
     quantite_lancee: number
     quantite_bonne: number
     quantite_rebut: number
   }>(
     `
-      SELECT
+      WITH linked AS (
+        SELECT ool.of_id, 'OUTPUT' AS link_kind, NULL::text AS receipt_number,
+          NULL::float8 AS received_qty, NULL::text AS received_unit, NULL::text AS source_nc_id
+        FROM public.of_output_lots ool WHERE ool.lot_id=$1::uuid
+        UNION ALL
+        SELECT op.of_id, 'SUBCONTRACT_RETURN', rf.reception_no, nc.qty::float8, nc.unite, nc.id::text
+        FROM public.non_conformity nc
+        ${SUPPLIER_NC_RECEIPT_JOINS}
+        JOIN public.receptions_fournisseurs rf ON rf.id=source.reception_id
+        WHERE nc.lot_id=$1::uuid AND nc.status::text<>'CANCELLED' AND nc.qty>0
+          AND ${postedMovementSql("m")}
+      )
+      SELECT DISTINCT ON (o.id)
+        linked.link_kind, linked.receipt_number, linked.received_qty, linked.received_unit, linked.source_nc_id,
         o.id::text AS id,
         o.numero,
         o.statut::text AS statut,
@@ -87,11 +107,10 @@ export async function repoListOfsForLot(lotId: string): Promise<AsBuiltOfLite[]>
         o.quantite_lancee::float8 AS quantite_lancee,
         o.quantite_bonne::float8 AS quantite_bonne,
         o.quantite_rebut::float8 AS quantite_rebut
-      FROM public.of_output_lots ool
-      JOIN public.ordres_fabrication o ON o.id = ool.of_id
+      FROM linked
+      JOIN public.ordres_fabrication o ON o.id = linked.of_id
       JOIN public.pieces_techniques pt ON pt.id = o.piece_technique_id
-      WHERE ool.lot_id = $1::uuid
-      ORDER BY o.id DESC
+      ORDER BY o.id DESC, linked.link_kind
       LIMIT 50
     `,
     [lotId]
@@ -99,6 +118,11 @@ export async function repoListOfsForLot(lotId: string): Promise<AsBuiltOfLite[]>
 
   return res.rows.map((r) => ({
     id: toInt(r.id, "ordres_fabrication.id"),
+    link_kind: r.link_kind,
+    receipt_number: r.receipt_number,
+    source_nc_id: r.source_nc_id,
+    received_qty: r.received_qty,
+    received_unit: r.received_unit,
     numero: r.numero,
     statut: r.statut,
     priority: r.priority,
@@ -170,16 +194,26 @@ export async function repoListNonConformitiesForLot(lotId: string): Promise<AsBu
   const res = await pool.query<AsBuiltNonConformityLite>(
     `
       SELECT
-        nc.id::text AS id,
-        nc.reference,
-        nc.status::text AS status,
-        nc.severity::text AS severity,
-        nc.detection_date::text AS detection_date,
-        nc.due_date::text AS due_date,
-        nc.description
-      FROM public.non_conformity nc
-      WHERE nc.lot_id = $1::uuid
-      ORDER BY nc.detection_date DESC, nc.id DESC
+        target.id::text AS id,
+        target.reference,
+        target.status::text AS status,
+        target.severity::text AS severity,
+        target.detection_date::text AS detection_date,
+        target.due_date::text AS due_date,
+        target.description, target.qty::float8 AS qty, target.unite AS unit, target.root_cause,
+        COALESCE((
+          SELECT jsonb_agg(jsonb_build_object(
+            'id',disp.id, 'type',disp.disposition_type, 'qty',disp.qty, 'unit',nc.unite,
+            'decided_at',disp.decided_at, 'movement_id',sent.id, 'movement_no',sent.movement_no,
+            'derogation_code',concession.code
+          ) ORDER BY disp.decided_at,disp.id)
+          FROM public.non_conformity nc
+          ${NC_EXIT_JOINS}
+          WHERE nc.id=target.id AND ${NC_EXIT_MATCH} AND ${postedMovementSql("sent")}
+        ),'[]'::jsonb) AS dispositions
+      FROM public.non_conformity target
+      WHERE target.lot_id = $1::uuid
+      ORDER BY target.detection_date DESC, target.id DESC
       LIMIT 200
     `,
     [lotId]
@@ -191,8 +225,8 @@ export async function repoCountNcForLot(lotId: string): Promise<{ open: number; 
   const res = await pool.query<{ open_total: number; overdue_total: number }>(
     `
       SELECT
-        COUNT(*) FILTER (WHERE nc.status <> 'CLOSED')::int AS open_total,
-        COUNT(*) FILTER (WHERE nc.status <> 'CLOSED' AND nc.due_date IS NOT NULL AND nc.due_date < CURRENT_DATE)::int AS overdue_total
+        COUNT(*) FILTER (WHERE nc.status::text NOT IN ('CLOSED','CANCELLED'))::int AS open_total,
+        COUNT(*) FILTER (WHERE nc.status::text NOT IN ('CLOSED','CANCELLED') AND nc.due_date IS NOT NULL AND nc.due_date < CURRENT_DATE)::int AS overdue_total
       FROM public.non_conformity nc
       WHERE nc.lot_id = $1::uuid
     `,
@@ -284,7 +318,7 @@ export async function repoListPackVersions(lotId: string): Promise<AsBuiltPackVe
  * COMMIT ou au ROLLBACK — aucune fuite possible.
  */
 export async function repoAllocateAsbuiltVersionTx(tx: DbQueryer, lotId: string): Promise<number> {
-  await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`asbuilt:${lotId}`])
+  await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`asbuilt:${lotId.toLowerCase()}`])
   const res = await tx.query<{ version: string | number }>(
     `SELECT COALESCE(MAX(version), 0) + 1 AS version
        FROM public.asbuilt_pack_versions
@@ -303,7 +337,7 @@ export async function repoGetUserLabel(userId: number): Promise<string> {
     [userId]
   )
   const row = res.rows[0] ?? null
-  if (!row) throw new HttpError(400, "SIGNATAIRE_NOT_FOUND", "Unknown signataire_user_id")
+  if (!row) throw new HttpError(400, "SIGNATAIRE_NOT_FOUND", "Le signataire sélectionné est introuvable. Actualisez la liste.")
   const name = typeof row.name === "string" && row.name.trim() ? row.name.trim() : null
   const surname = typeof row.surname === "string" && row.surname.trim() ? row.surname.trim() : null
   if (name && surname) return `${name} ${surname}`
@@ -311,6 +345,47 @@ export async function repoGetUserLabel(userId: number): Promise<string> {
 }
 
 type DbQueryer = Pick<PoolClient, "query">
+
+// All writers for the same lot already serialize on the version lock. The
+// second read after acquiring it is authoritative, even after a lost response.
+export async function repoReplayAsbuilt(
+  db: DbQueryer,
+  request: {
+    lotId: string
+    actorUserId: number
+    signataireUserId: number
+    commentaire: string | null
+    key: string
+  }
+): Promise<AsBuiltGenerateResult | null> {
+  const { rows } = await db.query<{
+    asbuilt_version_id: string
+    version: number
+    pdf_document_id: string | null
+    status: string
+    commentaire: string | null
+    signataire_user_id: number | null
+  }>(
+    `SELECT id::text AS asbuilt_version_id, version, pdf_document_id::text, status, commentaire, signataire_user_id
+       FROM public.asbuilt_pack_versions
+      WHERE lot_fg_id = $1::uuid AND generated_by = $2 AND scope_json->>'generation_key' = $3
+      LIMIT 2`,
+    [request.lotId, request.actorUserId, request.key]
+  )
+  const row = rows[0]
+  if (!row) return null
+  if (rows.length !== 1 || row.status !== "GENERATED" || !row.pdf_document_id ||
+      row.commentaire !== request.commentaire || row.signataire_user_id !== request.signataireUserId) {
+    throw new HttpError(409, "ASBUILT_IDEMPOTENCY_CONFLICT", "Cette demande correspond à un autre dossier ou à une version révoquée. Consultez les versions du lot.")
+  }
+  return {
+    asbuilt_version_id: row.asbuilt_version_id,
+    pdf_document_id: row.pdf_document_id,
+    version: row.version,
+  }
+}
+
+
 
 export async function repoInsertDocumentsClientTx(
   tx: DbQueryer,
@@ -390,40 +465,36 @@ export async function repoFindAsbuiltDocumentFilePath(documentId: string): Promi
   const baseDir = await ensureDocsDir()
   const pdfCandidate = path.join(baseDir, `${documentId}.pdf`)
   try {
-    await fs.stat(pdfCandidate)
-    return pdfCandidate
+    return (await fs.lstat(pdfCandidate)).isFile() ? pdfCandidate : null
   } catch {
     // continue
   }
 
   const entries = await fs.readdir(baseDir).catch(() => [])
-  const match = entries.find((e) => e.startsWith(documentId))
-  if (!match) return null
-  const candidate = path.join(baseDir, match)
+  // Older exports may carry a descriptive suffix. Never guess which
+  // revision to open and never serve a staging or backup file.
+  const matches = entries.filter(e => e.startsWith(documentId) && /^[-_ ].+\.pdf$/i.test(e.slice(documentId.length)))
+  if (matches.length !== 1) return null
+  const candidate = path.join(baseDir, matches[0])
   try {
-    await fs.stat(candidate)
-    return candidate
+    return (await fs.lstat(candidate)).isFile() ? candidate : null
   } catch {
     return null
   }
 }
 
-export async function repoIsAsbuiltDocumentLinked(lotId: string, documentId: string): Promise<boolean> {
-  const res = await pool.query(
-    `
-      SELECT 1
-      FROM public.asbuilt_pack_versions
-      WHERE lot_fg_id = $1::uuid
-        AND pdf_document_id = $2::uuid
-        AND status = 'GENERATED'
-      LIMIT 1
-    `,
-    [lotId, documentId]
-  )
-  return (res.rowCount ?? 0) > 0
+export async function repoGetAsbuiltArchive(lotId: string, documentId: string) {
+  const res = await pool.query<{pdf_sha256: string | null;pdf_size_bytes: string | null;document_name:string | null}>(`
+    SELECT v.pdf_sha256, v.pdf_size_bytes::text, doc.document_name
+    FROM public.asbuilt_pack_versions v
+    LEFT JOIN public.documents_clients doc ON doc.id=v.pdf_document_id
+    WHERE v.lot_fg_id=$1::uuid AND v.pdf_document_id=$2::uuid AND v.status='GENERATED'
+    LIMIT 1`, [lotId, documentId])
+  return res.rows[0] ?? null
 }
 
 export function buildAsbuiltFileName(params: { lot_code: string; version: number }): string {
   const token = safeFileToken(params.lot_code)
-  return `DOSSIER_LOT_${token}_V${params.version}.pdf`
+  const ref = /^LOT[-_]/i.test(token) ? token : `LOT_${token}`
+  return `DOSSIER_${ref}_V${params.version}.pdf`
 }

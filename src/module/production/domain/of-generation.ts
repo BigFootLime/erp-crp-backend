@@ -1,5 +1,5 @@
 import { generatedPrioritySql } from "./order-workshop-priority";
-import { pieceOperationSource, operationPackagingSql } from "../../gammes/repository/workshop-settings.sql";
+import { pieceOperationSource, operationPackagingSql, operationProgramsSql, operationTimeOriginSql } from "../../gammes/repository/workshop-settings.sql";
 import {createPreparationDraftTree} from './preparation-generation';
 import { assignGeneratedWorkstationDefaults } from '../repository/workstation-defaults.repository';
 import {synchronizeDraftChildrenTx} from '../repository/preparation-children.repository';
@@ -335,7 +335,7 @@ export async function copyPieceOperationsToOf(tx: Queryable, params: {
         pto.machine_family_code,
         pto.numero_programme,
         pto.programme_ponctuel,
-        COALESCE(pto.taux_horaire, 0)::numeric(12,2) AS hourly_rate_applied,
+        COALESCE(pto.taux_horaire, 0)::numeric AS hourly_rate_applied,
         pto.taux_horaire_source AS hourly_rate_source,
         pto.taux_horaire_effective_at AS hourly_rate_effective_at,
         COALESCE(pto.tp, 0)::numeric(16,6) AS tp,
@@ -545,7 +545,7 @@ export async function loadApplicableTechnicalSnapshot(
               AND upper(btrim(COALESCE(ccf.code,'')))<>'CF-MAIN-OEUVRE'
               AND op.machine_family_code IS NULL AND op.machine_id IS NULL
             THEN jsonb_build_object('cf_type', ccf.type_cf)
-            ELSE '{}'::jsonb END || ${operationPackagingSql("op")} || jsonb_strip_nulls(jsonb_build_object('machine_ids',op.machine_ids,'programmation_minutes',op.programmation_minutes))
+            ELSE '{}'::jsonb END || ${operationPackagingSql("op")} || ${operationProgramsSql("op")} || ${operationTimeOriginSql("op")} || jsonb_strip_nulls(jsonb_build_object('machine_ids',op.machine_ids,'programmation_minutes',op.programmation_minutes))
             ORDER BY op.phase, op.id)
           FROM ${pieceOperationSource("op")}
           LEFT JOIN public.production_machine_families fam ON fam.code = op.machine_family_code
@@ -591,6 +591,11 @@ export async function loadApplicableTechnicalSnapshot(
             'fournisseur_nom', pa.fournisseur_nom,
             'quantite', pa.quantite,
             'quantite_pieces', pa.quantite_pieces,
+            'longueur_mm', pa.longueur_mm,
+            'quantite_brut_mm', pa.quantite_brut_mm,
+            'coefficient_chute', pa.coefficient_chute,
+            'planned_blank_count', pa.planned_blank_count,
+            'usable_blank_count', pa.usable_blank_count,
             'pu_achat', pa.pu_achat,
             'unite_prix', pa.unite_prix,
             'type_achat', pa.type_achat

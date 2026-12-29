@@ -11,6 +11,7 @@ import { lockMaterialReceiptRecipientsTx } from '../../production/repository/of-
 import { closeFullyStockedMaterialReceipt,repoCreateReception,repoCreateLine,repoCreateLotForLine,repoCreateStockReceiptLocked,type AuditContext } from './receptions.repository';
 import { expectedTreatmentReturnSql, readExpectedReceiptLinesTx } from './expected-receipts.repository';
 import { readOffStockSurplusTx } from './off-stock-surplus.repository';
+import {assertToolReceiptNotPostedTx} from '../../outils/repository/tool-receipt-guard';
 import {postToolReceiptTx} from './receipt-tool-stock.repository';
 import type { PrepareGroupedReceipt,ConfirmGroupedReceipt } from '../validators/grouped-receipts.validators';
 import { RECEIPT_EVIDENCE_POLICY } from '../validators/grouped-receipts.validators';
@@ -63,7 +64,7 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
     await tx.query("SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE");
     await tx.query(`SELECT id FROM public.ordres_fabrication WHERE id IN(SELECT besoin_of_id FROM public.commande_fournisseur_ligne_besoin WHERE ligne_id=ANY($1::uuid[]) AND NOT annule) ORDER BY id FOR UPDATE`,[lineIds]);
     await lockFutureMaterialSupplyTx(tx,lineIds);
-    const receipt=(await tx.query<{id:string;number:string;supplierId:string;state:string|null;status:string}>(`SELECT id::text,reception_no AS number,fournisseur_id::text AS "supplierId",confirmation_state AS state,status FROM public.receptions_fournisseurs WHERE id=$1::uuid FOR UPDATE`,[receiptId])).rows[0];
+    const receipt=(await tx.query<{id:string;number:string;supplierId:string;bill:string|null;state:string|null;status:string}>(`SELECT id::text,reception_no AS number,fournisseur_id::text AS "supplierId",supplier_reference AS bill,confirmation_state AS state,status FROM public.receptions_fournisseurs WHERE id=$1::uuid FOR UPDATE`,[receiptId])).rows[0];
     if(!receipt)throw new HttpError(404,'RECEIPT_NOT_FOUND','Réception introuvable.');
     if(treatmentsOnly) await assertTreatmentReceiptDraft(tx,receiptId,audit.user_id);
     if(receipt.state!=='DRAFT'||receipt.status!=='OPEN')throw new HttpError(409,'RECEIPT_ALREADY_CONFIRMED','Cette réception est déjà validée ou annulée. Relisez son résultat avant de saisir une nouvelle livraison.');
@@ -76,6 +77,8 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
     for(const submitted of body.lines){
       const line=current.items.find(i=>i.id===submitted.lineId);
       if(!line||line.supplierId!==receipt.supplierId)throw new HttpError(422,'RECEIPT_SUPPLIER_MISMATCH','Les lignes sélectionnées doivent appartenir au fournisseur de ce BL.');
+      // Les autres outils sont vérifiés dans la transaction d’entrée immédiate.
+      if (line.toolId && line.qualityRequired) await assertToolReceiptNotPostedTx(tx,"purchase-order",line.toolId,receipt.supplierId,receipt.bill);
       if (line.dispatchRequired) throw new HttpError(409, 'SUBCONTRACT_DISPATCH_REQUIRED',
         'Depuis l’OF, rattachez la ligne à la phase de sous-traitance et enregistrez le départ réel des pièces avant de valider la réception.');
       if (line.requiredCertificate && body.evidencePolicy !== RECEIPT_EVIDENCE_POLICY) {
@@ -145,7 +148,9 @@ export async function confirmGroupedReceipt(receiptId:string,body:ConfirmGrouped
           if(!lot?.lot_id)throw new HttpError(409,'RECEIPT_LOT_NOT_CREATED','Le lot reçu n’a pas pu être identifié.');
           lotId=lot.lot_id;lotCode=lot.lot_code;
           if(expected.consumptionMode==='GLOBAL_PACK')await tx.query('UPDATE public.lots SET is_consumable_pack=true WHERE id=$1::uuid',[lotId]);
-          if(!expected.qualityRequired){
+          if (expected.flowContext?.material?.barToCut && !expected.qualityRequired && lot.receipt_quality_required !== false)
+            throw new HttpError(409,"BAR_RECEIPT_POLICY_CHANGED","Les conditions de réception ont changé. Actualisez le bon avant de le confirmer.");
+          if(!expected.qualityRequired && !expected.flowContext?.material?.barToCut){
             await tx.query(`INSERT INTO public.consumable_receipt_admissions(receipt_line_id,lot_id,quantity,unit,created_by) VALUES($1::uuid,$2::uuid,$3,$4,$5)`,[created.id,lotId,portion.quantity*expected.coefficient,expected.stockUnit,audit.user_id]);
             await tx.query("UPDATE public.lots SET lot_status='LIBERE',lot_status_note='Admission directe selon la politique de réception figée sur la commande.',updated_at=now() WHERE id=$1::uuid",[lotId]);
           }

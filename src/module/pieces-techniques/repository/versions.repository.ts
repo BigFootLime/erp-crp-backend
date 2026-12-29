@@ -9,7 +9,7 @@ import { crpPieceBusinessCode, generatePieceTechniqueBusinessCode } from "../../
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository"
 import { freezePieceVersionRequirements } from "../services/document-policy.service"
 import type { AuditContext } from "./pieces-techniques.repository"
-import { COPY_VERSION_PURCHASES_SQL } from "./version-purchases.sql"
+import { COPY_VERSION_PURCHASES_SQL, WORKING_ROUTE_WITH_NEW_PURCHASE_SQL } from "./version-purchases.sql"
 import { canCarryMinorRevisionDocuments, copyMinorRevisionDocumentsTx } from "./minor-revision-documents"
 import { canAutoFollowCompatibleRevision } from "../../production/repository/effective-preparation-version.sql"
 import type {
@@ -685,10 +685,17 @@ async function cloneTechnicalVersionTx(
         WHERE piece_technique_version_id = $1
           AND is_current = true
         ORDER BY created_at DESC, id DESC
-        LIMIT 1`,
+        LIMIT 1 FOR SHARE`,
       [sourceVersionId]
     )
-    const sourceGammeId = sourceGamme.rows[0]?.id
+    const currentGammeId = sourceGamme.rows[0]?.id
+    const drafts = routineEdit && currentGammeId
+      ? (await client.query<{ id: string }>(WORKING_ROUTE_WITH_NEW_PURCHASE_SQL,[sourceVersionId,currentGammeId])).rows
+      : []
+    if (drafts.length > 1)
+      throw new HttpError(409, "PURCHASE_OPERATION_NOT_COPIED",
+        "Des achats visent plusieurs gammes en préparation. Regroupez les phases d’achat dans une même gamme avant de modifier le dossier.")
+    const sourceGammeId = drafts[0]?.id ?? currentGammeId
     if (sourceGammeId) {
       const gamme = await client.query<{ id: string }>(
         `INSERT INTO public.gammes
@@ -739,7 +746,7 @@ async function cloneTechnicalVersionTx(
       if (purchase.copied_operation_id) operationIds.set(purchase.gamme_operation_id, purchase.copied_operation_id)
     }
     if (linkedPurchases.rows.some(purchase => !operationIds.has(purchase.gamme_operation_id)))
-      throw new HttpError(409, "PURCHASE_OPERATION_NOT_COPIED", "Un achat vise une opération hors de la gamme courante. Vérifiez son rattachement avant de modifier le dossier.")
+      throw new HttpError(409, "PURCHASE_OPERATION_NOT_COPIED", "Un achat vise une phase absente de la gamme à copier. Dans la nomenclature d’achat, choisissez une phase de cette gamme.")
     const purchases = await client.query<{ old_id: string; new_id: string }>(
       COPY_VERSION_PURCHASES_SQL,
       [pieceTechniqueId, row.id, sourceVersionId, JSON.stringify(Object.fromEntries(operationIds)), copiedGammeId]
@@ -802,6 +809,8 @@ async function cloneTechnicalVersionTx(
       raison_changement: body.raison_changement,
       piece_technique_id: pieceTechniqueId,
       source_version_id: sourceVersionId,
+      copied_gamme_id: sourceGammeId ?? null,
+      resumed_draft_gamme: drafts.length === 1,
       indice: row.indice,
       type_changement: row.type_changement,
       copied_documents: copiedDocuments,

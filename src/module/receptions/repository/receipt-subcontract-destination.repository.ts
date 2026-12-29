@@ -182,7 +182,7 @@ export async function routeConformingSubcontractReturn(tx: PoolClient, input: Re
 export async function releaseCustomerAcceptedSubcontractReturn(tx: PoolClient, concession: DerogationState & {
   non_conformity_id: string | null; derogation_type: string; client_id: string | null; customer_agreement_reference: string | null;
 }, actor: QualityActor) {
-  if (concession.derogation_type !== "CONCESSION" || !concession.customer_agreement_reference || !concession.non_conformity_id) return;
+  if (concession.derogation_type !== "CONCESSION" || !concession.non_conformity_id) return;
   const quarantined = (await tx.query<{
     line_id: string; receipt_id: string; origin_id: string; lot_id: string; of_id: number; operation_id: string;
     unit: string; client_id: string | null; article_id: string; piece_id: string; version_id: string | null;
@@ -196,8 +196,9 @@ export async function releaseCustomerAcceptedSubcontractReturn(tx: PoolClient, c
       AND e.event_type=$2 AND e.details->>'nonConformityId'=nc.id::text AND e.details->>'lotId'=nc.lot_id::text
     JOIN public.reception_fournisseur_lignes line ON line.id=e.receipt_line_id
     JOIN public.reception_subcontract_origins origin ON origin.id=(e.details->>'originId')::uuid AND origin.receipt_line_id=line.id
-    JOIN public.subcontract_work_packages p ON p.id=origin.package_id
-    JOIN public.of_operations phase ON phase.id=p.of_operation_id
+    JOIN public.subcontract_work_packages p ON p.id=origin.package_id AND p.status<>'CANCELLED'
+      AND p.supplier_order_line_id=line.commande_fournisseur_ligne_id AND p.of_operation_id=nc.of_operation_id
+    JOIN public.of_operations phase ON phase.id=p.of_operation_id AND phase.of_id=nc.of_id
     JOIN public.ordres_fabrication production ON production.id=phase.of_id
     LEFT JOIN public.commande_client c ON c.id=production.commande_id
     JOIN public.lots prison ON prison.id=nc.lot_id
@@ -212,6 +213,10 @@ export async function releaseCustomerAcceptedSubcontractReturn(tx: PoolClient, c
       WHERE e.event_type=$2 AND e.details->>'nonConformityId'=$1`, [concession.non_conformity_id, SUBCONTRACT_QUARANTINE_STOCK]);
     if (known.rowCount) throw new HttpError(409, "SUBCONTRACT_CONCESSION_QUARANTINE_CHANGED", "Vérifiez la position physique du lot isolé.");
     return;
+  }
+  if (!concession.customer_agreement_reference?.trim()) {
+    throw new HttpError(422, "SUBCONTRACT_CONCESSION_AGREEMENT_REQUIRED",
+      "L’accord du client manque pour cette pièce isolée. Refusez la demande puis créez une dérogation avec la référence de l’accord.");
   }
   const quantity = concession.max_qty;
   if (!quantity || !Number.isInteger(quantity) || quantity <= 0 || !concession.client_id || concession.client_id !== quarantined.client_id

@@ -980,7 +980,7 @@ export async function repoCreateMovement(
       );
     }
     const protectedSourceTypes = new Set([
-      "OF_INDEX_CHANGE", "OF_INDEX_REFUSAL", "OF_INDEX_REWORK",
+      "OF_INDEX_CHANGE", "OF_INDEX_REFUSAL", "OF_INDEX_REWORK", "MATERIAL_BAR_ISOLATION",
       "OF",
       "PRODUCTION_RECEIPT",
       "URGENCY_RESTITUTION",
@@ -1370,6 +1370,8 @@ export async function repoPostMovement(
       stock_batch_id: string | null;
       qty: number;
       notes: string | null;
+      source_document_type: string | null;
+      source_document_id: string | null;
       reversal_of_id: string | null;
     }>(
       `
@@ -1383,7 +1385,7 @@ export async function repoPostMovement(
           stock_level_id::text AS stock_level_id,
           stock_batch_id::text AS stock_batch_id,
           qty::float8 AS qty,
-          notes,
+          notes, source_document_type, source_document_id,
           reversal_of_id::text AS reversal_of_id
         FROM public.stock_movements
         WHERE id = $1::uuid
@@ -1401,6 +1403,14 @@ export async function repoPostMovement(
       throw new HttpError(409, "INVALID_STATUS", "Only DRAFT movements can be posted");
     }
     assertStockEntrySource({ movementType: m.movement_type, trustedSource: Boolean(externalClient), reversalOfId: m.reversal_of_id });
+    const isolation = m.source_document_type === "MATERIAL_BAR_ISOLATION";
+    if (isolation && (!externalClient || m.movement_type !== "TRANSFER" || m.reversal_of_id || body.negative_stock_override ||
+        body.material_bars?.kind !== "TRANSFER" || body.material_bars.bars.length !== 1 ||
+        body.material_bars.bars[0]?.barId !== m.source_document_id)) {
+      throw new HttpError(409, "BAR_ISOLATION_REQUIRED", "Ouvrez le lot pour déplacer la barre en quarantaine.");
+    }
+    if (m.reversal_of_id && (await client.query("SELECT FROM public.stock_movements WHERE id=$1 AND source_document_type='MATERIAL_BAR_ISOLATION'", [m.reversal_of_id])).rowCount)
+      throw new HttpError(409, "BAR_ISOLATION_REQUIRED", "Pour déplacer cette barre, ouvrez son lot dans Stock.");
     if (m.reversal_of_id && (await client.query("SELECT FROM public.stock_movements WHERE id=$1 AND source_document_type IN ('OF_INDEX_CHANGE','OF_INDEX_REFUSAL','OF_INDEX_REWORK')",[m.reversal_of_id])).rowCount)
       throw new HttpError(409,"INDEX_MOVEMENT_LINKED","Cette opération fait partie d’une décision d’indice. Une compensation isolée est interdite.");
     if (m.reversal_of_id && await customerReturnOwnsMovement(client, m.reversal_of_id))
@@ -1534,11 +1544,29 @@ export async function repoPostMovement(
         stockTargetKey({ stock_level_id: srcStockLevelId, stock_batch_id: srcBatchId })
       );
       if (!sourceState) throw new Error("Locked transfer source state missing");
-      assertStockConsumptionAllowed(sourceState, {
-        movement_type: "TRANSFER",
-        qty: totalQty,
-        negative_stock_override: body.negative_stock_override,
-      });
+      if (isolation) {
+        // A locked, identified bar moves whole. No quality entitlement is created or consumed.
+        const inward = dstMap.location_type === "QUARANTINE" && ["STORAGE", "PRODUCTION"].includes(srcMap.location_type);
+        const outward = srcMap.location_type === "QUARANTINE" && dstMap.location_type === "STORAGE";
+        const stock = calculateStockAvailability(sourceState);
+        const individuallyHeld = sourceState.lot_status === "LIBERE" && (await client.query(
+          `SELECT 1 FROM public.stock_reservations WHERE lot_id=$1 AND stock_batch_id=$2 AND source_type='BAR_QUARANTINE'
+            AND source_id=$3 AND status='RELEASED' AND updated_at=now() AND updated_by=$4 AND qty_reserved=$5`,
+          [uniformLotId, srcBatchId, m.source_document_id, audit.user_id, totalQty])).rowCount === 1;
+        if (!uniformLotId || movementLines.length !== 1 || !barMovement ||
+            (!individuallyHeld && !["QUARANTAINE", "EN_ATTENTE", "BLOQUE"].includes(sourceState.lot_status ?? "")) ||
+            !(inward || outward) || first.src_magasin_id !== first.dst_magasin_id ||
+            stock.qty_on_hand - stock.qty_reserved - stock.qty_depreciated + 1e-9 < totalQty)
+          throw new HttpError(409, "BAR_ISOLATION_INVALID", "Vérifiez le statut du lot, la réservation et l’emplacement de la barre.");
+      } else {
+        if (barMovement && (srcMap.location_type === "QUARANTINE" || dstMap.location_type === "QUARANTINE"))
+          throw new HttpError(409, "BAR_ISOLATION_REQUIRED", "Ouvrez le lot dans Stock pour gérer la mise en Prison de cette barre.");
+        assertStockConsumptionAllowed(sourceState, {
+          movement_type: "TRANSFER",
+          qty: totalQty,
+          negative_stock_override: body.negative_stock_override,
+        });
+      }
 
       const postedAt = new Date().toISOString();
       const outMovementNo = await reserveMovementNo(client);

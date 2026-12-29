@@ -7,7 +7,7 @@ import { authenticateToken, authorizeRole } from "../../auth/middlewares/auth.mi
 import { SUPPLIER_WRITE_ROLES } from "../../fournisseurs/fournisseurs.permissions";
 import { createSecureUpload } from "../../../shared/uploads/secure-upload";
 import { HttpError } from "../../../utils/httpError";
-import { getReturnBar, returnMaterialBar, getMaterialBarInventory, putMaterialBarInventory } from '../controllers/material-bars.controller';
+import { decideBarHold, getBarIsolation, moveIsolatedBar, getReturnBar, returnMaterialBar, getMaterialBarInventory, putMaterialBarInventory } from '../controllers/material-bars.controller';
 import {
   attachStockArticleDocuments,
   attachStockMovementDocuments,
@@ -298,6 +298,9 @@ router.post(
   requireStockCapability("movement_post"),
   createStockLotGenealogy
 );
+router.get("/lots/:id/bar-isolation", requireStockCapability("read"), getBarIsolation);
+router.post("/lots/:id/bar-hold", requireStockCapability("read"), requireStockCapability("lot_quality"), decideBarHold);
+router.post("/lots/:id/bar-isolation", requireStockCapability("read"), requireStockCapability("movement_create"), requireStockCapability("movement_post"), moveIsolatedBar);
 router.get("/lots/:id", requireStockCapability("read"), getStockLot);
 router.get("/lots/:id/legacy-documents", requireStockCapability("read"), getLegacyDocuments);
 router.post("/lots/:id/legacy-documents", requireStockCapability("documents_manage"), postLegacyDocument);

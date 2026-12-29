@@ -1,3 +1,4 @@
+import { customerReleaseSql, postedMovementSql } from "../receptions/repository/supplier-nc-evidence.sql";
 import { inspectedGoodQuantity } from "../receptions/domain/treatment-distribution";
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -45,11 +46,15 @@ export async function readSubcontractFlows(
     await tx.query(
       `SELECT p.*,o.of_id,cf.fournisseur_id,COALESCE(f.nom,f.raison_sociale) AS supplier_name,cf.id AS order_id,cf.code AS order_code,
     COALESCE(l.date_promesse,cf.date_promesse)::text AS promised_date,
+    l.delai_jours AS lead_days,
+    (SELECT origin.preparation_snapshot->>'leadBasis' FROM public.subcontract_purchase_origins origin
+      WHERE origin.line_id=p.supplier_order_line_id) AS lead_basis,
     CASE WHEN l.date_promesse IS NOT NULL THEN 'LINE' WHEN cf.date_promesse IS NOT NULL THEN 'ORDER' ELSE 'ESTIMATE' END AS promise_source,
     COALESCE((SELECT loss.qty FROM public.subcontract_shortfalls loss WHERE loss.package_id=p.id),0)::int AS lost,
             COALESCE(sum(e.qty) FILTER(WHERE e.event_type='ISSUE'),0)::float8 AS issued,
     COALESCE(sum(e.qty) FILTER(WHERE e.event_type='RETURN'),0)::float8 AS returned,
     min(e.created_at) FILTER(WHERE e.event_type='ISSUE') AS departed_at,
+    max(e.created_at) FILTER(WHERE e.event_type='ISSUE') AS last_departed_at,
     (SELECT max(r.reception_date) FROM public.reception_subcontract_origins b
       JOIN public.reception_fournisseur_lignes rl ON rl.id=b.receipt_line_id
       JOIN public.receptions_fournisseurs r ON r.id=rl.reception_id WHERE b.package_id=p.id) AS last_return_at
@@ -58,7 +63,7 @@ export async function readSubcontractFlows(
     JOIN public.commande_fournisseur cf ON cf.id=l.commande_id JOIN public.fournisseurs f ON f.id=cf.fournisseur_id
     LEFT JOIN public.subcontract_work_package_ledger e ON e.package_id=p.id
     WHERE p.of_operation_id=ANY($1::uuid[]) AND p.status<>'CANCELLED'
-    GROUP BY p.id,o.of_id,cf.id,f.nom,f.raison_sociale,l.date_promesse ORDER BY p.created_at,p.id`,
+    GROUP BY p.id,o.of_id,cf.id,f.nom,f.raison_sociale,l.date_promesse,l.delai_jours ORDER BY p.created_at,p.id`,
       [operationIds],
     )
   ).rows;
@@ -156,6 +161,7 @@ export async function readSubcontractFlows(
       id: row.id,
       ...departures.get(row.id),
       ...(nonconforming ? { nonconformingInspection: true as const } : {}),
+      ...(released > good ? { customerAccepted: released - good } : {}),
       ...(nonconforming && !unchecked ? { isolated: Math.max(0, row.qty - (sortedGood.get(row.id) ?? 0) - (conceded.get(row.id) ?? 0)) } : {}),
       packageId: row.package_id,
       operationId: row.of_operation_id,
@@ -205,8 +211,11 @@ export async function readSubcontractFlows(
       released: own.reduce((n, r) => n + r.released, 0),
       transferred: own.reduce((n, r) => n + r.transferred, 0),
       promisedDate: p.promised_date,
+      leadDays: p.lead_days ?? null,
+      leadBasis: p.lead_basis === "CALENDAR" ? "CALENDAR" as const : "WORKING" as const,
       promiseSource: p.promise_source,
       departedAt: p.departed_at ? new Date(p.departed_at).toISOString() : null,
+      lastDepartedAt: p.last_departed_at ? new Date(p.last_departed_at).toISOString() : null,
       lastReturnAt: p.last_return_at
         ? new Date(p.last_return_at).toISOString()
         : null,
@@ -224,8 +233,9 @@ async function approvedCustomerSubcontractOrigins(tx: Db, lineId: string, origin
   return (await tx.query<{lotId: string; quantity: number; unit: string}>(`SELECT
     e.details->>'stockLotId' AS "lotId",(e.details->>'quantity')::float8 AS quantity,e.details->>'unit' AS unit
     FROM public.reception_processing_events e JOIN public.stock_movements m
-      ON m.id=(e.details->>'quarantineOutboundMovementId')::uuid AND m.status='POSTED'
+      ON m.id=(e.details->>'quarantineOutboundMovementId')::uuid AND ${postedMovementSql("m")}
     WHERE e.receipt_line_id=$1::uuid AND e.event_type=$2 AND e.details->>'originId'=$3
+      AND ${customerReleaseSql("e","m",true)}
     ORDER BY e.details->>'stockLotId'`, [lineId,SUBCONTRACT_CUSTOMER_RELEASE,originId])).rows;
 }
 

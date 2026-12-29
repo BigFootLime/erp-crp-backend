@@ -42,7 +42,7 @@ describe('operation programming preparation guards',()=>{
   });
 });
 describe('programming progress on a frozen dossier',()=>{
-  const task={id:operationId,updated_at:'task-v1',status:'TODO',assignee_id:2,estimated_hours:'4',program_reference:'CN-001',progress_percent:0};
+  const task={id:operationId,updated_at:'task-v1',status:'TODO',assignee_id:2,estimated_hours:'4',study_hours:'0.75',program_reference:'CN-001',progress_percent:0};
   const progressInput={expected_updated_at:of.updated_at,expected_task_updated_at:task.updated_at,assignee_id:2,estimated_hours:4,status:'TODO' as const,progress_percent:25};
   beforeEach(()=>{
     mocks.load.mockResolvedValue({...of,statut:'PLANIFIE',technical_snapshot_sha256:'frozen',technical_snapshot:{preparation_decisions:{programming:{mode:'TASK',task_id:operationId,estimated_hours:4}}}});
@@ -52,11 +52,24 @@ describe('programming progress on a frozen dossier',()=>{
     await repoSaveProgrammingTask(7,progressInput,audit);
     const writes=mocks.query.mock.calls.filter(([sql])=>sql.includes('INSERT INTO public.piece_version_programming_tasks'));
     expect(writes).toHaveLength(1);expect(writes[0][1][7]).toBe(25);
+    expect(writes[0][1][8]).toBe(0.75);
     expect(mocks.query.mock.calls.some(([sql])=>sql.includes('INSERT INTO public.piece_version_preparation')||sql.includes('planning_events'))).toBe(false);
     expect(mocks.persist).toHaveBeenCalledWith(expect.anything(),7);
   });
   it('refuse un palier si la tâche a été modifiée entretemps',async()=>{
     await expect(repoSaveProgrammingTask(7,{...progressInput,expected_task_updated_at:'stale'},audit)).rejects.toMatchObject({code:'CONCURRENT_MODIFICATION'});
+    expect(mocks.query.mock.calls.some(([sql])=>sql.includes('INSERT INTO'))).toBe(false);
+  });
+  it('ne reventile pas les heures pendant un avancement du dossier figé',async()=>{
+    await expect(repoSaveProgrammingTask(7,{...progressInput,study_hours:1},audit)).rejects.toMatchObject({code:'PROGRAMMING_DEFINITION_FROZEN'});
+    expect(mocks.query.mock.calls.some(([sql])=>sql.includes('INSERT INTO'))).toBe(false);
+  });
+  it("n’écrase pas la durée d’étude d’une tâche terminée sans avancement fourni",async()=>{
+    mocks.load.mockResolvedValue(of);
+    mocks.query.mockImplementation(async(sql:string)=>({rows:sql.includes('SELECT id::text,updated_at::text,status')?
+      [{...task,status:'DONE',progress_percent:100}]:[]}));
+    await expect(repoSaveProgrammingTask(7,{...progressInput,progress_percent:undefined,status:'DONE',program_reference:'CN-001',study_hours:1},audit))
+      .rejects.toMatchObject({code:'PROGRAMMING_ALREADY_COMPLETED'});
     expect(mocks.query.mock.calls.some(([sql])=>sql.includes('INSERT INTO'))).toBe(false);
   });
   it('refuse de changer le responsable sous couvert de progression',async()=>{

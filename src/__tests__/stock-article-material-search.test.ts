@@ -51,7 +51,14 @@ describe("recherche des articles matière", () => {
     expect(query.mock.calls[1][1]).toEqual([...query.mock.calls[0][1], null, 25, 50]);
   });
 
-  it.each(["-1", "0", "1.5", "2147483648", "12 OR TRUE"])("refuse la cote %s", largeur_mm => {
+  it.each(["1.5", "1,5", "1,500"])("conserve la cote %s pour le filtre SQL", async largeur_mm => {
+    const filters = listArticlesQuerySchema.parse({ largeur_mm });
+    expect(filters.largeur_mm).toBe(1.5);
+    await repoListArticles(filters);
+    for (const [, params] of query.mock.calls) expect(params).toContain(1.5);
+  });
+
+  it.each(["-1", "0", "1.0001", "2147483648", "12 OR TRUE"])("refuse la cote %s", largeur_mm => {
     expect(listArticlesQuerySchema.safeParse({ largeur_mm }).success).toBe(false);
   });
 

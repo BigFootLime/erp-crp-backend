@@ -210,7 +210,6 @@ export async function expandGraph(options: ExpandOptions): Promise<ExpandResult>
   let edgeBudgetReached = false;
   let depthReached = false;
   let expandedNodes = 0;
-  let cycleReported = false;
 
   // Les seeds invisibles ne rentrent jamais dans le graphe : c'est la garde
   // d'entrée. Le contrôleur a déjà refusé l'appel, ceci est la ceinture.
@@ -338,18 +337,6 @@ export async function expandGraph(options: ExpandOptions): Promise<ExpandResult>
           parentEdge.set(neighborKey, edgeId);
           parentNode.set(neighborKey, anchorKey);
           nextFrontier.push(neighbor);
-        } else if (!cycleReported && isAncestor(parentNode, anchorKey, neighborKey)) {
-          // Un cycle est une anomalie industrielle réelle (un lot ne peut pas
-          // se consommer lui-même). On le SIGNALE et on ne ré-expanse pas :
-          // le parcours reste borné, l'anomalie remonte au métier.
-          cycleReported = true;
-          issues.push({
-            code: "CYCLE_DETECTED",
-            level: "warning",
-            node_id: neighborKey,
-            message: "Un cycle a été détecté dans la généalogie : le parcours a été borné.",
-            details: { via_edge: edgeId },
-          });
         }
       }
 
@@ -376,6 +363,17 @@ export async function expandGraph(options: ExpandOptions): Promise<ExpandResult>
   }
 
   if (frontier.length > 0) depthReached = true;
+
+  // Seeing one edge both upstream and downstream is normal. Check only
+  // directed material dependencies, once the permission-filtered graph is built.
+  const cycle = productionCycle(edges);
+  if (cycle) issues.push({
+    code: "CYCLE_DETECTED",
+    level: "warning",
+    node_id: cycle.target,
+    message: "La fabrication forme une boucle. Vérifiez les lots consommés et produits avant de poursuivre.",
+    details: { via_edge: cycle.edge_id },
+  });
 
   if (depthReached || nodeBudgetReached || edgeBudgetReached || branches.length > 0) {
     issues.push({
@@ -429,19 +427,48 @@ export async function expandGraph(options: ExpandOptions): Promise<ExpandResult>
 /* 6) Chemins de preuve                                                       */
 /* -------------------------------------------------------------------------- */
 
-function isAncestor(
-  parentNode: Map<string, string>,
-  fromKey: string,
-  candidateAncestor: string
-): boolean {
-  let cursor: string | undefined = fromKey;
-  let guard = 0;
-  while (cursor && guard < 64) {
-    if (cursor === candidateAncestor) return true;
-    cursor = parentNode.get(cursor);
-    guard += 1;
+const materialDependencies = new Set<GraphEdge["relation"]>([
+  "BAR_OF_LOT", "BAR_REMAINDER", "BAR_CUT_FOR", "CONSUMED_BY", "MATERIAL_INPUT_OF",
+  "PRODUCED_BY", "SPLIT_FROM", "MERGED_FROM", "TRANSFORMED_FROM", "CHILD_OF", "SEPARATED_LEFT", "SEPARATED_RIGHT",
+]);
+
+// Iterative directed DFS. A shared descendant is harmless, an edge back to
+// the active path is not. A warehouse move alone cannot create a new product.
+function productionCycle(edges: GraphEdge[]): GraphEdge | null {
+  const links = new Map<string, { to: string; edge: GraphEdge }[]>();
+  for (const edge of edges) {
+    if (!materialDependencies.has(edge.relation)) continue;
+    // CHILD_OF is stored as parent → child for navigation. Material flows
+    // from the component to the parent, including through the assembly lot.
+    const reverse = edge.relation === "CHILD_OF";
+    const from = reverse ? edge.target : edge.source;
+    const link = { to: reverse ? edge.source : edge.target, edge };
+    const outgoing = links.get(from);
+    if (outgoing) outgoing.push(link);
+    else links.set(from, [link]);
   }
-  return false;
+  const done = new Set<string>();
+  const path = new Set<string>();
+  for (const id of links.keys()) {
+    if (done.has(id)) continue;
+    const stack = [{ id, index: 0 }];
+    path.add(id);
+    while (stack.length) {
+      const cursor = stack[stack.length - 1]!;
+      const link = links.get(cursor.id)?.[cursor.index++];
+      if (!link) {
+        path.delete(cursor.id);
+        done.add(cursor.id);
+        stack.pop();
+      } else if (path.has(link.to)) {
+        return link.edge;
+      } else if (!done.has(link.to)) {
+        path.add(link.to);
+        stack.push({ id: link.to, index: 0 });
+      }
+    }
+  }
+  return null;
 }
 
 /**

@@ -69,6 +69,7 @@ export type OfTraceability = {
     receipt_id: string | null;
     stock_movement_id: string;
     has_label_batches: boolean;
+    unit: string | null;
     movement_no: string | null;
     status: string;
     posted_at: string | null;
@@ -360,6 +361,7 @@ export async function repoGetOfTraceability(params: { of_id: number }): Promise<
     receipt_id: string | null;
     stock_movement_id: string;
     has_label_batches: boolean;
+    unit: string | null;
     movement_no: string | null;
     status: string;
     posted_at: string | null;
@@ -393,6 +395,7 @@ export async function repoGetOfTraceability(params: { of_id: number }): Promise<
         m.status,
         m.posted_at::text AS posted_at,
         m.qty::float8 AS qty,
+        NULLIF(TRIM(ml.unite::text), '') AS unit,
         COALESCE(r.qty_scrap, 0)::float8 AS qty_scrap,
         COALESCE(r.qty_rework, 0)::float8 AS qty_rework,
         r.quality_status,
@@ -435,6 +438,7 @@ export async function repoGetOfTraceability(params: { of_id: number }): Promise<
       receipt_id: r.receipt_id,
       stock_movement_id: r.stock_movement_id,
       has_label_batches: r.has_label_batches,
+      unit: r.unit,
       movement_no: r.movement_no,
       status: r.status,
       posted_at: r.posted_at,

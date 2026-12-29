@@ -1,8 +1,35 @@
 import { asyncHandler } from '../../../utils/asyncHandler';
 import { roleHasStockCapability } from '../domain/stock-rbac';
 import { requestHasGrantedAccountModuleAccess } from '../../access-control/context/account-module-access.context';
-import { barReturnCommand, barReturnLookup, materialBarBatchParams, materialBarInventoryCommand } from '../validators/material-bars.validators';
-import { findReturnBar, postBarReturn, readMaterialBarInventory, confirmMaterialBarInventory } from '../services/material-bars.service';
+import { barHoldCommand, barIsolationCommand, barIsolationLot, barReturnCommand, barReturnLookup, materialBarBatchParams, materialBarInventoryCommand } from '../validators/material-bars.validators';
+import { postBarHold, postBarIsolation, readBarIsolation, findReturnBar, postBarReturn, readMaterialBarInventory, confirmMaterialBarInventory } from '../services/material-bars.service';
+
+export const getBarIsolation = asyncHandler(async (req, res) => {
+  const grant = requestHasGrantedAccountModuleAccess(req);
+  const role = req.user?.role;
+  const data = await readBarIsolation(barIsolationLot.parse(req.params).id);
+  res.json({ ...data, canMove: grant || (roleHasStockCapability(role, 'movement_create') && roleHasStockCapability(role, 'movement_post')),
+    canReleaseReservation: grant || roleHasStockCapability(role, 'reservation_manage'),
+    canDecide: grant || roleHasStockCapability(role, 'lot_quality') });
+});
+
+export const decideBarHold = asyncHandler(async (req, res) => {
+  const result = await postBarHold(barIsolationLot.parse(req.params).id, barHoldCommand.parse(req.body), {
+    user_id: req.user!.id, ip: req.ip ?? null, user_agent: req.get('user-agent') ?? null,
+    device_type: null, os: null, browser: null, path: req.originalUrl ?? null,
+    page_key: req.get('x-page-key') ?? null, client_session_id: req.get('x-client-session-id') ?? null,
+  }, requestHasGrantedAccountModuleAccess(req) || roleHasStockCapability(req.user?.role, 'reservation_manage'));
+  res.status(result.replayed ? 200 : 201).json(result);
+});
+
+export const moveIsolatedBar = asyncHandler(async (req, res) => {
+  const result = await postBarIsolation(barIsolationLot.parse(req.params).id, barIsolationCommand.parse(req.body), {
+    user_id: req.user!.id, ip: req.ip ?? null, user_agent: req.get('user-agent') ?? null,
+    device_type: null, os: null, browser: null, path: req.originalUrl ?? null,
+    page_key: req.get('x-page-key') ?? null, client_session_id: req.get('x-client-session-id') ?? null,
+  }, requestHasGrantedAccountModuleAccess(req) || roleHasStockCapability(req.user?.role, 'reservation_manage'));
+  res.status(result.replayed ? 200 : 201).json(result);
+});
 
 export const getReturnBar = asyncHandler(async (req, res) => {
   const { code } = barReturnLookup.parse(req.query);

@@ -34,6 +34,7 @@ export type PlanningResources = {
 };
 
 export type PlanningEventListItem = {
+  machine_unavailable?: boolean;
   id: string;
   kind: PlanningEventKind;
   status: PlanningEventStatus;

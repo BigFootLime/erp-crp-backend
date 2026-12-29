@@ -3,6 +3,7 @@ export type SubcontractReturn = {
   issueQuantity?: number;
   issueLot?: string;
   isolated?: number;
+  customerAccepted?: number;
   nonconformingInspection?: true;
   id: string;
   packageId: string;
@@ -36,9 +37,12 @@ export type SubcontractFlow = {
   custody: number;
   released: number;
   transferred: number;
+  leadDays?: number | null;
+  leadBasis?: "WORKING"|"CALENDAR";
   promisedDate: string | null;
   promiseSource: "LINE" | "ORDER" | "ESTIMATE";
   departedAt: string | null;
+  lastDepartedAt?: string | null;
   lastReturnAt: string | null;
   status: string;
   version: string;
@@ -57,6 +61,7 @@ export type ExternalServicePreparation = {
   quantity: number;
   due: string | null;
   leadDays: number | null;
+  leadBasis?: "WORKING"|"CALENDAR";
   orderLineIds: string[];
   version: string;
 };

@@ -1,3 +1,5 @@
+import { plannedOperationHoursSql } from "../../production/domain/planned-operation-duration";
+
 // The quote/article schema holds a PT identity, not a pinned version. Capture
 // the same current dossier used by the PT screens and record its version ID.
 export const QUOTE_MARGIN_SOURCES_SQL = `
@@ -39,8 +41,8 @@ export const QUOTE_MARGIN_SOURCES_SQL = `
   SELECT concat('quote-line:',dl.id,':operation:',op.id) AS key,
     CASE WHEN op.type_operation='CONTROLE' THEN 'CONTROL' WHEN op.type_operation='EMBALLAGE' THEN 'PACKAGING'
       WHEN op.type_operation='SOUS_TRAITANCE' THEN 'SUBCONTRACTING' ELSE 'OPERATOR' END::text AS category,
-    CASE WHEN op.taux_horaire>0 AND op.tp>=0 AND op.tf_unit>=0 AND op.coef>0
-      THEN round((op.tp+op.tf_unit*dl.quantite)*op.coef*op.taux_horaire,6)::text ELSE NULL END AS amount_ht,
+    CASE WHEN op.taux_horaire>0 AND op.tp>=0 AND op.tf_unit>=0 AND op.qte>0 AND op.coef>0 AND dl.quantite>0
+      THEN round(${plannedOperationHoursSql("dl.quantite")} * op.taux_horaire,6)::text ELSE NULL END AS amount_ht,
     'PIECE_TECHNIQUE_OPERATION'::text AS source_type,op.id::text AS source_ref,op.updated_at::text AS observed_at,
     dl.quantite::text AS quantity,dl.version_id::text AS technical_version_id
   FROM dossiers dl JOIN public.pieces_techniques_operations op ON op.piece_technique_id=dl.piece_id

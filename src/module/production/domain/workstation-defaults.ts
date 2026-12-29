@@ -19,8 +19,8 @@ const preparationPosteCodes = {
   ASSEMBLAGE: ['ASSEMBLAGE'],
   MONTAGE: ['MONTAGE', 'ASSEMBLAGE'],
 };
-export type ManualPreparationPosteType = 'AUTRE' | keyof typeof preparationPosteCodes;
-export const MANUAL_PREPARATION_POSTE_TYPES = ['AUTRE', ...Object.keys(preparationPosteCodes)];
+export type ManualPreparationPosteType = 'AUTRE' | 'EMBALLAGE' | keyof typeof preparationPosteCodes;
+export const MANUAL_PREPARATION_POSTE_TYPES = ['AUTRE','EMBALLAGE', ...Object.keys(preparationPosteCodes)];
 
 export function isWorkstationType(type: string | null | undefined): type is WorkstationType {
   return WORKSTATION_TYPES.includes(type as WorkstationType);
@@ -32,7 +32,7 @@ export function isManualPreparationPosteType(type: string | null | undefined): t
 
 export function listManualPreparationPostes(type: ManualPreparationPosteType, defaults: WorkstationDefaults, postes: readonly Workstation[]) {
   const standalone = postes.filter(poste => poste.is_active && !poste.archived_at && !poste.machine_id);
-  if (type === 'AUTRE') return standalone;
+  if (type === 'AUTRE' || type === 'EMBALLAGE') return standalone;
   const defaultId = type === 'MONTAGE' ? defaults.postes.ASSEMBLAGE : defaults.postes[type];
   return standalone.filter(poste => poste.id === defaultId || preparationPosteCodes[type].includes(poste.code.trim().toUpperCase()));
 }

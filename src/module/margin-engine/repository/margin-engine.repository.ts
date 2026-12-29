@@ -12,13 +12,17 @@ import type {
   MarginScopeType,
 } from "../domain/margin-engine";
 import type { CreateMarginInput, CreateRateVersion } from "../validators/margin-engine.validators";
+import { OF_QUOTE_EVIDENCE_SQL, applyOfQuoteEvidence, type OfQuoteEvidence } from "./of-quoted-cost";
 import { ofMarginOperationSourcesSql, OF_MARGIN_MEASUREMENTS_SQL } from "./of-margin-sources.sql";
 import { QUOTE_MARGIN_SOURCES_SQL } from "./quote-margin-sources.sql";
 import { insertQuoteMarginSnapshotTx, readQuoteMarginSnapshot, type QuoteCaptureKind } from "./quote-margin-snapshot.repository";
 import { reconcileSupplierCostSources, type SupplierReceiptCost, type SupplierInvoiceCost } from "../domain/supplier-cost-reconciliation";
 import { composeMarginCostSources } from "../domain/cost-input-identities";
 import { SUPPLIER_RECEIPT_COSTS_SQL, SUPPLIER_APPROVED_INVOICE_COSTS_SQL } from "./supplier-cost-sources.sql";
+import { COST_PROOF_COLUMNS, readOfCostReview, type StoredCostProof } from "./of-cost-review.repository";
 import { readOfCumpStockCosts } from "./cump-stock-cost.repository";
+
+type Reader = Pick<PoolClient, "query">;
 
 type ScopeIdentity = {
   scope_type: MarginScopeType;
@@ -139,9 +143,9 @@ function automaticCost(row: {
   };
 }
 
-export async function repoLoadScopeIdentity(scopeType: MarginScopeType, scopeRef: string): Promise<ScopeIdentity | null> {
+export async function repoLoadScopeIdentity(scopeType: MarginScopeType, scopeRef: string, db: Reader = pool): Promise<ScopeIdentity | null> {
   if (scopeType === "DEVIS_LINE") {
-    const result = await pool.query<ScopeIdentity>(`
+    const result = await db.query<ScopeIdentity>(`
       SELECT 'DEVIS_LINE'::text AS scope_type, dl.id::text AS scope_ref,
              concat(d.numero, ' · ', COALESCE(NULLIF(dl.description, ''), 'ligne ' || dl.id::text)) AS label,
              round(dl.total_ht * (1 - COALESCE(d.remise_globale, 0) / 100.0), 6)::text AS revenue_ht,
@@ -153,7 +157,7 @@ export async function repoLoadScopeIdentity(scopeType: MarginScopeType, scopeRef
     return result.rows[0] ?? null;
   }
   if (scopeType === "DEVIS") {
-    const result = await pool.query<ScopeIdentity>(`
+    const result = await db.query<ScopeIdentity>(`
       SELECT 'DEVIS'::text AS scope_type, id::text AS scope_ref, numero::text AS label,
              total_ht::text AS revenue_ht, updated_at::text AS source_observed_at
       FROM public.devis WHERE id = $1::bigint
@@ -161,14 +165,14 @@ export async function repoLoadScopeIdentity(scopeType: MarginScopeType, scopeRef
     return result.rows[0] ?? null;
   }
   if (scopeType === "AFFAIRE") {
-    const result = await pool.query<ScopeIdentity>(`
+    const result = await db.query<ScopeIdentity>(`
       SELECT 'AFFAIRE'::text AS scope_type, id::text AS scope_ref, reference::text AS label,
              NULL::text AS revenue_ht, NULL::text AS source_observed_at
       FROM public.affaire WHERE id = $1::bigint
     `, [scopeRef]);
     return result.rows[0] ?? null;
   }
-  const result = await pool.query<ScopeIdentity>(`
+  const result = await db.query<ScopeIdentity>(`
     SELECT 'OF'::text AS scope_type, id::text AS scope_ref, numero::text AS label,
            NULL::text AS revenue_ht, NULL::text AS source_observed_at
     FROM public.ordres_fabrication WHERE id = $1::bigint
@@ -198,9 +202,9 @@ async function loadDevisCosts(scopeType: "DEVIS_LINE" | "DEVIS", scopeRef: strin
   return rows.rows.map(automaticCost);
 }
 
-async function loadOfCosts(scopeRef: string, basis: Exclude<MarginBasis, "QUOTED">): Promise<{ costs: MarginCostInput[]; measurements: Record<string, string | number | null>; retiredAutomaticKeys: string[] }> {
-  const result = await pool.query<CostRow>(ofMarginOperationSourcesSql(basis), [scopeRef]);
-  const measureResult = await pool.query<{
+async function loadOfCosts(scopeRef: string, basis: Exclude<MarginBasis, "QUOTED">, db: Reader): Promise<{ costs: MarginCostInput[]; measurements: Record<string, string | number | null>; retiredAutomaticKeys: string[] }> {
+  const result = await db.query<CostRow>(ofMarginOperationSourcesSql(basis), [scopeRef]);
+  const measureResult = await db.query<{
     planned_hours: string | null;
     actual_hours: string | null;
     good_quantity: string | null;
@@ -245,25 +249,23 @@ async function loadOfCosts(scopeRef: string, basis: Exclude<MarginBasis, "QUOTED
       });
     }
   }
-  const [materialCosts, supplierCosts] = basis === "ACTUAL" || basis === "UPDATED"
-    ? await Promise.all([loadActualMaterialCosts(scopeRef), loadActualSubcontractingCosts(scopeRef)])
-    : [[], { costs: [], retiredAutomaticKeys: [] }];
+  const includeIssues = basis === "ACTUAL" || basis === "UPDATED";
+  const materialCosts = includeIssues ? await loadActualMaterialCosts(scopeRef, db) : [];
+  const supplierCosts = includeIssues ? await loadActualSubcontractingCosts(scopeRef, db) : { costs: [], retiredAutomaticKeys: [] };
   return {
     costs: [...result.rows.map(automaticCost), ...materialCosts, ...supplierCosts.costs, ...quantityCosts],
-    measurements: measures,
+    measurements: basis === "ACTUAL" ? { ...measures, ...await readOfCostReview(db, scopeRef) } : measures,
     retiredAutomaticKeys: supplierCosts.retiredAutomaticKeys,
   };
 }
 
-async function loadActualMaterialCosts(scopeRef: string): Promise<MarginCostInput[]> {
-  return (await readOfCumpStockCosts(scopeRef)).map(automaticCost);
+async function loadActualMaterialCosts(scopeRef: string, db: Reader): Promise<MarginCostInput[]> {
+  return (await readOfCumpStockCosts(scopeRef, db)).map(automaticCost);
 }
 
-async function loadActualSubcontractingCosts(scopeRef: string): Promise<{ costs: MarginCostInput[]; retiredAutomaticKeys: string[] }> {
-  const [receipts, invoices] = await Promise.all([
-    pool.query<SupplierReceiptCost>(SUPPLIER_RECEIPT_COSTS_SQL, [scopeRef]),
-    pool.query<SupplierInvoiceCost>(SUPPLIER_APPROVED_INVOICE_COSTS_SQL, [scopeRef]),
-  ]);
+async function loadActualSubcontractingCosts(scopeRef: string, db: Reader): Promise<{ costs: MarginCostInput[]; retiredAutomaticKeys: string[] }> {
+  const receipts = await db.query<SupplierReceiptCost>(SUPPLIER_RECEIPT_COSTS_SQL, [scopeRef]);
+  const invoices = await db.query<SupplierInvoiceCost>(SUPPLIER_APPROVED_INVOICE_COSTS_SQL, [scopeRef]);
   const invoicedLines = new Set(invoices.rows.map(row => row.order_line_id));
   return {
     costs: reconcileSupplierCostSources(receipts.rows, invoices.rows).map(automaticCost),
@@ -359,12 +361,12 @@ async function loadManualInputs(scopeType: MarginScopeType, scopeRef: string, ba
     FROM public.margin_input_versions i
     LEFT JOIN public.margin_input_versions successor
       ON successor.supersedes_id = i.id
-     AND successor.created_at < ($4::date + interval '1 day')
+     AND successor.created_at < (($4::date + interval '1 day') AT TIME ZONE 'Europe/Paris')
     LEFT JOIN public.margin_rates r ON r.id = i.rate_id
     LEFT JOIN public.margin_rate_versions v ON v.id = r.rate_version_id
     WHERE i.scope_type = $1 AND i.scope_ref = $2
       AND (i.basis = $3 OR ($3 = 'STANDARD' AND i.basis = 'PLANNED'))
-      AND i.created_at < ($4::date + interval '1 day')
+      AND i.created_at < (($4::date + interval '1 day') AT TIME ZONE 'Europe/Paris')
       AND successor.id IS NULL
     ORDER BY i.input_key, (i.basis = $3) DESC, i.created_at DESC, i.id DESC
   `, [scopeType, scopeRef, basis, asOf]);
@@ -419,32 +421,37 @@ async function loadManualInputs(scopeType: MarginScopeType, scopeRef: string, ba
   return { revenue, costs };
 }
 
-export async function repoBuildCalculationInput(identity: ScopeIdentity, basis: MarginBasis, asOf: string): Promise<MarginCalculationInput> {
+export async function repoBuildCalculationInput(identity: ScopeIdentity, basis: MarginBasis, asOf: string, db: Reader = pool): Promise<MarginCalculationInput> {
   if (basis === "QUOTED" && (identity.scope_type === "DEVIS" || identity.scope_type === "DEVIS_LINE")) {
-    const frozen = await readQuoteMarginSnapshot(pool, identity.scope_type, identity.scope_ref);
-    if (frozen && frozen.captured_at.slice(0, 10) <= asOf) return {
+    const frozen = await readQuoteMarginSnapshot(db, identity.scope_type, identity.scope_ref);
+    if (frozen && frozen.captured_day <= asOf) return {
       ...frozen.input_snapshot, as_of: asOf,
       measurements: { ...frozen.input_snapshot.measurements, quote_capture_kind: frozen.capture_kind, quote_captured_at: frozen.captured_at },
     };
-    const state = (await pool.query<{ statut: string }>(`SELECT d.statut::text FROM public.devis d
+    const state = (await db.query<{ statut: string }>(`SELECT d.statut::text FROM public.devis d
       WHERE ($2::text='DEVIS' AND d.id=$1::bigint) OR ($2::text='DEVIS_LINE' AND d.id=(SELECT devis_id FROM public.devis_ligne WHERE id=$1::bigint))`,
     [identity.scope_ref, identity.scope_type])).rows[0];
     if (state?.statut !== "BROUILLON" || frozen) return assembleCalculationInput(identity, basis, asOf,
       { revenue: null, costs: [] }, [], { quote_capture_kind: "MISSING", quote_capture_message: "Chiffrage historique non conservé à cette date." });
   }
-  const manual = await loadManualInputs(identity.scope_type, identity.scope_ref, basis, asOf);
+  const manual = await loadManualInputs(identity.scope_type, identity.scope_ref, basis, asOf, db);
   let automaticCosts: MarginCostInput[] = [];
   let retiredAutomaticKeys: string[] = [];
   let measurements: Record<string, string | number | null> = {};
   if ((basis === "QUOTED" || basis === "STANDARD") && (identity.scope_type === "DEVIS" || identity.scope_type === "DEVIS_LINE")) {
-    automaticCosts = await loadDevisCosts(identity.scope_type, identity.scope_ref);
+    automaticCosts = await loadDevisCosts(identity.scope_type, identity.scope_ref, db);
   } else if (identity.scope_type === "OF" && basis !== "QUOTED") {
-    const ofData = await loadOfCosts(identity.scope_ref, basis);
+    const ofData = await loadOfCosts(identity.scope_ref, basis, db);
     automaticCosts = ofData.costs;
     measurements = ofData.measurements;
     retiredAutomaticKeys = ofData.retiredAutomaticKeys;
   }
-  return assembleCalculationInput(identity, basis, asOf, manual, automaticCosts, measurements, retiredAutomaticKeys);
+  const input = assembleCalculationInput(identity, basis, asOf, manual, automaticCosts, measurements, retiredAutomaticKeys);
+  if (identity.scope_type === "OF" && basis === "QUOTED") {
+    const source = await db.query<OfQuoteEvidence>(OF_QUOTE_EVIDENCE_SQL, [identity.scope_ref, asOf]);
+    return applyOfQuoteEvidence(input, source.rows[0]);
+  }
+  return input;
 }
 
 function assembleCalculationInput(identity: ScopeIdentity, basis: MarginBasis, asOf: string,
@@ -482,11 +489,11 @@ export async function captureQuoteMarginsTx(tx: PoolClient, quoteId: number, kin
   if (await readQuoteMarginSnapshot(tx, "DEVIS", String(quoteId))) return;
   const identities = (await tx.query<ScopeIdentity & { version_number: number; capture_date: string; line_id: string | null; line_quantity: string | null }>(`
     SELECT 'DEVIS'::text AS scope_type,d.id::text AS scope_ref,d.numero::text AS label,d.total_ht::text AS revenue_ht,
-      d.updated_at::text AS source_observed_at,COALESCE(d.version_number,1)::int AS version_number,current_date::text AS capture_date,NULL::text AS line_id,NULL::text AS line_quantity
+      d.updated_at::text AS source_observed_at,COALESCE(d.version_number,1)::int AS version_number,(transaction_timestamp() AT TIME ZONE 'Europe/Paris')::date::text AS capture_date,NULL::text AS line_id,NULL::text AS line_quantity
     FROM public.devis d WHERE d.id=$1::bigint
     UNION ALL
     SELECT 'DEVIS_LINE',dl.id::text,concat(d.numero,' · ',COALESCE(NULLIF(dl.description,''),'ligne '||dl.id)),
-      round(dl.total_ht*(1-COALESCE(d.remise_globale,0)/100.0),6)::text,d.updated_at::text,COALESCE(d.version_number,1)::int,current_date::text,dl.id::text,dl.quantite::text
+      round(dl.total_ht*(1-COALESCE(d.remise_globale,0)/100.0),6)::text,d.updated_at::text,COALESCE(d.version_number,1)::int,(transaction_timestamp() AT TIME ZONE 'Europe/Paris')::date::text,dl.id::text,dl.quantite::text
     FROM public.devis_ligne dl JOIN public.devis d ON d.id=dl.devis_id WHERE d.id=$1::bigint
     ORDER BY line_id NULLS FIRST`, [quoteId])).rows;
   if (!identities.length) throw new HttpError(409, "QUOTE_MARGIN_TARGET_MISSING", "Le devis à chiffrer est introuvable.");
@@ -728,31 +735,24 @@ export async function repoListRateVersions(asOf: string): Promise<unknown[]> {
   return result.rows;
 }
 
-export async function repoCreateSnapshot(calculation: MarginCalculation, input: MarginCalculationInput, audit: MarginAuditContext): Promise<{ id: string; created_at: string }> {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const result = await client.query<{ id: string; created_at: string }>(`
-      INSERT INTO public.margin_recalculations
-        (scope_type, scope_ref, basis, as_of, formula_version, calculation_hash, input_snapshot, result_snapshot, created_by)
-      VALUES ($1,$2,$3,$4::date,$5,$6,$7::jsonb,$8::jsonb,$9)
-      RETURNING id::text, created_at::text
-    `, [calculation.scope.type, calculation.scope.ref, calculation.basis, calculation.as_of, calculation.formula_version,
-        calculation.calculation_hash, JSON.stringify(input), JSON.stringify(calculation), audit.user_id]);
-    const created = result.rows[0]!;
-    await auditMutation(client, audit, "MARGIN_RECALCULATION_SNAPSHOTTED", "margin_recalculation", created.id, {
-      scope_type: calculation.scope.type, scope_ref: calculation.scope.ref,
-      basis: calculation.basis, as_of: calculation.as_of,
-      formula_version: calculation.formula_version, calculation_hash: calculation.calculation_hash,
-    });
-    await client.query("COMMIT");
-    return created;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+export async function repoCreateSnapshotTx(
+  client: PoolClient, calculation: MarginCalculation, input: MarginCalculationInput, audit: MarginAuditContext,
+  requestId?: string,
+): Promise<StoredCostProof> {
+  const result = await client.query<StoredCostProof>(`
+    INSERT INTO public.margin_recalculations
+      (scope_type, scope_ref, basis, as_of, formula_version, calculation_hash, input_snapshot, result_snapshot, created_by, id)
+    VALUES ($1,$2,$3,$4::date,$5,$6,$7::jsonb,$8::jsonb,$9,COALESCE($10::uuid,gen_random_uuid()))
+    RETURNING ${COST_PROOF_COLUMNS}
+  `, [calculation.scope.type, calculation.scope.ref, calculation.basis, calculation.as_of, calculation.formula_version,
+      calculation.calculation_hash, JSON.stringify(input), JSON.stringify(calculation), audit.user_id, requestId ?? null]);
+  const created = result.rows[0]!;
+  await auditMutation(client, audit, "MARGIN_RECALCULATION_SNAPSHOTTED", "margin_recalculation", created.id, {
+    scope_type: calculation.scope.type, scope_ref: calculation.scope.ref,
+    basis: calculation.basis, as_of: calculation.as_of,
+    formula_version: calculation.formula_version, calculation_hash: calculation.calculation_hash,
+  });
+  return created;
 }
 
 export async function repoListSnapshots(

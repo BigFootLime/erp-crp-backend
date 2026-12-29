@@ -27,13 +27,17 @@ export function computePlannedOperationDurationMinutes(input: PlannedOperationDu
   return Math.round((setupHours + unitHours * baseQuantity * launchedQuantity * coefficient) * 60);
 }
 
-/** Same canonical formula for PostgreSQL reads. Aliases are fixed by repository code. */
+/** Fixed SQL aliases only. Monetary calculations use the exact hours and
+ * round the extended cost. Only scheduling rounds the result to minutes. */
+export function plannedOperationHoursSql(
+  quantity: "o.quantite_lancee" | "ofa.quantite_lancee" | "dl.quantite",
+  operation: "op" | "operation" = "op",
+): string {
+  return `(${operation}.tp + ${operation}.tf_unit * ${operation}.qte * ${quantity} * ${operation}.coef)`;
+}
+
+export const PLANNED_OPERATION_HOURS_SQL = plannedOperationHoursSql("o.quantite_lancee");
 export const PLANNED_OPERATION_DURATION_MINUTES_SQL = `
-  ROUND(GREATEST(0,
-    op.tp
-    + op.tf_unit
-      * op.qte
-      * o.quantite_lancee
-      * op.coef
+  ROUND(GREATEST(0, ${PLANNED_OPERATION_HOURS_SQL}
   ) * 60)::int
 `;

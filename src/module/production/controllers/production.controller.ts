@@ -1,6 +1,8 @@
 import { recordHistory } from "../../../shared/provenance/record-history";
 import {consumableRights} from './consumable-procurement.controller';
-import type { Request } from "express";
+import type { Request, RequestHandler } from "express";
+import { requireErpConfiguration } from "../../access-control/middlewares/require-erp-configuration";
+import { listWorkstationRoutes } from "../repository/workstation-assignment.repository";
 import { canValidateTechnicalDossier } from "../domain/technical-dossier-approval";
 import { redactOfTechnicalSnapshotPrices } from "../domain/of-purchase-price-visibility";
 import { requestHasGrantedAccountModuleAccess } from "../../access-control/context/account-module-access.context";
@@ -307,6 +309,22 @@ export const getPoste = asyncHandler(async (req, res) => {
   }
   res.json(out);
 });
+
+export const posteOperationTypes = asyncHandler(async (_req,res)=>{
+  res.setHeader("Cache-Control","private, no-store");
+  res.json(await listWorkstationRoutes());
+});
+
+/** Use precisely the same body interpretation as both writers, including the
+ * historical JSON-in-data transport. A normal poste edit retains its ACL. */
+export const authorizePosteAssignment: RequestHandler=(req,res,next)=>{
+  const raw=parseBody(req);
+  if (isRecord(raw) && raw.workstation_assignment!==undefined) {
+    requireErpConfiguration(req,res,next);
+    return;
+  }
+  next();
+};
 
 export const createPoste = asyncHandler(async (req, res) => {
   const audit = buildAuditContext(req);

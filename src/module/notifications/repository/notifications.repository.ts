@@ -76,6 +76,12 @@ function mapNotification(row: NotificationRow): AppNotification {
   };
 }
 
+// A recipient may have lost administrator access since the report was sent.
+// Apply the same restriction on list, counts, individual reads and mutations.
+const VISIBLE_NOTIFICATION = `(kind <> 'ERP_ERROR_REPORT' OR EXISTS (
+  SELECT 1 FROM public.users recipient WHERE recipient.id=app_notifications.user_id
+    AND recipient.status='Active' AND recipient.is_superadmin AND NOT recipient.mfa_reenrollment_required))`;
+
 const NOTIFICATION_SELECT = `
   id::text AS id,
   user_id::int AS user_id,
@@ -110,7 +116,7 @@ export async function repoListAppNotifications(params: {
   include_expired?: boolean;
   limit?: number;
 }): Promise<AppNotificationsList> {
-  const where = ["user_id = $1::int"];
+  const where = ["user_id = $1::int", VISIBLE_NOTIFICATION];
   const values: unknown[] = [params.user_id];
   if (params.unread_only) where.push("read_at IS NULL");
   if (!params.include_muted) where.push("(muted_until IS NULL OR muted_until <= now())");
@@ -124,7 +130,7 @@ export async function repoListAppNotifications(params: {
   );
   const unreadRes = await pool.query<{ total: number }>(
     `SELECT COUNT(*)::int AS total FROM public.app_notifications
-     WHERE user_id = $1::int AND read_at IS NULL
+     WHERE user_id = $1::int AND ${VISIBLE_NOTIFICATION} AND read_at IS NULL
        AND (muted_until IS NULL OR muted_until <= now())
        AND (expires_at IS NULL OR expires_at > now())`,
     [params.user_id]
@@ -133,7 +139,7 @@ export async function repoListAppNotifications(params: {
     `SELECT
        count(*) FILTER (WHERE muted_until > now() AND (expires_at IS NULL OR expires_at > now()))::int AS muted_total,
        count(*) FILTER (WHERE expires_at <= now())::int AS expired_total
-     FROM public.app_notifications WHERE user_id = $1::int`,
+     FROM public.app_notifications WHERE user_id = $1::int AND ${VISIBLE_NOTIFICATION}`,
     [params.user_id]
   );
 
@@ -169,7 +175,7 @@ export async function repoMarkAppNotificationRead(params: {
         read_at = COALESCE(read_at, now()),
         read_by = COALESCE(read_by, $3::int)
       WHERE id = $1::uuid
-        AND user_id = $2::int
+        AND user_id = $2::int AND ${VISIBLE_NOTIFICATION}
       RETURNING ${NOTIFICATION_SELECT}
     `,
     [params.notification_id, params.user_id, params.read_by]
@@ -190,7 +196,7 @@ export async function repoMarkAllAppNotificationsRead(params: {
         SET
           read_at = COALESCE(read_at, now()),
           read_by = COALESCE(read_by, $2::int)
-        WHERE user_id = $1::int
+        WHERE user_id = $1::int AND ${VISIBLE_NOTIFICATION}
           AND read_at IS NULL
         RETURNING 1
       )
@@ -308,7 +314,7 @@ export async function repoGetNotificationForUpdate(
   const { rows } = await tx.query<NotificationRow>(
     `SELECT ${NOTIFICATION_SELECT}
      FROM public.app_notifications
-     WHERE id = $1::uuid AND user_id = $2::int
+     WHERE id = $1::uuid AND user_id = $2::int AND ${VISIBLE_NOTIFICATION}
      FOR UPDATE`,
     [params.notification_id, params.user_id]
   );
@@ -322,7 +328,7 @@ export async function repoMuteNotification(
   const { rows } = await tx.query<NotificationRow>(
     `UPDATE public.app_notifications
      SET muted_until = $3::timestamptz, state_updated_at = now(), state_updated_by = $2
-     WHERE id = $1::uuid AND user_id = $2::int
+     WHERE id = $1::uuid AND user_id = $2::int AND ${VISIBLE_NOTIFICATION}
      RETURNING ${NOTIFICATION_SELECT}`,
     [params.notification_id, params.user_id, params.muted_until]
   );
@@ -339,7 +345,7 @@ export async function repoEscalateNotification(
          escalated_at = CASE WHEN escalation_level < $3 THEN now() ELSE escalated_at END,
          state_updated_at = CASE WHEN escalation_level < $3 THEN now() ELSE state_updated_at END,
          state_updated_by = CASE WHEN escalation_level < $3 THEN $2 ELSE state_updated_by END
-     WHERE id = $1::uuid AND user_id = $2::int
+     WHERE id = $1::uuid AND user_id = $2::int AND ${VISIBLE_NOTIFICATION}
      RETURNING ${NOTIFICATION_SELECT}`,
     [params.notification_id, params.user_id, params.level]
   );
@@ -369,4 +375,23 @@ export async function repoListUsersForCommandePlanningNotification(tx: DbQueryer
   );
 
   return res.rows.map((row) => row.id).filter((id) => Number.isInteger(id) && id > 0);
+}
+
+export const REPORT_KIND = "ERP_ERROR_REPORT";
+
+// Serialize only attempts by the same reporter. The existing entity index
+// bounds this check and the per-user dedupe index protects the fan-out.
+export async function repoPrepareErrorReport(tx: DbQueryer, userId: number, dedupeKey: string) {
+  await tx.query("SELECT pg_advisory_xact_lock(207401, $1::int)", [userId]);
+  const result = await tx.query<{ replay: string | null; recent: number }>(`
+    SELECT max(payload->>'fingerprint') FILTER (WHERE dedupe_key=$2) AS replay,
+      count(DISTINCT dedupe_key) FILTER (WHERE created_at >= now()-interval '10 minutes')::int AS recent
+    FROM public.app_notifications
+    WHERE entity_type='ERP_REPORTER' AND entity_id=$1::text AND kind='ERP_ERROR_REPORT'
+      AND (dedupe_key=$2 OR created_at >= now()-interval '10 minutes')`, [String(userId), dedupeKey]);
+  const admins = await tx.query<{ id:number }>(`
+    SELECT id::int FROM public.users
+    WHERE status='Active' AND is_superadmin AND NOT mfa_reenrollment_required ORDER BY id`);
+  const reporter = (await tx.query<{username:string}>("SELECT username FROM public.users WHERE id=$1 AND status='Active'",[userId])).rows[0];
+  return { ...result.rows[0], admins:admins.rows.map(row => row.id), reporter };
 }

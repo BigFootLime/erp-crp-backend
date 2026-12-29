@@ -301,17 +301,29 @@ describe("commande creation mechanical seam proof", () => {
     };
     const physicalComponents = normalizeReturnPosition(facade, "candidate", 10);
     const actualStatements = statementTexts(normalizeReturnPosition(physicalComponents, "allocation", 8));
-    const reviewed: Array<[string,string|null,string]> = [
+    const reviewed: Array<[string,string|null,string|null]> = [
+      // Pin the reviewed client plan migration (b9a26b86) and make-to-order assembly
+      // (690e2988). Retired helpers are required in the original fixture only.
+      ["import {\n  allocateCompatibleStock,\n} from \"../domain/stock-scope-allocation\";","42dbdc799117eb05dd48f371ddbd8d0c011c39d19c0bcc5e6b461bccb2be1298",null],
+      ["async function ensureOfficialPieceFromPreparatory","f1271dee69f6315269eb2071f1a9f47cc117cca40a118f1a9d61caa92d35e6cd","2deed08b06a82d628870d8daca34c9854faa7444baf17f2a446727164b2b33c1"],
+      ["async function selectCommandeLineRefs","7a3ad5d85589efdca306fbc9d96f353d7df823bb7dfb08f53ea52d976409cd68","a7b2960ceb09c47ee8545f7231095d829d5129897625e63bc567b3c3e940637a"],
+      ["export type CommandeStockAnalysisLine","ef737b2347c7cc07c97a4f1c551eb4f657ce5262a1890b3b1f91a2073047fd7a","35405a0f626048ad5f40a522e5a434c106c23c546d44c889afaed77416507a0e"],
+      ["async function computeCommandeStockAnalysis","a7f2257d2f3672fa5eab77ea95c7935c7b5ee0b1eaf59ba1557e73ec403c00b2","57e4f7ad592b7fc377a51646185c3173dee02aa69ce14938e489aab76fe7bc07"],
+      ["type ScopedDeliveryStockCandidate","eafd8b0659dc5535ff432b10a452cf437b1a6418b547b87ffb07c644054e3940","781e7cd26e6e910ade6edcadf2e9af17f68f0ed450539bd7e1fc61b099f5e106"],
+      ["type PlannedDeliveryAllocation","2aa8aba7cf7dc2c942f246917061af8486ee4e590e2b40f90f4da3169de8d3a8",null],
+      ["function planDeliveryAllocations","851c75a7dbc76b1683d5c7f98670a4d988430b6745e54cabcb9551196ea1be8e",null],
+      ["async function buildNativeRemainderPlanTx","ca1cabaca9bce1d2c79fdf96bdb03899a807066115d87f266b7a5c0832c3b4ee","141fb4c5a04519bba39dd2f1837688128b4e6e9facaf06196e7f452a54742b08"],
+      ["import {allocatePlans,checkOrderPlans,readAllowances,type Allowance} from \"../domain/plan-allocation\";",null,"ccd5d107acd65279785e85abeb85c33d6ade758289c0d56caa5fc0b5244378b3"],
       // Account for held return stock in both the stock-level and the delivery-batch queries.
       ["import { RETURN_AWARE_STOCK_SQL } from \"../../stock/repository/customer-return-availability.sql\";",null,"ffd7b46745bf0e6529ffc3ab293e8062a7fc681860892379f9a1cfa7b0b0ca03"],
       ["async function loadAvailableQtyByArticle","f1a6548e9157e26a5a25edf82c8300adb48f8fc3db78bb00f9e504b49706201a","659a4642d0e2ecbba256928d70bcc0695c2a554d56229dcac4be0e0db73454c4"],
-      ["async function loadScopedDeliveryStockCandidates","ee4dcfb6cca60d1bd7ae5a0cbea4d685fc07a207e07f73794fa13b0ba4ec945b","c9f440da442f054d469da72a3e05620cb14eedd43cb1760cfa9cd53f0181b9e5"],
+      ["async function loadScopedDeliveryStockCandidates","ee4dcfb6cca60d1bd7ae5a0cbea4d685fc07a207e07f73794fa13b0ba4ec945b","01f3e2345419d13621c2f023b6ce1622ff0bb300fcacc06807c5b7138efa7405"],
       ["import { deliveryStrategy, describeDelivery, planDeliveryGroups } from \"../domain/commande-delivery-groups\";", null, "965356a94abc45a091af57768de4aaa2d9e962074215ed76d15a2e363b15c9b8"],
       ["async function listCommandeToAffaireMappings", "eee7ff1632d32bcd9370ca0576774300958279c4c68ced20fc07c32efff89acd", "21fdce06fdd1edd687fbf836649f8081f692283b6e708bf0d7f183367147fc98"],
       ["async function readLaunchDeliveries", null, "42a846fa787e5fb97143d8eb903bca4d7681ec3a15380c249a56457ea5eba348"],
       ["async function analyzeCommandeStockTx", "e00c407dbf9d8ed7cacaeeed12ff12679760fcf92930c7817c6e7ce1303b5f7f", "7f85312c73d9484b9af9de93100239fca2abdacb9f48eabe1eb0edb18ae8cdfa"],
-      ["export async function repoGenerateAffairesFromOrderTx", "daf99cff55a1fe8937d52a27182be33e22b70502b1918a18271b38bb384036c8", "866daa1fcc7c52b0ef442c6698a3730732173fe294643765ca797cab2e277b20"],
-      ["export async function reserveCommandeStockForLaterDelivery", "4ddbcae54e399fff60e21889081bedcd8d72ffc8a66fb41c472638e0b510e7b0", "7c52ab4ac6e51e4e06d1fd7a6dacad2a1c1971d24e5dbf81f41193c0132edb53"],
+      ["export async function repoGenerateAffairesFromOrderTx", "daf99cff55a1fe8937d52a27182be33e22b70502b1918a18271b38bb384036c8", "afc872f94833bc76a4eefe2ce8e72ca28a7811ed64fce95f88a1a6015bd26444"],
+      ["export async function reserveCommandeStockForLaterDelivery", "4ddbcae54e399fff60e21889081bedcd8d72ffc8a66fb41c472638e0b510e7b0", "61c83fc0f1d70e95efad24123083022aa1219ac53bcd64d7abff7f1e2e2b5b3d"],
       ["export async function reuseRecoveredCommandeStockReservations", "675acff4e0314b139bb493dd3e9a5799108e6481d6e771fdee8677c99b5ce5b7", "6bdc6bbc176711de0be47c07ba2ee9bbe2d544e2391c51177e214d86e9fd974a"],
       ["type AllocationUpsertInput =", "8df27cf1ca914b1a67b037917aa0fee751446a665f014977b8b04f236b87789a", "9715e0f7558bff3c2e0e822e9fe0c746089c46995358e4c95b835ab5e29e6a53"],
       ["async function upsertCommandeAllocations", "dbff45678db5c5f971ae2916a92199fdaa6cc82ab734e49b92ccd60c24654ed8", "dd615d96bcef76767ea57058ca2c7dbbfc9b670575292195b1b6c9ad65907a99"]
@@ -323,7 +335,7 @@ describe("commande creation mechanical seam proof", () => {
         const hash=index<0 ? null : createHash("sha256").update(normalized[index]).digest("hex");
         expect(hash,row[0]).toBe(row[version]);
         if(index<0)continue;
-        if(row[1]===null)normalized.splice(index,1);
+        if(row[1]===null||row[2]===null)normalized.splice(index,1);
         else normalized[index]=row[0];
       }
       return normalized;

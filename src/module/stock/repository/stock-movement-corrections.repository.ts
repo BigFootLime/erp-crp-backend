@@ -497,6 +497,8 @@ export async function repoPreviewMovementCompensation(
     [id]
   );
   const built = buildCompensatingMovementBody(detail, body);
+  if (detail.movement.source_document_type === "MATERIAL_BAR_ISOLATION")
+    throw new HttpError(409, "BAR_ISOLATION_REQUIRED", "Ouvrez le lot dans Stock pour déplacer la barre en quarantaine.");
   if (["OF_INDEX_CHANGE","OF_INDEX_REFUSAL","OF_INDEX_REWORK"].includes(detail.movement.source_document_type ?? ""))
     throw new HttpError(409,"INDEX_MOVEMENT_LINKED","Cette opération fait partie d’une décision d’indice. Une compensation isolée est interdite.");
   if (detail.movement.source_document_type === "BON_LIVRAISON" && await customerReturnOwnsMovement(db, id))

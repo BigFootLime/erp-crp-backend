@@ -1,10 +1,13 @@
+import { repoCreatePoste, repoUpdatePoste } from "../../production/repository/production.repository";
+import { readWorkstationSetup } from "../../production/repository/workstation-defaults.repository";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import pool from "../../../config/database";
+import { repoGetPlanningIntelligenceSnapshot } from "./planning-intelligence.repository";
 import { readCentralResources, readCentralSnapshot } from "./planning-central.repository";
 import { createOfAutoSimulation, applyCentralSimulation, createCentralSimulation, createCuttingSurplusSimulation, unplanCentral } from "../services/planning-central.service";
 import { readOfCuttingSurplus } from "./cutting-surplus.repository";
-import {readMaterialTx} from '../../production/repository/of-material.repository';
+import {readMaterialTx, readMaterialCoverageByOrderTx, readMaterialCoverageTx} from '../../production/repository/of-material.repository';
 import type { AuditContext } from "./planning.repository";
 const databaseUrl=new URL(process.env.DATABASE_URL || "http://invalid");
 const managed=process.env.CERP_E2E_MANAGED_STACK==="1" && databaseUrl.hostname==="127.0.0.1" && databaseUrl.port==="55432" && databaseUrl.pathname==="/cerp_test" && databaseUrl.username==="cerp_e2e";
@@ -47,10 +50,10 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
     return {task:"version-program:"+task,user,calendar,piece,version};
   }
   async function operationFixture(purchase?:{sourceRef:string;article:string;supplier:string},
-    identity?: { planReference:string; index:string; designation:string }, chain = false) {
+    identity?: { planReference:string; index:string; designation:string }, chain = false, polishing = false) {
     const f=await fixture(),machine=randomUUID(),revision=randomUUID();
     const operations=Array.from({length:chain?3:2},()=>randomUUID());
-    const snapshot=JSON.stringify({operations:operations.map((_,index)=>({phase:(index+1)*10,machine_family_code:"F"})),
+    const snapshot=JSON.stringify({operations:operations.map((_,index)=>({phase:(index+1)*10,...(index===0 && polishing ? {type_operation:'POLISSAGE'} : {machine_family_code:'F'})})),
       ...(identity ? { version: { plan_reference:identity.planReference, indice_externe:identity.index },
         piece:{ designation:identity.designation } } : {}),
       ...(purchase?{preparation_evidence:{purchases:[{id:purchase.sourceRef,article_id:purchase.article,type_achat:'MATIERE',quantite:10,unite_prix:'u',fournisseur_id:purchase.supplier}]}}:{})}),sha=createHash("sha256").update(snapshot).digest("hex");
@@ -65,7 +68,7 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
       await tx.query("INSERT INTO public.of_technical_snapshots(of_id,piece_technique_version_id,snapshot,snapshot_sha256,created_by) VALUES($1,$2,$3,$4,$5)",[of,f.version,snapshot,sha,actor]);
       await tx.query("INSERT INTO public.of_revisions(id,of_id,revision_rank,revision_code,snapshot,snapshot_sha256,author_user_id,statut) VALUES($1,$2,0,'R00',$3,$4,$5,'ACTIVE')",[revision,of,snapshot,sha,actor]);
       for(let i=0;i<operations.length;i++) await tx.query(`INSERT INTO public.of_operations(id,of_id,revision_id,phase,designation,machine_id,machine_family_code,tp,tf_unit,qte,coef)
-        VALUES($1,$2,$3,$4,$5,$6,'F',1,$7,1,1)`,[operations[i],of,revision,(i+1)*10,"Opération synthétique "+i,machine,i===2?0.05:0.1]);
+        VALUES($1,$2,$3,$4,$5,$6,$8,1,$7,1,1)`,[operations[i],of,revision,(i+1)*10,"Opération synthétique "+i,i===0&&polishing?null:machine,i===2?0.05:0.1,i===0&&polishing?null:"F"]);
       for (let i=1;i<operations.length;i++) await tx.query(
         "INSERT INTO public.planning_operation_dependencies(predecessor_id,successor_id) VALUES($1,$2)",
         [operations[i-1],operations[i]].map(id=>"op:"+id));
@@ -73,6 +76,46 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
       return {of,operations,machine,calendar:f.calendar,piece:f.piece,version:f.version,snapshotHash:sha};
     } catch(error) {await tx.query("ROLLBACK");throw error;} finally {tx.release();}
   }
+
+  it("crée le poste et son type ensemble puis planifie la bonne phase sans déplacer un OF affecté", async()=>{
+    const f=await operationFixture(undefined,undefined,false,true);
+    const config=await readWorkstationSetup();
+    const before=config.postes.POLISSAGE;
+    const context={...audit(),path:"/production/postes",page_key:"postes",client_session_id:null};
+    const code="POST-"+randomUUID().slice(0,8);
+    const assignment={type:"POLISSAGE" as const,expected_poste_id:before,expected_updated_at:config.expected_updated_at};
+    const body={code,label:"Polissage synthétique",is_active:true,currency:"EUR",workstation_assignment:assignment};
+    const created=await repoCreatePoste({body,audit:context});
+    const result=await readWorkstationSetup();
+    expect(result.postes.POLISSAGE).toBe(created.id);
+    expect(result.defaults).toEqual({...config.defaults,postes:{...config.defaults.postes,POLISSAGE:created.id}});
+    // A competing edit must not leave an unlinked, duplicate or inactive poste.
+    await expect(repoCreatePoste({body:{...body,code:code+"-stale"},audit:context})).rejects.toMatchObject({code:"WORKSTATION_CONFIGURATION_CHANGED"});
+    const next={...assignment,expected_poste_id:created.id,expected_updated_at:result.expected_updated_at};
+    await expect(repoCreatePoste({body:{...body,code:code+"-off",workstation_assignment:next,is_active:false},audit:context})).rejects.toMatchObject({code:"WORKSTATION_INVALID"});
+    await expect(repoCreatePoste({body:{...body,code:code+"-m",workstation_assignment:next,machine_id:f.machine},audit:context})).rejects.toMatchObject({code:"WORKSTATION_INVALID"});
+    expect((await pool.query("SELECT code FROM postes WHERE code LIKE $1",[code+"%"])).rows).toEqual([{code}]);
+    const now=await readCentralSnapshot({from,to,of_id:f.of,limit:30});
+    expect(now.tasks.find(t=>t.id==="op:"+f.operations[0])).toMatchObject({resourceIds:["poste:"+created.id],eligibleResourceIds:["poste:"+created.id]});
+    expect(now.tasks.find(t=>t.id==="op:"+f.operations[1])?.resourceIds).toEqual(["machine:"+f.machine]);
+    await pool.query("INSERT INTO public.planning_resource_calendars(resource_id,poste_id,calendar_id) VALUES($1,$2,$3)",["poste:"+created.id,created.id,f.calendar]);
+    const preview=await createOfAutoSimulation(f.of,from,true,audit(),randomUUID());
+    expect(preview.result.feasible,JSON.stringify(preview.result.conflicts)).toBe(true);
+    await applyCentralSimulation(preview.id,preview.revision,audit(),randomUUID());
+    const verify=async()=>{
+      const rows=(await pool.query("SELECT poste_id::text FROM public.planning_events WHERE of_operation_id=$1 AND archived_at IS NULL",[f.operations[0]])).rows;
+      expect(rows).toEqual([{poste_id:created.id}]);
+      expect((await pool.query("SELECT poste_id::text,machine_id FROM of_operations WHERE id=$1",[f.operations[0]])).rows)
+        .toEqual([{poste_id:created.id,machine_id:null}]);
+    };
+    await verify();
+    const alternate=await repoCreatePoste({body:{code:code+"-B",label:"Autre poste",currency:"EUR",is_active:true},audit:context});
+    await repoUpdatePoste({id:alternate.id,patch:{workstation_assignment:next},audit:context});
+    expect((await readWorkstationSetup()).postes.POLISSAGE).toBe(alternate.id);
+    await verify();
+    const after=await readCentralSnapshot({from,to,of_id:f.of,limit:30});
+    expect(after.tasks.find(t=>t.id==="op:"+f.operations[0])?.resourceIds).toEqual(["poste:"+created.id]);
+  });
 
   it.each([
     { blanks: 3, cumulative: 3, duration: 144, moved: false },
@@ -82,12 +125,15 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
     const [cut, next, final] = f.operations;
     const key = randomUUID(), declaration = randomUUID(), debit = randomUUID(), event = randomUUID(), finalEvent = randomUUID();
     const sqlDate = (offset: number) => new Date(Date.now() + offset).toISOString();
-    const tomorrow = new Date(Date.now() + 86_400_000);
-    tomorrow.setUTCHours(9, 0, 0, 0);
-    while ([0, 6].includes(tomorrow.getUTCDay())) tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    // Start at 08:00 Paris time on the next working day. The physical machine
+    // pauses from 10:00 to 10:15 and from noon to 13:30, also in winter.
+    const tomorrow = (await pool.query<{start:Date}>(`
+      SELECT ((now() AT TIME ZONE 'Europe/Paris')::date + d + time '08:00') AT TIME ZONE 'Europe/Paris' AS start
+      FROM generate_series(1,3) d WHERE extract(isodow FROM (now() AT TIME ZONE 'Europe/Paris')::date+d)<6
+      ORDER BY d LIMIT 1`)).rows[0].start;
     const slotStart = tomorrow.toISOString();
-    const originalEnd = new Date(tomorrow.getTime() + 144 * 60_000).toISOString();
-    const originalFinalEnd = new Date(tomorrow.getTime() + (144 + 108) * 60_000).toISOString();
+    const originalEnd = new Date(tomorrow.getTime() + (144 + 15) * 60_000).toISOString();
+    const originalFinalEnd = new Date(tomorrow.getTime() + (144 + 15 + 108 + 90) * 60_000).toISOString();
     const tx = await pool.connect();
     try {
       await tx.query('BEGIN');
@@ -134,15 +180,53 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
     expect(await currentEnd(finalEvent)).toBe(originalFinalEnd);
     expect((await createCuttingSurplusSimulation(f.of, proof.token, audit(), requestKey)).id).toBe(preview.id);
     await applyCentralSimulation(preview.id, preview.revision, audit(), randomUUID());
-    const expectedEnd = new Date(tomorrow.getTime() + duration * 60_000).toISOString();
+    const expectedEnd = new Date(tomorrow.getTime() + (duration + 15) * 60_000).toISOString();
     expect(await currentEnd()).toBe(expectedEnd);
-    const finalEnd = new Date(tomorrow.getTime() + (duration+108) * 60_000).toISOString();
+    const finalEnd = new Date(tomorrow.getTime() + (duration + 15 + 108 + 90) * 60_000).toISOString();
     expect(await currentEnd(finalEvent)).toBe(finalEnd);
     expect(preview.projectedCompletion).toBe(finalEnd);
     expect((await readOfCuttingSurplus(f.of)).blanks).toBe(0);
     expect((await pool.query('SELECT quantite_lancee::int AS quantity FROM public.ordres_fabrication WHERE id=$1', [f.of])).rows[0].quantity).toBe(10);
     await expect(createCuttingSurplusSimulation(f.of, proof.token, audit(), randomUUID()))
       .rejects.toMatchObject({ code: 'PLANNING_SIMULATION_OBSOLETE' });
+  });
+
+  it("comptabilise les fins réelles sans créneau et exclut celles de la période suivante", async () => {
+    const f = await operationFixture();
+    await pool.query(`UPDATE public.of_operations SET status='DONE', started_at='2026-09-06T15:00Z',
+      ended_at=CASE WHEN id=$1 THEN '2026-09-06T22:00Z'::timestamptz ELSE '2026-09-13T22:00Z'::timestamptz END
+      WHERE id IN ($1,$2)`, f.operations.slice(0,2));
+    const period = { from: "2026-09-06T22:00Z", to:"2026-09-13T22:00Z", timezone:"Europe/Paris", aged_wip_days:7, machine_id:f.machine };
+    const snapshot = await repoGetPlanningIntelligenceSnapshot(period);
+    expect(snapshot.events).toEqual([]);
+    expect(snapshot.completions?.count).toBe(1);
+    expect(new Date(snapshot.completions!.latest!).toISOString()).toBe("2026-09-06T22:00:00.000Z");
+    expect((await repoGetPlanningIntelligenceSnapshot({...period,from:period.to,to:"2026-09-14T22:00Z"})).completions?.count).toBe(1);
+  });
+
+  it("compare les heures utiles au calendrier machine avec pause et maintenance sans les déduire deux fois", async () => {
+    const f = await operationFixture();
+    await pool.query(`INSERT INTO public.planning_events(id,kind,status,priority,title,start_ts,end_ts,machine_id,created_by,updated_by)
+      VALUES(gen_random_uuid(),'MAINTENANCE','PLANNED','NORMAL','Maintenance de recette','2026-09-08T07:45Z','2026-09-08T08:30Z',$1,$2,$2)`,[f.machine, actor]);
+    await pool.query(`INSERT INTO public.planning_events(id,kind,status,priority,title,start_ts,end_ts,machine_id,of_id,of_operation_id,created_by,updated_by)
+      VALUES(gen_random_uuid(),'OF_OPERATION','PLANNED','NORMAL','Deux heures utiles','2026-09-07T07:00Z','2026-09-07T09:15Z',$1,$2,$3,$4,$4)`,
+      [f.machine, f.of, f.operations[0], actor]);
+    const period = { from, to: "2026-09-13T22:00:00Z", timezone: "Europe/Paris", aged_wip_days: 7, machine_id: f.machine };
+    const { capacity } = await repoGetPlanningIntelligenceSnapshot(period);
+    const resource = (await readCentralResources(pool, "2026-09-06T22:00:00Z", period.to)).find(row => row.id === "machine:" + f.machine)!;
+    const available = resource.availability.reduce((sum, span) => sum + (Date.parse(span.end) - Date.parse(span.start)) / 60000, 0);
+    expect(available).toBe(5 * 9 * 60 - 30);
+    expect.soft(capacity.filter(row => row.planned_event === null)).toMatchObject([
+      { calendar_count: 1, week_start: "2026-09-07", available_minutes: available, unavailable_minutes: 30 },
+    ]);
+    expect.soft(capacity.filter(row => row.planned_event !== null)).toMatchObject([
+      { planned_event: { of_id: f.of }, planned_minutes: 120 },
+    ]);
+    await pool.query("UPDATE public.machines SET is_available=false WHERE id=$1", [f.machine]);
+    const disabled = await repoGetPlanningIntelligenceSnapshot(period);
+    expect(disabled.capacity.find(row => row.planned_event?.of_id === f.of)).toMatchObject({
+      available_minutes: 0, unavailable_minutes: 2700, planned_minutes: 120, blocked_slot: true,
+    });
   });
 
   it("limite l’autoplan d’un OF à ses opérations et à la programmation partagée dont il a besoin", async()=>{
@@ -291,6 +375,19 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
       const reader=await pool.connect();
       try{
         await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        // Same article and BC line, distinct allocations. Read in reverse order
+        // so an accidental association by result index cannot satisfy the check.
+        const group = [c.of, b.of, a.of];
+        const seen: number[] = [];
+        for await (const material of readMaterialCoverageByOrderTx(reader, group)) {
+          seen.push(material.ofId);
+          const individual = await readMaterialCoverageTx(reader, material.ofId);
+          expect(material).toEqual(individual);
+          expect(material.version).toBe(individual.version);
+          if (material.ofId === a.of) expect(material.needs[0]).toMatchObject({ expected: 70, receivedBlocked: 0 });
+          if (material.ofId === b.of) expect(material.needs[0]).toMatchObject({ expected: 20, receivedBlocked: 40 });
+        }
+        expect(seen).toEqual(group);
         const before=await readCentralSnapshot({from,to,limit:1,of_id:c.of},reader);
         await pool.query(`INSERT INTO public.commande_fournisseur_ligne_besoin(ligne_id,besoin_type,besoin_ref,besoin_of_id,quantite_couverte,stock_receipt_offset)
           VALUES($1,'MANUEL','concurrent-963',$2,20,130)`,[line,b.of]);
@@ -457,6 +554,8 @@ describe.skipIf(!isolated)("Planning central — PostgreSQL réel isolé",()=>{
     try {
       await tx.query("BEGIN");
       await tx.query("DELETE FROM public.planning_resource_calendars WHERE machine_id=$1",[f.machine]);
+      // Only an unassigned workshop can use the single active calendar as a fallback.
+      await tx.query("UPDATE public.planning_central_settings SET workshop_calendar_id=NULL WHERE singleton");
       await tx.query("UPDATE public.programmation_calendars SET active=(id=$1)",[f.calendar]);
       let resource=(await readCentralResources(tx,from,to)).find(r=>r.id==="machine:"+f.machine)!;
       expect(resource.availability[0].start).toBe(from);

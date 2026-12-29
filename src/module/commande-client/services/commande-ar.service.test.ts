@@ -444,6 +444,23 @@ describe("document officiel AR révisé", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it.each([
+    {emails:[], code:"COMMANDE_AR_RECIPIENT_REQUIRED"},
+    {emails:["test@example.test"], code:"COMMANDE_AR_ISOLATED_RECIPIENT"},
+  ])("exige une adresse du collecteur local avant toute prise en charge $code", async ({emails,code}) => {
+    vi.clearAllMocks();
+    vi.stubEnv("CERP_E2E_ISOLATED","1");
+    vi.stubEnv("CERP_E2E_MANAGED_STACK","1");
+    vi.stubEnv("CERP_E2E_EMAIL_SINK","1");
+    try {
+      const request = sendCommandeArSchema.parse({params:{id:"123"},body:{...SEND_BODY,recipient_emails:emails}});
+      await expect(svcSendCommandeAr({ commande_id:123,user_id:7,user_role:"Secretaire",body:request.body }))
+        .rejects.toMatchObject({status:422,code});
+      expect(mocks.claimSend).not.toHaveBeenCalled();
+      expect(mocks.sendEmail).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("rejects the same empty recipient list before any claim in Production mode", async () => {
     vi.clearAllMocks();
     vi.stubEnv("NODE_ENV","production");

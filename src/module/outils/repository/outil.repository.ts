@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { assertToolAvailability, openReservations } from "./tool-movement.repository";
 import db from "../../../config/database";
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
 import { enqueueEntityChanged } from "../../../shared/realtime/realtime-outbox.service";
@@ -139,6 +140,9 @@ function mapOutilListItem(row: Record<string, unknown>, ids: Map<string, string>
     type_entree: asNullableString(row.type_entree),
     nombre_dents: asNullableNumber(row.nombre_dents),
     quantite_stock: asInteger(row.quantite_stock),
+    quantite_reservee: asInteger(row.quantite_reservee),
+    quantite_disponible: row.quantite_stock == null || asBoolean(row.stock_absent) || asBoolean(row.inventory_required) ? null :
+      Math.max(0,asInteger(row.quantite_stock)-asInteger(row.quantite_reservee)),
     quantite_minimale: asInteger(row.quantite_minimale),
     inventory_required: asBoolean(row.inventory_required),
   };
@@ -254,7 +258,9 @@ async function getOutilBaseRow(client: DbClient, id: number) {
         fam.image_path AS famille_image_path,
         g.nom_geometrie,
         g.image_path,
-        COALESCE(s.quantite, 0)::int AS quantite_stock,
+        COALESCE(s.quantite, 0) AS quantite_stock,
+        (s.id_outil IS NULL) AS stock_absent,
+        COALESCE(pending.reserved,0) AS quantite_reservee,
         COALESCE(s.quantite_minimale, 0)::int AS quantite_minimale,
         (cp.id_outil IS NOT NULL AND s.last_inventory_at IS NULL) AS inventory_required,
         cp.source_selection_id AS catalogue_selection_id,
@@ -269,6 +275,7 @@ async function getOutilBaseRow(client: DbClient, id: number) {
       LEFT JOIN gestion_outils_famille fam ON o.id_famille = fam.id_famille
       LEFT JOIN gestion_outils_geometrie g ON o.id_geometrie = g.id_geometrie
       LEFT JOIN gestion_outils_stock s ON o.id_outil = s.id_outil
+      LEFT JOIN (${openReservations}) pending ON pending.id_outil = o.id_outil
       LEFT JOIN gestion_outils_catalogue_provenance cp ON cp.id_outil = o.id_outil
       WHERE o.id_outil = $1
       LIMIT 1
@@ -463,7 +470,14 @@ export const outilRepository = {
 
     // This projection is optional until the test-only schema is promoted.
     // Legacy databases must still be able to read an outil detail.
-    const masterSupplierTableAvailable = await hasTable("public.outillage_tool_fournisseur_master");
+    const {rows:[features]} = await db.query<{master:boolean; offers:boolean; receipts:boolean; linked:boolean}>(`
+      SELECT to_regclass('public.outillage_tool_fournisseur_master') IS NOT NULL AS master,
+        to_regclass('public.outillage_tool_supplier_catalogue') IS NOT NULL AS offers,
+        to_regclass('public.outillage_tool_actual_purchase_prices') IS NOT NULL
+          AND to_regclass('public.outillage_tool_receipt_idempotence') IS NOT NULL AS receipts,
+        EXISTS(SELECT 1 FROM public.article_tool_links WHERE tool_id=$1) AS linked`, [id]);
+    const masterSupplierTableAvailable = features?.master === true;
+    const offers = masterSupplierTableAvailable && features?.offers === true;
 
     const [fournisseurs, fournisseursMaster, revetements, valeursAretes, recentMovements] = await Promise.all([
       db.query(
@@ -534,6 +548,7 @@ export const outilRepository = {
     const media = await resolveOutilMediaMaps([baseRow]);
     return {
       ...mapOutilListItem(baseRow, media.images, media.documents),
+      purchasing: { offers, receipts: offers && features?.receipts === true, articleLinked: features?.linked === true },
       fournisseurs: fournisseurs.rows.map((row) => ({ id: asInteger(row.id), label: asNullableString(row.label) ?? "" })),
       fournisseur_ids: fournisseursMaster.rows.map((row) => ({ id: String(row.id), label: asNullableString(row.label) ?? "" })),
       revetements: revetements.rows.map((row) => ({ id: asInteger(row.id), label: asNullableString(row.label) ?? "" })),
@@ -597,11 +612,13 @@ export const outilRepository = {
           ) AS valeurs_aretes
 
         FROM gestion_outils_outil o
-        WHERE o.reference_fabricant = $1
-        LIMIT 1
+        WHERE lower(btrim(o.reference_fabricant)) = lower(btrim($1))
+        LIMIT 2
       `;
 
       const result = await dbClient.query(query, [reference_fabricant]);
+      if (result.rows.length > 1) throw new HttpError(409,"TOOL_REFERENCE_AMBIGUOUS",
+        "Cette référence correspond à plusieurs outils. Sélectionnez la fiche du bon fabricant dans le catalogue.")
       return result.rows[0] || null;
     } finally {
       if (releaseClient) dbClient.release();
@@ -645,7 +662,7 @@ export const outilRepository = {
       // A quantity received or returned before the first physical count is not
       // available for tablet withdrawal. The inventory transaction is the only
       // operation that clears this state.
-      where.push(`COALESCE(s.quantite, 0) > 0 AND NOT (cp.id_outil IS NOT NULL AND s.last_inventory_at IS NULL)`);
+      where.push(`TRUNC(COALESCE(s.quantite,0)) > COALESCE(pending.reserved,0) AND NOT (cp.id_outil IS NOT NULL AND s.last_inventory_at IS NULL)`);
     }
 
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
@@ -661,6 +678,8 @@ export const outilRepository = {
         g.nom_geometrie,
         g.image_path,
         COALESCE(s.quantite, 0) AS quantite_stock,
+        (s.id_outil IS NULL) AS stock_absent,
+        COALESCE(pending.reserved,0) AS quantite_reservee,
         COALESCE(s.quantite_minimale, 0) AS quantite_minimale,
         (cp.id_outil IS NOT NULL AND s.last_inventory_at IS NULL) AS inventory_required
       FROM gestion_outils_outil o
@@ -668,6 +687,7 @@ export const outilRepository = {
       LEFT JOIN gestion_outils_famille fam ON o.id_famille = fam.id_famille
       LEFT JOIN gestion_outils_geometrie g ON o.id_geometrie = g.id_geometrie
       LEFT JOIN gestion_outils_stock s ON o.id_outil = s.id_outil
+      LEFT JOIN (${openReservations}) pending ON pending.id_outil = o.id_outil
       LEFT JOIN gestion_outils_catalogue_provenance cp ON cp.id_outil = o.id_outil
       ${whereSql}
       ORDER BY o.id_outil DESC
@@ -699,6 +719,8 @@ export const outilRepository = {
         SELECT o.id_outil, o.id_famille, o.id_geometrie, o.id_fabricant,
           fam.nom_famille, g.nom_geometrie, f.name AS nom_fabricant,
           COALESCE(s.quantite, 0) AS quantite_stock,
+        (s.id_outil IS NULL) AS stock_absent,
+        COALESCE(pending.reserved,0) AS quantite_reservee,
           COALESCE(s.quantite_minimale, 0) AS quantite_minimale,
           (cp.id_outil IS NOT NULL AND s.last_inventory_at IS NULL) AS inventory_required,
           technical.diameter,
@@ -720,6 +742,7 @@ export const outilRepository = {
         LEFT JOIN gestion_outils_famille fam ON o.id_famille = fam.id_famille
         LEFT JOIN gestion_outils_geometrie g ON o.id_geometrie = g.id_geometrie
         LEFT JOIN gestion_outils_stock s ON o.id_outil = s.id_outil
+      LEFT JOIN (${openReservations}) pending ON pending.id_outil = o.id_outil
         LEFT JOIN gestion_outils_catalogue_provenance cp ON cp.id_outil = o.id_outil
         -- Older catalogues may omit optional technical fields used by search.
         LEFT JOIN LATERAL (
@@ -750,7 +773,7 @@ export const outilRepository = {
           AND (cardinality($3::int[]) = 0 OR id_fabricant = ANY($3::int[]))
           AND (cardinality($4::text[]) = 0 OR stock_status = ANY($4::text[]))
           AND NOT EXISTS (SELECT 1 FROM search_terms WHERE strpos(search_text, term) = 0)
-          AND (NOT $9::boolean OR (TRUNC(quantite_stock) > 0 AND NOT inventory_required))
+          AND (NOT $9::boolean OR (TRUNC(quantite_stock) > quantite_reservee AND NOT inventory_required))
           AND ($10::text = '' OR ($11::numeric IS NOT NULL AND (
             ABS(diameter - $11::numeric) < 0.0001
             OR starts_with(trim_scale(ROUND(diameter, 3))::text, $10::text)
@@ -778,7 +801,7 @@ export const outilRepository = {
       items AS (
         SELECT o.*, c.nom_famille, c.nom_geometrie, c.nom_fabricant,
           f.logo AS fabricant_logo, fam.image_path AS famille_image_path, g.image_path,
-          c.quantite_stock, c.quantite_minimale, c.inventory_required, selected.position
+          c.quantite_stock, c.stock_absent, c.quantite_reservee, c.quantite_minimale, c.inventory_required, selected.position
         FROM selected
         JOIN catalogue c USING (id_outil)
         JOIN gestion_outils_outil o USING (id_outil)
@@ -1298,6 +1321,7 @@ export const outilRepository = {
 
     const currentStock = Number(res.rows[0].quantite);
     if (currentStock < qte) throw new HttpError(409, "INSUFFICIENT_STOCK", `Stock insuffisant pour l'outil ${id_outil}`);
+    await assertToolAvailability(client, id_outil, currentStock, qte);
 
     await client.query(
       `UPDATE gestion_outils_stock SET quantite = quantite - $1, date_maj = NOW() WHERE id_outil = $2`,
@@ -1930,6 +1954,8 @@ export const outilRepository = {
         g.nom_geometrie,
         g.image_path,
         COALESCE(s.quantite, 0) AS quantite_stock,
+        (s.id_outil IS NULL) AS stock_absent,
+        COALESCE(pending.reserved,0) AS quantite_reservee,
         COALESCE(s.quantite_minimale, 0) AS quantite_minimale,
         (cp.id_outil IS NOT NULL AND s.last_inventory_at IS NULL) AS inventory_required
       FROM gestion_outils_outil o
@@ -1937,6 +1963,7 @@ export const outilRepository = {
       LEFT JOIN gestion_outils_famille fam ON o.id_famille = fam.id_famille
       LEFT JOIN gestion_outils_geometrie g ON o.id_geometrie = g.id_geometrie
       LEFT JOIN gestion_outils_stock s ON o.id_outil = s.id_outil
+      LEFT JOIN (${openReservations}) pending ON pending.id_outil = o.id_outil
       LEFT JOIN gestion_outils_catalogue_provenance cp ON cp.id_outil = o.id_outil
       ORDER BY o.id_outil DESC
     `);

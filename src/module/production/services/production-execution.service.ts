@@ -47,6 +47,7 @@ import type {
   IncidentExecutionBodyDTO,
   ListActivityCategoriesQueryDTO,
   ListExecutionsQueryDTO,
+  WorkshopMonitorQuery,
   OperatorBoardQueryDTO,
   PauseExecutionBodyDTO,
   RejectExecutionBodyDTO,
@@ -56,6 +57,8 @@ import type {
   SubmitExecutionBodyDTO,
   ValidateExecutionBodyDTO,
 } from "../validators/production-execution.validators";
+
+import { repoWorkshopMonitor } from "../repository/workshop-monitor.repository";
 
 export type Actor = { id: number; role: string | null | undefined };
 
@@ -103,6 +106,14 @@ export async function svcCapabilities(actor: Actor) {
     roleHasProductionExecutionCapability(actor.role, c as ProductionExecutionCapability)
   );
   return { capabilities };
+}
+
+export async function svcWorkshopMonitor(actor: Actor, query: WorkshopMonitorQuery) {
+  // A personal clock never grants access to other operators' records.
+  if (readScope(actor) !== null) {
+    throw new HttpError(403, "WORKSHOP_MONITOR_FORBIDDEN", "La supervision de l’atelier est réservée aux responsables habilités.");
+  }
+  return repoWorkshopMonitor(query);
 }
 
 export async function svcListExecutions(actor: Actor, query: ListExecutionsQueryDTO) {

@@ -5,7 +5,8 @@ import type { PoolClient } from "pg";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
-import { evaluateMachiningGrouping, type CommonMachiningOperation, type MachiningGroupOperation } from "../domain/machining-group";
+import { WORKSHOP_INSTRUCTION_VALUES } from "./workshop-instructions.sql";
+import { evaluateMachiningGrouping, machiningSignature, type CommonMachiningOperation, type MachiningGroupOperation } from "../domain/machining-group";
 import { dossierSourceHash } from "../domain/of-dossier";
 import type { CreateMachiningGroup, MachiningGroupPair } from "../validators/machining-group.validators";
 import { insertAuditLog, type AuditContext } from "./production.repository";
@@ -144,7 +145,11 @@ async function readOperations(tx: Db, ids: number[]) {
         WHEN frozen.definition->>'family' IN ('F','FTRAD') THEN 'FRAISAGE'
         WHEN frozen.definition->>'family' IN ('T','TTRAD') THEN 'TOURNAGE' END)
       END AS type,
-      CASE WHEN op.revision_id IS NULL OR rev.statut = 'ACTIVE' THEN frozen.definition END AS definition
+      CASE WHEN (op.revision_id IS NULL OR rev.statut = 'ACTIVE') AND frozen.definition IS NOT NULL
+        THEN frozen.definition || jsonb_build_object(
+          'numero_programme', workshop.program, 'programme_ponctuel', workshop.ponctuel,
+          'programmes_complementaires', workshop.extra_programs, 'consignes', workshop.instruction
+        ) END AS definition
       FROM public.of_operations op
       JOIN public.ordres_fabrication owner ON owner.id = op.of_id
       LEFT JOIN public.of_revisions rev ON rev.id = op.revision_id
@@ -161,6 +166,9 @@ async function readOperations(tx: Db, ids: number[]) {
         ORDER BY (frozen.definition->>'id' IS NOT DISTINCT FROM op.source_piece_operation_id::text) DESC
         LIMIT 1
       ) frozen ON true
+      LEFT JOIN public.workshop_operation_settings ow ON ow.of_operation_id = op.id
+      CROSS JOIN LATERAL (SELECT frozen.definition AS s) instruction
+      ${WORKSHOP_INSTRUCTION_VALUES}
       WHERE op.of_id = ANY($1::bigint[]) ORDER BY op.of_id,op.phase,op.id`,
     [ids],
   )).rows;
@@ -213,7 +221,10 @@ async function previewTx(tx: Db, pair: MachiningGroupPair) {
     base_machining_uncertain: result.baseMachiningUncertain,
     operations: result.operations,
   };
-  const expected_version = createHash("sha256").update(JSON.stringify([evidence, base, additional])).digest("hex");
+  // Corrections on the OF keep its original technical snapshot. Even when
+  // both dossiers were corrected identically, require a fresh preview.
+  const programs = operations.filter(op => op.active && op.available).map(machiningSignature);
+  const expected_version = createHash("sha256").update(JSON.stringify([evidence, base, additional, programs])).digest("hex");
   return { ...evidence, expected_version };
 }
 

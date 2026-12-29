@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { stationMayReadOfFiles, stationOfFiles } from "../domain/station-of-documents";
+import { roleHasGedCapability } from "../../ged/domain/ged-policy";
+import { stationMayReadOfFiles, stationOfFiles, stationMachineFilePath } from "../domain/station-of-documents";
 import { resolveIdentification } from "../../identification/identification.service";
 import { readOfDeliveryAffairs } from "../repository/of-document-commercial.repository";
 // Service du poste opérateur tablette (#159).
@@ -17,6 +18,8 @@ import { readOfDeliveryAffairs } from "../repository/of-document-commercial.repo
 
 import { HttpError } from "../../../utils/httpError";
 import pool from "../../../config/database";
+import { readWorkshopProgress } from "../repository/workshop-progress.repository";
+import { assertPairedDirectoryTablet, type AssignmentIdentity } from "./station-tablet-assignment";
 import { sharedDirectoryClient, validateSiteDirectoryToken } from "../../../shared-directory/site-runtime";
 import { normalizeStoredImagePath } from "../../../utils/imageStorage";
 import { findAssetIdsByStorageKeys } from "../../operational-media/repository/operational-media.repository";
@@ -115,7 +118,7 @@ type DirectoryClaims = {
 };
 
 /** Resolves only a Directory PIN-backed tablet into the legacy station registry. */
-export async function svcTabletContext(params: { claims: DirectoryClaims }): Promise<{ available: boolean; deviceCode?: string }> {
+export async function svcTabletContext(params: { claims: DirectoryClaims; lookupOnly?:boolean }): Promise<{ available: boolean; deviceCode?: string; home?: "CUTTING" | "WORKSHOP" }> {
   if (!sharedDirectoryClient()) return { available: false };
   let identity;
   try {
@@ -125,6 +128,12 @@ export async function svcTabletContext(params: { claims: DirectoryClaims }): Pro
     throw new HttpError(503, "DIRECTORY_UNAVAILABLE", "L’annuaire commun est momentanément indisponible.");
   }
   if (!identity.tablet_device_id) return { available: false };
+  if (params.lookupOnly) {
+    const assigned = await repoFindDeviceById(identity.tablet_device_id);
+    const expectedCode = "T"+identity.tablet_device_id.replace(/-/g,"").slice(0,31).toUpperCase();
+    return assigned?.status==="ACTIVE" && assigned.operator_home && assigned.public_code===expectedCode
+      ? {available:true,home:assigned.operator_home} : {available:false};
+  }
   const device = await repoEnsureDirectoryTabletDevice({
     directoryTabletDeviceId: identity.tablet_device_id,
     actorUserId: params.claims.id,
@@ -246,6 +255,7 @@ export async function svcBootstrap(params: {
           label: device.label,
           site: device.site,
           workshop_zone: device.workshop_zone,
+          operator_home: device.operator_home,
           assignment_mode: device.assignment_mode,
           status: device.status,
           auto_lock_seconds: device.auto_lock_seconds,
@@ -713,7 +723,8 @@ export async function svcWorklist(params: {
       has_active_execution_by_other:
         row.active_by_user_id !== null && row.active_by_user_id !== params.station.user.id,
       // Découpe : l'OF fournit son affectation, aucune machine à choisir sur le poste.
-      machine_matches: params.query.material_only || !row.machine_id || row.machine_id === params.station.machine_id,
+      machine_matches: params.query.material_only || !row.machine_id || row.machine_id === params.station.machine_id ||
+        (params.station.device_assignment_mode === "MOBILE" && !params.station.machine_id),
       machine_available: row.machine_is_available,
       has_technical_snapshot: row.has_technical_snapshot,
       has_plan_document: row.has_plan_document,
@@ -797,8 +808,15 @@ export async function svcWorklist(params: {
   );
 
   const offset = params.query.offset ?? 0;
-  const filtered = visible.slice(offset, offset + params.query.limit);
-  const recommended = filtered.find((item) => item.mine) ?? filtered.find((item) => item.readiness === "READY") ?? null;
+  const page = visible.slice(offset, offset + params.query.limit);
+  const progress=await readWorkshopProgress(pool,page.map(item=>item.of.id),"STATION");
+  const filtered=page.map(item=>{
+    const phase=progress.get(item.operation_id);
+    if (!phase) return {...item, reserved_lot_status:null};
+    return {...item, operation_target:phase.target, operation_remaining:phase.remaining,
+      operation_unit:phase.unit, reserved_lot_status:phase.reservedLotStatus ?? null};
+  });
+  const recommended = filtered.find((item) => item.mine) ?? filtered.find((item) => item.readiness === "READY" && !item.reserved_lot_status) ?? null;
 
   return {
     server_time: new Date().toISOString(),
@@ -806,6 +824,7 @@ export async function svcWorklist(params: {
     has_more: offset + filtered.length < visible.length,
     /** L'ordre est EXPLIQUÉ, jamais un score opaque. */
     ordering_explanation: WORKLIST_ORDERING_EXPLANATION,
+    can_return_bar: params.station.canReturnBar === true,
     recommended_operation_id: recommended?.operation_id ?? null,
     recommendation_reason: recommended?.readiness_headline ?? null,
     pending_entry_count: filtered.filter((item) => item.qty_pending_control > 0).length,
@@ -842,13 +861,24 @@ export async function svcScan(params: {
     labelOfId = result.entity.id
     code = result.entity.code
   }
-  const resolved = await repoResolveScan(code, params.body.material_only);
+  const fixed = params.station.device_assignment_mode === "FIXED";
+  if (fixed && !params.station.machine_id) {
+    throw new HttpError(409, "STATION_MACHINE_REQUIRED", "Faites vérifier la machine affectée à cette tablette.");
+  }
+  const resolved = fixed
+    ? await repoResolveScan(code, params.body.material_only, params.station.machine_id!)
+    : await repoResolveScan(code, params.body.material_only);
   if (!resolved || (labelOfId !== null && String(resolved.of_id) !== labelOfId)) {
     throw new HttpError(
       404,
       "STATION_SCAN_UNRESOLVED",
       "Code non reconnu. Vérifiez l'étiquette ou saisissez le numéro d'OF."
     );
+  }
+  if (resolved.choices?.length) {
+    if (params.body.choose_phase) return resolved;
+    throw new HttpError(409, "STATION_SCAN_PHASE_REQUIRED",
+      `Plusieurs phases pour ${resolved.of_numero}. Scannez le numéro suivi de / et du numéro de phase.`);
   }
   if (!resolved.operation_id) {
     throw new HttpError(
@@ -895,7 +925,11 @@ export async function svcDossier(params: {
 
   // --- Plan : le snapshot FIGÉ fait foi, jamais « la dernière version ». -----
   const planRows: Array<Record<string, unknown>> = r.plan_documents ?? [];
-  const ofFiles = stationMayReadOfFiles(params.station.user, params.jwtActor) &&
+  const sameOperator = params.station.canReadGed !== false && stationMayReadOfFiles(params.station.user, params.jwtActor);
+  const machineId = params.station.canReadMachineDocuments && params.station.user.id === params.jwtActor?.id &&
+    Number(core.of_id) === params.ofId && core.operation_id === params.operationId && core.machine_id === r.machine?.id
+    ? core.machine_id : null;
+  const ofFiles = sameOperator &&
     Number(core.of_id) === params.ofId && core.operation_id === params.operationId &&
     core.piece_technique_version_id && core.technical_snapshot_sha256
     ? stationOfFiles(raw.of_documents).filter(file => file.role !== "PLAN_CLIENT" ||
@@ -1048,6 +1082,7 @@ export async function svcDossier(params: {
           designation: core.operation_designation,
           status: core.operation_status,
           type_operation: core.operation_type ?? null,
+        ...(core.precut_units === true ? { precut_units: true } : {}),
           previous_good: core.previous_good == null ? null : Number(core.previous_good),
           notes: core.operation_notes,
           planned_hours: Number(core.temps_total_planned ?? 0) > 0 ? Number(core.temps_total_planned) : null,
@@ -1102,7 +1137,8 @@ export async function svcDossier(params: {
     },
 
     plan: {
-      document: planResolution.document
+      access_denied: !sameOperator && planRows.length > 0,
+      document: sameOperator && planResolution.document
         ? {
             id: planResolution.document.id,
             label: plans.get(planResolution.document.id)?.label ?? planResolution.document.label,
@@ -1119,7 +1155,11 @@ export async function svcDossier(params: {
           }
         : null,
       matches_snapshot: planResolution.matches_snapshot,
-      warning: planResolution.warning,
+      pending_review: !!(sameOperator && r.has_submitted_plan && !planResolution.document),
+      can_attach: !!(sameOperator && params.jwtActor && roleHasGedCapability(params.jwtActor.role, "upload")
+        && core.piece_technique_version_id && core.technical_snapshot_sha256 && !planResolution.document
+        && !r.has_submitted_plan && ["BROUILLON","PLANIFIE","EN_COURS","EN_PAUSE"].includes(core.statut)),
+      warning: !sameOperator && planRows.length ? null : planResolution.warning,
     },
 
     // The main viewer already shows the first approved client plan.
@@ -1144,6 +1184,10 @@ export async function svcDossier(params: {
             designation_2: i.designation_2,
             consignes: i.consignes,
             numero_programme: i.numero_programme,
+            programmes_complementaires: Array.isArray(i.programmes_complementaires)
+              ? i.programmes_complementaires.filter((code: unknown) =>
+                typeof code === "string" && code.trim().length > 0 && code.length <= 60).slice(0, 19)
+              : [],
             programme_ponctuel: i.programme_ponctuel,
             type_operation: i.type_operation,
             tp: i.tp,
@@ -1178,7 +1222,7 @@ export async function svcDossier(params: {
       // Le poste LIT la consommation : il ne la crée pas. Scanner un lot ici
       // n'engendre aucun mouvement de stock.
       notice:
-        "Le scan d'un lot depuis le poste ne crée aucun mouvement de stock. La consommation est déclarée par le module Stock.",
+        "Scannez pour identifier la matière. Le stock change lors de la confirmation du débit ou du prélèvement.",
     },
 
     quality: {
@@ -1235,7 +1279,8 @@ export async function svcDossier(params: {
       mime_type: d.mime_type,
       size_bytes: d.size_bytes ? Number(d.size_bytes) : null,
       sha256: d.sha256,
-      url: d.url,
+      url: null,
+      download_path: stationMachineFilePath(machineId,d),
     })),
 
     hierarchy: {
@@ -1266,9 +1311,9 @@ export async function svcDossier(params: {
     // Ce que le poste ne fera JAMAIS, affiché à l'opérateur pour qu'il ne
     // suppose pas d'effets invisibles.
     boundaries: [
-      "Aucune donnée de présence RH n'est créée par ce poste.",
-      "Aucun mouvement de stock n'est déclenché depuis cet écran.",
-      "Aucun programme n'est envoyé vers une commande numérique.",
+      "Le pointage de fabrication est distinct de la présence RH.",
+      "Le débit, le prélèvement et la mise en stock demandent une confirmation.",
+      "Les références des programmes CN sont consultables ici. Ce poste ne les transmet pas à la machine.",
     ],
   };
 }
@@ -1364,11 +1409,23 @@ export async function svcEnrollDevice(params: {
   });
 }
 
-export async function svcUpdateDevice(params: {
+export async function svcUpdateDevice(params: AssignmentIdentity & {
   actor: Actor;
   id: string;
   body: UpdateDeviceDTO;
 }): Promise<DeviceRow> {
+  const assignment=params.body.tablet_assignment;
+  if (assignment) {
+    await assertPairedDirectoryTablet(params.id,params);
+    return repoUpdateDevice({
+      id: params.id, actorUserId: params.actor.id, assignment,
+      patch:{
+        operator_home:assignment.home==="ERP"?null:assignment.home==="CUTTING"?"CUTTING":"WORKSHOP",
+        assignment_mode:assignment.home==="FIXED"?"FIXED":"MOBILE",
+        machine_id:assignment.machine_id,
+      },
+    });
+  }
   const patch: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(params.body)) {
     if (value !== undefined) patch[key] = value;
@@ -1397,6 +1454,7 @@ export async function svcRevokeDevice(params: {
 
 export async function svcListDevices(params: { query: ListDevicesQueryDTO }): Promise<DeviceRow[]> {
   return repoListDevices({
+    device_id:params.query.device_id,
     status: params.query.status,
     workshop_zone: params.query.workshop_zone,
     q: params.query.q,

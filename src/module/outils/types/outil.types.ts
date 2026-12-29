@@ -36,6 +36,8 @@ export type OutilListItem = {
   type_entree?: string | null
   nombre_dents?: number | null
   quantite_stock: number
+  quantite_reservee?: number
+  quantite_disponible?: number | null
   quantite_minimale: number
   inventory_required: boolean
 }
@@ -155,6 +157,7 @@ export type OutillageImportBatchSummary = {
 }
 
 export type OutilDetail = OutilListItem & {
+  purchasing: { offers: boolean; receipts: boolean; articleLinked: boolean }
   fournisseurs: OutilRelationOption[]
   fournisseur_ids?: Array<{ id: string; label: string }>
   revetements: OutilRelationOption[]

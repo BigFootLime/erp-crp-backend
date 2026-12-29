@@ -6,6 +6,8 @@ import type { AuditContext } from "./receptions.repository";
 import { processingEvent } from "./receipt-processing.repository";
 import { assertTreatmentReceiptDocuments } from "./receipt-subcontract-documents";
 import { subcontractReturnOrderLineSql } from "./treatment-receipt-access";
+import { returnAlreadyRegistered } from "../../subcontract/subcontract-return-receipt";
+import { pinnedCrpSubcontractSql } from "../../subcontract/subcontract-issue-scope";
 import { assertSubcontractReturnVerified } from "../../subcontract/subcontract-return-proof.repository";
 type Queryable = Pick<PoolClient, "query">;
 // Same stable ordering as the operator controls and the return transfer.
@@ -20,6 +22,7 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
       lot_id: string | null;
       line_id: string | null;
       supplier_material: boolean;
+      crp_material: boolean;
       has_dispatch: boolean;
       order_id: string | null;
       order_code: string | null;
@@ -28,6 +31,7 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
       supplier_accepted: boolean;
     }>(
       `SELECT ${subcontractReturnOrderLineSql("cl")} AS tracked_return,l.lot_id::text,cl.id::text AS line_id,co.id::text AS order_id,co.code AS order_code,
+       ${pinnedCrpSubcontractSql("cl.id","op.id")} AS crp_material,
        origin.of_id::int AS canonical_of_id,op.phase::int AS canonical_phase,
        EXISTS(SELECT 1 FROM public.subcontract_work_packages p
          JOIN public.subcontract_work_package_ledger e ON e.package_id=p.id AND e.event_type='ISSUE'
@@ -46,7 +50,7 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
   if (!context?.tracked_return) return null;
   const order = context.order_id ? { orderId: context.order_id } : {};
   if (context.supplier_material) return {...order,required:true,linked:context.supplier_accepted,
-    supplierMaterial:true as const,links:[],options:[],returns:[]};
+    supplierMaterial:true as const,crpMaterial:undefined,links:[],options:[],returns:[]};
   const links = (
     await tx.query(
       `SELECT b.id::text,b.package_id::text,b.return_event_id::text,b.issue_event_id::text,b.quantity::float8,
@@ -98,8 +102,9 @@ export async function readReceiptSubcontract(tx: Queryable, lineId: string) {
     WHERE p.supplier_order_line_id=$1::uuid AND e.event_type='RETURN' ORDER BY e.created_at,e.id`,
       [context.line_id],
     )
-  ).rows.filter((event) => event.available > 0);
+  ).rows.filter((event) => event.available > 0 && event.lot_id === context.lot_id);
   return { ...order, required: true, linked: links.length > 0, links, options, returns, supplierMaterial:undefined,
+    ...(context.crp_material ? {crpMaterial:true as const} : {}),
     ...(!context.has_dispatch && !links.length ? { missingDispatch: {
       orderCode: context.order_code, ofId: context.canonical_of_id, phase: context.canonical_phase,
     } } : {}) };
@@ -223,6 +228,10 @@ export async function bindReceiptSubcontractTx(tx: PoolClient, receptionId: stri
         );
       }
       for (const [packageId, qty] of grouped) {
+        // A prior physical return must be reconciled, even when the remaining
+        // dispatch is large enough to accept the same pieces a second time.
+        if (!body.returnEventId && context.returns.some((event) => event.package_id === packageId))
+          throw returnAlreadyRegistered();
         const existing = body.returnEventId
           ? context.returns.find(
               (event) =>

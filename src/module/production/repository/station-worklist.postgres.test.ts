@@ -43,6 +43,7 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
         technical_snapshot jsonb DEFAULT '{}', technical_snapshot_sha256 text, piece_technique_version_id uuid,
         technical_readiness text, preparation_rules_version int DEFAULT 2
       );
+      CREATE TABLE plan_of_actions(of_id bigint, target_id uuid, message text, decision text);
       CREATE TABLE production_consolidation_allocations(source_of_id bigint, state text);
       CREATE TABLE of_revisions(id uuid PRIMARY KEY, statut text);
       CREATE TABLE pieces_techniques_operations(id uuid PRIMARY KEY, type_operation text);
@@ -66,11 +67,11 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
       CREATE TABLE production_operation_quantities(operation_id uuid PRIMARY KEY, good numeric, scrap numeric, rework numeric, pending numeric);
       CREATE TABLE quality_control_plan(status text, trigger_type text, piece_version_id uuid, piece_technique_id uuid);
       CREATE TABLE quality_control(of_id bigint, trigger_type text, verdict text, verdict_computed text);
-      CREATE TABLE ged_documents(id uuid PRIMARY KEY, title text);
+      CREATE TABLE ged_documents(id uuid PRIMARY KEY, title text, archived_at timestamptz, class_key text);
       CREATE TABLE ged_blobs(id uuid PRIMARY KEY, mime_type text, size_bytes bigint, sha256 text);
-      CREATE TABLE ged_upload_sessions(id uuid PRIMARY KEY, scan_status text, quarantine_status text);
+      CREATE TABLE ged_upload_sessions(id uuid PRIMARY KEY, scan_status text, quarantine_status text, document_id uuid, sha256 text, mime_type text, size_bytes bigint);
       CREATE TABLE ged_document_versions(id uuid PRIMARY KEY, document_id uuid, original_name text, blob_id uuid,
-        upload_session_id uuid, status text);
+        upload_session_id uuid, status text, version_number int);
       CREATE TABLE ged_document_links(document_id uuid, entity_type text, entity_id text, link_role text);
       GRANT USAGE ON SCHEMA public TO cerp_app;
       GRANT SELECT ON ALL TABLES IN SCHEMA public TO cerp_app;
@@ -125,6 +126,22 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
         [id,sourceHash,validation==="invalidated"?new Date():null]);
     }
   }
+
+  it("écarte la découpe R00 obsolète et la phase déjà terminée de R01, sans bloquer la suite", async () => {
+    await seed(911, { status: "EN_COURS", secondOperation: true });
+    await owner.query("UPDATE of_operations SET status='DONE' WHERE of_id=911 AND phase=10");
+    await owner.query(`INSERT INTO of_operations(id,of_id,phase,designation,revision_id,machine_id)
+      VALUES($1,911,10,'Découpe R00',$2,$3)`, [randomUUID(), priorRevision, machine]);
+    try {
+      const filters = { machineId:null, workshopZone:null, q:"911", machineOnly:false, materialOnly:false, includeBlocked:true };
+      const rows = await repoWorklist(filters);
+      expect(rows.map(row => row.phase)).toEqual([20]);
+      expect(rows[0].has_pending_predecessor).toBe(false);
+      expect(await repoResolveScan("911/10", false)).toMatchObject({operation_id:null});
+    } finally {
+      await owner.query("UPDATE ordres_fabrication SET statut='ANNULE' WHERE id=911");
+    }
+  });
 
   it("retrouve par liste et scan une découpe terminée sans déclaration",async()=>{
     await seed(910,{status:"EN_COURS",secondOperation:true});
@@ -206,6 +223,12 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
     const filters = {machineId:null,workshopZone:"USINAGE",q:"16",machineOnly:false,materialOnly:true,includeBlocked:true,limit:1};
     const rows = await repoWorklist(filters);
     expect(rows).toMatchObject([{of_id:16, of_numero:"OF-ATELIER-A",phase:10}]);
+    expect(await repoResolveScan("16")).toMatchObject({
+      of_id: 16, operation_id: null, phase: null,
+      choices: [{ phase: 10, designation: "Découpe" }, { phase: 20, designation: "Usinage" }],
+    });
+    expect(await repoResolveScan("16", false, otherMachine)).toMatchObject({ phase: 10 });
+    expect(await repoResolveScan("16", false, machine)).toMatchObject({ operation_id: null });
     expect(await repoResolveScan("16/10",true)).toMatchObject({of_id:16,phase:10,operation_id:rows[0].operation_id});
     expect(await repoResolveScan("16/30",true)).toMatchObject({of_id:16,phase:null,operation_id:null});
     expect(await repoResolveScan("OF-ATELIER-A/20",true)).toMatchObject({of_id:16,operation_id:null});
@@ -237,12 +260,12 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
     async function addFile(entity:string,parent:string,role:string) {
       const [id,version,blob,scan]=[randomUUID(),randomUUID(),randomUUID(),randomUUID()];
       const sha256=entity==="OF"?"a".repeat(64):"b".repeat(64);
-      await owner.query("INSERT INTO ged_documents VALUES($1,'Essai')",[id]);
+      await owner.query("INSERT INTO ged_documents VALUES($1,'Essai',NULL,'PLAN_CLIENT')",[id]);
       await owner.query("INSERT INTO ged_blobs VALUES($1,'application/pdf',10,$2)",[blob,sha256]);
-      await owner.query("INSERT INTO ged_upload_sessions VALUES($1,'clean','released')",[scan]);
-      await owner.query("INSERT INTO ged_document_versions VALUES($1,$2,'test.pdf',$3,$4,'APPLICABLE')",[version,id,blob,scan]);
+      await owner.query("INSERT INTO ged_upload_sessions VALUES($1,'clean','released',$2,$3,'application/pdf',10)",[scan,id,sha256]);
+      await owner.query("INSERT INTO ged_document_versions VALUES($1,$2,'test.pdf',$3,$4,'APPLICABLE',1)",[version,id,blob,scan]);
       await owner.query("INSERT INTO ged_document_links VALUES($1,$2,$3,$4)",[id,entity,parent,role]);
-      return {id,version_id:version,role:"PLAN_CLIENT",link_role:role,sha256};
+      return {id,version_id:version,role:"PLAN_CLIENT",link_role:role,sha256,version_number:1,mime_type:"application/pdf"};
     }
     const pt=await addFile("PIECE_TECHNIQUE_VERSION",technicalVersion,"PLAN_CLIENT");
     const plan=await addFile("OF",String(first),"DOSSIER_OF");
@@ -261,5 +284,21 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
     expect(await read(first)).toEqual([{id:plan.version_id}]);
     await owner.query("UPDATE ged_document_links SET entity_id=$1 WHERE document_id=$2",[String(second),plan.id]);
     expect(await read(first)).toEqual([]);
+
+    // Même fichier figé, anciens rôles toujours admis par le dossier technique.
+    for (const role of ["PLAN","TECHNICAL_DRAWING"]) {
+      await owner.query("UPDATE ged_document_links SET link_role=$1 WHERE document_id=$2",[role,pt.id]);
+      await owner.query("UPDATE ordres_fabrication SET technical_snapshot=$1::jsonb WHERE id=$2",
+        [JSON.stringify({documents:[{...pt,role,link_role:role}]}),second]);
+      expect(await read(second)).toEqual([{id:pt.version_id}]);
+    }
+    await owner.query("UPDATE ged_documents SET class_key='FICHE_REGLAGE' WHERE id=$1",[pt.id]);
+    expect(await read(second)).toEqual([]);
+    await owner.query("UPDATE ged_documents SET class_key='PLAN_CLIENT' WHERE id=$1",[pt.id]);
+    await owner.query("UPDATE ged_upload_sessions SET scan_status='pending' WHERE document_id=$1",[pt.id]);
+    expect(await read(second)).toEqual([]);
+    await owner.query("UPDATE ged_upload_sessions SET scan_status='clean' WHERE document_id=$1",[pt.id]);
+    await owner.query("UPDATE ged_document_links SET entity_id=$1 WHERE document_id=$2",[randomUUID(),pt.id]);
+    expect(await read(second)).toEqual([]);
   });
 });

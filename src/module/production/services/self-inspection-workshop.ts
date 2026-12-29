@@ -69,7 +69,7 @@ export async function renderSelfInspectionWorkshop(snapshot: SelfInspectionSnaps
         ...(snapshot.layout_version === 'MD07-E' ? [{ label: "Numéro d’OF", value: snapshot.of.numero, prominent: true }] : []),
         { label: "Code client", value: identity?.client_code ?? null },
         { label: "Affaire de livraison", value: identity?.affairs.join("\n") || (identity?.scope === "INTERNAL" ? "Fabrication interne" : identity?.scope === "ASSEMBLY" ? "Sous-pièce de montage" : null) },
-        { label: "Quantité lancée", value: `${quantity(snapshot.of.quantite_lancee)} pièces`, prominent: true },
+        { label: "Quantité lancée", value: `${quantity(snapshot.of.quantite_lancee)} ${snapshot.of.quantite_lancee === 1 ? "pièce" : "pièces"}`, prominent: true },
         { label: "Indice", value: snapshot.version.indice_externe_original ?? snapshot.version.indice, prominent: true },
         ...(snapshot.layout_version === 'MD07-E' ? [
           { label: "Version du plan", value: snapshot.version.plan_version ?? null },

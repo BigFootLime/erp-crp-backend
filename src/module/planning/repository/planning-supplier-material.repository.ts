@@ -8,7 +8,8 @@ export async function readSupplierMaterialOrdersTx(tx: Pick<PoolClient,"query">,
       purchase.fournisseur_id::text AS "supplierId", COALESCE(supplier.nom,supplier.raison_sociale) AS "supplierName",
       GREATEST(0,line.quantite-COALESCE(line.qty_annulee,0))::float8 AS planned,
       purchase.date_envoi::text AS "sentAt",
-      COALESCE(line.date_promesse,purchase.date_promesse)::text AS "promisedDate", line.delai_jours AS "leadDays"
+      COALESCE(line.date_promesse,purchase.date_promesse)::text AS "promisedDate", line.delai_jours AS "leadDays",
+      CASE WHEN origin.preparation_snapshot->>'leadBasis'='CALENDAR' THEN 'CALENDAR' ELSE 'WORKING' END AS "leadBasis"
     FROM public.subcontract_purchase_origins origin
     JOIN public.commande_fournisseur_ligne line ON line.id=origin.line_id
     JOIN public.commande_fournisseur purchase ON purchase.id=line.commande_id
@@ -28,7 +29,8 @@ export async function readAcknowledgedServicesTx(tx: Pick<PoolClient,"query">, o
       purchase.fournisseur_id::text AS "supplierId", COALESCE(supplier.nom,supplier.raison_sociale) AS "supplierName",
       (line.quantite-COALESCE(line.qty_annulee,0)-COALESCE(work.qty_planned,0))::float8 AS planned,
       purchase.date_envoi::text AS "sentAt",
-      COALESCE(line.date_promesse,purchase.date_promesse)::text AS "promisedDate", line.delai_jours AS "leadDays"
+      COALESCE(line.date_promesse,purchase.date_promesse)::text AS "promisedDate", line.delai_jours AS "leadDays",
+      CASE WHEN origin.preparation_snapshot->>'leadBasis'='CALENDAR' THEN 'CALENDAR' ELSE 'WORKING' END AS "leadBasis"
     FROM public.subcontract_purchase_origins origin
     JOIN public.commande_fournisseur_ligne line ON line.id=origin.line_id AND line.of_id=origin.of_id
     JOIN public.commande_fournisseur purchase ON purchase.id=line.commande_id

@@ -4,8 +4,9 @@ import type { MarginCalculationInput, MarginScopeType } from "../domain/margin-e
 export type QuoteCaptureKind = "ISSUED" | "RECORDED_SENT";
 
 export async function readQuoteMarginSnapshot(db: Pick<PoolClient, "query">, scopeType: MarginScopeType, scopeRef: string) {
-  const result = await db.query<{ input_snapshot: MarginCalculationInput; capture_kind: QuoteCaptureKind; captured_at: string }>(`
-    SELECT input_snapshot,capture_kind,captured_at::text FROM public.quote_margin_source_snapshots
+  const result = await db.query<{ input_snapshot: MarginCalculationInput; capture_kind: QuoteCaptureKind; captured_at: string; captured_day: string }>(`
+    SELECT input_snapshot,capture_kind,captured_at::text,
+      (captured_at AT TIME ZONE 'Europe/Paris')::date::text AS captured_day FROM public.quote_margin_source_snapshots
     WHERE scope_type=$1 AND scope_ref=$2`, [scopeType, scopeRef]);
   return result.rows[0] ?? null;
 }

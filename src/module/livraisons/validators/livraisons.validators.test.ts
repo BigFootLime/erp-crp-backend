@@ -3,6 +3,12 @@ import { describe, expect, it } from "vitest"
 import { preparationCartQuerySchema } from "./livraisons.validators"
 
 describe("preparationCartQuerySchema", () => {
+  it("n’ajoute les unités qu’aux paniers qui les demandent", () => {
+    expect(preparationCartQuerySchema.parse({}).include_units).toBeUndefined()
+    expect(preparationCartQuerySchema.parse({include_units:"true"}).include_units).toBe(true)
+    expect(preparationCartQuerySchema.parse({include_units:"false"}).include_units).toBe(false)
+    expect(preparationCartQuerySchema.safeParse({include_units:"invalid"}).success).toBe(false)
+  })
   it("accepte les filtres de l'atelier BL", () => {
     expect(
       preparationCartQuerySchema.parse({

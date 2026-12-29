@@ -1,3 +1,4 @@
+import { readOrderRows } from './of-scoped-rows.repository';
 import {createHash} from "node:crypto";
 import type {PoolClient} from "pg";
 import pool from "../../../config/database";
@@ -23,29 +24,60 @@ async function dossierWorkflow(tx: DossierDb, id: number) {
   )).rows[0]?.assembly === true;
   return { material, assembly };
 }
-export async function readOfDossierTx(tx:DossierDb,id:number) {
-  const row=(await tx.query(`SELECT o.id::bigint::int,o.statut::text AS status,o.technical_readiness,o.technical_snapshot_sha256,
+async function readDossierFactsTx(tx: DossierDb, ids: readonly number[]) {
+  const rowsByOrder = await readOrderRows(tx, ids, id => `SELECT o.id::bigint::int,o.statut::text AS status,o.technical_readiness,o.technical_snapshot_sha256,
     o.piece_technique_version_id::text,o.quantite_lancee::float8,o.updated_at::text,o.numero,
     ${assemblySnapshotSql("o")} AS assembly_dossier,
     CASE WHEN cc.order_type='INTERNE' THEN NULL ELSE cl.delai_client::text END AS customer_due,
     CASE WHEN cc.order_type='INTERNE' THEN COALESCE(cl.delai_interne,cl.delai_client)::text ELSE cl.delai_interne::text END AS internal_due,o.date_lancement_reelle::text,o.date_fin_reelle::text,o.preparation_rules_version
     FROM public.ordres_fabrication o LEFT JOIN public.commande_client cc ON cc.id=o.commande_id
-    LEFT JOIN public.commande_ligne cl ON cl.id=o.commande_ligne_id WHERE o.id=$1`,[id])).rows[0];
-  if(!row) throw new HttpError(404,"OF_NOT_FOUND","Ordre de fabrication introuvable.");
-  const operations=(await tx.query<DossierOperation>(`SELECT p.id::text,p.phase,p.designation AS label,p.status::text,
+    LEFT JOIN public.commande_ligne cl ON cl.id=o.commande_ligne_id WHERE o.id=${id}`);
+  const operationsByOrder = await readOrderRows<DossierOperation>(tx, ids, id => `SELECT p.id::text,p.phase,p.designation AS label,p.status::text,
     p.tp::float8 AS setup,p.tf_unit::float8 AS unit,p.qte::float8 AS base,p.coef::float8 AS coefficient,
     (e.count>0 OR ext.committed_start IS NOT NULL) AS planned,
     COALESCE(e.start_ts,ext.committed_start)::text AS start,COALESCE(e.end_ts,ext.committed_end)::text AS end,
     COALESCE(e.resource,CASE WHEN ext.committed_start IS NOT NULL THEN 'Sous-traitant' END) AS resource
     FROM public.of_operations p
     ${COMMITTED_OPERATION_JOINS}
-    WHERE p.of_id=$1 AND(p.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=p.revision_id AND r.statut='ACTIVE'))
-    ORDER BY p.phase,p.id`,[id])).rows;
-  const validation=(await tx.query(`SELECT id::text,source_hash,decided_at::text,decided_by,invalidated_at::text,invalidation_reason
-    FROM public.of_dossier_validations WHERE of_id=$1 ORDER BY (invalidated_at IS NULL) DESC,decided_at DESC,id DESC LIMIT 1`,[id])).rows[0]??null;
-  const facts:DossierFacts={id,status:row.status,technicalReadiness:row.technical_readiness,technicalHash:row.technical_snapshot_sha256,
-    revision:row.piece_technique_version_id,quantity:row.quantite_lancee,operations};
-  const dossier=evaluateDossier(facts,validation);
+    WHERE p.of_id=${id} AND(p.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=p.revision_id AND r.statut='ACTIVE'))
+    ORDER BY p.phase,p.id`);
+  const validationsByOrder = await readOrderRows<{
+    id: string; source_hash: string; decided_at: string; decided_by: string;
+    invalidated_at: string | null; invalidation_reason: string | null;
+  }>(tx, ids, id => `SELECT id::text,source_hash,decided_at::text,decided_by,invalidated_at::text,invalidation_reason
+    FROM public.of_dossier_validations WHERE of_id=${id} ORDER BY (invalidated_at IS NULL) DESC,decided_at DESC,id DESC LIMIT 1`);
+  return (id: number) => {
+    const row = rowsByOrder(id)[0];
+    if (!row) throw new HttpError(404, "OF_NOT_FOUND", "Ordre de fabrication introuvable.");
+    const operations = operationsByOrder(id);
+    const validation = validationsByOrder(id)[0] ?? null;
+    const facts:DossierFacts={id,status:row.status,technicalReadiness:row.technical_readiness,technicalHash:row.technical_snapshot_sha256,
+      revision:row.piece_technique_version_id,quantity:row.quantite_lancee,operations};
+    const dossier=evaluateDossier(facts,validation);
+    const version=createHash("sha256").update(JSON.stringify([row.updated_at,dossier.sourceHash,operations.map(o=>[o.id,o.start,o.end,o.status]),validation])).digest("hex");
+    return {row,operations,validation,dossier,version};
+  };
+}
+
+// Same technical checks and version as the full dossier. Forecast, replenishment
+// dates and preparation warnings are display data, outside the material contract.
+export async function readMaterialDossiersTx(tx: DossierDb, ids: readonly number[]) {
+  const facts = await readDossierFactsTx(tx, ids);
+  return (id: number) => {
+    const { row, operations, dossier, version, validation } = facts(id);
+    return { number:row.numero, quantity:row.quantite_lancee, executionStatus:row.status,
+      status:dossier.status, operations, version,
+      // Exclude the generic touch timestamp: a new segment on the next
+      // machine also touches the OF, even when the saw's inputs are unchanged.
+      debitFacts: { id, number:row.numero, execution:row.status, readiness:row.technical_readiness,
+        definition:dossier.sourceHash, status:dossier.status, validation, rules:row.preparation_rules_version,
+        due:row.customer_due, internalDue:row.internal_due, launch:row.date_lancement_reelle, end:row.date_fin_reelle },
+    };
+  };
+}
+
+export async function readOfDossierTx(tx:DossierDb,id:number) {
+  const { row, operations, validation, dossier, version } = (await readDossierFactsTx(tx, [id]))(id);
   const ends=operations.flatMap(o=>o.end?[o.end]:[]).sort((a,b)=>Date.parse(a)-Date.parse(b));
   const starts=operations.flatMap(o=>o.start?[o.start]:[]).sort((a,b)=>Date.parse(a)-Date.parse(b));
   const forecast=(await tx.query<{end:string|null;issues:string[]}>(`SELECT CASE WHEN count(*) FILTER(WHERE p.status::text<>'DONE' AND t.forecast_end IS NULL)=0 THEN max(t.forecast_end)::text ELSE NULL END AS end,
@@ -56,7 +88,6 @@ export async function readOfDossierTx(tx:DossierDb,id:number) {
   // Read it on the same snapshot; committed slots and dossier fingerprint stay intact.
   const replenishmentTarget=(await readReplenishmentPlanningTargets(tx,[id])).get(id);
   const internalDue=replenishmentTarget ? earliestReplenishmentTarget(row.internal_due,replenishmentTarget) : row.internal_due;
-  const version=createHash("sha256").update(JSON.stringify([row.updated_at,dossier.sourceHash,operations.map(o=>[o.id,o.start,o.end,o.status]),validation])).digest("hex");
   const warnings = row.preparation_rules_version == null ? [] : (await evaluateOfPreparation(tx,id)).warnings;
   return {enabled:true,assemblyDossier:row.assembly_dossier===true,ofId:id,number:row.numero,version,executionStatus:row.status,technicalReadiness:row.technical_readiness,
     quantity:row.quantite_lancee,...dossier,warnings,validation,operations,forecastState:await readForecastState(tx),forecastIssues:forecast?.issues??[],

@@ -1,3 +1,4 @@
+import { compatibleSubcontractVersionsSql } from "../../subcontract/subcontract-version.sql";
 import type { PoolClient } from 'pg';
 import { HttpError } from '../../../utils/httpError';
 import { bindIssuedFinishPurchaseTx, syncOperationFinishTitleTx } from '../../surface-finish/repository/surface-finish-purchase-link.repository';
@@ -83,9 +84,10 @@ export async function linkPurchaseOperationTx(tx:Db,input:{pieceId:string;lineId
        FROM public.articles a
        JOIN public.article_category_link c ON c.article_id=a.id AND c.category_code='sous_traitance'
        JOIN public.article_subcontract_definition d ON d.article_id=a.id AND d.piece_technique_id=$2::uuid
-       WHERE a.id=$1::uuid AND a.article_category='achat' AND a.is_active`,
-  [purchase.article_id,...(material?[]:[input.pieceId])])).rows[0];
- if(!article)throw new HttpError(422,'PURCHASE_ARTICLE_INCOMPATIBLE','Cet article ne correspond pas au besoin ou à cette pièce technique.');
+       WHERE a.id=$1::uuid AND a.article_category='achat' AND a.is_active
+         AND d.piece_technique_version_id IN (${compatibleSubcontractVersionsSql("$3")})`,
+  [purchase.article_id,...(material?[]:[input.pieceId]),...(material||treatment?[]:[purchase.piece_technique_version_id])])).rows[0];
+ if(!article)throw new HttpError(422,'PURCHASE_ARTICLE_INCOMPATIBLE','Choisissez un article compatible avec le besoin, la pièce et le plan de ce dossier.');
  if(treatment&&Number((await tx.query(`SELECT count(*) AS count FROM public.pieces_techniques_achats WHERE gamme_operation_id=$1::uuid AND type_achat='TRAITEMENT' AND id<>$2::uuid`,[operation.id,input.lineId])).rows[0].count)>=2)throw new HttpError(422,'OPERATION_FINISH_LIMIT_REACHED','Deux procédés spéciaux au maximum sur une opération.');
  if(input.preparationOf) await selectPurchaseGammeForOfTx(tx,input.preparationOf,purchase.piece_technique_version_id,operation.gamme_id,operation.source_gamme_id,input.actorId);
  const moved=Boolean(purchase.gamme_operation_id&&purchase.gamme_operation_id!==operation.id);

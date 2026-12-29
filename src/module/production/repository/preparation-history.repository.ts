@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { programmingPreparationCurrent, type ProgrammingPreparation } from "../domain/operation-programming";
+import { programmingPreparationCurrent, programmingSourceHash, type ProgrammingPreparation } from "../domain/operation-programming";
 import { sourceHash, type PreparationDecisions } from "../domain/preparation-rules";
 import type { PreparationOrder } from "./production-preparation.repository";
 
@@ -25,7 +25,7 @@ const OPERATION_METADATA = new Set(["id", "gamme_id", "created_at", "created_by"
 // A copy of a gamme keeps the operation's lineage. Ignore only row identity
 // and audit metadata when comparing its manufacturing definition.
 function operationDefinition(operation: Operation) {
-  return sourceHash(Object.fromEntries(Object.entries(operation).filter(([key]) => !OPERATION_METADATA.has(key))));
+  return programmingSourceHash(Object.fromEntries(Object.entries(operation).filter(([key]) => !OPERATION_METADATA.has(key))));
 }
 
 export async function inheritOperationProgramming(
@@ -53,7 +53,7 @@ export async function inheritOperationProgramming(
     const choice = previous.programming[prior.id];
     inherited[op.id] = {
       ...choice,
-      operation_hash: sourceHash(op),
+      operation_hash: programmingSourceHash(op),
       inherited_from_of_id: choice.inherited_from_of_id ?? previous.id,
     };
   }

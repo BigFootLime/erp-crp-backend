@@ -72,7 +72,7 @@ export async function readFinalShipmentBlockers(tx: Queryable, deliveryId: strin
     if (remaining.rows.length) {
       for (const of of remaining.rows) if (!blockers.some(item=>item.of_id===of.id)) {
         blockers.push({code:"PRODUCTION_NOT_COMPLETE",of_id:of.id,
-          message:`Ce départ solde la commande. Terminez l’OF ${of.numero} avant de confirmer l’expédition.`});
+          message:`Ce départ solde la commande. Terminez ${of.numero} avant de confirmer l’expédition.`});
       }
       continue;
     }

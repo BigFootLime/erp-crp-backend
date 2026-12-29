@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { cleanReportText, type ErrorReport } from "../validators/notifications.validators";
 import { listDepositImpacts } from "../../demand-pilot/repository/notification-impact.repository";
 import { roleHasPlanningCapability } from "../../planning/domain/planning-rbac";
 import { logger } from "../../../shared/observability/logger";
@@ -11,6 +13,9 @@ import { resolveAccessProfile } from "../../access-control/services/access-contr
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import {
   repoListAppNotifications,
+  repoPrepareErrorReport,
+  repoCreateAppNotifications,
+  REPORT_KIND,
   repoMarkAllAppNotificationsRead,
   repoMarkAppNotificationRead,
   repoEscalateNotification,
@@ -206,5 +211,39 @@ export async function svcEscalateAppNotification(params: {
       });
     }
     return updated!;
+  });
+}
+
+export async function svcSendErrorReport(report: ErrorReport, audit: AccessAuditContext) {
+  const author = audit.user_id;
+  if (!author) throw new HttpError(401, "UNAUTHORIZED", "Reconnectez-vous avant l’envoi.");
+  const key = "report:" + author + ":" + report.reportId;
+  const fingerprint = createHash("sha256").update(JSON.stringify(report)).digest("hex");
+  return withNotificationTransaction(async tx => {
+    const { reporter, replay, recent, admins } = await repoPrepareErrorReport(tx, author, key);
+    if (!reporter) throw new HttpError(403, "REPORT_ACCOUNT", "Compte inactif. Reconnectez-vous.");
+    if (replay) {
+      if (replay !== fingerprint) throw new HttpError(409, "REPORT_CHANGED", "Ce signalement a déjà été envoyé avec un autre contenu.");
+      return { reportId: report.reportId, replayed: true };
+    }
+    if (recent >= 10) throw new HttpError(429, "REPORT_LIMIT", "Plusieurs signalements viennent de partir. Réessayez dans dix minutes.");
+    if (!admins.length) throw new HttpError(503, "REPORT_NO_RECIPIENT", "Aucun administrateur disponible. Réessayez plus tard.");
+    const plan = report.kind === "MISSING_PLAN";
+    const title = (plan ? "Plan demandé" : "Erreur signalée") + " · " + report.module;
+    const where = [report.screen, report.tab, report.ofNumber, report.phase == null ? null : "Phase " + report.phase].filter(Boolean).join(" · ");
+    const name = cleanReportText(reporter.username);
+    const message = [where, report.message, [name && !name.includes("[") ? name : "Compte " + author, report.build].filter(Boolean).join(" · ")].join("\n");
+    const result = await repoCreateAppNotifications({
+      tx, user_ids:admins, kind:REPORT_KIND, title, message, severity:"warning", dedupe_key:key,
+      entity_type:"ERP_REPORTER", entity_id:author,
+      // Never forward a user-supplied link to a privileged recipient.
+      action_url:report.ofId ? "/production/of/" + report.ofId + (plan ? "?tab=documents" : "") : null,
+      action_label:report.ofId ? (plan ? "Voir les documents" : "Ouvrir l’OF") : null,
+      module_key:report.ofId ? "production" : null, payload:{reportId:report.reportId, fingerprint},
+    });
+    if (result.length !== admins.length) throw new HttpError(409, "REPORT_CONFLICT", "Envoi interrompu. Réessayez le même signalement.");
+    await auditNotificationState(tx, { ...audit, path:"/notifications/reports" }, "ERP_REPORT_SENT", result[0].id,
+      { report_id:report.reportId, kind:report.kind, recipients:result.length });
+    return { reportId:report.reportId, replayed:false };
   });
 }

@@ -1,5 +1,26 @@
 # Database Patches
 
+## MES et préparation technique · 3.0.10
+
+Les dix fichiers suivants s’appliquent après `20261228_legacy_assembly_component_requirements.sql`, livré en 3.0.9. Utiliser le lanceur et le registre de chaque base. Les contrôles `support/*.preflight.sql` et `support/*.verify.sql` accompagnent chaque migration. Ne jamais modifier les empreintes des scripts appliqués.
+
+| Scripts | Effet et points à contrôler |
+| --- | --- |
+| `20261228_material_bar_numbers` | Séries matière et compteur par lot physique. Reprise des anciennes barres en conservant les identifiants, les liens, le numéro du lot et les références d’origine. Contrôler les collisions, les préfixes, les barres sorties, les numéros déjà attribués, les compteurs et les index. La reprise sérialise les écritures de stock. |
+| `20261228_material_dimensions_mm` | Conversion de dix colonnes d’articles matière en numérique, en une réécriture de table. Contrôler le volume et l’espace disponible pour le tas, les index et le journal. Prévoir un créneau sans écriture sur ce périmètre. Trois décimales au plus, sans arrondi silencieux. |
+| `20261228_tablet_operator_home` | Affectation facultative de l’accueil sur une tablette appairée. NULL conserve le parcours existant. |
+| `20261228_technical_preparation`, `20261228_technical_preparation_check`, `20261228_technical_preparation_finish` | Préparation de gamme, rendement, article sous-traité et consignes de finition. Contraintes validées séparément. Préserver les données historiques et les versions émises. |
+| `20261228_workbench_study_time` | Part d’étude des heures déjà planifiées. Les anciennes tâches conservent une ventilation inconnue. |
+| `20261228_workshop_rate_precision`, `20261228_workshop_rate_precision_check` | Les taux de phase conservent jusqu’à quatre décimales. Verrou exclusif sur la modification de métadonnées, validation des valeurs dans une seconde transaction. |
+| `20261229_tool_movement_context` | Contexte du mouvement d’outil, sans dupliquer les quantités. Ne pas importer le catalogue réservé à Test. |
+
+Avant chaque cible, relever les écarts du registre, les volumes, les sessions longues, les verrous et le point de reprise de la base et des documents. Contrôler les dix empreintes sur le commit livré, le résultat de chaque vérification et le registre après exécution. Sur expiration du délai de verrou ou de traitement, ne pas forcer de session ni augmenter aveuglément le délai. Identifier la contention et reprendre par le lanceur depuis la dernière transaction enregistrée.
+
+Pour le retour arrière, garder les versions 3.0.9 et les sauvegardes hors dépôt. Les clients précédents ignorent les champs optionnels. Les modifications de précision et les nouveaux suffixes de barre imposent en revanche de contrôler les lecteurs précédents avant tout retour applicatif. Une fois des mesures fractionnaires ou des écritures de stock créées, interdire les conversions destructrices et la renumérotation. En cas d’incompatibilité, suspendre les écritures, conserver le journal des transactions intervenues et privilégier une correction compatible. Une restauration coordonnée depuis le point vérifié doit traiter le risque de perte de ces écritures et les fichiers associés selon le runbook SOL-06.
+
+Les numéros de BL et de réception fournisseur utilisent l’année de création en Europe/Paris et les deux séquences existantes, sans remise à zéro annuelle. Garder les références antérieures en lecture. La configuration exceptionnelle de reprise commerciale ne doit être activée que dans son parcours dédié. La livraison MES ne l’active pas et ne change aucun compteur fiscal.
+
+
 ## Besoins composants des anciens OF de montage
 
 Appliquer `20261228_legacy_assembly_component_requirements.sql` avec le lanceur de livraison, sur sauvegardes restaurables. Le script reprend les commandes fermes fabriquées à la commande dont le lot de génération est dépourvu de besoins. Chaque ligne de la nomenclature figée doit correspondre à un sous-OF du même arbre avec le même article fabriqué, la version figée et la quantité exacte. Le patch crée uniquement les besoins ouverts. La réception conforme accroche ensuite le lot au besoin de l’OF parent par le circuit standard.

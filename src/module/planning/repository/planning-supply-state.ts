@@ -2,6 +2,7 @@ import {effectivePreparationVersionSql} from '../../production/repository/effect
 import {mixedBarStep} from '../../production/domain/mixed-bar-cut';
 import {collectMaterialDelay, type MaterialSignals} from '../domain/material-delay';
 import {materialForecastAvailability} from '../domain/material-forecast';
+import type { SnapshotCoverage } from './planning-coverage.repository';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
@@ -22,7 +23,7 @@ export async function readPlanningSupplyStates(tx:Pick<PoolClient,'query'>,ofIds
  return result;
 }
 /** Refresh assumptions against the canonical material/AR/receipt ledgers on every calculation. */
-export async function hydratePlanningSupply(tx:Pick<PoolClient,'query'>,tasks:CentralTask[],signals?:MaterialSignals) {
+export async function hydratePlanningSupply(tx:Pick<PoolClient,'query'>,tasks:CentralTask[],signals?:MaterialSignals,projection?:SnapshotCoverage) {
  const byOf = new Map<number, CentralTask[]>();
  for (const task of tasks) if (task.ofId) {
    const group = byOf.get(task.ofId);
@@ -31,16 +32,17 @@ export async function hydratePlanningSupply(tx:Pick<PoolClient,'query'>,tasks:Ce
  }
  const states = await readPlanningSupplyStates(tx, [...byOf.keys()]);
  const mixed = new Map<number, { operationIds: string[]; firstGroups: MaterialSignals }>();
- const {readMaterialTx}=await import('../../production/repository/of-material.repository');
+ const {readMaterialCoverageByOrderTx}=await import('../../production/repository/of-material.repository');
  const {readMaterialReservationAvailabilityTx}=await import('../../production/repository/material-reservation-availability.repository');
  const {projectMaterialCoverage}=await import('../domain/planning-material-coverage');
  const {provisionalMaterialAvailability}=await import('../domain/procurement-forecast');
- const now=new Date().toISOString();
- for(const [ofId, ofTasks] of byOf){
+ const now=projection?.now ?? new Date().toISOString();
+ const relevant = [...byOf].filter(([, group]) => group.some(t => t.source === 'OPERATION' || t.external));
+ for await (const material of readMaterialCoverageByOrderTx(tx, relevant.map(([id]) => id))) {
+  const ofId = material.ofId;
+  const ofTasks = byOf.get(ofId)!;
   const state=states.get(ofId);
   const internal=ofTasks.filter(t=>t.source==='OPERATION'&&!t.external).sort((a,b)=>(a.phase??0)-(b.phase??0));
-  if(!internal.length&&!ofTasks.some(t=>t.external))continue;
-  const material=await readMaterialTx(tx,ofId);
   const sourceVersion = JSON.stringify([state ?? null, material.version]);
   for (const task of ofTasks) task.version = createHash('sha256').update(task.version + sourceVersion).digest('hex');
   // The read view includes historical bookings, including older closed orders
@@ -50,6 +52,7 @@ export async function hydratePlanningSupply(tx:Pick<PoolClient,'query'>,tasks:Ce
     .filter(op => op.status === 'DONE' || op.status === 'CANCELLED').map(op => op.id)) : null;
   const availability=await readMaterialReservationAvailabilityTx(tx,material);
   const coverage=projectMaterialCoverage(material,ofTasks,availability,now);
+  projection?.byOrder.set(ofId, coverage);
   const firstGroups: MaterialSignals = new Map();
   for(const need of material.needs){
    if (need.operationId && finished?.has(need.operationId)) continue;

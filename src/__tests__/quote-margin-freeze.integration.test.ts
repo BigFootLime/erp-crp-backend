@@ -20,7 +20,7 @@ describe.skipIf(!url)("quote cost capture — isolated temporary fixtures", () =
       CREATE TEMP TABLE piece_technique_versions(id uuid,piece_technique_id uuid,statut text,version_interne int,created_at timestamptz DEFAULT now());
       CREATE TEMP TABLE gammes(id uuid,piece_technique_version_id uuid,statut text,is_current boolean,updated_at timestamptz DEFAULT now());
       CREATE TEMP TABLE pieces_techniques_achats(id uuid,piece_technique_id uuid,piece_technique_version_id uuid,type_achat text,total_achat_ht numeric,quantite numeric,prix numeric,pu_achat numeric,forfait_ht numeric,minimum_facturation_ht numeric,updated_at timestamptz DEFAULT now());
-      CREATE TEMP TABLE pieces_techniques_operations(id uuid,piece_technique_id uuid,gamme_id uuid,type_operation text,tp numeric,tf_unit numeric,coef numeric,taux_horaire numeric,updated_at timestamptz DEFAULT now());
+      CREATE TEMP TABLE pieces_techniques_operations(id uuid,piece_technique_id uuid,gamme_id uuid,type_operation text,tp numeric,tf_unit numeric,qte numeric DEFAULT 1,coef numeric,taux_horaire numeric,updated_at timestamptz DEFAULT now());
       CREATE TEMP TABLE margin_input_versions (LIKE public.margin_input_versions);
       CREATE TEMP TABLE margin_rates (LIKE public.margin_rates);
       CREATE TEMP TABLE margin_rate_versions (LIKE public.margin_rate_versions);
@@ -56,6 +56,19 @@ describe.skipIf(!url)("quote cost capture — isolated temporary fixtures", () =
     expect(Number(current.find(c => c.category === "MATERIAL").amount_ht)).toBe(500);
     expect((await tx.query('SELECT count(*)::int AS n FROM public.quote_margin_source_snapshots WHERE devis_id=41')).rows[0].n).toBe(3);
   });
+  it("charges setup once and applies the base and coefficient only to recurring work", async () => {
+    await pool.query("SAVEPOINT quote_load")
+    try {
+      await pool.query(`UPDATE pg_temp.pieces_techniques_operations SET tp=.5,tf_unit=.125,qte=2,coef=1.2,taux_horaire=42.0125 WHERE type_operation='TOURNAGE'`)
+      const get = async (id:number) => (await tx.query(QUOTE_MARGIN_SOURCES_SQL,[id,"DEVIS_LINE"])).rows.find(row=>row.category==="OPERATOR")
+      // 30 min + 7.5 min x 2 x 10 x 1.2 = 210 min.
+      expect((await get(410)).amount_ht).toBe("147.043750")
+      expect((await get(411)).amount_ht).toBe("273.081250")
+      const frozen = await readQuoteMarginSnapshot(tx, "DEVIS_LINE", "410")
+      if (frozen) expect(frozen.input_snapshot.costs.find(row=>row.category==="OPERATOR")?.amount_ht).toBe("100.000000")
+    } finally { await pool.query("ROLLBACK TO SAVEPOINT quote_load") }
+  })
+
   it("charges a flat fee or a billing minimum once per quoted lot", async () => {
     await pool.query(`INSERT INTO pg_temp.pieces_techniques_achats
       (id,piece_technique_id,piece_technique_version_id,type_achat,total_achat_ht,quantite,prix,forfait_ht,minimum_facturation_ht) VALUES
@@ -65,6 +78,23 @@ describe.skipIf(!url)("quote cost capture — isolated temporary fixtures", () =
       .filter(row => row.category === "SUBCONTRACTING").map(row => Number(row.amount_ht));
     expect(await costs("410")).toEqual([70,30]);
     expect(await costs("411")).toEqual([70,40]);
+  });
+  it("captures the Paris business day even when PostgreSQL is on the other side of midnight",async()=>{
+    await pool.query("SAVEPOINT local_clock");
+    try {
+      await pool.query(`
+        INSERT INTO devis(id,numero,statut,total_ht,remise_globale,version_number) VALUES(43,'DEV-HOUR','ENVOYE',120,0,1);
+        INSERT INTO devis_ligne VALUES(430,43,'Ten',NULL,'00000000-0000-4000-8000-000000000001',10,120);
+        SELECT set_config('TimeZone',CASE WHEN (now() AT TIME ZONE 'Pacific/Kiritimati')::date<>(now() AT TIME ZONE 'Europe/Paris')::date
+          THEN 'Pacific/Kiritimati' ELSE 'Etc/GMT+12' END, true);
+      `);
+      const clock=(await pool.query("SELECT (now() AT TIME ZONE 'Europe/Paris')::date::text AS paris,current_date::text AS server")).rows[0];
+      expect(clock.server).not.toBe(clock.paris);
+      await captureQuoteMarginsTx(tx,43,"ISSUED",null);
+      const frozen=await readQuoteMarginSnapshot(tx,"DEVIS_LINE","430");
+      expect(frozen?.input_snapshot.as_of).toBe(clock.paris);
+      expect(frozen?.captured_day).toBe(clock.paris);
+    } finally { await pool.query("ROLLBACK TO SAVEPOINT local_clock"); }
   });
   it("does not invent quoted costs for an offer entered after it was sent", async () => {
     await captureQuoteMarginsTx(tx, 42, "RECORDED_SENT", null);

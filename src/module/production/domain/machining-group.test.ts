@@ -10,6 +10,16 @@ function operation(of_id: number, phase: number, type: string | null, overrides:
 }
 
 describe("règle de regroupement d’usinage", () => {
+  it.each([
+    { programmes_complementaires:["P20-FIN"] },
+    { programme_ponctuel:"P20-BIS" },
+  ])("exclut la phase si un programme diffère (%j)", change => {
+    const base=operation(1,20,"TOURNAGE");
+    const updated=operation(2,20,"TOURNAGE",{definition:{...base.definition,...change}});
+    expect(() => evaluateMachiningGrouping([base], [updated], false,false,false))
+      .toThrow(expect.objectContaining({code:"MACHINING_GROUP_NO_COMMON_OPERATION"}));
+  });
+
   it.each([[false, false], [true, false], [false, true]])("autorise avec usinage=%s et départ=%s", (started, dispatched) => {
     const base = operation(1, 20, "TOURNAGE", { started, finished: started });
     const additional = [

@@ -20,8 +20,12 @@ describe("preparation policy lifecycle", () => {
       quality_plan_id: null, quality_characteristic_count: 0 };
     const items = evaluatePreparation(facts, version);
     expect(version).toBe(PREPARATION_RULES_VERSION);
-    expect(isPreparationReady(items)).toBe(true);
-    expect(preparationWarnings(items).map(item => item.key)).toEqual(["quality", "stock_compatibility", "self_inspection"]);
+    expect(isPreparationReady(items)).toBe(false);
+    expect(items.find(item => item.key === "stock_compatibility")).toMatchObject({
+      label: "Quantité à fabriquer", required: true, status: "MISSING", scope: "OF",
+    });
+    expect(preparationWarnings(items).map(item => item.key)).toEqual(["quality", "self_inspection"]);
+    expect(isPreparationReady(evaluatePreparation({ ...facts, stock_review_current: true }, version))).toBe(true);
     expect(draft.preparation_rules_version).toBe(1);
   });
   it.each(["BROUILLON", "PLANIFIE", "EN_COURS", "TERMINE"])("retains approved policy and evidence for a frozen %s", statut => {
@@ -36,7 +40,9 @@ describe("preparation policy lifecycle", () => {
   });
   it("uses the default only for an unversioned order and never downgrades a newer policy", () => {
     expect(preparationRulesVersion({ ...draft, preparation_rules_version: null })).toBe(PREPARATION_RULES_VERSION);
-    expect(preparationRulesVersion({ ...draft, preparation_rules_version: 5 })).toBe(5);
+    expect(preparationRulesVersion({ ...draft, preparation_rules_version: 6 })).toBe(6);
+    expect(preparationRulesVersion({ ...draft, preparation_rules_version: null, technical_snapshot_sha256: "frozen" })).toBe(4);
+    expect(preparationRulesVersion({ ...draft, preparation_rules_version: null, statut: "EN_COURS" })).toBe(4);
   });
 });
 
@@ -207,14 +213,11 @@ describe("Source-backed production preparation", () => {
     f.programming_task_valid = true;
     expect(isPreparationReady(evaluatePreparation(f))).toBe(true);
   });
-  it.each(["stock_review_current", "sheet_current"] as const)(
-    "does not inherit OF-specific evidence: %s",
-    (key) => {
-      const f = { ...complete(), [key]: false };
-      expect(isPreparationReady(evaluatePreparation(f))).toBe(true);
-      expect(preparationWarnings(evaluatePreparation(f)).map(i => i.key)).toContain(key === "sheet_current" ? "self_inspection" : "stock_compatibility");
-    },
-  );
+  it.each([2, 3, 4])("preserves optional stock review on previously approved v%s orders", (version) => {
+    const items = evaluatePreparation({ ...complete(), stock_review_current: false, sheet_current: false }, version);
+    expect(isPreparationReady(items)).toBe(true);
+    expect(preparationWarnings(items).map(i => i.key)).toEqual(["stock_compatibility", "self_inspection"]);
+  });
   it("rejects obsolete revisions and retains an explicitly selected non-current revision (#1833)", () => {
     const f = complete();
     f.version_status = "OBSOLETE";
@@ -230,9 +233,9 @@ describe("Source-backed production preparation", () => {
     const items = evaluatePreparation(f);
     expect(isPreparationReady(items)).toBe(false);
     expect(items.find(i => i.key === "documents")).toMatchObject({ label: "Documents", required: false, status: "MISSING" });
-    expect(preparationWarnings(items).map(i=>i.key)).toEqual(["quality","programming","stock_compatibility","self_inspection"]);
-    expect(items.filter(i=>i.required).map(i=>i.key)).toEqual(["plan","material","routing"]);
-    expect(isPreparationReady(evaluatePreparation({...f,routing_count:1,invalid_operations:0}))).toBe(true);
+    expect(preparationWarnings(items).map(i=>i.key)).toEqual(["quality","programming","self_inspection"]);
+    expect(items.filter(i=>i.required).map(i=>i.key)).toEqual(["plan","material","routing","stock_compatibility"]);
+    expect(isPreparationReady(evaluatePreparation({...f,routing_count:1,invalid_operations:0,stock_review_current:true}))).toBe(true);
   });
   it("does not invent material, services or programming for an assembly of subcomponents with consumables", () => {
     const f = complete();

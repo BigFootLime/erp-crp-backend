@@ -30,16 +30,18 @@ export function isTestEmailEnvironment(env: NodeJS.ProcessEnv = process.env): bo
   return /(^|[_-])(test|testing|sandbox|staging|recette|dev|local)($|[_-])/.test(databaseName);
 }
 
+export function isIsolatedEmailSink(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CERP_E2E_ISOLATED === "1" &&
+    env.CERP_E2E_MANAGED_STACK === "1" &&
+    env.CERP_E2E_EMAIL_SINK === "1";
+}
+
 export function resolveOutboundEmailRecipients(
   intendedRecipients: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
   testSenderEmail?: string | null
 ): { recipients: string[]; rerouted: boolean } {
-  if (
-    env.CERP_E2E_ISOLATED === "1" &&
-    env.CERP_E2E_MANAGED_STACK === "1" &&
-    env.CERP_E2E_EMAIL_SINK === "1"
-  ) {
+  if (isIsolatedEmailSink(env)) {
     const recipients = [...new Set(intendedRecipients.map((recipient) => recipient.trim()).filter(Boolean))];
     if (recipients.length === 0 || recipients.some((recipient) => !recipient.endsWith("@example.local"))) {
       throw new Error("[SOL-05 isolation] email sink recipients must use example.local");

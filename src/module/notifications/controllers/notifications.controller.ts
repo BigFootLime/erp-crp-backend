@@ -5,6 +5,7 @@ import { asyncHandler } from "../../../utils/asyncHandler";
 import { HttpError } from "../../../utils/httpError";
 import { getClientIp, parseDevice } from "../../../utils/requestMeta";
 import {
+  errorReportSchema,
   escalateNotificationSchema,
   listNotificationsQuerySchema,
   muteNotificationSchema,
@@ -12,6 +13,7 @@ import {
 } from "../validators/notifications.validators";
 import {
   svcListAppNotifications,
+  svcSendErrorReport,
   svcMarkAllAppNotificationsRead,
   svcMarkAppNotificationRead,
   svcEscalateAppNotification,
@@ -44,6 +46,11 @@ function auditContext(req: Request) {
           : null,
   };
 }
+
+export const sendErrorReport: RequestHandler = asyncHandler(async (req, res) => {
+  const result = await svcSendErrorReport(errorReportSchema.parse(req.body), auditContext(req));
+  res.status(result.replayed ? 200 : 201).json(result);
+});
 
 export const listNotifications: RequestHandler = asyncHandler(async (req, res) => {
   const query = listNotificationsQuerySchema.parse(req.query);

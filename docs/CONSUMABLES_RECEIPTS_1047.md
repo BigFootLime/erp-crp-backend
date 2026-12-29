@@ -10,7 +10,9 @@ Branche des trois dépôts : `feature/1047-consumables-receipts`. Aucun déploie
 - La définition des besoins vient de `ordres_fabrication.technical_snapshot.preparation_evidence.purchases`, conservé immuable. `of_material_needs` conserve article, unité, politique, référence du besoin, version technique, hash et `of_revision_id`. Une nouvelle révision active demande un rapprochement explicite des anciens engagements, même si la version de pièce technique est inchangée.
 - `stock_reservations`, `stock_levels`, `stock_movements`, `lots` et les allocations de commande restent les registres autoritaires. Le journal `consumable_commands` conserve clés, empreintes et résultats transactionnels. Aucun stock parallèle.
 - Le prélèvement scanné consomme la réservation et poste sa sortie dans une même transaction. Le parcours matière ne redébite pas les consommables. Les sorties partielles sont toutes protégées contre une compensation isolée qui laisserait la couverture de l’OF incohérente.
-- Une palette est un lot interne distinct marqué `is_consumable_pack`. Sa disponibilité est partagée ; sa clôture exige le scan exact, le reliquat relu et une confirmation. Le réapprovisionnement anticipé ne poste pas de sortie.
+- En mode `GLOBAL_PACK`, les contenants sont partagés entre les OF. Chaque palette possède un lot interne distinct marqué `is_consumable_pack`. Le geste « Déclarer tout le stock épuisé » concerne l’ensemble des contenants de l’article, tous emplacements confondus. L’écran énumère leurs lots et quantités. Le magasinier vérifie qu’ils sont tous vides et confirme la quantité totale. Un seul contenant vide ne suffit pas.
+- Depuis la fiche article, l’opérateur scanne son étiquette ou celle d’un des lots affichés. Si un terminal désigne déjà un lot, seule l’étiquette de ce lot ou de l’article convient. Un lot différent, un total périmé, une réservation ou un blocage empêchent la sortie. Le serveur comptabilise chaque stock dans la même transaction. Une reprise avec la même clé renvoie les mouvements existants.
+- Le réapprovisionnement anticipé crée seulement un brouillon d’achat. Une demande de 120 unités avec un lot d’achat de 100 conduit à 200 unités commandées.
 - La réception groupée a les étapes `DRAFT` et `CONFIRMED`. Un BL enregistré, de taille et d’empreinte vérifiées, est obligatoire. Le document, les lignes, liens, statuts et entrées directes sont confirmés ensemble. Les fichiers préparatoires et journaux sont conservés pour reprise.
 - Réception physique, acceptation, mise en stock et reliquat attendu sont distincts. La qualité conserve ses décisions et son entrée de stock autorisée ; aucune réception soumise au contrôle n’est rendue disponible avant libération. Les surplus hors stock sont calculés depuis les intervalles reçus et affectés, sans solde magasin fictif.
 
@@ -52,6 +54,12 @@ Les imports BL passent par le traitement antivirus existant. La recette doit uti
 - Recette navigateur réussie : création du consommable `ART-CONS-001142` et du fournisseur fictif dans la fiche, conservation de la référence CRP et des conditions, prix inconnu conservé, réapprovisionnement de 120 arrondi à 200 dans le brouillon `BCF-2026-1143`, sans mouvement de sortie. Identifiants uniquement dans `cerp_test`.
 - Web : 107 tests ciblés réussis sur 9 fichiers, dont création article, fiche détail, réception, nomenclature et schémas de commande ; 51 fichiers TypeScript modifiés contrôlés par ESLint.
 - Les scripts QA exigent un opt-in `1047`, n’utilisent que `cerp_test` et ne déclenchent aucun envoi fournisseur. Les jeux `QA1047` sont identifiables et conservés.
+
+## Recette du solde partagé et des retraits sur OF
+
+Les tests isolés dans `src/__tests__/mes-consumables.postgres.test.ts` couvrent deux contenants de 100, le refus d’une confirmation partielle, la sortie globale et sa reprise. Une réception en deux fois de 60 et 40 unités alimente aussi deux prélèvements de 10 et 20. Le graphe rattache chaque retrait à son mouvement et à l’OF. Le coût reste inconnu tant que le stock n’a pas de valeur comptabilisée.
+
+Les parcours Chromium correspondants sont `mes-consumables-global.spec.ts` et `mes-consumables.spec.ts` dans le dépôt Web. Les chiffres de validation historiques de ce document concernent leur version d’origine.
 
 ## Validation encore requise
 

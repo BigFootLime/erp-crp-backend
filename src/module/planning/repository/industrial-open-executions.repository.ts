@@ -8,7 +8,7 @@ export async function findOpenIndustrialOrder(
   proposal: IndustrialProposal,
 ) {
   const row = (
-    await tx.query<{ reference: string }>(
+    await tx.query<{ target_id: string; target_type: "OF" | "COMMANDE_FOURNISSEUR" }>(
       `WITH firm AS (
          SELECT split_part(origin, ':', 2) AS line, split_part(origin, ':', 3) AS allocation
          FROM unnest($3::text[]) origin WHERE origin LIKE 'firm:%'
@@ -20,7 +20,7 @@ export async function findOpenIndustrialOrder(
          FROM firm f JOIN public.delivery_promise_roots root ON root.allocation_id::text=f.allocation
          JOIN public.delivery_promise_parts p ON p.root_id=root.id AND p.retired_at IS NOT NULL
        )
-       SELECT COALESCE(o.numero, po.code) AS reference
+       SELECT e.target_id, e.target_type
      FROM public.industrial_proposal_executions e
      JOIN public.industrial_plan_runs r ON r.id=e.run_id
      CROSS JOIN LATERAL (SELECT r.result->'proposals'->e.proposal_index AS p) prior
@@ -37,5 +37,5 @@ export async function findOpenIndustrialOrder(
       [proposal.article_id, proposal.kind, proposal.source_ids],
     )
   ).rows[0];
-  return row?.reference;
+  return row;
 }

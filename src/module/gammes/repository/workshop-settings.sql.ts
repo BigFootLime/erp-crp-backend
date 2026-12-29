@@ -1,3 +1,5 @@
+import { normalizeProgramNumber } from "../../methodes/domain/methodes-policy"
+import type { TimeOrigin } from "../domain/operation-time-origin"
 import type { PoolClient } from "pg"
 import { HttpError } from "../../../utils/httpError"
 import type { PackagingPolicy } from "../../stock/domain/finished-packaging"
@@ -19,6 +21,72 @@ export function operationPackagingSql(alias: "op" | "pto" | "o") {
       AND ${alias}_workshop.settings ? 'packaging_policy'
     THEN jsonb_build_object('packaging_policy', ${alias}_workshop.settings->'packaging_policy')
     ELSE '{}'::jsonb END`
+}
+
+
+// Preserve each reference separately. The first programme remains the canonical
+// CNC reference. A one-off programme has its own field and is never substituted.
+export function operationProgramsSql(alias: "op" | "pto" | "o") {
+  return `CASE WHEN ${alias}_workshop.settings ? 'programmes_complementaires'
+    THEN jsonb_build_object('programmes_complementaires', ${alias}_workshop.settings->'programmes_complementaires')
+    ELSE '{}'::jsonb END`
+}
+
+export function operationTimeOriginSql(alias: "op" | "pto" | "o") {
+  return `CASE WHEN jsonb_typeof(${alias}_workshop.settings->'origine_temps') = 'string'
+    THEN jsonb_build_object('origine_temps', ${alias}_workshop.settings->'origine_temps')
+    ELSE '{}'::jsonb END`
+}
+
+export async function saveDraftTimeOrigin(tx: PoolClient, id: string, value: TimeOrigin | null | undefined, userId: number) {
+  if (value === undefined) return
+  if (value === null) {
+    await tx.query(`UPDATE public.workshop_operation_settings
+      SET settings = settings-'origine_temps', reason='Origine des temps retirée', updated_by=$2, updated_at=clock_timestamp()
+      WHERE piece_operation_id=$1 AND settings ? 'origine_temps'`, [id, userId])
+    return
+  }
+  await tx.query(`INSERT INTO public.workshop_operation_settings AS existing(piece_operation_id,settings,reason,updated_by)
+    VALUES($1,jsonb_build_object('origine_temps',$2::text),'Origine des temps de la gamme',$3)
+    ON CONFLICT(piece_operation_id) DO UPDATE SET settings=existing.settings||EXCLUDED.settings,
+      reason=EXCLUDED.reason, updated_by=EXCLUDED.updated_by, updated_at=clock_timestamp()`, [id, value, userId])
+}
+
+export function additionalPrograms(primary: string | null, programs: string[]): string[] {
+  const values = programs.map(normalizeProgramNumber)
+  if (values.length > 19 || values.some(value => !value))
+    throw new HttpError(422, "PROGRAM_NUMBER_INVALID", "Renseignez chaque programme ou retirez la ligne vide.")
+  if (values.length && !primary)
+    throw new HttpError(422, "PROGRAM_NUMBER_REQUIRED", "Renseignez d’abord le premier programme.")
+  if (new Set([primary, ...values]).size !== values.length + 1)
+    throw new HttpError(422, "PROGRAM_NUMBER_DUPLICATE", "Chaque programme doit avoir un numéro différent.")
+  return values as string[]
+}
+
+export async function saveDraftPrograms(tx: PoolClient, id: string, primary: string | null,
+  type: string | null, programs: string[] | undefined, userId: number, changingReference = false) {
+  if (programs === undefined) {
+    if (!changingReference) return
+    const saved = await tx.query<{ programs: string[] }>(`
+      SELECT settings->'programmes_complementaires' AS programs
+      FROM public.workshop_operation_settings
+      WHERE piece_operation_id=$1 AND settings ? 'programmes_complementaires' FOR UPDATE`, [id])
+    if (!saved.rows.length) return
+    programs = saved.rows[0].programs
+  }
+  if (programs.length && !["FRAISAGE","TOURNAGE","REPRISE","DECOUPE","USINAGE"].includes(type ?? ""))
+    throw new HttpError(422, "PROGRAM_OPERATION_REQUIRED", "Seule une phase machine peut recevoir des programmes complémentaires.")
+  const refs = additionalPrograms(primary, programs)
+  if (refs.length === 0) {
+    await tx.query(`UPDATE public.workshop_operation_settings SET settings=settings-'programmes_complementaires',
+      updated_by=$2, updated_at=clock_timestamp()
+      WHERE piece_operation_id=$1 AND settings ? 'programmes_complementaires'`, [id, userId])
+    return
+  }
+  await tx.query(`INSERT INTO public.workshop_operation_settings AS existing(piece_operation_id,settings,reason,updated_by)
+    VALUES($1,jsonb_build_object('programmes_complementaires',$2::jsonb),'Programmes machine de la gamme',$3)
+    ON CONFLICT(piece_operation_id) DO UPDATE SET settings=existing.settings||EXCLUDED.settings,
+      updated_by=EXCLUDED.updated_by,updated_at=clock_timestamp()`, [id, JSON.stringify(refs), userId])
 }
 
 export const defaultControlOptions: ControlOptions = { visual: true, self_inspection_sheet: false }

@@ -3,7 +3,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 
 import pool from "../../../config/database"
-import { ensureDocumentStoragePath, getTmpRootPath } from "../../../utils/cerpStorage"
+import { ensureDocumentStoragePath } from "../../../utils/cerpStorage"
 import { HttpError } from "../../../utils/httpError"
 
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository"
@@ -15,13 +15,14 @@ import type { AsBuiltGenerateResult, AsBuiltPreview } from "../types/asbuilt.typ
 import {
   buildAsbuiltFileName,
   repoAllocateAsbuiltVersionTx,
+  repoReplayAsbuilt,
   repoCountNcForLot,
   repoFindAsbuiltDocumentFilePath,
   repoGetLotHeader,
   repoGetUserLabel,
   repoInsertAsbuiltPackVersionTx,
   repoInsertDocumentsClientTx,
-  repoIsAsbuiltDocumentLinked,
+  repoGetAsbuiltArchive,
   repoListBonLivraisonsForLot,
   repoListNonConformitiesForLot,
   repoListOfsForLot,
@@ -58,7 +59,9 @@ async function ensureDocsDir(): Promise<string> {
  * échec) ou, pire, un enregistrement pointant vers un fichier absent.
  */
 async function ensureStagingDir(): Promise<string> {
-  const dir = getTmpRootPath("asbuilt-staging")
+  // Keep the staging area on the same persistent volume, outside the
+  // download root. A committed publication can be retried after a restart.
+  const dir = ensureDocumentStoragePath("asbuilt-staging")
   await fs.mkdir(dir, { recursive: true })
   return dir
 }
@@ -101,6 +104,10 @@ function buildSummaryJson(
       of_ids: preview.ofs.map((o) => o.id),
       bon_livraison_ids: preview.bon_livraisons.map((b) => b.id),
       non_conformity_ids: preview.non_conformities.map((n) => n.id),
+      nc_dispositions: preview.non_conformities.flatMap(nc => (nc.dispositions ?? []).map(d => ({
+        nc_id: nc.id, disposition_id: d.id, movement_id: d.movement_id, quantity: d.qty, unit: d.unit,
+      }))),
+      of_links: preview.ofs.map(of => ({ id: of.id, kind: of.link_kind, receipt: of.receipt_number, nc_id: of.source_nc_id, remaining: of.remaining_isolated_qty })),
       consumed_lot_ids: (preview.enrichment?.consumed_lots ?? []).map((c) => c.lot_id),
       control_ids: (preview.enrichment?.controls ?? []).map((c) => c.control_id),
       instrument_ids: Array.from(
@@ -150,9 +157,12 @@ export async function svcGetAsbuiltPreview(
     "personal_data_read"
   )
 
+  // An isolated return identifies its OF but is not a finished production
+  // lot. Never borrow another lot's receipt, controls or accepted quantities.
+  const producedBy = ofs.filter(of => of.link_kind !== "SUBCONTRACT_RETURN")
   const enrichment = await repoLoadAsbuiltEnrichment({
     lotId,
-    ofIds: ofs.map((o) => o.id),
+    ofIds: producedBy.map((o) => o.id),
     blIds: bonLivraisons.map((b) => b.id),
     canReadPersonalData,
   })
@@ -166,14 +176,29 @@ export async function svcGetAsbuiltPreview(
 
   return {
     lot,
-    ofs,
-    bon_livraisons: bonLivraisons,
+    ofs: ofs.map(of => {
+      if (of.link_kind !== "SUBCONTRACT_RETURN") return of
+      const source = ncs.find(nc => nc.id === of.source_nc_id)
+      if (!source?.qty || !source.dispositions || source.qty !== of.received_qty || source.unit !== of.received_unit) return of
+      const posted = source.dispositions.reduce((total, d) => total + d.qty, 0)
+      if (posted < 0 || posted > source.qty) return of
+      return { ...of, remaining_isolated_qty: source.qty - posted }
+    }),
+    bon_livraisons: canReadPersonalData ? bonLivraisons : bonLivraisons.map(bl => ({
+      ...bl, reception_nom_signataire: null,
+    })),
     non_conformities: ncs,
-    pack_versions: packVersions,
+    pack_versions: packVersions.map(version => ({
+      ...version,
+      ...(!canReadPersonalData ? { generated_by:null, signataire_user_id:null } : {}),
+      ...(!roleHasTraceabilityCapability(options.role ?? null, "asbuilt_download")
+        ? { pdf_document_id:null, pdf_document_name:null } : {}),
+    })),
     checks,
     enrichment,
     coverage_warnings: computeAsbuiltCoverage(enrichment, {
       hasOf: checks.has_of_link,
+      hasOutput: producedBy.length > 0,
       hasShipping: checks.has_shipping_link,
       openNc: checks.open_non_conformities,
     }),
@@ -206,11 +231,22 @@ export async function svcGenerateAsbuiltPack(params: {
   body: AsbuiltGenerateBodyDTO
   role?: string | null
 }): Promise<AsBuiltGenerateResult> {
-  const preview = await svcGetAsbuiltPreview(params.lotId, { role: params.role })
-
   const signataireUserId = params.body.signataire_user_id ?? params.actorUserId
-  const signataireLabel = await repoGetUserLabel(signataireUserId)
-  const commentaire = params.body.commentaire?.trim() ? params.body.commentaire.trim() : null
+  const commentaire = params.body.commentaire?.trim() || null
+  const request = params.body.idempotency_key ? {
+    lotId: params.lotId,
+    actorUserId: params.actorUserId,
+    key: params.body.idempotency_key.toLowerCase(),
+    commentaire,
+    signataireUserId,
+  } : null
+  if (request) {
+    const replay = await repoReplayAsbuilt(pool, request)
+    if (replay) return replay
+  }
+  const preview = await svcGetAsbuiltPreview(params.lotId, { role: params.role })
+  const authorLabel = await repoGetUserLabel(params.actorUserId)
+  const signataireLabel = signataireUserId === params.actorUserId ? authorLabel : await repoGetUserLabel(signataireUserId)
 
   const stagingDir = await ensureStagingDir()
   const docsDir = await ensureDocsDir()
@@ -227,7 +263,8 @@ export async function svcGenerateAsbuiltPack(params: {
     const generatedAt = new Date()
     const asOf = generatedAt.toISOString()
 
-    let promoted = false
+    let committed = false
+    let commitSent = false
 
     try {
       // ── 1) Rendu en zone de préparation ────────────────────────────────
@@ -241,9 +278,10 @@ export async function svcGenerateAsbuiltPack(params: {
         version: expectedVersion,
         generatedAt,
         signataireLabel,
+        authorLabel,
         commentaire,
       })
-      await fs.writeFile(stagingPath, pdfBuffer)
+      await fs.writeFile(stagingPath, pdfBuffer, { flag: "wx", flush: true })
 
       // ── 2) Empreinte et taille du fichier RÉELLEMENT écrit ─────────────
       const written = await fs.readFile(stagingPath)
@@ -252,7 +290,6 @@ export async function svcGenerateAsbuiltPack(params: {
 
       // ── 3) Transaction ─────────────────────────────────────────────────
       const tx = await pool.connect()
-      let committed = false
       let version = expectedVersion
       let asbuiltVersionId = ""
 
@@ -260,6 +297,14 @@ export async function svcGenerateAsbuiltPack(params: {
         await tx.query("BEGIN")
 
         version = await repoAllocateAsbuiltVersionTx(tx, params.lotId)
+        if (request) {
+          const replay = await repoReplayAsbuilt(tx, request)
+          if (replay) {
+            await tx.query("ROLLBACK")
+            await fs.unlink(stagingPath)
+            return replay
+          }
+        }
         if (version !== expectedVersion) {
           // Une autre génération a pris le numéro pendant le rendu : on relâche
           // le verrou et on recommence avec le bon numéro plutôt que d'écrire
@@ -298,6 +343,7 @@ export async function svcGenerateAsbuiltPack(params: {
           pdfSizeBytes,
           asOf,
           scopeJson: {
+            generation_key: request?.key,
             as_of: asOf,
             of_ids: preview.ofs.map((o) => o.id),
             bon_livraison_ids: preview.bon_livraisons.map((b) => b.id),
@@ -333,6 +379,7 @@ export async function svcGenerateAsbuiltPack(params: {
           tx,
         })
 
+        commitSent = true
         await tx.query("COMMIT")
         committed = true
       } catch (err) {
@@ -343,14 +390,21 @@ export async function svcGenerateAsbuiltPack(params: {
       }
 
       // ── 4) Promotion APRÈS validation en base ──────────────────────────
-      await fs.rename(stagingPath, finalPath)
-      promoted = true
-
+      try {
+        await fs.rename(stagingPath, finalPath)
+      } catch {
+        // The authorized download rechecks the digest and retries this exact
+        // version. Never regenerate, unlink its bytes or allocate another ID.
+        return { asbuilt_version_id: asbuiltVersionId, version, pdf_document_id: pdfDocumentId, publication_pending: true }
+      }
       return { asbuilt_version_id: asbuiltVersionId, version, pdf_document_id: pdfDocumentId }
     } catch (err) {
-      // ── 5) Nettoyage : ni fichier orphelin, ni préparation résiduelle ──
-      await fs.unlink(stagingPath).catch(() => undefined)
-      if (promoted) await fs.unlink(finalPath).catch(() => undefined)
+      // A broken connection during COMMIT is ambiguous. Acknowledged storage
+      // must survive for the next authorized read, just like a failed rename.
+      if (commitSent && !committed) {
+        throw new HttpError(503, "ASBUILT_COMMIT_UNKNOWN", "La création du dossier reste à confirmer. Actualisez les versions ou reprenez la même demande.")
+      }
+      if (!committed) await fs.unlink(stagingPath).catch(() => undefined)
 
       if (err instanceof VersionRaceError) {
         lastConflict = err
@@ -406,12 +460,39 @@ export async function svcResolveAsbuiltDocument(params: {
 }): Promise<{ filePath: string; name: string }> {
   // Anti-IDOR : le document doit appartenir À CE lot. Connaître l'identifiant
   // d'un document ne suffit pas à le télécharger.
-  const linked = await repoIsAsbuiltDocumentLinked(params.lotId, params.documentId)
-  if (!linked) throw new HttpError(404, "DOCUMENT_NOT_FOUND", "Document introuvable")
+  const archive = await repoGetAsbuiltArchive(params.lotId, params.documentId)
+  if (!archive) throw new HttpError(404, "DOCUMENT_NOT_FOUND", "Document introuvable")
 
-  const filePath = await repoFindAsbuiltDocumentFilePath(params.documentId)
-  if (!filePath) throw new HttpError(404, "FILE_NOT_FOUND", "Fichier introuvable")
+  async function checkFile(file: string) {
+    // Pre-#142 versions may have no recorded digest.
+    if (!archive?.pdf_sha256 && archive?.pdf_size_bytes == null) return
+    const bytes = await fs.readFile(file)
+    if ((archive.pdf_size_bytes != null && bytes.byteLength !== Number(archive.pdf_size_bytes)) ||
+        (archive.pdf_sha256 && sha256Of(bytes) !== archive.pdf_sha256)) {
+      throw new HttpError(409, "ASBUILT_INTEGRITY", "Le PDF diffère de la version enregistrée. Signalez l’écart à l’administrateur.")
+    }
+  }
 
-  const name = path.basename(filePath)
+  let filePath = await repoFindAsbuiltDocumentFilePath(params.documentId)
+  if (!filePath && archive.pdf_sha256 && archive.pdf_size_bytes != null) {
+    const staged = path.join(await ensureStagingDir(), params.documentId + ".pdf.part")
+    const target = path.join(await ensureDocsDir(), params.documentId + ".pdf")
+    try {
+      if (!(await fs.lstat(staged)).isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "Fichier introuvable")
+      await checkFile(staged)
+      await fs.rename(staged, target)
+      filePath = target
+    } catch (err) {
+      if (err instanceof HttpError) throw err
+      // Another reader may have just completed the pending publication.
+      filePath = await repoFindAsbuiltDocumentFilePath(params.documentId)
+      if (!filePath && (!isRecord(err) || err.code !== "ENOENT")) {
+        throw new HttpError(503, "ASBUILT_PUBLICATION_PENDING", "Le dossier est enregistré. Réessayez d’ouvrir cette version dans un instant.")
+      }
+    }
+  }
+  if (!filePath) throw new HttpError(404, "FILE_NOT_FOUND", "Le fichier est introuvable. Signalez cette version à l’administrateur.")
+  await checkFile(filePath)
+  const name = archive.document_name ? path.basename(archive.document_name) : path.basename(filePath)
   return { filePath, name }
 }

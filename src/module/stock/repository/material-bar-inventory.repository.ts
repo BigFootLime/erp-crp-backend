@@ -1,3 +1,4 @@
+import { allocateReceivedBarCodesTx } from './material-bar-receipt-code.repository';
 import type { PoolClient } from 'pg';
 import { createHash } from 'node:crypto';
 import { HttpError } from '../../../utils/httpError';
@@ -12,7 +13,7 @@ export type MaterialBarBatch = {
 };
 export type MaterialBarReservation = {
   id: string; batchId: string; remainingMm: number; version: number;
-  ofId: number | null; ofNumber: string | null;
+  ofId: number | null; ofNumber: string | null; quarantineBarId?: string | null;
 };
 export type MaterialBarRecord = MaterialBar & { initialLengthMm: number; createdAt: string };
 export type MaterialBarInventory = {
@@ -50,12 +51,13 @@ export async function readMaterialBarInventoryTx(tx: Db, batchId: string): Promi
   if (batch.unit !== 'mm') throw new HttpError(422, 'MATERIAL_BAR_UNIT_REQUIRED', 'Le suivi des barres concerne les matières gérées en millimètres.');
   const inventory = (await tx.query<{ revision: number; movementCount: string }>(`SELECT row_version AS revision,movement_count::text AS "movementCount"
     FROM public.stock_material_bar_inventories WHERE stock_batch_id=$1::uuid`, [batchId])).rows[0];
-  const bars = (await tx.query<MaterialBarRecord>(`SELECT id::text,COALESCE(receipt_bar_code,'BAR-'||lpad(public_number::text,greatest(6,length(public_number::text)),'0')) AS code,stock_batch_id::text AS "batchId",
+  const bars = (await tx.query<MaterialBarRecord>(`SELECT id::text,receipt_bar_code AS code,stock_batch_id::text AS "batchId",
     remaining_length_mm::float8 AS "lengthMm",depreciated_length_mm::float8 AS "depreciatedMm",initial_length_mm::float8 AS "initialLengthMm",row_version AS version,created_at::text AS "createdAt"
     FROM public.stock_material_bars WHERE stock_batch_id=$1::uuid AND retired_at IS NULL
-    ORDER BY created_at,CASE WHEN receipt_bar_code IS NOT NULL THEN public_number END NULLS FIRST,id`, [batchId])).rows;
+    ORDER BY created_at,public_number,id`, [batchId])).rows;
   const reservations = (await tx.query<MaterialBarReservation>(`SELECT r.id::text,r.stock_batch_id::text AS "batchId",
-    greatest(0,r.qty_reserved-r.qty_consumed)::float8 AS "remainingMm",r.row_version AS version,r.of_id AS "ofId",o.numero AS "ofNumber"
+    greatest(0,r.qty_reserved-r.qty_consumed)::float8 AS "remainingMm",r.row_version AS version,r.of_id AS "ofId",o.numero AS "ofNumber",
+    CASE WHEN r.source_type='BAR_QUARANTINE' THEN r.source_id END AS "quarantineBarId"
     FROM public.stock_reservations r LEFT JOIN public.ordres_fabrication o ON o.id=r.of_id
     WHERE r.stock_batch_id=$1::uuid AND r.status='ACTIVE' AND r.qty_reserved>r.qty_consumed ORDER BY r.id`, [batchId])).rows;
   const holds = (await tx.query<MaterialBarHold>(`SELECT h.bar_id::text AS "barId",h.reservation_id::text AS "reservationId",h.remaining_length_mm::float8 AS "remainingMm"
@@ -108,6 +110,14 @@ export function proposedBarInventory(current: MaterialBarInventory, body: Materi
     return { id: bar.id, batchId: current.batch.id, lengthMm: bar.lengthMm, depreciatedMm: bar.depreciatedMm ?? 0, version: (previous?.version ?? 0) + 1 };
   });
   const holds = body.bars.flatMap(bar => bar.allocations.map(a => ({ barId: bar.id, reservationId: a.reservationId, remainingMm: a.quantityMm })));
+  for (const reservation of current.reservations) {
+    if (!reservation.quarantineBarId) continue;
+    const measured = bars.find(item => item.id === reservation.quarantineBarId);
+    const allocation = holds.find(item => item.barId === reservation.quarantineBarId && item.reservationId === reservation.id);
+    if (!measured || measured.lengthMm !== reservation.remainingMm || allocation?.remainingMm !== measured.lengthMm) {
+      throw new HttpError(409, 'BAR_QUARANTINE_PROTECTED', 'Gardez la barre en quarantaine et sa longueur. Pour la libérer, ouvrez son lot.');
+    }
+  }
   reconcileMaterialBars({ bars, holds, batches: [current.batch], reservations: current.reservations });
   return { bars, holds };
 }
@@ -119,6 +129,8 @@ export async function writeMaterialBarInventoryTx(tx: Db, current: MaterialBarIn
   const newIds = proposed.bars.filter(bar => !current.bars.some(old => old.id === bar.id)).map(bar => bar.id);
   if (newIds.length && (await tx.query('SELECT id FROM public.stock_material_bars WHERE id=ANY($1::uuid[])', [newIds])).rows.length)
     throw new HttpError(409, 'MATERIAL_BAR_IDENTITY_USED', 'Une identité de barre est déjà utilisée. Actualisez le comptage.');
+  const issued = await allocateReceivedBarCodesTx(tx, current.batch, newIds.length);
+  const codes = new Map(newIds.map((id,index)=>[id,issued[index]]));
   await tx.query(`INSERT INTO public.stock_material_bar_inventories(stock_batch_id,movement_count,row_version,confirmed_by,note)
     VALUES($1::uuid,$2::bigint,1,$3,$4) ON CONFLICT(stock_batch_id) DO UPDATE
     SET movement_count=excluded.movement_count,row_version=stock_material_bar_inventories.row_version+1,
@@ -134,15 +146,15 @@ export async function writeMaterialBarInventoryTx(tx: Db, current: MaterialBarIn
     const old = current.bars.find(item => item.id === bar.id);
     if (old) await tx.query(`UPDATE public.stock_material_bars SET remaining_length_mm=$2,row_version=$3,updated_at=now(),updated_by=$4,depreciated_length_mm=$5 WHERE id=$1::uuid`, [bar.id,bar.lengthMm,bar.version,actor,bar.depreciatedMm]);
     else {
-      const inserted = await tx.query(`INSERT INTO public.stock_material_bars(id,stock_batch_id,initial_length_mm,remaining_length_mm,created_by,updated_by,depreciated_length_mm)
-        VALUES($1::uuid,$2::uuid,$3,$3,$4,$4,$5) ON CONFLICT(id) DO NOTHING RETURNING id`, [bar.id,bar.batchId,bar.lengthMm,actor,bar.depreciatedMm]);
+      const inserted = await tx.query(`INSERT INTO public.stock_material_bars(id,stock_batch_id,initial_length_mm,remaining_length_mm,created_by,updated_by,depreciated_length_mm,receipt_bar_code)
+        VALUES($1::uuid,$2::uuid,$3,$3,$4,$4,$5,$6) ON CONFLICT(id) DO NOTHING RETURNING id`, [bar.id,bar.batchId,bar.lengthMm,actor,bar.depreciatedMm,codes.get(bar.id)]);
       if (!inserted.rows.length) throw new HttpError(409, 'MATERIAL_BAR_IDENTITY_USED', 'Une identité de barre est déjà utilisée. Actualisez le comptage.');
     }
     const holds = proposed.holds.filter(h => h.barId === bar.id);
     for (const hold of holds) await tx.query(`INSERT INTO public.stock_material_bar_reservations(bar_id,reservation_id,remaining_length_mm,updated_by)
       VALUES($1::uuid,$2::uuid,$3,$4) ON CONFLICT(bar_id,reservation_id) DO UPDATE
       SET remaining_length_mm=excluded.remaining_length_mm,updated_at=now(),updated_by=excluded.updated_by`, [bar.id,hold.reservationId,hold.remainingMm,actor]);
-    await recordBarInventoryEventTx(tx, { id: bar.id, commandKey, action: old ? 'RECONCILE' : 'INITIALIZE', before: old ? { ...old, holds: current.holds.filter(h => h.barId === old.id) } : null, after: { ...bar, holds }, actor, reason: body.reason });
+    await recordBarInventoryEventTx(tx, { id: bar.id, commandKey, action: old ? 'RECONCILE' : 'INITIALIZE', before: old ? { ...old, holds: current.holds.filter(h => h.barId === old.id) } : null, after: { ...bar, code: old?.code ?? codes.get(bar.id), holds }, actor, reason: body.reason });
   }
   return readMaterialBarInventoryTx(tx, current.batch.id);
 }

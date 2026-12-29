@@ -197,6 +197,7 @@ export type ArticleSupplierReference = {
   preferred: boolean;
   active: boolean;
   available_for_purchase: boolean;
+  price_multiple?: number | null;
 };
 
 export type ArticleOpenSupplierOrderAllocation = {
@@ -317,6 +318,7 @@ export type StockAvailableLotItem = {
 };
 
 export type StockArticleDetail = StockArticleListItem & {
+  purchase_price_reference?: number | null;
   finish_definition?: { piece_technique_id: string; piece_technique_version_id: string; finish_revision_id: string } | null;
   subcontract_definition?: import("../validators/subcontract-definition").SubcontractDefinition & {plan_reference:string;piece_reference:string;piece_designation:string;indice:string} | null;
   notes: string | null;

@@ -51,8 +51,8 @@ describe("SOL-13 margin traceability migration guards", () => {
   });
 
   it("uses canonical actual stock, supplier receipt and declaration evidence", () => {
-    expect(repository).toContain("readOfCumpStockCosts(scopeRef)");
-    expect(stockCostRepository).toContain("pool.query<CumpStockCostRow>(OF_MARGIN_CUMP_STOCK_SOURCES_SQL, [ofId])");
+    expect(repository).toContain("readOfCumpStockCosts(scopeRef, db)");
+    expect(stockCostRepository).toContain("db.query<CumpStockCostRow>(OF_MARGIN_CUMP_STOCK_SOURCES_SQL, [ofId])");
     expect(stockCostRepository).toContain("resolveCumpStockCosts(result.rows, ofId)");
     expect(repository).toContain("}>(OF_MARGIN_MEASUREMENTS_SQL, [scopeRef])");
     expect(OF_MARGIN_MATERIAL_SOURCES_SQL).toContain("FROM public.of_material_consumptions consumption");
@@ -64,8 +64,8 @@ describe("SOL-13 margin traceability migration guards", () => {
     expect(OF_MARGIN_MATERIAL_SOURCES_SQL).toContain("reversal.reversal_of_id = movement.id AND reversal.status::text = 'POSTED'");
     expect(OF_MARGIN_MATERIAL_SOURCES_SQL).toContain("NULL::text AS amount_ht, 'STOCK_CONSUMPTION_PROOF_MISSING'");
     expect(OF_MARGIN_MEASUREMENTS_SQL).toContain("FROM public.production_quantity_declarations");
-    expect(repository).toContain("pool.query<SupplierReceiptCost>(SUPPLIER_RECEIPT_COSTS_SQL, [scopeRef])");
-    expect(repository).toContain("pool.query<SupplierInvoiceCost>(SUPPLIER_APPROVED_INVOICE_COSTS_SQL, [scopeRef])");
+    expect(repository).toContain("db.query<SupplierReceiptCost>(SUPPLIER_RECEIPT_COSTS_SQL, [scopeRef])");
+    expect(repository).toContain("db.query<SupplierInvoiceCost>(SUPPLIER_APPROVED_INVOICE_COSTS_SQL, [scopeRef])");
     expect(SUPPLIER_RECEIPT_COSTS_SQL).toContain("SUPPLIER_RECEPTION_ACTUAL");
     expect(SUPPLIER_RECEIPT_COSTS_SQL).toContain("receipt.status::text<>'CANCELLED'");
     expect(SUPPLIER_APPROVED_INVOICE_COSTS_SQL).toContain("SUPPLIER_INVOICE_APPROVED_LINE");
