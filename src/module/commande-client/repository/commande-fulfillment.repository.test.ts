@@ -354,6 +354,7 @@ describe("départ du solde sous réserve de clôture", () => {
       throw new Error("Écriture ou contrôle inattendu dans un aperçu");
     });
     const result = await readFinalShipmentBlockers(tx, deliveryId);
-    expect(result).toEqual(blocked ? [expect.objectContaining({ code: "PRODUCTION_NOT_COMPLETE", of_id: 83 })] : []);
+    expect(result).toEqual(blocked ? [expect.objectContaining({ code: "PRODUCTION_NOT_COMPLETE", of_id: 83,
+      message: "Ce départ solde la commande. Terminez OF-058 avant de confirmer l’expédition." })] : []);
   });
 });

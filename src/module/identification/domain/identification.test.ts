@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildHumanCode,
   buildIdentificationPayload,
   FLOW_ENTITY_TYPES,
   forbiddenStatusReason,
@@ -14,6 +15,14 @@ import {
 
 describe("SOL-30 identification contract", () => {
   const publicId = "11111111-1111-4111-8111-111111111111";
+
+  it("preserves an existing ERP lot number and still prefixes a non-CERP lot", () => {
+    expect(buildHumanCode("STOCK_LOT", "LOT-2026-000001")).toBe("LOT-2026-000001")
+    expect(buildHumanCode("STOCK_LOT", "LOT-2027-1000002")).toBe("LOT-2027-1000002")
+    expect(buildHumanCode("STOCK_LOT", "FOURNISSEUR-90")).toBe("LOT-FOURNISSEUR-90")
+    expect(buildHumanCode("STOCK_LOT", "LOT-OLD-001")).toBe("LOT-LOT-OLD-001")
+    expect(buildHumanCode("STOCK_MATERIAL_BAR", "MP-8015-13")).toBe("MP-8015-13")
+  })
 
   it("round-trips the non-secret versioned payload", () => {
     const payload = buildIdentificationPayload(publicId);

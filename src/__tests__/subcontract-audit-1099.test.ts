@@ -72,6 +72,10 @@ beforeEach(() => {
         of_operation_id: operationId, supplier_order_line_id: lineId, ged_evidence_document_id: evidenceId, row_version: 1 }] };
     }
     if (sql.startsWith('SELECT id,package_id,event_type')) return { rows: [] };
+    if (sql.includes('>= $2::numeric AS covered')) {
+      expect(values[0]).toBe(packageId);
+      return { rows: [{ covered: f.custodyBalance >= Number(values[1]) }] };
+    }
     if (sql.startsWith('SELECT lot_status')) return { rows: [{ lot_status: f.lotStatus }] };
     if (sql.startsWith('SELECT of_id FROM')) return { rows: [{ of_id: 101 }] };
     if (sql.startsWith('SELECT COALESCE(sum(qty) FILTER')) return { rows: [{ qty: f.custodyBalance }] };
@@ -153,6 +157,17 @@ describe('subcontract custody writes use the complete canonical audit', () => {
       4: 'SUBCONTRACT_WORK_PACKAGE', 5: packageId });
     expect(f.enqueue).toHaveBeenCalledWith(expect.objectContaining({ query: f.query }), { auditId: '9002' });
     expect(statements().at(-1)).toBe('COMMIT'); expect(f.release).toHaveBeenCalledOnce();
+  });
+  it('refuses a return above the remaining custody balance before posting any entry', async () => {
+    f.lotStatus = 'QUARANTAINE';
+    f.custodyBalance = 1;
+    const response = await request(app).post(`/subcontract/${packageId}/returns`)
+      .set('Idempotency-Key', 'custody-over-return').send({ lot_id: lotId, unit: 'u', qty: 2 });
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('SUBCONTRACT_OVER_RETURN');
+    expect(statements().some(sql => sql.startsWith('INSERT INTO public.subcontract_work_package_ledger'))).toBe(false);
+    expect(statements().at(-1)).toBe('ROLLBACK');
+    expect(f.enqueue).not.toHaveBeenCalled();
   });
   it('rolls back creation when audit persistence fails', async () => {
     f.auditFailure = true;

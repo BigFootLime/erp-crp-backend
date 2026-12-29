@@ -30,6 +30,7 @@ import {
   assertRevisionSelectable,
   buildCanonicalFinishSpec,
   buildGeneratedDesignation,
+  formatThicknessSentence,
   computePreviewHash,
   computeSpecFingerprint,
   DEFAULT_COMMENT_TEMPLATE,
@@ -296,22 +297,6 @@ export function resolveOperationSpec(
   };
 }
 
-function formatThicknessSentence(spec: CanonicalFinishSpec): string | null {
-  const fmt = (value: number | null) => {
-    if (value === null) return null;
-    const rounded = Math.round(value * 100) / 100;
-    return Number.isInteger(rounded) ? String(rounded) : String(rounded).replace(".", ",");
-  };
-  const min = fmt(spec.epaisseur_min_um);
-  const nom = fmt(spec.epaisseur_nominale_um);
-  const max = fmt(spec.epaisseur_max_um);
-  if (!min && !nom && !max) return null;
-  if (nom && (min || max)) return `${nom} µm (${min ?? "—"} à ${max ?? "—"} µm)`;
-  if (nom) return `${nom} µm`;
-  if (min && max) return `${min} à ${max} µm`;
-  return `${min ?? max} µm min.`;
-}
-
 function zoneSentence(spec: CanonicalFinishSpec): string | null {
   const parts: string[] = [];
   if (spec.zones.length > 0) parts.push(`zones : ${spec.zones.join(", ")}`);
@@ -354,6 +339,7 @@ export function generateTexts(params: {
     couleur: spec.couleur,
     epaisseur_nominale_um: spec.epaisseur_nominale_um,
     epaisseur_min_um: spec.epaisseur_min_um,
+    epaisseur_max_um: spec.epaisseur_max_um,
     classe: spec.classe,
     perimetre: spec.perimetre,
     zones: spec.zones,

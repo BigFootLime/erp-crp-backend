@@ -6,6 +6,7 @@
 
 import type { Request, Response } from "express";
 
+import { getClientIp, parseDevice } from "../../../utils/requestMeta";
 import { asyncHandler } from "../../../utils/asyncHandler";
 import { HttpError } from "../../../utils/httpError";
 
@@ -119,7 +120,7 @@ export const bootstrap = asyncHandler(async (req: Request, res: Response) => {
 export const tabletContext = asyncHandler(async (req: Request, res: Response) => {
   stationTabletContextSchema.parse(req.body ?? {});
   if (!req.user) throw new HttpError(401, "UNAUTHORIZED", "Authentification requise.");
-  res.json(await svcTabletContext({ claims: req.user }));
+  res.json(await svcTabletContext({ claims: req.user, lookupOnly: req.body?.lookup_only === true }));
 });
 
 export const identify = asyncHandler(async (req: Request, res: Response) => {
@@ -248,9 +249,12 @@ export const enrollDevice = asyncHandler(async (req: Request, res: Response) => 
 
 export const updateDevice = asyncHandler(async (req: Request, res: Response) => {
   const body = updateDeviceSchema.parse(req.body);
+  const user_agent = req.headers["user-agent"]?.toString() ?? null;
   res.json({
     device: await svcUpdateDevice({
       actor: requireAdminActor(req),
+      directorySession:req.user?.directory_session,
+      meta: {ip:getClientIp(req),user_agent,...parseDevice(user_agent)},
       id: String(req.params.id ?? ""),
       body,
     }),

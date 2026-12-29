@@ -143,6 +143,7 @@ export type ReceptionStockReceipt = {
   reception_id: string
   reception_line_id: string
   stock_movement_id: string
+  movement_no?: string | null
   qty: number
   created_at: string
   created_by: number | null

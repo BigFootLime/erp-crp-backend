@@ -16,6 +16,17 @@ const numericSamples = [1, 2, 3, 4].map(n => sample("LONGUEUR", n, 125));
 const compute = (samples: QualitySampleValue[], characteristics = [visual, dimension]) => computeExecutionVerdict({ characteristics, samples, population: 4 });
 
 describe("quality execution availability #1173", () => {
+  it("compte les échantillons par barre et libère seulement les millimètres conformes", () => {
+    const specs = [visual, dimension];
+    const valid = [sample("ASPECT",1,true),sample("LONGUEUR",1,125)];
+    const inspect = (samples:QualitySampleValue[], population:number) => computeExecutionVerdict({ characteristics:specs, samples, population });
+    expect(inspect([],1).missing.map(item=>item.expected_samples)).toEqual([1,1]);
+    expect(computeExecutionQuantities(inspect(valid,1),6000,[{lengthMm:6000}])).toEqual({controlled:6000,conforming:6000});
+    const bars = [{lengthMm:2000},{lengthMm:6000}];
+    expect(computeExecutionQuantities(inspect(valid,2),8000,bars)).toEqual({controlled:2000,conforming:0});
+    const partial = inspect([...valid,sample("ASPECT",2,true),sample("LONGUEUR",2,123)],2);
+    expect(computeExecutionQuantities(partial,8000,bars)).toEqual({controlled:8000,conforming:2000});
+  });
   it("does not count four visual-only checks as conforming while mandatory dimensions are missing", () => {
     const verdict = compute(visualSamples);
     expect(verdict.verdict).toBe("EN_ATTENTE");

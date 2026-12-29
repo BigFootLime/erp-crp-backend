@@ -78,3 +78,28 @@ avec l'empreinte
 Rappel du runbook HYPERBOX2 : le patch réassigne explicitement
 `of_material_consumptions` à `cerp_app`, sans quoi le rôle applicatif reçoit un `42501` qui
 devient un 500 côté API.
+
+## Liens de consommables et périmètre historique · version candidate du 29 décembre 2026
+
+Une sortie partielle sur réservation produit son propre mouvement. La quantité totale réservée et le dernier identifiant de mouvement ne suffisent pas à reconstituer les prélèvements. Chaque lien est rapproché de la commande de consommation enregistrée, du reçu de stock, de l’OF, du besoin, de l’article, du lot et de l’unité. Les mêmes identifiants sont utilisés dans les deux sens de parcours. Un lien incomplet n’est pas deviné. L’écriture de consommation matière validée prime sur une simple déclaration.
+
+Une réception groupée peut correspondre à plusieurs commandes. Le parcours remonte alors par la ligne de commande et la ligne de réception réellement associées. Afficher l’origine d’un mouvement ne doit pas ouvrir tous les achats du fournisseur ou tous les OF de la version de pièce. Une recherche directe de ce fournisseur ou de cette version donne accès à leur périmètre propre, selon les permissions. Une date d’observation borne aussi les événements visibles si la période de recherche se termine plus tard.
+
+La reprise d’une consommation antérieure peut relier un lot à un OF via une preuve d’ouverture vérifiée. Aucun mouvement de stock rétroactif n’est ajouté. Les vérifications PostgreSQL se trouvent dans `mes-consumables.postgres.test.ts` et `wip-material-opening.service.pg.integration.test.ts`.
+
+## Retours de sous-traitance, dossiers de lot et justificatifs de l’OF
+
+La réception normale d’une barre ne crée pas de non-conformité. Ce parcours concerne exclusivement la quantité explicitement mise à part sur le retour d’une commande sous-traitée. La réception identifie la ligne, le départ, l’OF et le mouvement d’entrée dans l’emplacement isolé. Le dossier et le graphe s’appuient sur les mêmes relations. Un lot isolé ne reçoit ni les quantités produites, ni les réceptions, ni les contrôles d’un autre lot du même OF.
+
+- La quantité initiale et le solde portent l’unité de la non-conformité. Seuls les mouvements effectivement enregistrés, non compensés, du même lot et de la même décision diminuent le solde. Un statut technique de quarantaine peut subsister sur une fiche épuisée.
+- Le rebut et le retour fournisseur consomment leur quantité propre. La réintégration par dérogation exige la référence de l’accord client, l’approbation par une autre personne, la consommation de cet accord et la concordance avec la décision de libération. Le transfert à l’opération suivante garde sa confirmation distincte.
+- Un relevé de valeurs, un autocontrôle rempli ou un certificat matière ou de traitement déposé sur l’OF est une pièce justificative. Son dépôt ne modifie ni l’indice, ni le plan, ni l’avis de libération. Le graphe nomme la preuve à partir de sa classe et du rôle sur l’OF. Seule la version d’autocontrôle retenue lors de la séparation peut être désignée comme preuve de séparation.
+- Les documents téléchargés par la GED sont limités à une version dont les liens et le parent sont autorisés. Un doublon hors de ce périmètre reste anonyme. Un raccourci de récupération est disponible après un refus sur le même OF uniquement si le document et son parent sont uniques, la classe et le rôle correspondent, et la version courante est applicable et issue d’une analyse saine. La copie temporaire d’un doublon sain reste distincte de l’original. Son retrait est journalisé seulement si sa session initiale est toujours en attente sans autre intervention.
+
+### Versions PDF
+
+La génération accepte une clé UUID facultative `idempotency_key` pour identifier la demande. L’interface conserve la clé, la note et le signataire prévu en cas de réponse interrompue. Le service vérifie la demande pour le lot et l’auteur, puis refait la vérification sous le verrou transactionnel de numérotation. Une réponse déjà enregistrée rend les identifiants de la version originale. La réutilisation de la clé avec un autre contenu ou une version révoquée renvoie 409. Les anciens clients restent compatibles.
+
+Le PDF préparé est conservé dans `asbuilt-staging` sur le volume des documents. Si le déplacement final échoue après validation en base, le téléchargement autorisé contrôle la taille et l’empreinte puis réessaie de publier les mêmes octets. L’accès exige la correspondance entre le lot, la version générée et le document. Une empreinte incohérente entraîne un refus et doit être investiguée. Préserver la zone de préparation avec le coffre lors des sauvegardes. Une erreur de communication à la validation exige de vérifier la version en base avant toute suppression manuelle de fichier de préparation.
+
+Les contrôles utilisent `asbuilt-142.hardening.test.ts`, `ged-antivirus-quarantine.test.ts`, `subcontract-work-packages.postgres.integration.test.ts`, `mes-chain-audit.postgres.test.ts` et les deux variantes de `e2e/mes-non-conformity.spec.ts`. Un diagnostic d’historique doit conserver les mouvements et les versions archivées, y compris les anciens noms de fichiers.

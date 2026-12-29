@@ -3,7 +3,8 @@ import { readReturnLabels } from "./receipt-return-labels.repository";
 import { readReturnExits, remainingIsolation } from "./receipt-return-exits.repository";
 import { treatmentBags } from "./receipt-treatment-packaging.repository";
 import { inspectedGoodQuantity, treatmentDistribution } from "../domain/treatment-distribution";
-import { assertTreatmentReceiptDocuments } from "./receipt-subcontract-documents";
+import { pinnedCrpSubcontractSql } from "../../subcontract/subcontract-issue-scope";
+import { assertSubcontractReceiptDocuments, assertTreatmentReceiptDocuments } from "./receipt-subcontract-documents";
 import type { PoolClient } from "pg";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
@@ -196,8 +197,13 @@ export async function recordReceiptReturnControl(receptionId: string, lineId: st
     if (body.verdict === "NON_CONFORME") {
       if (distribution.quantityGood > 0 && measurements.some(item => item.outOfBounds))
         throw new HttpError(422, "SUBCONTRACT_RETURN_GOOD_MEASUREMENT_INVALID", "Les cotes des pièces bonnes après tri doivent respecter les tolérances.");
-      if ((await tx.query(`SELECT 1 FROM public.reception_fournisseur_lignes l WHERE l.id=$1::uuid AND ${treatmentReceiptLineSql("l")}`, [lineId])).rowCount)
-        await assertTreatmentReceiptDocuments(tx, receptionId, lineId);
+      const rule = (await tx.query<{crp: boolean; treatment: boolean}>(`
+        SELECT ${pinnedCrpSubcontractSql("l.commande_fournisseur_ligne_id","$2::uuid")} AS crp,
+          EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=l.article_id) AS treatment
+        FROM public.reception_fournisseur_lignes l WHERE l.id=$1::uuid AND ${treatmentReceiptLineSql("l")}`,
+        [lineId,source.operationId])).rows[0];
+      if (rule?.crp) await assertSubcontractReceiptDocuments(tx, receptionId, lineId, false);
+      if (rule && (!rule.crp || rule.treatment)) await assertTreatmentReceiptDocuments(tx, receptionId, lineId);
       const paper = source.proofs.some(proof => proof.mode === "PAPER");
       const hasEvidence = Boolean(body.planMeasurements?.length)
         || (paper ? !!body.paperMeasurement : body.appearance === "NOK" || measurements.length > 0);

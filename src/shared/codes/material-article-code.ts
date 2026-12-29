@@ -180,12 +180,14 @@ export type MaterialCodeResult = {
   dimensions_segment: string | null;
 };
 
-function toPositiveInt(value: unknown): number | null {
-  if (value === null || value === undefined) return null;
-  const n = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(n)) return null;
-  const i = Math.trunc(n);
-  return i > 0 ? i : null;
+/** Positive catalogue dimensions use the same 0.001 mm resolution as the bar ledger. */
+export function isMaterialDimensionMm(value: unknown): value is number {
+  return typeof value === "number" && value > 0 && value <= 2_147_483_647 && Number(value.toFixed(3)) === value;
+}
+
+function dimensionMm(value: unknown): number | null {
+  const numeric = typeof value === "string" ? Number(value.replace(",", ".")) : value;
+  return isMaterialDimensionMm(numeric) ? numeric : null;
 }
 
 /**
@@ -197,7 +199,7 @@ function toPositiveInt(value: unknown): number | null {
  */
 function codeLength(dims: MaterialDimensions): number | null {
   if (dims.barre_a_decouper) return null;
-  return toPositiveInt(dims.longueur_brut_mm ?? dims.longueur_coupe_mm ?? dims.longueur_mm);
+  return dimensionMm(dims.longueur_brut_mm ?? dims.longueur_coupe_mm ?? dims.longueur_mm);
 }
 
 /**
@@ -212,10 +214,10 @@ export function buildMaterialDimensionsSegment(
   const dims = dimensions ?? {};
 
   const longueur = codeLength(dims);
-  const largeur = toPositiveInt(dims.largeur_mm);
-  const hauteur = toPositiveInt(dims.hauteur_mm);
-  const epaisseur = toPositiveInt(dims.epaisseur_mm);
-  const diametre = toPositiveInt(dims.diametre_mm);
+  const largeur = dimensionMm(dims.largeur_mm);
+  const hauteur = dimensionMm(dims.hauteur_mm);
+  const epaisseur = dimensionMm(dims.epaisseur_mm);
+  const diametre = dimensionMm(dims.diametre_mm);
 
   const ordered: Array<number | null> = (() => {
     switch (profile) {
@@ -230,7 +232,7 @@ export function buildMaterialDimensionsSegment(
       case "TUBERECT":
         return [largeur, hauteur, epaisseur, longueur];
       case "HEXA":
-        return [toPositiveInt(dims.largeur_plat_mm), longueur];
+        return [dimensionMm(dims.largeur_plat_mm), longueur];
       default:
         return [longueur];
     }
@@ -294,7 +296,7 @@ export function buildMaterialArticleCode(input: MaterialCodeInput): MaterialCode
   const dimensionsSegment = buildMaterialDimensionsSegment(profile, input.dimensions);
   // Ø est un repère de lecture. Le code identifiant reste le même pour les articles existants.
   const displayDimensions = dimensionsSegment && (profile === "RO" || profile === "TUBE") &&
-    toPositiveInt(input.dimensions?.diametre_mm) !== null
+    dimensionMm(input.dimensions?.diametre_mm) !== null
     ? "Ø" + dimensionsSegment
     : dimensionsSegment;
 
@@ -345,15 +347,15 @@ export function computeMaterialCodePreviewHash(params: {
     reference_suffix: normalizeSegment(params.input.reference_suffix) || null,
     dimensions: {
       barre_a_decouper: Boolean(dims.barre_a_decouper),
-      longueur_barre_source_mm: toPositiveInt(dims.longueur_barre_source_mm),
-      longueur_coupe_mm: toPositiveInt(dims.longueur_coupe_mm),
-      longueur_brut_mm: toPositiveInt(dims.longueur_brut_mm),
-      longueur_mm: toPositiveInt(dims.longueur_mm),
-      largeur_mm: toPositiveInt(dims.largeur_mm),
-      hauteur_mm: toPositiveInt(dims.hauteur_mm),
-      epaisseur_mm: toPositiveInt(dims.epaisseur_mm),
-      diametre_mm: toPositiveInt(dims.diametre_mm),
-      largeur_plat_mm: toPositiveInt(dims.largeur_plat_mm),
+      longueur_barre_source_mm: dimensionMm(dims.longueur_barre_source_mm),
+      longueur_coupe_mm: dimensionMm(dims.longueur_coupe_mm),
+      longueur_brut_mm: dimensionMm(dims.longueur_brut_mm),
+      longueur_mm: dimensionMm(dims.longueur_mm),
+      largeur_mm: dimensionMm(dims.largeur_mm),
+      hauteur_mm: dimensionMm(dims.hauteur_mm),
+      epaisseur_mm: dimensionMm(dims.epaisseur_mm),
+      diametre_mm: dimensionMm(dims.diametre_mm),
+      largeur_plat_mm: dimensionMm(dims.largeur_plat_mm),
     },
     code: params.code,
     designation: params.designation,

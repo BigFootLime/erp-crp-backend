@@ -72,7 +72,7 @@ export async function repoGetSymmetricOfSplit(ofId: number) {
   const split = await readSplit(pool, ofId);
   const needsInspection = split?.released_at === null
     && split.members.some(m => m.member_role === "COMMON" && m.of_id === ofId);
-  return { enabled: true, split, inspection_options: needsInspection ? await listWorkshopPaperScans(pool, ofId) : [] };
+  return { enabled: true, split, inspection_options: needsInspection ? await listWorkshopPaperScans(pool, ofId, true) : [] };
 }
 
 export async function readSymmetricOfMemberTx(db: Db, ofId: number) {

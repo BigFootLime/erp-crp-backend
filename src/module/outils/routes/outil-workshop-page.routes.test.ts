@@ -6,10 +6,25 @@ import { grantAccountModuleAccessToRequest } from "../../access-control/context/
 import { validationErrorMiddleware } from "../../auth/middlewares/validationError.middleware";
 import { errorHandler } from "../../../middlewares/errorHandler";
 
+const targets = vi.hoisted(() => ({
+  resolveAccessProfile: vi.fn(),
+  readToolTargetChoices: vi.fn(),
+  readToolMovementJournal: vi.fn(),
+}));
+vi.mock("../../access-control/services/access-control.service", () => ({
+  resolveAccessProfile: targets.resolveAccessProfile,
+}));
+vi.mock("../repository/tool-movement.repository", () => ({
+  readToolTargetChoices: targets.readToolTargetChoices,
+  readToolMovementJournal: targets.readToolMovementJournal,
+}));
+
 const service = vi.hoisted(() => ({
   getWorkshopPage: vi.fn(),
   getAllFiltered: vi.fn(),
-  inventaireSet: vi.fn(),
+  inventaireSet: vi.fn(), reapprovisionner: vi.fn(),
+  sortieStock: vi.fn(), retourStock: vi.fn(), scanSortie: vi.fn(), scanEntree: vi.fn(),
+  getRecentMovements: vi.fn(), getOutil: vi.fn(), getOutilPricing: vi.fn(),
 }));
 
 vi.mock("../services/outil.service", () => ({ outilService: service, outilSupportService: {} }));
@@ -116,4 +131,94 @@ it.each([
   await request(app).get("/outils/workshop-page?" + query)
     .set("x-fixture-role", "Atelier").set("x-fixture-module-access", "granted").expect(400);
   expect(service.getWorkshopPage).not.toHaveBeenCalled();
+});
+
+const actor = { "x-fixture-role": "Atelier", "x-fixture-module-access": "granted" };
+const readOnly = { ...actor, "x-fixture-role": "Employé" };
+const machine = "8d689af0-aa1c-40fa-be52-48a6f2b68fb2";
+const key = "a3a32265-374c-4239-8aee-96270f594152";
+const grant = (...modules:string[]) => targets.resolveAccessProfile.mockResolvedValue({
+  is_superadmin: false, modules: [...modules.map(module_key => ({module_key, allowed:true})), {module_key:"affaires", allowed:false}],
+});
+
+it("ne révèle aucune destination aux lecteurs d’outillage sans accès correspondant",async()=>{
+  grant();
+  for (const q of ["destinations?kind=affaire","destinations?kind=machine&history=true","movement-journal?affaire_id=32","movement-journal?machine_id="+machine]) {
+    await request(app).get("/outils/"+q).set(readOnly).expect(403);
+  }
+  expect(targets.readToolTargetChoices).not.toHaveBeenCalled();
+  expect(targets.readToolMovementJournal).not.toHaveBeenCalled();
+  targets.readToolMovementJournal.mockResolvedValue({items:[],before:null});
+  await request(app).get("/outils/movement-journal").set(readOnly).expect(200);
+  expect(targets.readToolMovementJournal).toHaveBeenCalledWith({limit:30},{machine:false,affaire:false,of:false});
+});
+
+it("accorde les machines aux méthodes sans donner les OF ou les affaires",async()=>{
+  grant("methodes-parc-machines");
+  targets.readToolTargetChoices.mockResolvedValue([{value:machine,code:"CN-13"}]);
+  targets.readToolMovementJournal.mockResolvedValue({items:[],before:null});
+  await request(app).get("/outils/destinations").query({kind:"machine",q:" CN ",history:"true"}).set(actor).expect(200);
+  expect(targets.readToolTargetChoices).toHaveBeenCalledWith("machine","CN",true);
+  await request(app).get("/outils/movement-journal").query({machine_id:machine,before:"411",limit:"25"}).set(actor).expect(200);
+  expect(targets.readToolMovementJournal).toHaveBeenCalledWith({machine_id:machine,before:411,limit:25},{machine:true,affaire:false,of:false});
+});
+
+it.each(["sortie","retour","scan/sortie","scan/entree"])("contrôle le rôle et la cible de %s avant toute écriture",async path=>{
+  const body = {id:42, quantity:2, barcode:"CN-13", idempotency_key:key};
+  grant();
+  const post = () => request(app).post("/outils/"+path);
+  await post().set(readOnly).send(body).expect(403);
+  await post().set(actor).send({...body,affaire_id:32}).expect(403);
+  await post().set(actor).send({...body,machine_id:machine}).expect(403);
+  await post().set(actor).set("Idempotency-Key",machine).send(body).expect(422);
+  await post().set(actor).send({...body,machine_id:"inconnue"}).expect(400);
+  const fn = {"sortie":service.sortieStock,"retour":service.retourStock,"scan/sortie":service.scanSortie,"scan/entree":service.scanEntree}[path]!;
+  expect(fn).not.toHaveBeenCalled();
+  grant("production","affaires");
+  await post().set(actor).set("Idempotency-Key",key).send({...body,affaire_id:"32",machine_id:machine}).expect(200);
+  expect(fn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({affaire_id:32,machine_id:machine,idempotency_key:key,user_id:17}));
+});
+
+it("conserve l’accès aux historiques existants en masquant le numéro interne de l’affaire",async()=>{
+  const item = {id_mouvement:16,affaire_id:1701};
+  service.getRecentMovements.mockResolvedValue([item]);
+  service.getOutil.mockResolvedValue({id_outil:42,recent_movements:[item]});
+  service.getOutilPricing.mockResolvedValue({history:[],supplier_summary:[],replenishments:[item]});
+  for (const allowed of [false,true]) {
+    grant(...(allowed?["affaires"]:[]));
+    const get = async (q:string) => (await request(app).get("/outils/"+q).set(readOnly).expect(200)).body;
+    const visible = [{...item,affaire_id:allowed?1701:null}];
+    expect(await get("recent-movements")).toEqual(visible);
+    expect((await get("42")).recent_movements).toEqual(visible);
+    expect((await get("42/pricing")).replenishments).toEqual(visible);
+  }
+});
+
+it("annonce les deux droits sur la fiche et distingue les offres des réceptions",async()=>{
+  grant();
+  const purchasing={offers:true,receipts:false};
+  service.getOutil.mockResolvedValue({id_outil:42,purchasing,recent_movements:[]});
+  for(const [access,canOperate,canConfigure] of [
+    [readOnly,false,false],[actor,true,false],[{...actor,"x-fixture-role":"Production"},true,true],
+  ] as const){
+    const res=await request(app).get("/outils/42").set(access).expect(200);
+    expect(res.body).toMatchObject({purchasing,permissions:{canOperate,canConfigure}});
+  }
+});
+
+it("valide la clé, la quantité entière et le prix du bon avant toute écriture",async()=>{
+  grant();
+  const receipt={id_outil:42,quantite:3,fournisseur_id:machine,prix_unitaire_ht:"12,3456",devise:"EUR",unite:"u",
+    purchased_at:"2026-12-29",reception_ref:"BL-123",idempotency_key:key};
+  const post=()=>request(app).post("/outils/reapprovisionner");
+  await post().set(readOnly).send(receipt).expect(403);
+  await post().set(actor).set("Idempotency-Key",machine).send(receipt).expect(422);
+  for(const wrong of [{quantite:2.7},{quantite:2147483648},{prix_unitaire_ht:""},{prix_unitaire_ht:0.00001},
+    {prix_unitaire_ht:"1.00001"},{prix_unitaire_ht:"23,20 €"},{prix_unitaire_ht:-1},{fournisseur_id:null}]){
+    await post().set(actor).send({...receipt,...wrong}).expect(400);
+  }
+  expect(service.reapprovisionner).not.toHaveBeenCalled();
+  service.reapprovisionner.mockResolvedValue({success:true});
+  await post().set(actor).set("Idempotency-Key",key).send(receipt).expect(200);
+  expect(service.reapprovisionner).toHaveBeenCalledWith(expect.objectContaining({...receipt,prix_unitaire_ht:12.3456,user_id:17}));
 });

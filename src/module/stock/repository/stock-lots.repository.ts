@@ -1,3 +1,4 @@
+import { assertLotNotIsolated, currentBarControl } from "./bar-release-guard";
 import { LOT_PRODUCTION_SOURCES_SQL } from "../../../shared/provenance/stock-lot-trace.sql";
 import { RETURN_AWARE_STOCK_SQL } from "./customer-return-availability.sql";
 import { preventManualReturnRelease } from "./customer-return-guard";
@@ -318,14 +319,18 @@ const locked = await client.query<{
   const lot = locked.rows[0] ?? null;
   if (!lot) return false;
   if (new Date(lot.updated_at).getTime() !== new Date(body.expected_updated_at).getTime()) {
-    throw new HttpError(409, "CONCURRENT_MODIFICATION", "Lot quality status has changed");
+    throw new HttpError(409, "CONCURRENT_MODIFICATION", "Le statut du lot a changé. Actualisez le lot avant de choisir une décision.");
   }
   if (lot.lot_status === body.lot_status) {
-    throw new HttpError(409, "QUALITY_STATUS_UNCHANGED", "Lot already has this quality status");
+    throw new HttpError(409, "QUALITY_STATUS_UNCHANGED", "Le lot a déjà ce statut. Choisissez une autre décision.");
   }
 
   if (body.lot_status === "LIBERE") {
     await preventManualReturnRelease(client, id);
+    await assertLotNotIsolated(client, id);
+    const control = await currentBarControl(client, id);
+    if (control?.requiresDecision) throw new HttpError(409, "BAR_CONTROL_PENDING",
+      "Ouvrez le contrôle " + control.reference + " et enregistrez la décision Qualité avant de libérer le lot.");
     const openNc = await client.query<{ count: number }>(
       `
         SELECT COUNT(*)::int AS count
@@ -339,7 +344,7 @@ const locked = await client.query<{
       throw new HttpError(
         409,
         "LOT_OPEN_NON_CONFORMITY",
-        "Lot cannot be released while a non-conformity remains open"
+        "Une non-conformité reste ouverte. Traitez-la dans Qualité avant de libérer ce lot."
       );
     }
   }

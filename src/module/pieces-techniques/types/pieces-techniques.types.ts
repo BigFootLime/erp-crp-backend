@@ -150,6 +150,8 @@ export type Achat = {
   quantite_brut_mm?: number | null
   longueur_mm?: number | null
   coefficient_chute?: number | null
+  planned_blank_count?: number | null
+  usable_blank_count?: number | null
   quantite_pieces?: number | null
   prix_par_quantite?: number | null
   tarif?: number | null

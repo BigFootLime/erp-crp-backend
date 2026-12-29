@@ -1,4 +1,4 @@
-import { isMaterialProfileCode, normalizeMaterialProfile, type MaterialDimensions } from "../../../shared/codes/material-article-code"
+import { isMaterialDimensionMm, isMaterialProfileCode, normalizeMaterialProfile, type MaterialDimensions } from "../../../shared/codes/material-article-code"
 import { HttpError } from "../../../utils/httpError"
 
 const labels = {
@@ -23,11 +23,11 @@ export function checkMaterialDimensions(family: string, values: MaterialDimensio
   const missing = required.filter(field => {
     const value = field === "longueur_brut_mm" && values[field] === undefined
       ? values.longueur_mm : values[field]
-    return typeof value !== "number" || !Number.isInteger(value) || value <= 0
+    return !isMaterialDimensionMm(value)
   })
   if (missing.length) {
     throw new HttpError(422, "MATERIAL_DIMENSIONS_REQUIRED",
-      "Dimensions obligatoires en millimètres entiers positifs : " + missing.map(field => labels[field]).join(", "),
+      "Dimensions obligatoires en millimètres positifs, trois décimales au maximum : " + missing.map(field => labels[field]).join(", "),
       { fields: missing.map(field => "article_matiere." + field) })
   }
 }

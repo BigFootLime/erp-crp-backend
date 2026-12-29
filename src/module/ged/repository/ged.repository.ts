@@ -1424,17 +1424,35 @@ export async function repoGetTree(excludeCutover = false): Promise<{ domain: str
 
 export async function repoFindDocumentByBlobHash(
   tx: Pick<PoolClient, "query">,
-  sha256: string
-): Promise<{ document_id: string; code: string } | null> {
+  sha256: string,
+  scope?: { ofId: string; classKey: string; role: string }
+): Promise<{ document_id: string; code: string; same_of_version?: string } | null> {
   const res = await tx.query(
-    `SELECT d.id::text AS document_id, d.code
+    `SELECT d.id::text AS document_id, d.code,
+            CASE WHEN $2::text IS NOT NULL AND d.current_version_id=v.id AND v.status='APPLICABLE'
+                  AND d.class_key=$3 AND EXISTS (
+                    SELECT 1 FROM public.ged_document_links l
+                     WHERE l.document_id=d.id AND l.entity_type IN ('OF','ORDRE_FABRICATION','ORDRE-FABRICATION')
+                       AND l.entity_id=$2 AND l.link_role=$4
+                       AND NOT EXISTS (SELECT 1 FROM public.ged_document_links other
+                                        WHERE other.document_id=d.id AND other.id<>l.id)
+                  )
+                  AND EXISTS (SELECT 1 FROM public.ged_upload_sessions s
+                               WHERE s.id=v.upload_session_id AND s.document_id=d.id
+                                 AND s.scan_status='clean' AND s.quarantine_status='released'
+                                 AND s.sha256=b.sha256 AND s.mime_type=b.mime_type AND s.size_bytes=b.size_bytes)
+                 THEN v.id::text END AS same_of_version
        FROM public.ged_blobs b
        JOIN public.ged_document_versions v ON v.blob_id = b.id
        JOIN public.ged_documents d ON d.id = v.document_id
       WHERE b.sha256 = $1 AND d.archived_at IS NULL
-      LIMIT 1`,
-    [sha256]
+      LIMIT 2`,
+    [sha256, scope?.ofId ?? null, scope?.classKey ?? null, scope?.role ?? null]
   );
   const r = res.rows[0];
-  return r ? { document_id: String(r.document_id), code: String(r.code) } : null;
+  return r ? {
+    document_id: String(r.document_id),
+    code: String(r.code),
+    ...(scope && res.rows.length===1 && r.same_of_version ? {same_of_version: String(r.same_of_version)} : {}),
+  } : null;
 }

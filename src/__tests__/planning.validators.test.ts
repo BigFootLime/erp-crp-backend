@@ -108,6 +108,13 @@ describe("SOL-21 intelligence and preference schemas", () => {
     expect(parsed.aged_wip_days).toBe(14);
   });
 
+  it("accepts exactly thirteen civil weeks across the extra autumn hour in Paris", () => {
+    const query = {from:"2026-09-06T22:00:00Z", to:"2026-12-06T23:00:00Z", timezone:"Europe/Paris"};
+    expect(planningIntelligenceQuerySchema.parse(query)).toMatchObject(query);
+    expect(() => planningIntelligenceQuerySchema.parse({...query, to:"2026-12-06T23:00:01Z"})).toThrow();
+    expect(() => planningIntelligenceQuerySchema.parse({...query, timezone:"UTC"})).toThrow();
+  });
+
   it("rejects reversed, oversized and unknown-timezone periods", () => {
     expect(() => planningIntelligenceQuerySchema.parse({
       from: "2026-08-02T00:00:00Z",

@@ -82,16 +82,19 @@ export async function syncSubcontractDefinitionTx(
   }
   await tx.query(
     `INSERT INTO public.article_subcontract_definition(article_id,piece_technique_id,piece_technique_version_id,
-       family_label,description,material_provider,plan_reference,comment,updated_by,plan_document_version_id)
-     VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9,$10::uuid)
+       family_label,description,material_provider,plan_reference,comment,updated_by,plan_document_version_id,lead_time_days,lead_time_basis)
+     VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9,$10::uuid,$11,$12)
      ON CONFLICT(article_id) DO UPDATE SET piece_technique_id=EXCLUDED.piece_technique_id,
        piece_technique_version_id=EXCLUDED.piece_technique_version_id,family_label=EXCLUDED.family_label,
        description=EXCLUDED.description,material_provider=EXCLUDED.material_provider,plan_reference=EXCLUDED.plan_reference,
-       comment=EXCLUDED.comment,updated_at=now(),updated_by=EXCLUDED.updated_by,plan_document_version_id=EXCLUDED.plan_document_version_id`,
+       comment=EXCLUDED.comment,updated_at=now(),updated_by=EXCLUDED.updated_by,plan_document_version_id=EXCLUDED.plan_document_version_id,
+       lead_time_days=CASE WHEN $13 THEN EXCLUDED.lead_time_days ELSE article_subcontract_definition.lead_time_days END,
+       lead_time_basis=CASE WHEN $13 THEN EXCLUDED.lead_time_basis ELSE article_subcontract_definition.lead_time_basis END`,
     [id,definition.piece_technique_id,definition.piece_technique_version_id,context.family_label,
       definition.description,definition.material_provider,
       subcontractPlanReference(technical, definition.plan_reference,
         context.prior_piece_version_id === definition.piece_technique_version_id ? context.prior_plan_reference : null),
-      definition.comment??null,userId,planVersionId],
+      definition.comment??null,userId,planVersionId,definition.lead_time_days??null,definition.lead_time_basis??null,
+      definition.lead_time_days!==undefined],
   );
 }

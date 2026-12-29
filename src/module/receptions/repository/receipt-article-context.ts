@@ -29,6 +29,32 @@ export const offStockServiceEligibilitySql = `l.type='PRESTATION' AND l.article_
   AND COALESCE(l.receipt_processing_policy,'STANDARD')='STANDARD'
   AND l.receipt_tool_id IS NULL AND l.exigences_qualite='[]'::jsonb`;
 
+// l = supplier order line, c = supplier order, a = article. The historical article
+// default alone does not require the Quality team for a standard purchased bar.
+export const directSupplierBarSql = `a.article_category='matiere' AND l.type='MATIERE'
+  AND COALESCE(l.receipt_stock_managed,a.stock_managed,false)
+  AND COALESCE(l.receipt_processing_policy,public.receipt_piece_policy_1069(a.id,l.type),'STANDARD')='STANDARD'
+  AND lower(trim(COALESCE(l.unite_stock,a.unite)))='mm'
+  AND l.receipt_tool_id IS NULL AND NOT EXISTS(SELECT FROM public.article_tool_links tools WHERE tools.article_id=a.id)
+  AND EXISTS(SELECT 1 FROM public.articles_matiere mp WHERE mp.article_id=a.id AND mp.barre_a_decouper)
+  AND NOT EXISTS (SELECT 1 FROM public.article_subcontract_definition sub WHERE sub.article_id=a.id)
+  AND NOT EXISTS (SELECT 1 FROM public.articles_traitement tr WHERE tr.article_id=a.id)
+  AND NOT EXISTS (SELECT 1 FROM unnest(l.documents_attendus) expected(document)
+    WHERE upper(trim(document)) NOT IN ('','BL','BON_LIVRAISON','CCPU','CERTIFICAT_MATIERE'))
+  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(l.exigences_qualite,'[]'::jsonb)) requirement
+    WHERE requirement->>'obligatoire' IS DISTINCT FROM 'false'
+      AND coalesce(requirement->>'type','') NOT IN ('SPECIFICATION','CERTIFICAT_MATIERE'))
+  AND NOT EXISTS (SELECT 1 FROM public.quality_control_plan plan
+    LEFT JOIN public.pieces_techniques part ON part.id=a.piece_technique_id
+    WHERE plan.trigger_type='RECEPTION' AND plan.status='PUBLISHED'
+      AND (plan.effective_from IS NULL OR plan.effective_from<=now()) AND (plan.effective_to IS NULL OR plan.effective_to>=now())
+      AND (plan.article_id IS NULL OR plan.article_id=a.id)
+      AND (plan.piece_technique_id IS NULL OR plan.piece_technique_id=part.id)
+      AND (plan.famille_id IS NULL OR plan.famille_id=part.famille_id)
+      AND (plan.fournisseur_id IS NULL OR plan.fournisseur_id=c.fournisseur_id)
+      AND plan.piece_version_id IS NULL AND plan.operation_code IS NULL
+      AND (plan.article_id IS NOT NULL OR plan.piece_technique_id IS NOT NULL OR plan.famille_id IS NOT NULL OR plan.fournisseur_id IS NOT NULL))`;
+
 // Aliases come from readProcessingLine. A required formal control remains on its existing path.
 export const receiptOperatorKindSql = `CASE WHEN a.article_category='matiere' AND l.receipt_quality_required AND l.stock_managed
   AND l.receipt_tool_id IS NULL AND r.origin_type='SUPPLIER' AND r.confirmation_state IS DISTINCT FROM 'DRAFT'

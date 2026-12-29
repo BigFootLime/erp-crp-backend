@@ -50,6 +50,24 @@ export const executionIdempotencyHeaderSchema = z.object({
 /* Lecture                                                                    */
 /* -------------------------------------------------------------------------- */
 
+const workshopDate = isoDate.refine(value => {
+  const d = new Date(value + "T00:00:00.000Z");
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === value && d.getUTCFullYear()>0;
+}, "Date inexistante");
+
+export const workshopMonitorQuerySchema = z.object({
+  q: z.string().trim().max(120).optional(),
+  workshop: z.string().trim().min(1).max(200).optional(),
+  station: z.string().trim().max(80).regex(/^(?:M:|P:)[0-9a-f-]{36}$|^UNASSIGNED$/i).optional(),
+  state: z.enum(["BLOCKED","RUNNING","PAUSED","REVIEW","FINISHED"]).optional(),
+  date_from: workshopDate.optional(),
+  date_to: workshopDate.optional(),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(20),
+}).strict().refine(q => !q.date_from || !q.date_to || q.date_from<=q.date_to,
+  {path:["date_to"],message:"La fin de période précède le début."});
+export type WorkshopMonitorQuery = z.infer<typeof workshopMonitorQuerySchema>;
+
 export const listExecutionsQuerySchema = z.object({
   date_from: isoDate.optional(),
   date_to: isoDate.optional(),

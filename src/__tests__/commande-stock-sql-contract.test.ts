@@ -26,7 +26,9 @@ describe("commande stock SQL contract", () => {
     );
 
     expect(source.match(/await loadScopedDeliveryStockCandidates\(/g)).toHaveLength(1);
-    expect(source).toMatch(/allocateCompatibleStock\([\s\S]*?qty_ordered:Number\(ref\.qty_ordered\)[\s\S]*?,candidates\)/);
+    expect(source).toContain("await checkOrderPlans(db,params.commande_id)");
+    expect(source).toContain("await readAllowances(db,params.commande_id,candidates)");
+    expect(source).toMatch(/allocatePlans\([\s\S]*?qty_ordered:Number\(ref\.qty_ordered\)[\s\S]*?,candidates\)/);
     expect(source).not.toContain("loadScopedAvailableQtyByArticle");
   });
 
@@ -34,12 +36,15 @@ describe("commande stock SQL contract", () => {
     const source = functionSource(
       repositorySource(),
       "loadScopedDeliveryStockCandidates",
-      "planDeliveryAllocations"
+      "persistAndReserveAssemblyComponents"
     );
 
     expect(source).toMatch(/JOIN public\.lots lot ON lot\.id = availability\.lot_id/);
     expect(source).toContain("WHEN lot.origin_stock_scope = 'OLD' THEN 'OLD'");
     expect(source).toContain("ELSE COALESCE(lot.source_scope, lot.stock_scope, warehouse.stock_scope, 'NEW')");
     expect(source).toContain("WHEN lot.origin_stock_scope = 'OLD' THEN 0");
+    const join = source.indexOf("JOIN public.lots lot ON lot.id = availability.lot_id");
+    expect(source.indexOf("END IN ('OLD', 'NEW')")).toBeGreaterThan(join);
+    expect(source.indexOf("COALESCE(lot.received_at, lot.manufactured_at, lot.created_at::date)")).toBeGreaterThan(join);
   });
 });

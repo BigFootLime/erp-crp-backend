@@ -11,6 +11,25 @@ export const barReturnCommand = barReturnLookup.extend({
 });
 export type BarReturnCommand = z.infer<typeof barReturnCommand>;
 
+export const barIsolationLot = z.object({ id: z.string().guid() }).strict();
+export const barIsolationCommand = z.object({
+  action: z.enum(['ISOLATE', 'RESTORE']),
+  barId: z.string().guid(),
+  batchId: z.string().guid(),
+  sourceId: z.number().int().positive().safe(),
+  destinationId: z.number().int().positive().safe(),
+  expectedVersion: z.number().int().positive(),
+  expectedLotVersion: z.string().min(1).max(64),
+  release: z.object({ id: z.string().guid(), version: z.number().int().positive() }).strict().optional(),
+  reason: z.string().trim().min(3).max(450),
+  idempotencyKey: z.string().guid(),
+}).strict();
+export type BarIsolationCommand = z.infer<typeof barIsolationCommand>;
+export const barHoldCommand = barIsolationCommand.omit({ destinationId: true }).extend({
+  action: z.enum(['HOLD', 'RELEASE']),
+}).strict();
+export type BarHoldCommand = z.infer<typeof barHoldCommand>;
+
 const mm = z.number().finite().nonnegative().max(1e9).multipleOf(.001);
 export const receivedMaterialBarsSchema = z.array(z.object({ lengthMm: mm.positive(), count: z.number().int().positive().max(1000) }).strict())
   .min(1).max(1000).refine(groups => groups.reduce((n, group) => n + group.count, 0) <= 1000, '1 000 barres maximum par entrée.');

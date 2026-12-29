@@ -1,5 +1,6 @@
 import { receiptRequiredCertificateSql } from "../../receptions/repository/receipt-article-context";
 import { RETURN_AWARE_PREVIEW_LEVELS_SQL } from "../../stock/repository/customer-return-preview.sql";
+import { resolveToolPurchaseTx } from "./tool-purchase.repository";
 import type { PoolClient } from "pg";
 import { applyAcknowledgementPricesTx } from "./supplier-acknowledgement.repository";
 import { readCatalogueLinePriceTx,readCatalogueOrderQuantityTx,assertCatalogueMinimumsTx } from "./catalogue-line-pricing.repository";
@@ -947,12 +948,21 @@ export async function repoCreateCommandeFournisseurTx(
   client: PoolClient,
   options: { sideEffects?: "normal" | "none" } = {}
 ): Promise<{ id: string; code: string; idempotent_replay: boolean }> {
+    const toolRequest = body.tool_replenishment
+      ? sha256Hex(stableStringify({ actor: audit.user_id, body })) : null;
     if (body.idempotency_key) {
+      if (toolRequest) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["supplier-tool:" + body.idempotency_key]);
+      }
       const replay = await readIdempotentReplay(client, body.idempotency_key, "CREATE");
       if (replay) {
-        return replay as { id: string; code: string; idempotent_replay: boolean };
+        if ((toolRequest || replay.tool_request_hash) && toolRequest !== replay.tool_request_hash) {
+          throw new HttpError(409, "IDEMPOTENCY_KEY_REUSED", "Une autre commande utilise cette confirmation. Vérifiez le brouillon.");
+        }
+        return { id: String(replay.id), code: String(replay.code), idempotent_replay: true };
       }
     }
+    if (toolRequest) body = await resolveToolPurchaseTx(client, body);
 
     const fournisseur = await fetchFournisseurMini(client, body.fournisseur_id);
     assertFournisseurCommandable(fournisseur);
@@ -1015,7 +1025,9 @@ export async function repoCreateCommandeFournisseurTx(
 
     const resultat = { id, code, idempotent_replay: false };
     if (body.idempotency_key) {
-      await recordIdempotence(client, body.idempotency_key, "CREATE", id, { id, code });
+      await recordIdempotence(client, body.idempotency_key, "CREATE", id, {
+        id, code, ...(toolRequest ? { tool_request_hash: toolRequest } : {}),
+      });
     }
     return resultat;
 }
@@ -1035,7 +1047,7 @@ export async function repoCreateCommandeFournisseur(
   } catch (err) {
     if (ownsTransaction) await client.query("ROLLBACK");
     // Double-clic concurrent : la même clé a gagné dans une autre transaction -> rejouer.
-    if (ownsTransaction && body.idempotency_key && isPgUniqueViolation(err)) {
+    if (ownsTransaction && body.idempotency_key && !body.tool_replenishment && isPgUniqueViolation(err)) {
       const replayRes = await db.query<{ id: string; code: string }>(
         `SELECT id, code FROM public.commande_fournisseur WHERE idempotency_key = $1`,
         [body.idempotency_key]

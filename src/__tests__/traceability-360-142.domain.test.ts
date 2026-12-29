@@ -485,6 +485,57 @@ describe("#142 moteur de graphe", () => {
     expect(branch?.node_id).toBe(nodeKey(seed));
   });
 
+  it("ne classe pas le retour au stock et sa lecture dans les deux sens en cycle de fabrication", async () => {
+    const bar = { type: "material_bar" as const, id: UUID_B };
+    const movement = { type: "stock_movement" as const, id: UUID_C };
+    const facts = [
+      edge({ from: seed, to: bar, relation: "BAR_OF_LOT" }),
+      edge({ from: bar, to: movement, relation: "MOVED_BY" }),
+      edge({ from: seed, to: movement, relation: "MOVED_BY" }),
+      edge({ from: movement, to: seed, relation: "MOVED_BY" }),
+    ];
+    const result = await expandGraph({
+      seeds: [bar], directions: ["downstream", "upstream"], maxDepth: 8,
+      maxNodes: 100, maxEdges: 100, maxNeighborsPerNode: 10, isVisible: allowAll,
+      fetchNeighbors: async refs => refs.flatMap(ref => facts.flatMap(fact =>
+        fact.to.id === ref.id ? [{ ...fact, direction: "upstream" as const }] :
+          fact.from.id === ref.id ? [fact] : [])),
+    });
+    expect(result.issues.some(i => i.code === "CYCLE_DETECTED")).toBe(false);
+    expect(result.edges).toHaveLength(4);
+  });
+
+  it.each([false,true])("ne confond pas prélèvement et cycle de nomenclature (parent réciproque %s)",async reciprocal=>{
+    const child={type:"of" as const,id:"4"}, parent={type:"of" as const,id:"3"};
+    const facts=[
+      edge({from:parent,to:child,relation:"CHILD_OF",evidence_ref:"hierarchy"}),
+      edge({from:child,to:seed,relation:"PRODUCED_BY",evidence_ref:"output"}),
+      edge({from:seed,to:parent,relation:"CONSUMED_BY",evidence_ref:"input"}),
+      ...(reciprocal?[edge({from:child,to:parent,relation:"CHILD_OF",evidence_ref:"other"})]:[]),
+    ];
+    const result=await expandGraph({
+      seeds:[parent],directions:["downstream","upstream"],maxDepth:8,
+      maxNodes:100,maxEdges:100,maxNeighborsPerNode:10,isVisible:allowAll,
+      fetchNeighbors:async refs=>refs.flatMap(ref=>facts.flatMap(fact=>
+        fact.to.id===ref.id?[{...fact,direction:"upstream" as const}]:fact.from.id===ref.id?[fact]:[])),
+    });
+    expect(result.issues.some(i=>i.code==="CYCLE_DETECTED")).toBe(reciprocal);
+    expect(result.edges).toHaveLength(facts.length);
+  });
+
+  it("détecte une boucle dirigée entre branches déjà parcourues", async () => {
+    const a = { type: "material_bar" as const, id: UUID_B };
+    const b = { type: "material_bar" as const, id: UUID_C };
+    const result = await expandGraph({
+      seeds: [seed], directions: ["downstream"], maxDepth: 8,
+      maxNodes: 100, maxEdges: 100, maxNeighborsPerNode: 10, isVisible: allowAll,
+      fetchNeighbors: async refs => refs.flatMap(ref => ref.id === seed.id ?
+        [a,b].map(to=>edge({ from:ref, to, relation:"BAR_OF_LOT" })) :
+        [edge({from:ref, to:ref.id===a.id ? b : a,relation:"BAR_REMAINDER"})]),
+    });
+    expect(result.issues.some(i => i.code === "CYCLE_DETECTED")).toBe(true);
+  });
+
   it("détecte un cycle sans boucler à l'infini", async () => {
     const result = await expandGraph({
       seeds: [seed],

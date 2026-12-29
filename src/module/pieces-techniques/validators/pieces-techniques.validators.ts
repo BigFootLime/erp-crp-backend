@@ -175,6 +175,8 @@ const achatInputSchema = z.object({
   quantite_brut_mm: z.coerce.number().optional().nullable(),
   longueur_mm: z.coerce.number().optional().nullable(),
   coefficient_chute: z.coerce.number().optional().nullable(),
+  planned_blank_count: z.number().int().min(1).max(1_000_000).nullable().optional(),
+  usable_blank_count: z.number().int().min(1).max(1_000_000).nullable().optional(),
   quantite_pieces: z.coerce.number().optional().nullable(),
   prix_par_quantite: z.coerce.number().optional().nullable(),
   tarif: z.coerce.number().optional().nullable(),
@@ -214,8 +216,21 @@ function validateMaterialAlternatives(achat: { type_achat?: string; article_id?:
     ctx.addIssue({ code: "custom", path: [...path, "alternative_article_ids"], message: "Choisissez une matière principale et des matières de remplacement distinctes." })
 }
 
-function validateMaterialCutting(achat: { type_achat?: string; unite_prix?: string | null; quantite_pieces?: number | null; longueur_mm?: number | null }, ctx: z.RefinementCtx, path: Array<string | number> = []) {
+function validateBlankCounts(achat: {
+  planned_blank_count?: number|null; usable_blank_count?: number|null; type_achat?: string
+}, ctx: z.RefinementCtx, path: Array<string|number> = []) {
+  const planned = achat.planned_blank_count
+  const usable = achat.usable_blank_count
+  if (planned === undefined && usable === undefined || planned === null && usable === null) return
+  if (planned == null || usable == null || usable > planned || (achat.type_achat && achat.type_achat !== "MATIERE")) {
+    ctx.addIssue({code:"custom", path:[...path, "usable_blank_count"],
+      message:"Renseignez les deux quantités de matière. Les bruts utilisables ne peuvent pas dépasser les bruts à découper."})
+  }
+}
+
+function validateMaterialCutting(achat: { planned_blank_count?:number|null; usable_blank_count?:number|null; type_achat?: string; unite_prix?: string | null; quantite_pieces?: number | null; longueur_mm?: number | null }, ctx: z.RefinementCtx, path: Array<string | number> = []) {
   validateMaterialAlternatives(achat, ctx, path)
+  validateBlankCounts(achat, ctx, path)
   if (achat.type_achat !== "MATIERE" || achat.quantite_pieces == null) return
   if (!Number.isFinite(achat.quantite_pieces) || achat.quantite_pieces <= 0) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...path, "quantite_pieces"], message: "Le rendement pièces par brut doit être strictement positif." })
@@ -434,10 +449,15 @@ const purchasePreparationOf = z.object({
 export type PurchasePreparationOf = z.infer<typeof purchasePreparationOf>
 
 export const addAchatSchema = z.object({
-  body: achatInputSchema.extend({ preparation_of: purchasePreparationOf.optional() }).superRefine((achat, ctx) => {
+  body: achatInputSchema.extend({ preparation_of: purchasePreparationOf.optional(), precut_operation_id: uuid.optional() }).superRefine((achat, ctx) => {
     validateMaterialCutting(achat, ctx)
     validateTreatmentPricing(achat, ctx)
-    if (achat.preparation_of && !achat.gamme_operation_id)
+    if (achat.precut_operation_id && (!achat.preparation_of || achat.type_achat !== "MATIERE"
+      || !achat.article_id || !achat.piece_technique_version_id || achat.gamme_operation_id
+      || achat.phase != null || achat.quantite_brut_mm != null || achat.longueur_mm != null)) {
+      ctx.addIssue({code:"custom",path:["precut_operation_id"],message:"Choisissez un brut unitaire sans longueur de coupe pour la première phase d’usinage de cet OF."})
+    }
+    if (achat.preparation_of && !achat.gamme_operation_id && !achat.precut_operation_id)
       ctx.addIssue({ code: "custom", path: ["gamme_operation_id"], message: "Choisissez l’opération à rattacher à cet OF." })
   }),
 })
@@ -452,6 +472,7 @@ export const updateAchatSchema = z.object({
     preparation_of: purchasePreparationOf.optional(),
   }).superRefine((achat, ctx) => {
     validateMaterialAlternatives(achat, ctx, [], true)
+    validateBlankCounts(achat, ctx)
     validateTreatmentPricing(achat, ctx, true)
     if (achat.preparation_of && !achat.gamme_operation_id)
       ctx.addIssue({ code: "custom", path: ["gamme_operation_id"], message: "Choisissez l’opération à rattacher à cet OF." })

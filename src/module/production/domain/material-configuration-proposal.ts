@@ -69,6 +69,17 @@ export function firstMachiningOperationForPrecutStock<T extends { id: string; ph
     }
 }
 
+/** Candidate only. The frozen OF must still confirm the lot on its first active machining operation. */
+export function precutPreparationCandidate(
+    operations: readonly {id:string; phase?:number|null; type_operation?:string|null}[],
+): {id:string;phase:number} | null {
+    if (!operations.length || operations.some(op => !op.type_operation || !Number.isSafeInteger(op.phase) || Number(op.phase)<0)) return null;
+    const candidate = firstMachiningOperationForPrecutStock(
+        operations.map(op => ({id:op.id, phase:Number(op.phase), status:"TODO"})), operations,
+    );
+    return candidate ? { id:candidate.id, phase:candidate.phase } : null;
+}
+
 export function isPrecutUnitRule(rule: DebitRule | null | undefined): boolean {
     return rule?.form === "UNIT" && canonicalizeStockUnitCode(rule.stockUnit) === "u"
         && rule.unitsPerBlank === 1 && rule.kerfPerBlank === 0 && (rule.piecesPerBlank ?? 1) === 1;

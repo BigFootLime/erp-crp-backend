@@ -35,7 +35,7 @@ const round = (value: number, decimals: number) => {
 /** Transcription exacte du SQL de `copyPieceOperationsToOf`. */
 function sqlPlannedTimes(tp: number, tfUnit: number, qte: number, coef: number) {
   const tempsFabrication = round(tfUnit * qte * coef, 4)
-  return { temps_fabrication_planned: tempsFabrication, temps_total_planned: round(tp + tempsFabrication, 3) }
+  return { temps_fabrication_planned: tempsFabrication, temps_total_planned: round(tp + tfUnit * qte * coef, 6) }
 }
 
 /** Ancienne implémentation, conservée comme témoin de non-régression. */
@@ -96,6 +96,7 @@ describe("Snapshot OF — colonnes figées", () => {
 describe("Snapshot OF — accord des temps avec la gamme", () => {
   const cases = [
     { tp: 0, tf: 0, qte: 1, coef: 1 },
+    { tp: 0.083333, tf: 0.01875, qte: 1, coef: 1 },
     { tp: 0.5, tf: 0.02, qte: 1, coef: 1 },
     { tp: 2, tf: 0.1, qte: 1, coef: 1 },
     // Les cas qui font diverger l'ancienne formule : coef ≠ 1 ET tp ≠ 0.
@@ -116,9 +117,9 @@ describe("Snapshot OF — accord des temps avec la gamme", () => {
       expect(of.temps_fabrication_planned, `temps_fabrication pour ${JSON.stringify({ tp, tf, qte, coef })}`).toBe(
         gamme.temps_fabrication,
       )
-      // `temps_total_planned` est stocké en numeric(12,3) : on compare à 3 décimales.
+      // Depuis le patch de précision, le temps total utilise les six décimales des heures.
       expect(of.temps_total_planned, `temps_final pour ${JSON.stringify({ tp, tf, qte, coef })}`).toBe(
-        round(gamme.temps_final, 3),
+        gamme.temps_final,
       )
     }
   })

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { PoolClient } from "pg";
 import { describe, expect, it, vi } from "vitest";
+import { businessYearInParis } from "../../../shared/codes/code-generator.service";
 import { repoRoot } from "../../../__tests__/helpers/repo-paths";
 
 vi.mock("../../../shared/realtime/realtime.service", async (importOriginal) => ({
@@ -156,7 +157,7 @@ describe("internal order delivery gate", () => {
 
     const insert = query.mock.calls.find(([sql]) => String(sql).includes("INSERT INTO bon_livraison ("));
     expect(insert?.[1]).toEqual([
-      "BL-00000008",
+      `BL-${businessYearInParis()}-000008`,
       internalClientId,
       12,
       91,
@@ -199,7 +200,7 @@ describe("internal order delivery gate", () => {
     const insert = query.mock.calls.find(([sql]) => String(sql).includes("INSERT INTO bon_livraison ("));
     expect(String(insert?.[0])).toContain("intercompany_destination_snapshot");
     expect(insert?.[1]).toEqual([
-      "BL-00000009", "EC-CUSTOMER", 12, 91, "55555555-5555-4555-8555-555555555555", null,
+      `BL-${businessYearInParis()}-000009`, "EC-CUSTOMER", 12, 91, "55555555-5555-4555-8555-555555555555", null,
       requestId, JSON.stringify(destination), 7,
     ]);
   });

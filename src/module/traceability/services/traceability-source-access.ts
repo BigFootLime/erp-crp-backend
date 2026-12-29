@@ -6,6 +6,10 @@ import { nodeTypeIsVisible, type TraceabilityCapabilitySet } from "../domain/tra
 
 const PARENTS = {
   of: "ORDRE_FABRICATION",
+  bon_livraison: "BON_LIVRAISON",
+  commande: "COMMANDE_CLIENT",
+  affaire: "AFFAIRE",
+  facture: "FACTURE",
   commande_fournisseur: "COMMANDE_FOURNISSEUR",
   piece_technique: "PIECE_TECHNIQUE",
   piece_version: "PIECE_TECHNIQUE_VERSION",

@@ -149,12 +149,17 @@ export const programmingTaskSchema = z
     expected_updated_at: z.string().min(1),
     expected_task_updated_at: z.string().optional(),
     assignee_id: z.number().int().positive(),
-    estimated_hours: z.number().positive().max(10000),
+    estimated_hours: z.number().finite().min(0.0005).max(10000),
+    study_hours: z.number().finite().min(0).max(10000).optional(),
     status: z.enum(["TODO", "DONE"]),
     progress_percent: z.union([z.literal(0),z.literal(25),z.literal(50),z.literal(75),z.literal(100)]).optional(),
     program_reference: z.string().trim().min(1).max(200).optional(),
   })
   .strict()
+  .refine(x => x.study_hours === undefined || x.study_hours <= x.estimated_hours, {
+    path: ["study_hours"],
+    message: "Le temps d’étude ne peut pas dépasser la charge totale.",
+  })
   .refine((x) => x.status !== "DONE" || Boolean(x.program_reference), {
     path: ["program_reference"],
     message: "La référence du programme réalisé est requise.",

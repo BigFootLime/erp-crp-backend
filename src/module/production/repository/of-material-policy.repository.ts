@@ -1,8 +1,48 @@
+import { readOrderRows } from './of-scoped-rows.repository';
 import type { DossierDb } from './of-dossier.repository';
 import { HttpError } from '../../../utils/httpError';
 import { assertMaterialOriginLimit, type MaterialOriginPolicy } from '../domain/of-material-policy';
 
+async function readOpeningOriginsTx(tx: DossierDb, ids: readonly number[]) {
+  const openingInstalled = (await tx.query<{ installed: boolean }>("SELECT to_regclass('public.data_cutover_wip_material_opening_bindings') IS NOT NULL AS installed")).rows[0]?.installed === true;
+  if (!openingInstalled) return () => ({ openingLots: [] as string[], unresolvedOpeningOrigins: [] as string[] });
+  const lots = await readOrderRows<{ lot_id: string }>(tx, ids, id => `SELECT DISTINCT line.physical_lot_id::text AS lot_id
+    FROM public.data_cutover_wip_material_opening_bindings binding
+    JOIN public.data_cutover_wip_material_checkpoint_lines line ON line.checkpoint_id=binding.checkpoint_id
+      AND line.technical_purchase_id=binding.technical_purchase_id
+    WHERE binding.of_id=${id} AND line.quantity_consumed>0 AND line.physical_lot_id IS NOT NULL
+    ORDER BY 1`);
+  const refs = await readOrderRows<{ reference: string }>(tx, ids, id => `SELECT DISTINCT concat('CUTOVER:',line.checkpoint_id::text,':',line.technical_purchase_id::text,':',
+      COALESCE(line.historical_trace_reference,'TRACE_NON_RENSEIGNEE')) AS reference
+    FROM public.data_cutover_wip_material_opening_bindings binding
+    JOIN public.data_cutover_wip_material_checkpoint_lines line ON line.checkpoint_id=binding.checkpoint_id
+      AND line.technical_purchase_id=binding.technical_purchase_id
+    WHERE binding.of_id=${id} AND line.quantity_consumed>0 AND line.physical_lot_id IS NULL
+    ORDER BY 1`);
+  return (id: number) => ({
+    openingLots: lots(id).map(row => row.lot_id),
+    unresolvedOpeningOrigins: refs(id).map(row => row.reference),
+  });
+}
+
+export async function readMaterialOriginPoliciesTx(tx: DossierDb, ids: readonly number[]) {
+  const opening = await readOpeningOriginsTx(tx, ids);
+  return (ofId: number, lotIds: string[]) => readOriginPolicy(tx, [ofId], lotIds, opening(ofId));
+}
+
 export async function readMaterialOriginPolicyTx(tx: DossierDb, ofIds: readonly number[], additionalLotIds: readonly string[] = []): Promise<MaterialOriginPolicy> {
+  const opening = await readOpeningOriginsTx(tx, ofIds);
+  const origins = ofIds.map(opening);
+  return readOriginPolicy(tx, ofIds, additionalLotIds, {
+    openingLots: origins.flatMap(row => row.openingLots),
+    unresolvedOpeningOrigins: [...new Set(origins.flatMap(row => row.unresolvedOpeningOrigins))].sort(),
+  });
+}
+
+async function readOriginPolicy(
+  tx: DossierDb, ofIds: readonly number[], additionalLotIds: readonly string[],
+  {openingLots, unresolvedOpeningOrigins}: { openingLots: string[]; unresolvedOpeningOrigins: string[] },
+): Promise<MaterialOriginPolicy> {
   const rows = (await tx.query<{ critical: boolean }>(`SELECT
     (o.material_origin_limit=1 OR COALESCE(o.technical_snapshot->'piece'->>'piece_critique','false')='true' OR pt.piece_critique) AS critical
     FROM public.ordres_fabrication o JOIN public.pieces_techniques pt ON pt.id=o.piece_technique_id
@@ -16,22 +56,8 @@ export async function readMaterialOriginPolicyTx(tx: DossierDb, ofIds: readonly 
       AND (r.qty_consumed>0 OR r.status='CONSUMED' OR
         (r.status='ACTIVE' AND r.qty_reserved>r.qty_consumed AND (r.expires_at IS NULL OR r.expires_at>now())))
     ORDER BY 1`, [ofIds, ofIds.map(String)])).rows.map(r => r.lot_id);
-  const openingInstalled = (await tx.query<{ installed: boolean }>("SELECT to_regclass('public.data_cutover_wip_material_opening_bindings') IS NOT NULL AS installed")).rows[0]?.installed === true;
-  const openingLots = openingInstalled ? (await tx.query<{ lot_id: string }>(`SELECT DISTINCT line.physical_lot_id::text AS lot_id
-    FROM public.data_cutover_wip_material_opening_bindings binding
-    JOIN public.data_cutover_wip_material_checkpoint_lines line ON line.checkpoint_id=binding.checkpoint_id
-      AND line.technical_purchase_id=binding.technical_purchase_id
-    WHERE binding.of_id=ANY($1::bigint[]) AND line.quantity_consumed>0 AND line.physical_lot_id IS NOT NULL
-    ORDER BY 1`, [ofIds])).rows.map(row => row.lot_id) : [];
-  const unresolvedOpeningOrigins = openingInstalled ? (await tx.query<{ reference: string }>(`SELECT DISTINCT concat('CUTOVER:',line.checkpoint_id::text,':',line.technical_purchase_id::text,':',
-      COALESCE(line.historical_trace_reference,'TRACE_NON_RENSEIGNEE')) AS reference
-    FROM public.data_cutover_wip_material_opening_bindings binding
-    JOIN public.data_cutover_wip_material_checkpoint_lines line ON line.checkpoint_id=binding.checkpoint_id
-      AND line.technical_purchase_id=binding.technical_purchase_id
-    WHERE binding.of_id=ANY($1::bigint[]) AND line.quantity_consumed>0 AND line.physical_lot_id IS NULL
-    ORDER BY 1`, [ofIds])).rows.map(row => row.reference) : [];
   const lotIds = [...new Set([...held, ...openingLots, ...additionalLotIds])].sort();
-  const ancestry = (await tx.query<{ lot_id: string; origin_id: string }>(`WITH RECURSIVE ancestry(lot_id,ancestor_id) AS (
+  const ancestry = lotIds.length ? (await tx.query<{ lot_id: string; origin_id: string }>(`WITH RECURSIVE ancestry(lot_id,ancestor_id) AS (
     SELECT id,id FROM public.lots WHERE id=ANY($1::uuid[])
     UNION SELECT a.lot_id,e.parent_lot_id FROM ancestry a
       JOIN public.stock_lot_genealogy_edges e ON e.child_lot_id=a.ancestor_id
@@ -39,7 +65,7 @@ export async function readMaterialOriginPolicyTx(tx: DossierDb, ofIds: readonly 
   ) SELECT a.lot_id::text,a.ancestor_id::text AS origin_id FROM ancestry a WHERE NOT EXISTS (
     SELECT 1 FROM public.stock_lot_genealogy_edges e JOIN public.production_material_remnants r
       ON r.lot_id=e.child_lot_id AND r.stock_movement_id=e.stock_movement_id WHERE e.child_lot_id=a.ancestor_id)
-    ORDER BY 1,2`, [lotIds])).rows;
+    ORDER BY 1,2`, [lotIds])).rows : [];
   const originsByLot: Record<string, string[]> = {};
   for (const row of ancestry) (originsByLot[row.lot_id] ??= []).push(row.origin_id);
   for (const id of held) if (!originsByLot[id]?.length)

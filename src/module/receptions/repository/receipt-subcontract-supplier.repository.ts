@@ -13,7 +13,7 @@ import { parseSubcontractServiceProof } from "../../subcontract/subcontract-purc
 import { assertTreatmentReturnPlanEvidence, validateStandalonePlanMeasurements, type ReturnPlanSource } from "../domain/treatment-return-plan";
 import type { SupplierSubcontractReturnControlBody } from "../validators/receipt-processing.validators";
 import { closeTreatmentReception, routeConformingSubcontractReturn } from "./receipt-subcontract-destination.repository";
-import { assertSubcontractReceiptDocuments, receiptSubcontractDocumentLabels } from "./receipt-subcontract-documents";
+import { assertSubcontractReceiptDocuments, receiptSubcontractDocumentLabels, supplierDocuments } from "./receipt-subcontract-documents";
 import { releaseVerifiedSubcontractReturn } from "./receipt-subcontract-operator-release.repository";
 import { processingEvent } from "./receipt-processing.repository";
 import { SUBCONTRACT_WIP_RELEASED } from "./receipt-subcontract-stock-evidence";
@@ -97,7 +97,7 @@ export async function readSupplierSubcontractControl(receptionId:string,lineId:s
     bags:mayReceive && !scope.accepted ? await treatmentBags(pool,scope.ofId,scope.operationId) : undefined,
     version:scope.version,canRecord:mayReceive&&!scope.accepted,reopenRequired:false,formalQualityRequired:false,sources:[],
     supplierMaterial:{quantity:scope.quantity,lotCode:scope.lotCode,accepted:scope.accepted,
-      requiredDocuments:Object.entries(receiptSubcontractDocumentLabels).map(([kind,label])=>({kind,label})),
+      requiredDocuments:supplierDocuments.map(kind=>({kind,label:receiptSubcontractDocumentLabels[kind]})),
       successors:await readSubcontractSuccessors(pool,scope.operationId)},
     ...(validationBlock ? {validationBlock} : {}),
   };

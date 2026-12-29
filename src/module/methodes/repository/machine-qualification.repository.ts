@@ -374,7 +374,7 @@ export async function repoQualifyMachine(
           ? {
               id: String(cf.id),
               code: String(cf.code),
-              designation: String(cf.designation),
+              designation: String(cf.designation ?? ""),
               statut: String(cf.statut),
               devise: String(cf.devise),
               machine_family_code: (cf.machine_family_code as string | null) ?? null,

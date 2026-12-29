@@ -264,6 +264,10 @@ export const createCommandeSchema = z.object({
   body: z
     .object({
       idempotency_key: z.string().trim().min(8).max(120).optional(),
+      tool_replenishment: z.object({
+        id_outil: z.number().int().positive().max(2147483647),
+        article_linked: z.boolean(),
+      }).strict().optional(),
       origine: z.enum(ORIGINES).default("MANUEL"),
       fournisseur_id: uuid,
       contact_id: uuid.nullish(),

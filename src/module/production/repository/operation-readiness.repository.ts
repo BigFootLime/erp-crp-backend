@@ -1,3 +1,4 @@
+import { isPrecutUnitRule } from "../domain/material-configuration-proposal";
 import { OPERATION_IDENTITY_SQL, OPERATION_IDENTITY_JOINS, phaseIdentity, type OperationIdentity } from "./operation-identity.sql";
 import { frozenManualReworkSql } from "../domain/manual-rework";
 import {assertMixedCutBatch, mixedBarStep, mixedCutCapacity, type MixedCut} from "../domain/mixed-bar-cut";
@@ -273,6 +274,8 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       })};
     const firstMachining=operations.find(o=>['TOURNAGE','FRAISAGE','REPRISE'].includes(o.kind??''));
     const operationNeeds=coverage.needs.filter(n=>n.operationId===op.id);
+    const precutUnits = operationNeeds.length > 0 && operationNeeds.every(n =>
+      n.precutOperationId === op.id && n.reviewed && isPrecutUnitRule(n.debitRule));
     const mixedCut=mixedCuts.get(op.id);
     const potential = barYield?.cutId === op.id || (!mixedCut && row?.kind === 'DECOUPE' && firstMachining?.kind === 'TOURNAGE'
       && !physicalRoute.some(stage => stage.conversion !== null) && operationNeeds.some(n => n.debitRule?.form === 'BAR'));
@@ -314,6 +317,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     return {...readiness,...phaseIdentity(row),programme_ponctuel:row?.programme_ponctuel??null,
       predecessorGoods,predecessorGoodQuantity: predecessorGoods.length===1 ? predecessorGoods[0].good : null,
       ...(blanks?{blanks:pendingRule ? {...blanks,pendingRule:true,estimate} : blanks}:{}),canReopenEmpty,cuttingOperation:row?.kind==='DECOUPE',machineId:row?.machine_id??null,materialOperation:operationNeeds.some(n=>n.debitRule?.form!=='UNIT'||n.consumed<n.required),
+      ...(precutUnits ? { precutUnits: true as const } : {}),
       ...(barYield?.cutId === op.id ? {piecesPerBlank: barYield.conversion.output} : {}),
       assemblyOperation:row?.kind==='ASSEMBLAGE',...(kits?{assemblyIssued:kits.issued}:{}),quantityKind,barSurplusAllowed,
       ...(opening?{openingCheckpoint:{...opening}}:{}),

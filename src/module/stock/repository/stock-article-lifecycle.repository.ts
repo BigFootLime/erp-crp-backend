@@ -1,3 +1,4 @@
+import { compatibleSubcontractVersionsSql } from "../../subcontract/subcontract-version.sql";
 import { checkMaterialDimensions, mergeMaterialFields } from "../domain/material-dimensions";
 import { COMMANDE_LIGNE_STATUS_SQL } from "../../commande-client/workflow/commande-ligne-status.sql";
 import { RETURN_AWARE_STOCK_SQL } from "./customer-return-availability.sql";
@@ -305,13 +306,13 @@ export async function syncArticleSubtypeDetails(
           $4::bigint,
           $5::bigint,
           $6,
-          $7::int,
-          $8::int,
-          $9::int,
-          $10::int,
-          $11::int,
-          $12::int,
-          $13::int
+          $7::numeric,
+          $8::numeric,
+          $9::numeric,
+          $10::numeric,
+          $11::numeric,
+          $12::numeric,
+          $13::numeric
         )
         ON CONFLICT (article_id) DO UPDATE
         SET family_code = EXCLUDED.family_code,
@@ -348,9 +349,9 @@ export async function syncArticleSubtypeDetails(
       await client.query(
         `UPDATE public.articles_matiere
          SET client_proprietaire_id = $2,
-             longueur_barre_source_mm = $3::int,
-             longueur_coupe_mm = $4::int,
-             longueur_brut_mm = $5::int,
+             longueur_barre_source_mm = $3::numeric,
+             longueur_coupe_mm = $4::numeric,
+             longueur_brut_mm = $5::numeric,
              quantite_lineaire_totale_mm = $6::numeric,
              updated_at = now()
          WHERE article_id = $1::uuid`,
@@ -656,6 +657,10 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       )
     )`);
   }
+  if (filters.subcontract_version_id) {
+    where.push(`EXISTS (SELECT 1 FROM public.article_subcontract_definition sub
+      WHERE sub.article_id = a.id AND sub.piece_technique_version_id IN (${compatibleSubcontractVersionsSql(push(filters.subcontract_version_id))}))`);
+  }
   if (filters.business_category) {
     where.push(`EXISTS (SELECT 1 FROM public.article_category_link business_filter
       WHERE business_filter.article_id = a.id AND business_filter.category_code = ${push(filters.business_category)})`);
@@ -922,6 +927,7 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
          a.lot_tracking,
          a.is_sold,
          a.is_active,
+         CASE WHEN $2::boolean THEN a.purchase_price_reference::float8 ELSE NULL END AS purchase_price_reference,
          a.sale_price_reference::float8 AS sale_price_reference,
          a.sale_price_currency,
          a.sale_price_source,
@@ -960,10 +966,10 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
              'sous_etat_id', am.sous_etat_id,
              'client_proprietaire_id', to_jsonb(am) ->> 'client_proprietaire_id',
              'barre_a_decouper', am.barre_a_decouper,
-             'longueur_barre_source_mm', NULLIF(to_jsonb(am) ->> 'longueur_barre_source_mm', '')::int,
-             'longueur_coupe_mm', NULLIF(to_jsonb(am) ->> 'longueur_coupe_mm', '')::int,
+             'longueur_barre_source_mm', NULLIF(to_jsonb(am) ->> 'longueur_barre_source_mm', '')::numeric,
+             'longueur_coupe_mm', NULLIF(to_jsonb(am) ->> 'longueur_coupe_mm', '')::numeric,
              'longueur_brut_mm', COALESCE(
-               NULLIF(to_jsonb(am) ->> 'longueur_brut_mm', '')::int,
+               NULLIF(to_jsonb(am) ->> 'longueur_brut_mm', '')::numeric,
                am.longueur_mm
              ),
              'quantite_lineaire_totale_mm', NULLIF(to_jsonb(am) ->> 'quantite_lineaire_totale_mm', '')::float8,
@@ -1036,7 +1042,7 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
       ) ac ON TRUE
       WHERE a.id = $1::uuid
     `,
-    [id]
+    [id,includeCosts]
   );
   const article = res.rows[0] ?? null;
   if (!article) return null;
@@ -1265,6 +1271,7 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
          fc.reference_fournisseur AS supplier_reference,
          fc.unite AS unit,
          CASE WHEN $2::boolean THEN fc.prix_unitaire::float8 ELSE NULL END AS unit_price,
+         CASE WHEN $2::boolean THEN fc.prix_multiple::float8 ELSE NULL END AS price_multiple,
          COALESCE(to_jsonb(fc) ->> 'pricing_basis', 'NONE') AS pricing_basis,
          CASE WHEN $2::boolean THEN fc.devise ELSE NULL END AS currency,
          fc.delai_jours::int AS lead_time_days,
@@ -1616,7 +1623,7 @@ export async function repoCreateArticleTx(
     draft ? `
       UPDATE public.articles SET designation=$3, designation_secondary=$4, family_code=$7,
         stock_managed=$8, unite=$10, status=$15, projet_id=$16, lot_tracking=$17, is_sold=$18,
-        is_active=$19, notes=$20, updated_by=$21, updated_at=clock_timestamp(), traceability=$22::jsonb
+        is_active=$19, notes=$20, updated_by=$21, updated_at=clock_timestamp(), traceability=$22::jsonb, purchase_price_reference=$23
       WHERE id=$1::uuid AND code=$2 AND article_type=$5 AND article_category=$6 AND piece_technique_id=$9::uuid
         AND root_article_id=$11::uuid AND parent_article_id IS NOT DISTINCT FROM $12::uuid
         AND version_number=$13 AND plan_index=$14
@@ -1626,9 +1633,9 @@ export async function repoCreateArticleTx(
         code, designation, designation_secondary, article_type, article_category, family_code, stock_managed, piece_technique_id, unite,
         root_article_id, parent_article_id, version_number, plan_index, status, projet_id,
         lot_tracking, is_sold, is_active, notes,
-        created_by, updated_by, traceability
+        created_by, updated_by, traceability, purchase_price_reference
       )
-      VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9::uuid,$10,$11::uuid,$12::uuid,$13,$14,$15,$16,$17,$18,$19,$20,$21,$21,$22::jsonb)
+      VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9::uuid,$10,$11::uuid,$12::uuid,$13,$14,$15,$16,$17,$18,$19,$20,$21,$21,$22::jsonb,$23)
       RETURNING id::text AS id, updated_at::text AS updated_at
     `,
     [
@@ -1654,6 +1661,7 @@ export async function repoCreateArticleTx(
       body.notes ?? null,
       audit.user_id,
       traceability,
+      body.purchase_price_reference ?? null,
     ]
   );
 
@@ -2077,6 +2085,7 @@ export async function repoUpdateArticle(
     if (patch.is_sold !== undefined) sets.push(`is_sold = ${push(patch.is_sold)}`);
     if (patch.notes !== undefined) sets.push(`notes = ${push(patch.notes)}`);
 
+    if (patch.purchase_price_reference !== undefined) sets.push(`purchase_price_reference = ${push(patch.purchase_price_reference)}`);
     sets.push(`updated_at = now()`);
     sets.push(`updated_by = ${push(audit.user_id)}`);
     sets.push(`row_version = row_version + 1`);

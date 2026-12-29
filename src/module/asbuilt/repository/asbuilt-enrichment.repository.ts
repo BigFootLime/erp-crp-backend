@@ -10,6 +10,8 @@
 // empreinte, jamais par emplacement disque.
 
 import pool from "../../../config/database";
+import { activeOfOperationSql } from "../../production/repository/active-of-operation.sql";
+import { PLANNED_OPERATION_HOURS_SQL } from "../../production/domain/planned-operation-duration";
 
 type Row = Record<string, unknown>;
 
@@ -98,6 +100,7 @@ export type AsBuiltStockMovement = {
   movement_id: string;
   movement_no: string | null;
   movement_type: string;
+  reason_code?: string | null;
   status: string;
   qty: number | null;
   unit: string | null;
@@ -267,8 +270,8 @@ export async function repoLoadAsbuiltEnrichment(params: {
           `SELECT op.id::text AS operation_id, op.of_id::text AS of_id, o.numero AS of_numero,
                   op.phase, op.designation, op.status::text AS status,
                   m.code AS machine_code, COALESCE(m.display_name, m.name) AS machine_label,
-                  op.temps_total_planned::float8 AS planned_minutes,
-                  op.temps_total_real::float8 AS real_minutes,
+                  (${PLANNED_OPERATION_HOURS_SQL} * 60)::float8 AS planned_minutes,
+                  (op.temps_total_real * 60)::float8 AS real_minutes,
                   COALESCE(pt.clocking_count, 0)::int AS clocking_count,
                   COALESCE(pt.operator_ids, ARRAY[]::int[]) AS operator_ids,
                   COALESCE(pt.operator_labels, ARRAY[]::text[]) AS operator_labels
@@ -284,6 +287,10 @@ export async function repoLoadAsbuiltEnrichment(params: {
                 WHERE p.operation_id = op.id AND p.status <> 'CANCELLED'
              ) pt ON TRUE
             WHERE op.of_id = ANY($1::bigint[])
+              AND (${activeOfOperationSql("op")} OR pt.clocking_count > 0
+                   OR op.temps_total_real > 0 OR op.started_at IS NOT NULL OR op.ended_at IS NOT NULL
+                   OR op.status::text = 'DONE'
+                   OR EXISTS (SELECT 1 FROM public.production_quantity_declarations d WHERE d.operation_id = op.id))
             ORDER BY op.of_id ASC, op.phase ASC
             LIMIT 500`,
           [ofIds]
@@ -298,7 +305,7 @@ export async function repoLoadAsbuiltEnrichment(params: {
                   r.stock_movement_id::text AS stock_movement_id, r.created_at::text AS created_at
              FROM public.of_receipts r
              JOIN public.ordres_fabrication o ON o.id = r.of_id
-            WHERE r.lot_id = $1::uuid OR r.of_id = ANY($2::bigint[])
+            WHERE r.lot_id = $1::uuid AND r.of_id = ANY($2::bigint[])
             ORDER BY r.created_at ASC
             LIMIT 200`,
           [lotId, ofIds]
@@ -307,7 +314,7 @@ export async function repoLoadAsbuiltEnrichment(params: {
 
     safeQuery(
       `SELECT m.id::text AS movement_id, m.movement_no, m.movement_type::text AS movement_type,
-              m.status, sl.qty::float8 AS qty, sl.unite AS unit,
+              m.status, m.reason_code, sl.qty::float8 AS qty, sl.unite AS unit,
               COALESCE(m.posted_at::text, m.effective_at::text) AS effective_at,
               m.source_document_type, m.reversal_of_id::text AS reversal_of_id
          FROM public.stock_movement_lines sl
@@ -325,7 +332,7 @@ export async function repoLoadAsbuiltEnrichment(params: {
               qc.plan_snapshot_sha256, qc.qty_controlled::float8 AS qty_controlled,
               qc.qty_conforming::float8 AS qty_conforming, qc.unite AS unit
          FROM public.quality_control qc
-        WHERE qc.lot_id = $1::uuid ${hasOf ? "OR qc.of_id = ANY($2::bigint[])" : ""}
+        WHERE qc.lot_id = $1::uuid ${hasOf ? "OR (qc.lot_id IS NULL AND qc.of_id = ANY($2::bigint[]))" : ""}
         ORDER BY qc.control_date ASC
         LIMIT 200`,
       hasOf ? [lotId, ofIds] : [lotId]
@@ -356,7 +363,7 @@ export async function repoLoadAsbuiltEnrichment(params: {
             ORDER BY c.date_etalonnage DESC
             LIMIT 1
          ) cert ON TRUE
-        WHERE qc.lot_id = $1::uuid ${hasOf ? "OR qc.of_id = ANY($2::bigint[])" : ""}
+        WHERE qc.lot_id = $1::uuid ${hasOf ? "OR (qc.lot_id IS NULL AND qc.of_id = ANY($2::bigint[]))" : ""}
         ORDER BY COALESCE(p.measured_at, p.created_at) ASC
         LIMIT 500`,
       hasOf ? [lotId, ofIds] : [lotId]
@@ -368,7 +375,7 @@ export async function repoLoadAsbuiltEnrichment(params: {
          FROM public.quality_release_decision d
          JOIN public.quality_control qc ON qc.id = d.quality_control_id
          LEFT JOIN public.quality_derogation der ON der.id = d.derogation_id
-        WHERE qc.lot_id = $1::uuid ${hasOf ? "OR qc.of_id = ANY($2::bigint[])" : ""}
+        WHERE qc.lot_id = $1::uuid ${hasOf ? "OR (qc.lot_id IS NULL AND qc.of_id = ANY($2::bigint[]))" : ""}
         ORDER BY d.decided_at ASC
         LIMIT 200`,
       hasOf ? [lotId, ofIds] : [lotId]
@@ -379,7 +386,7 @@ export async function repoLoadAsbuiltEnrichment(params: {
               d.max_qty::float8 AS max_qty, d.consumed_qty::float8 AS consumed_qty,
               d.unite AS unit, d.valid_to::text AS valid_to
          FROM public.quality_derogation d
-        WHERE d.lot_id = $1::uuid ${hasOf ? "OR d.of_id = ANY($2::bigint[])" : ""}
+        WHERE d.lot_id = $1::uuid ${hasOf ? "OR (d.lot_id IS NULL AND d.of_id = ANY($2::bigint[]))" : ""}
         ORDER BY d.created_at ASC
         LIMIT 100`,
       hasOf ? [lotId, ofIds] : [lotId]
@@ -488,6 +495,7 @@ export async function repoLoadAsbuiltEnrichment(params: {
       movement_id: str(r.movement_id) ?? "",
       movement_no: str(r.movement_no),
       movement_type: str(r.movement_type) ?? "",
+      reason_code: str(r.reason_code),
       status: str(r.status) ?? "",
       qty: num(r.qty),
       unit: str(r.unit),
@@ -593,7 +601,7 @@ export type AsBuiltCoverageWarning = {
  */
 export function computeAsbuiltCoverage(
   enrichment: AsBuiltEnrichment,
-  context: { hasOf: boolean; hasShipping: boolean; openNc: number }
+  context: { hasOf: boolean; hasShipping: boolean; openNc: number; hasOutput?: boolean }
 ): AsBuiltCoverageWarning[] {
   const out: AsBuiltCoverageWarning[] = [];
 
@@ -605,7 +613,8 @@ export function computeAsbuiltCoverage(
     });
   }
 
-  if (context.hasOf && enrichment.consumed_lots.length === 0) {
+  const hasOutput = context.hasOutput ?? context.hasOf;
+  if (hasOutput && enrichment.consumed_lots.length === 0) {
     out.push({
       code: "NO_MATERIAL_CONSUMPTION",
       level: "warning",
@@ -623,7 +632,7 @@ export function computeAsbuiltCoverage(
     });
   }
 
-  if (enrichment.production_receipts.length === 0 && context.hasOf) {
+  if (enrichment.production_receipts.length === 0 && hasOutput) {
     out.push({
       code: "NO_PRODUCTION_RECEIPT",
       level: "warning",

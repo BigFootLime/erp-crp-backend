@@ -4,12 +4,14 @@ import {
   repoBuildCalculationInput,
   repoCreateMarginInput,
   repoCreateRateVersion,
-  repoCreateSnapshot,
+  repoCreateSnapshotTx,
   repoListRateVersions,
   repoListSnapshots,
   repoLoadScopeIdentity,
   type MarginAuditContext,
 } from "../repository/margin-engine.repository";
+import { listCostReviews, replayCostReview, type CostReviewConfirmation } from "../repository/of-cost-review.repository";
+import { withMarginReading } from "../repository/margin-read-transaction";
 import type { CreateMarginInput, CreateRateVersion } from "../validators/margin-engine.validators";
 import type { DeclareManufacturingBasis } from '../validators/manufacturing-cost-basis.validators';
 import { repoDeclareManufacturingBasis, repoManufacturingBasisCandidate,
@@ -31,21 +33,15 @@ export function assertCurrentMarginDate(asOf: string): void {
 
 export async function svcGetMargin(scopeType: MarginScopeType, scopeRef: string, asOf = currentDate()) {
   assertCurrentMarginDate(asOf);
-  const identity = await repoLoadScopeIdentity(scopeType, scopeRef);
-  if (!identity) throw new HttpError(404, "MARGIN_SCOPE_NOT_FOUND", "Périmètre de marge introuvable.");
-  const [quotedInput, standardInput, updatedInput, actualInput] = await Promise.all([
-    repoBuildCalculationInput(identity, "QUOTED", asOf),
-    repoBuildCalculationInput(identity, "STANDARD", asOf),
-    repoBuildCalculationInput(identity, "UPDATED", asOf),
-    repoBuildCalculationInput(identity, "ACTUAL", asOf),
-  ]);
-  const comparison = compareMargins(
-    calculateMargin(quotedInput),
-    calculateMargin(standardInput),
-    calculateMargin(updatedInput),
-    calculateMargin(actualInput),
-  );
-  return { ...comparison, generated_at: new Date().toISOString() };
+  return withMarginReading(asOf, "COMPARE", async (tx, observedAt) => {
+    const identity = await repoLoadScopeIdentity(scopeType, scopeRef, tx);
+    if (!identity) throw new HttpError(404, "MARGIN_SCOPE_NOT_FOUND", "Périmètre de marge introuvable.");
+    const read = async (basis: MarginBasis) => calculateMargin(await repoBuildCalculationInput(identity, basis, asOf, tx));
+    const comparison = compareMargins(
+      await read("QUOTED"), await read("STANDARD"), await read("UPDATED"), await read("ACTUAL"),
+    );
+    return { ...comparison, generated_at: observedAt };
+  });
 }
 
 function csvCell(value: unknown): string {
@@ -143,21 +139,40 @@ export async function svcCreateMarginSnapshot(
   basis: MarginBasis,
   asOf: string | undefined,
   audit: MarginAuditContext,
+  confirmation?: CostReviewConfirmation,
 ) {
+  if (confirmation && (scopeType !== "OF" || basis !== "ACTUAL")) {
+    throw new HttpError(400, "MARGIN_REVIEW_SCOPE", "Choisissez le coût constaté de l’OF.");
+  }
   const effectiveAsOf = asOf ?? currentDate();
   assertCurrentMarginDate(effectiveAsOf);
-  const identity = await repoLoadScopeIdentity(scopeType, scopeRef);
-  if (!identity) throw new HttpError(404, "MARGIN_SCOPE_NOT_FOUND", "Périmètre de marge introuvable.");
-  const input = await repoBuildCalculationInput(identity, basis, effectiveAsOf);
-  const calculation = calculateMargin(input);
-  return repoCreateSnapshot(calculation, input, audit);
+  return withMarginReading(effectiveAsOf, "SAVE", async (tx) => {
+    const identity = await repoLoadScopeIdentity(scopeType, scopeRef, tx);
+    if (!identity) throw new HttpError(404, "MARGIN_SCOPE_NOT_FOUND", "Périmètre de marge introuvable.");
+    if (confirmation) {
+      const previous = await replayCostReview(tx, identity.scope_ref, audit.user_id, confirmation);
+      if (previous) return previous;
+    }
+    const input = await repoBuildCalculationInput(identity, basis, effectiveAsOf, tx);
+    const calculation = calculateMargin(input);
+    if (confirmation && calculation.calculation_hash !== confirmation.expected_calculation_hash) {
+      throw new HttpError(409, "MARGIN_CALCULATION_CHANGED", "Les coûts ou les quantités ont changé. Actualisez avant d’enregistrer le relevé.");
+    }
+    return repoCreateSnapshotTx(tx, calculation, input, audit, confirmation?.idempotency_key);
+  });
 }
 
 export async function svcListMarginSnapshots(
   scopeType: MarginScopeType,
   scopeRef: string,
-  filters: { basis?: MarginBasis; as_of?: string },
+  filters: { basis?: MarginBasis; as_of?: string; view?: "review" },
 ) {
+  if (filters.view === "review") {
+    if (scopeType !== "OF" || filters.basis !== "ACTUAL") {
+      throw new HttpError(400, "MARGIN_REVIEW_SCOPE", "Choisissez le coût constaté de l’OF.");
+    }
+    return listCostReviews(scopeRef, filters.as_of);
+  }
   return repoListSnapshots(scopeType, scopeRef, filters);
 }
 

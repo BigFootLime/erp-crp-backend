@@ -6,6 +6,7 @@ import {materialBalance,quantity} from '../domain/of-material';
 import {HttpError} from '../../../utils/httpError';
 import {createCustomerMaterialReceiptTx} from '../../receptions/repository/receptions.repository';
 
+import { canonicalizeStockUnitCode } from "../../../shared/stock-unit";
 export async function commandCustomerMaterial(ofId:number,body:CustomerMaterialCommand,audit:AuditContext){
   return materialCommand(ofId,`CUSTOMER_${body.action}`,body,audit,async(tx,current)=>{
     let preparedCallId: string | undefined;
@@ -15,6 +16,8 @@ export async function commandCustomerMaterial(ofId:number,body:CustomerMaterialC
       const need=current.needs.find(n=>n.key===body.needKey);
       if(!need?.id||need.supplyMode!=='CUSTOMER'||need.blockers.length||!current.clientId||need.requirements.ownerClientId!==current.clientId)
         throw new HttpError(409,'CUSTOMER_MATERIAL_PREPARATION_REQUIRED','Confirmez le besoin, sa règle de débit et le client propriétaire.');
+      if(canonicalizeStockUnitCode(need.unit)==="u"&&!Number.isInteger(body.quantity))
+        throw new HttpError(422,"MATERIAL_PRECUT_WHOLE_UNITS","Demandez un nombre entier de bruts.");
       if(body.quantity>materialBalance(need).missing)throw new HttpError(409,'CUSTOMER_MATERIAL_OVER_COVERAGE','La demande dépasse le manque de matière restant.');
       const inserted = await tx.query<{id:string}>(`INSERT INTO public.of_customer_material_calls(need_id,client_id,quantity,unit,requirements,need_date,note,created_by,updated_by)
         VALUES($1::uuid,$2,$3,$4,$5::jsonb,$6::date,$7,$8,$8) RETURNING id`,[need.id,current.clientId,body.quantity,need.unit,JSON.stringify(need.requirements),body.needDate,body.note,audit.user_id]);

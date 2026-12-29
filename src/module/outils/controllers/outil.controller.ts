@@ -1,3 +1,4 @@
+import { assertToolTargetAccess, assertToolTargetRights, visibleToolMovements } from "./tool-targets"
 import type { NextFunction, Request, Response } from "express"
 import { HttpError } from "../../../utils/httpError"
 import { parseId } from "../../../utils/parseId"
@@ -150,7 +151,7 @@ export const outilController = {
     try {
       const limit = parseLimit(req.query.limit, 20, 100)
       const rows = await outilService.getRecentMovements(limit)
-      return res.status(200).json(rows)
+      return res.status(200).json(await visibleToolMovements(req, rows))
     } catch (error) {
       next(error)
     }
@@ -179,7 +180,14 @@ export const outilController = {
     try {
       const id = parseId(req.params.id, "ID Outil")
       const outil = await outilService.getOutil(id)
-      return res.status(200).json(outil)
+      const granted = requestHasGrantedAccountModuleAccess(req)
+      return res.status(200).json({
+        ...outil, recent_movements: await visibleToolMovements(req, outil.recent_movements),
+        permissions:{
+          canOperate: hasOutillageCapability(granted, req.user?.role, "operate"),
+          canConfigure: hasOutillageCapability(granted, req.user?.role, "configure"),
+        },
+      })
     } catch (error) {
       next(error)
     }
@@ -189,7 +197,7 @@ export const outilController = {
     try {
       const id = parseId(req.params.id, "ID Outil")
       const pricing = await outilService.getOutilPricing(id)
-      return res.status(200).json(pricing)
+      return res.status(200).json({ ...pricing, replenishments: await visibleToolMovements(req, pricing.replenishments) })
     } catch (error) {
       next(error)
     }
@@ -275,6 +283,8 @@ export const outilController = {
         source: "manual",
         note: payload.note ?? null,
         affaire_id: payload.affaire_id ?? null,
+        machine_id: payload.machine_id ?? null,
+        idempotency_key: await assertToolTargetRights(req,payload),
       })
 
       return res.status(200).json({
@@ -300,6 +310,8 @@ export const outilController = {
         source: "retour",
         note: payload.note ?? null,
         affaire_id: payload.affaire_id ?? null,
+        machine_id: payload.machine_id ?? null,
+        idempotency_key: await assertToolTargetRights(req,payload),
       })
 
       return res.status(200).json({
@@ -315,6 +327,9 @@ export const outilController = {
     try {
       const user = requireUser(req)
       const payload = reapprovisionnementSchema.parse(req.body)
+      const key=req.get("Idempotency-Key")?.trim()
+      if (key && key!==payload.idempotency_key) throw new HttpError(422,"TOOL_REQUEST_KEY_MISMATCH","Les confirmations ne correspondent pas. Reprenez la saisie.")
+      await assertToolTargetAccess(req, payload)
 
       const result = await outilService.reapprovisionner({
         ...payload,
@@ -349,6 +364,8 @@ export const outilController = {
         source: "scan",
         note: payload.note ?? null,
         affaire_id: payload.affaire_id ?? null,
+        machine_id: payload.machine_id ?? null,
+        idempotency_key: await assertToolTargetRights(req,payload),
       })
 
       return res.status(200).json({
@@ -377,6 +394,8 @@ export const outilController = {
         source: "scan",
         note: payload.note ?? null,
         affaire_id: payload.affaire_id ?? null,
+        machine_id: payload.machine_id ?? null,
+        idempotency_key: await assertToolTargetRights(req,payload),
       })
 
       return res.status(200).json({

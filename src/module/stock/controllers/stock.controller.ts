@@ -364,6 +364,12 @@ function includeArticleCosts(req: Request): boolean {
   return canViewArticleCosts(req.user?.role);
 }
 
+function checkPurchasePriceWrite(req: Request, value: number | null | undefined) {
+  if (value !== undefined && !includeArticleCosts(req)) {
+    throw new HttpError(403, "ARTICLE_COST_REQUIRED", "Demandez aux achats de renseigner le prix de référence.");
+  }
+}
+
 async function sendDocumentFile(
   req: Request,
   res: Response,
@@ -705,6 +711,7 @@ export const createStockArticle: RequestHandler = async (req, res, next) => {
   try {
     const audit = buildAuditContext(req);
     const body: CreateArticleBodyDTO = createArticleSchema.parse({ body: req.body }).body;
+    checkPurchasePriceWrite(req,body.purchase_price_reference);
     const out = await createStockArticleSVC(body, audit, getRequiredIdempotencyKey(req), includeArticleCosts(req));
     res.status(201).json(out);
   } catch (err) {
@@ -716,6 +723,7 @@ export const reconfigureStockArticle: RequestHandler = async (req, res, next) =>
   try {
     const { id } = idParamSchema.parse({ params: req.params }).params;
     const body = articleReconfigurationSchema.parse(req.body);
+    checkPurchasePriceWrite(req,body.article?.purchase_price_reference);
     const out = await reconfigureArticle(id, body, buildAuditContext(req),
       { role: req.user?.role ?? null }, getRequiredIdempotencyKey(req), includeArticleCosts(req));
     if (!out) throw new HttpError(404, "NOT_FOUND", "Article introuvable.");
@@ -740,6 +748,7 @@ export const updateStockArticle: RequestHandler = async (req, res, next) => {
     const audit = buildAuditContext(req);
     const { id } = idParamSchema.parse({ params: req.params }).params;
     const body: UpdateArticleBodyDTO = updateArticleSchema.parse({ body: req.body }).body;
+    checkPurchasePriceWrite(req,body.purchase_price_reference);
     const out = await updateStockArticleSVC(id, body, audit, includeArticleCosts(req));
     if (!out) {
       res.status(404).json({ error: "Not found" });

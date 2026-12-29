@@ -1044,6 +1044,12 @@ describe.skipIf(!isolated)(
           subcontract: { mode: "NOT_REQUIRED", reason: "Fabrication interne" },
         },
       }, f.audit);
+      expect(e.ready).toBe(false);
+      expect(e.items.find(item => item.key === "stock_compatibility")).toMatchObject({required:true,status:"MISSING"});
+      e = await repoReviewPreparationStock(id, {
+        expected_updated_at: e.of.updated_at, source_hash: e.stock_hash,
+        reason: "Quantité à fabriquer confirmée sur le premier OF sans stock réutilisable",
+      }, f.audit);
       expect(e.ready).toBe(true);
       expect(e.warnings.map(item => item.key)).toEqual(expect.arrayContaining(["quality", "programming", "self_inspection"]));
       await repoSubmitOfTechnicalPreparation({ id, body: { expected_updated_at: e.of.updated_at }, audit: f.audit });
@@ -1088,10 +1094,12 @@ describe.skipIf(!isolated)(
         expected_updated_at: e.of.updated_at,
         assignee_id: f.audit.user_id,
         estimated_hours: 2,
+        study_hours: 0.75,
         status: "DONE",
         program_reference: `${f.code}-CN`,
       }, f.audit);
       expect(e.programming_task?.status).toBe("DONE");
+      expect(e.programming_task).toMatchObject({estimated_hours:2, study_hours:0.75});
       const taskId = e.programming_task!.id;
       const op = (await pool.query('SELECT id::text,phase FROM public.of_operations WHERE of_id=$1 ORDER BY phase LIMIT 1',[id])).rows[0];
       expect(await readCentralDependencies(pool)).toEqual(expect.arrayContaining([expect.objectContaining({predecessorId:`version-program:${taskId}`,successorId:`op:${op.id}`})]));
@@ -1106,6 +1114,10 @@ describe.skipIf(!isolated)(
       // The second OF owns a different late task without changing the first.
       const secondId=f.ids[1];
       let second=await evaluateOfPreparation(pool,secondId);
+      second=await repoReviewPreparationStock(secondId, {
+        expected_updated_at:second.of.updated_at, source_hash:second.stock_hash,
+        reason:"Quantité à fabriquer confirmée pour le second OF sans stock réutilisable",
+      }, f.audit);
       await repoSubmitOfTechnicalPreparation({id:secondId,body:{expected_updated_at:second.of.updated_at},audit:f.audit});
       second=await evaluateOfPreparation(pool,secondId);
       await repoValidateOfTechnicalPreparation({id:secondId,body:{expected_updated_at:second.of.updated_at},audit:f.audit});
@@ -1345,6 +1357,7 @@ describe.skipIf(!isolated)(
         expected_profile_version: e.profile_version,
         assignee_id: f.audit.user_id,
         estimated_hours: 2,
+        study_hours: 0.5,
         status: "TODO" as const,
         decisions: {
           material: {
@@ -1356,6 +1369,7 @@ describe.skipIf(!isolated)(
       e = await repoSaveProgrammingTask(f.ids[0], input, f.audit);
       expect(e.decisions.material?.reason).toBe("Matière fournie");
       expect(e.programming_task?.estimated_hours).toBe(2);
+      expect((await evaluateOfPreparation(pool, f.ids[1])).programming_task).toMatchObject({estimated_hours:2,study_hours:0.5});
       await expect(
         repoSaveProgrammingTask(
           f.ids[1],

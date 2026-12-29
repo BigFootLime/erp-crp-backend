@@ -1,3 +1,4 @@
+import { frozenPurchasesSql } from './frozen-purchases.sql';
 import pool from '../../../config/database';
 import { effectivePreparationVersionSql } from './effective-preparation-version.sql';
 import { HttpError } from '../../../utils/httpError';
@@ -6,7 +7,7 @@ import { readOfPurchaseClientContextsTx } from '../../commande-fournisseur/repos
 import type { PurchaseScopeLine } from '../../fournisseurs/domain/purchase-qualification';
 
 export const OF_PURCHASE_SCOPE_SQL = `WITH dossier AS (
-  SELECT COALESCE(o.technical_snapshot->'preparation_evidence'->'purchases',
+  SELECT COALESCE(${frozenPurchasesSql("o")},
     (SELECT jsonb_agg(to_jsonb(p)) FROM public.pieces_techniques_achats p
      WHERE p.piece_technique_id=o.piece_technique_id AND p.piece_technique_version_id=
        ${effectivePreparationVersionSql("o")}), '[]') AS purchases

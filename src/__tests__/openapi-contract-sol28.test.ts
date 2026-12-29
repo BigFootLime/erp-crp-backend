@@ -33,6 +33,24 @@ function collectRefs(value: unknown, refs: string[] = []): string[] {
 }
 
 describe("SOL-28 generated OpenAPI contract", () => {
+  it.each([
+    ["/production/execution/monitor","get","synchronizedAt"],
+    ["/production/station/tablet-context","post","lookup_only"],
+    ["/production/station/devices/{id}","patch","tablet_assignment"],
+    ["/stock/lots/{id}/bar-hold","post","barId"],
+    ["/stock/lots/{id}/bar-isolation","get","bars"],
+    ["/notifications/reports","post","reportId"],
+    ["/asbuilt/lots/{lotId}/generate","post","publication_pending"],
+    ["/outils/destinations","get","history"],
+    ["/outils/movement-journal","get","from_allocation"],
+    ["/outils/sortie","post","machine_id"],
+    ["/outils/retour","post","affaire_id"],
+    ["/outils/scan/entree","post","idempotency_key"],
+    ["/outils/scan/sortie","post","Idempotency-Key"],
+  ])("exposes the detailed operator contract for %s", (path,verb,field)=>{
+    const operation=record(record(record(swaggerSpec).paths)[path])[verb];
+    expect(JSON.stringify(operation)).toContain('"'+field+'"');
+  });
   it("is a valid OpenAPI 3 document", async () => {
     await expect(SwaggerParser.validate(JSON.parse(JSON.stringify(swaggerSpec)))).resolves.toBeDefined();
   });

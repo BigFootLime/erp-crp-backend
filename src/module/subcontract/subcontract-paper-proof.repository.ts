@@ -19,9 +19,9 @@ const MAX_SCAN_BYTES = 25 * 1024 * 1024;
 
 async function readWorkshopPaperScans(tx: Db, ofId: number, versionId: string | null = null, lock = false, historical = false) {
   return (await tx.query<{
-    version_id: string; label: string; storage_key: string; sha256: string; size: number; mime_type: string;
+    version_id: string; code: string; version_number: number; label: string; storage_key: string; sha256: string; size: number; mime_type: string;
   }>(
-    "SELECT v.id::text AS version_id,d.title AS label,b.storage_key,b.sha256,b.size_bytes::int AS size,b.mime_type " +
+    "SELECT v.id::text AS version_id,d.code,v.version_number,d.title AS label,b.storage_key,b.sha256,b.size_bytes::int AS size,b.mime_type " +
     "FROM public.ged_document_versions v JOIN public.ged_documents d ON d.id=v.document_id " +
     "JOIN public.ged_blobs b ON b.id=v.blob_id JOIN public.ged_upload_sessions s ON s.id=v.upload_session_id " +
     "WHERE d.class_key='RELEVE_CONTROLE' AND (($3::boolean AND v.status IN ('APPLICABLE','OBSOLETE')) " +
@@ -36,8 +36,10 @@ async function readWorkshopPaperScans(tx: Db, ofId: number, versionId: string | 
   )).rows;
 }
 
-export async function listWorkshopPaperScans(tx: Db, ofId: number) {
-  return (await readWorkshopPaperScans(tx, ofId)).map(({ version_id, label }) => ({ version_id, label }));
+export async function listWorkshopPaperScans(tx: Db, ofId: number, withReference = false) {
+  return (await readWorkshopPaperScans(tx, ofId)).map(({ version_id, label, code, version_number }) => ({
+    version_id, label: withReference ? `${code} · v${version_number} · ${label}` : label,
+  }));
 }
 
 export async function assertWorkshopPaperScan(tx: Db, ofId: number, versionId: string) {

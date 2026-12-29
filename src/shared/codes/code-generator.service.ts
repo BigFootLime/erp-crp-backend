@@ -59,6 +59,15 @@ async function nextActiveCutoverBusinessNumber(
     ["public.cutover_business_number_sequences"]
   );
   if (!relation.rows[0]?.relation) return null;
+  // A BL drafted on the normal sequence and an administrator switching
+  // sequences must see one another. Drafts can share this lock until commit.
+  if (scope === "BON_LIVRAISON") {
+    const standard = await tx.query(
+      "SELECT scope FROM public.cutover_business_number_sequences WHERE scope = $1 AND NOT active FOR SHARE",
+      [scope]
+    );
+    if (standard.rows.length) return null;
+  }
   const allocated = await tx.query<{ allocated_value: string }>(
     `
       UPDATE public.cutover_business_number_sequences
@@ -112,6 +121,22 @@ export async function activateCutoverBusinessNumberSequenceTx(
   }
   if (params.nextValue < currentNextValue) {
     throw new HttpError(422, "CUTOVER_NUMBERING_CANNOT_DECREASE", "Le prochain numéro ne peut pas être inférieur à la proposition de bascule.");
+  }
+
+  if (params.scope === "BON_LIVRAISON") {
+    // Only on explicit activation, while holding the policy row FOR UPDATE.
+    // Include allocated but rolled-back numbers and imported historical BLs.
+    const overlap = await tx.query<{ conflict: boolean }>(
+      `SELECT (SELECT is_called AND last_value >= $1::bigint FROM public.bon_livraison_no_seq)
+           OR EXISTS (
+             SELECT 1 FROM public.bon_livraison
+             WHERE substring(numero FROM '^BL-(?:[0-9]{2}-)?([0-9]+)$')::numeric >= $1::numeric
+           ) AS conflict`,
+      [params.nextValue]
+    );
+    if (overlap.rows[0]?.conflict !== false) {
+      throw new HttpError(422, "CUTOVER_NUMBERING_CANNOT_DECREASE", "Un numéro de BL de cette série est déjà réservé. Choisissez un numéro supérieur au dernier numéro attribué.");
+    }
   }
 
   await tx.query(
@@ -369,6 +394,7 @@ export async function generateTransactionalBusinessCode(
     width?: number;
   }
 ): Promise<string> {
+  if (input.prefix === "BL") return generateBlCode(tx, input);
   const year = yearFromDate(input.date ?? new Date());
   const width =
     input.width ??
@@ -497,25 +523,25 @@ export async function generateArticleCode(_tx: DbQueryer): Promise<string> {
   throw new HttpError(400, "ARTICLE_FAMILY_REQUIRED", "Use an article family to generate an article code.");
 }
 
-export async function generateBlCode(tx: DbQueryer, params?: { date?: Date }): Promise<string> {
-  const configured = await nextActiveCutoverBusinessNumber(tx, "BON_LIVRAISON");
-  if (configured !== null) {
-    return `BL-${businessYearInParis(params?.date ?? new Date())}-${pad(configured, 5)}`;
+// Display the local year, without changing or restarting the database
+// counters. Keep int8 as text: Number() can collapse adjacent identifiers.
+function logisticsReference(prefix: "BL" | "RF", value: string | undefined, date?: Date): string {
+  if (!value || !/^[1-9][0-9]{0,18}$/.test(value) || BigInt(value) > 9223372036854775807n) {
+    throw new Error(`Invalid ${prefix} sequence value`);
   }
-  const res = await tx.query<{ n: string }>(`SELECT nextval('public.bon_livraison_no_seq')::text AS n`);
-  const raw = res.rows[0]?.n;
-  const n = raw ? Number(raw) : NaN;
-  if (!Number.isFinite(n)) throw new Error("Failed to reserve bon_livraison number");
-  return String(`BL-${String(n).padStart(8, "0")}`).slice(0, 30);
+  return `${prefix}-${businessYearInParis(date)}-${value.padStart(6, "0")}`;
 }
 
-export async function generateReceptionCode(tx: DbQueryer): Promise<string> {
+export async function generateBlCode(tx: DbQueryer, params?: { date?: Date }): Promise<string> {
+  const configured = await nextActiveCutoverBusinessNumber(tx, "BON_LIVRAISON");
+  if (configured !== null) return logisticsReference("BL", String(configured), params?.date);
+  const res = await tx.query<{ n: string }>(`SELECT nextval('public.bon_livraison_no_seq')::text AS n`);
+  return logisticsReference("BL", res.rows[0]?.n, params?.date);
+}
+
+export async function generateReceptionCode(tx: DbQueryer, params?: { date?: Date }): Promise<string> {
   const res = await tx.query<{ n: string }>(`SELECT nextval('public.reception_fournisseur_no_seq')::text AS n`);
-  const raw = res.rows[0]?.n;
-  const n = raw ? Number(raw) : NaN;
-  if (!Number.isFinite(n)) throw new Error("Failed to reserve reception number");
-  const padded = String(n).padStart(8, "0");
-  return `RF-${padded}`;
+  return logisticsReference("RF", res.rows[0]?.n, params?.date);
 }
 
 export async function generateNcCode(tx: DbQueryer): Promise<string> {

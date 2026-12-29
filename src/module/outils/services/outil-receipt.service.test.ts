@@ -23,9 +23,10 @@ function clientFor(state: State) {
       if (sql.includes("to_regclass('public.outillage_tool_actual_purchase_prices')")) return { rows: [{ table_name: state.schema ? "outillage_tool_actual_purchase_prices" : null, idempotence_table_name: state.schema ? "outillage_tool_receipt_idempotence" : null }] };
       if (sql.includes("SELECT request_hash,result FROM outillage_tool_receipt_idempotence")) return { rows: state.replay ? [state.replay] : [] };
       if (sql.includes("FROM fournisseurs f JOIN fournisseur_domaine_lien")) return { rows: [{ "?column?": 1 }] };
+      if (sql.includes("FROM public.outillage_tool_actual_purchase_prices p") || sql.includes("FROM public.receptions_fournisseurs r")) return { rows: [] };
       if (sql.includes("INSERT INTO outillage_tool_actual_purchase_prices")) {
         if (state.actualFails) throw new Error("actual-price-write-failed");
-        return { rows: [] };
+        return { rows: [{ id:"purchase-evidence" }] };
       }
       if (sql.includes("INSERT INTO outillage_tool_receipt_idempotence")) return { rows: [] };
       throw new Error(`unexpected SQL: ${sql}`);

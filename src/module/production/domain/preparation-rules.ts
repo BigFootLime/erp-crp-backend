@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 
 const SUPPLIER_MATERIAL_RULES_VERSION = 3;
 const DISPATCH_SUPPLIER_RULES_VERSION = 4;
-export const PREPARATION_RULES_VERSION = DISPATCH_SUPPLIER_RULES_VERSION;
+export const QUANTITY_CONFIRMATION_RULES_VERSION = 5;
+export const PREPARATION_RULES_VERSION = QUANTITY_CONFIRMATION_RULES_VERSION;
 /** Unfrozen drafts adopt the current policy at review; frozen evidence keeps
  * the policy under which it was approved, even before production starts. */
 export function preparationRulesVersion(order: {
@@ -10,7 +11,8 @@ export function preparationRulesVersion(order: {
   preparation_rules_version: number | null;
   technical_snapshot_sha256: string | null;
 }): number {
-  const stored = order.preparation_rules_version ?? PREPARATION_RULES_VERSION;
+  // Unversioned, frozen work predates explicit per-order confirmation.
+  const stored = order.preparation_rules_version ?? DISPATCH_SUPPLIER_RULES_VERSION;
   return order.statut === "BROUILLON" && !order.technical_snapshot_sha256
     ? Math.max(stored, PREPARATION_RULES_VERSION)
     : stored;
@@ -207,7 +209,7 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
       f.version_status !== "OBSOLETE",
     "Indice et révision sélectionnés pour cet OF.",
   );
-  // Identity is an integrity guard, separate from the four business rubrics.
+  // Identity is an integrity guard, separate from the business rubrics.
   // A draft/obsolete revision cannot be frozen under another revision's evidence.
   if (items[0].status !== "READY") items[0].status = "BLOCKED";
   add(
@@ -349,10 +351,15 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
   }
   add(
     "stock_compatibility",
-    "Stock et anciens indices",
+    rulesVersion >= QUANTITY_CONFIRMATION_RULES_VERSION ? "Quantité à fabriquer" : "Stock et anciens indices",
     f.stock_review_current,
-    "Décision propre à cet OF, à renouveler si les disponibilités changent.",
+    rulesVersion >= QUANTITY_CONFIRMATION_RULES_VERSION
+      ? f.stock_review_current
+        ? "Quantité confirmée pour cet OF."
+        : "Vérifiez les lots disponibles et confirmez la quantité à fabriquer."
+      : "Décision propre à cet OF, à renouveler si les disponibilités changent.",
     "OF",
+    legacy || rulesVersion >= QUANTITY_CONFIRMATION_RULES_VERSION,
   );
   add(
     "self_inspection",

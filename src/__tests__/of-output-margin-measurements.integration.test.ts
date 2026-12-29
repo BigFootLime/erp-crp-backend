@@ -7,14 +7,16 @@ const url = process.env.CERP_MARGIN_RECIPE_DATABASE_URL;
 describe.skipIf(!url)("OF margin output — terminal declared pieces", () => {
   const pool = new Pool({ connectionString: url, max: 1 });
   const sql = OF_MARGIN_MEASUREMENTS_SQL.replace(
-    /public\.(of_operations|of_revisions|production_quantity_declarations)\b/g, "pg_temp.$1",
+    /public\.(ordres_fabrication|of_operations|of_revisions|production_quantity_declarations)\b/g, "pg_temp.$1",
   );
   const measure = async (ofId: number) => (await pool.query(sql, [ofId])).rows[0];
   beforeAll(async () => {
     await pool.query("BEGIN");
     await pool.query(`
+      CREATE TEMP TABLE ordres_fabrication(id bigint,quantite_lancee numeric);
+      INSERT INTO ordres_fabrication VALUES (91,1),(92,1),(93,1),(94,1);
       CREATE TEMP TABLE of_revisions(id text,of_id bigint,statut text);
-      CREATE TEMP TABLE of_operations(id text,of_id bigint,revision_id text,phase int,status text,temps_total_planned numeric,temps_total_real numeric);
+      CREATE TEMP TABLE of_operations(id text,of_id bigint,revision_id text,phase int,status text,temps_total_planned numeric,temps_total_real numeric,tp numeric DEFAULT 0,tf_unit numeric,qte numeric DEFAULT 1,coef numeric DEFAULT 1);
       CREATE TEMP TABLE production_quantity_declarations(of_id bigint,operation_id text,qty_good numeric,qty_pending_control numeric,qty_scrap numeric,qty_rework numeric,declared_at timestamptz);
       INSERT INTO of_revisions VALUES('active',91,'ACTIVE'),('old',91,'SUPERSEDED');
       INSERT INTO of_operations VALUES
@@ -23,6 +25,7 @@ describe.skipIf(!url)("OF margin output — terminal declared pieces", () => {
         ('old-output',91,'old',40,'DONE',70,5),
         ('waiting-cut',92,NULL,10,'DONE',1,1),('waiting-final',92,NULL,20,'TODO',1,0),
         ('zero-final',93,NULL,10,'TODO',1,0),('legacy-final',94,NULL,10,'DONE',1,1);
+      UPDATE pg_temp.of_operations SET tf_unit=temps_total_planned;
       INSERT INTO production_quantity_declarations VALUES
         (91,'cut',100,0,0,3,'2026-10-01'),(91,'machine',90,0,10,3,'2026-10-02'),
         (91,'pack',80,10,0,0,'2026-10-03'),(91,'cancelled',500,0,0,0,'2026-10-04'),

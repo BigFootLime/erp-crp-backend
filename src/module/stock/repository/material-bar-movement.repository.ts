@@ -110,10 +110,10 @@ export async function applyMaterialBarMovementTx(tx: Db, prepared: PreparedMater
     [barId,movement.id,action,before === null ? null : JSON.stringify(before),JSON.stringify(after),actor]);
   }
   if (plan.kind === 'RECEIVE') {
-    const codes = movement.type === 'IN' ? await allocateReceivedBarCodesTx(tx, source.batch, plan.lengths.length) : [];
+    const codes = await allocateReceivedBarCodesTx(tx, source.batch, plan.lengths.length);
     for (const [index, lengthMm] of plan.lengths.entries()) {
       const id = randomUUID();
-      const code = codes[index] ?? null;
+      const code = codes[index];
       await tx.query(`INSERT INTO public.stock_material_bars(id,stock_batch_id,initial_length_mm,remaining_length_mm,created_by,updated_by,receipt_bar_code)
         VALUES($1::uuid,$2::uuid,$3,$3,$4,$4,$5)`, [id,source.batch.id,lengthMm,actor,code]);
       await event(id, 'INITIALIZE', null, { id, batchId: source.batch.id, lengthMm, version: 1, source: 'STOCK_MOVEMENT', ...(code && {code}) });

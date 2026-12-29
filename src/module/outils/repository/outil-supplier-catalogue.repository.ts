@@ -43,7 +43,9 @@ export async function listToolSupplierOffers(toolId: number): Promise<Array<Reco
     FROM public.outillage_tool_supplier_catalogue link
     JOIN public.fournisseur_catalogue c ON c.id=link.catalogue_id
     JOIN public.fournisseurs f ON f.id=c.fournisseur_id
+    JOIN public.fournisseur_domaine_lien dl ON dl.fournisseur_id=f.id AND dl.domaine_code='outillage'
     WHERE link.id_outil=$1 AND c.type='OUTILLAGE' AND c.actif=true
+      AND f.actif=true AND f.status NOT IN ('archive','inactif')
     ORDER BY f.nom, c.reference_fournisseur NULLS LAST, c.designation`, [toolId]);
   const indicative = await listPrintedCataloguePrices(db, toolId);
   return result.rows.map((row) => ({ ...row, indicative_catalogue_price: indicative.find((price) => price.catalogue_id === row.catalogue_id) ?? null }));

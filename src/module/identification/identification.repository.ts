@@ -121,17 +121,21 @@ export async function repoFindEntity(entityType: IdentificationEntityType, entit
       assertUuidEntityId(entityId);
       return descriptorFromQuery(queryer, entityType,
         `SELECT l.id::text AS entity_id,l.lot_code::text AS canonical_code,
-                CASE WHEN l.lot_code ~ '^(MP|TR)-[0-9]{4,}$' THEN l.lot_code END AS display_code,
+                CASE WHEN l.lot_code ~ '^((MP|TR)-[0-9]{4,}|LOT-[0-9]{4}-[0-9]{6,})$' THEN l.lot_code END AS display_code,
                 (a.code||' — lot '||l.lot_code)::text AS label,l.lot_status::text AS status
            FROM public.lots l JOIN public.articles a ON a.id=l.article_id WHERE l.id=$1::uuid`, entityId);
     case "STOCK_MATERIAL_BAR":
       assertUuidEntityId(entityId);
       return descriptorFromQuery(queryer, entityType,
         `SELECT bar.id::text AS entity_id,
-          lpad(bar.public_number::text,greatest(6,length(bar.public_number::text)),'0') AS canonical_code,
+          bar.receipt_bar_code AS canonical_code,
           bar.receipt_bar_code AS display_code,
-          (a.code||' — '||l.lot_code||' — barre '||COALESCE(bar.receipt_bar_code,bar.public_number::text))::text AS label,l.id::text AS parent_entity_id,
-          CASE WHEN bar.retired_at IS NOT NULL OR bar.remaining_length_mm=0 THEN 'SOLDE' ELSE l.lot_status::text END AS status
+          (a.code||' — '||l.lot_code||' — barre '||bar.receipt_bar_code)::text AS label,l.id::text AS parent_entity_id,
+          CASE WHEN bar.retired_at IS NOT NULL OR bar.remaining_length_mm=0 THEN 'SOLDE'
+               WHEN EXISTS (SELECT 1 FROM public.stock_material_bar_reservations h
+                 JOIN public.stock_reservations r ON r.id=h.reservation_id
+                 WHERE h.bar_id=bar.id AND h.remaining_length_mm>0 AND r.status='ACTIVE' AND r.source_type='BAR_QUARANTINE') OR bar.depreciated_length_mm>0 THEN 'QUARANTAINE'
+               ELSE l.lot_status::text END AS status
           FROM public.stock_material_bars bar JOIN public.stock_batches batch ON batch.id=bar.stock_batch_id
           JOIN public.lots l ON l.id=batch.lot_id JOIN public.articles a ON a.id=l.article_id WHERE bar.id=$1::uuid`, entityId);
     case "STOCK_LOCATION":
@@ -179,7 +183,17 @@ export async function repoFindEntity(entityType: IdentificationEntityType, entit
   }
 }
 
-const LABEL_SELECT = `SELECT id::text,public_id::text,contract_version,entity_type,entity_id,human_code,site_code,status,
+// Keep the original label and public QR intact. Only project a duplicate
+// prefix away when it matches the actual production lot in the ledger.
+const LABEL_SELECT = `SELECT id::text,public_id::text,contract_version,entity_type,entity_id,
+  CASE WHEN entity_type='STOCK_MATERIAL_BAR' THEN
+    (SELECT b.receipt_bar_code FROM public.stock_material_bars b WHERE b.id=identification_labels.entity_id::uuid)
+    WHEN entity_type='STOCK_LOT' AND human_code ~ '^LOT-LOT-[0-9]{4}-[0-9]{6,}$' AND EXISTS (
+      SELECT 1 FROM public.lots l WHERE l.id=CASE WHEN identification_labels.entity_id ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+        THEN identification_labels.entity_id::uuid END
+        AND 'LOT-' || l.lot_code = identification_labels.human_code
+    ) THEN substr(human_code,5)
+  ELSE human_code END AS human_code,site_code,status,
   issued_by,issued_at::text,invalidated_at::text,invalidation_reason,replaced_by_label_id::text
   FROM public.identification_labels`;
 

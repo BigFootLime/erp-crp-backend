@@ -277,6 +277,16 @@ export function calculateMargin(input: MarginCalculationInput): MarginCalculatio
   const costs = guardCostInputIdentities(input.costs);
   const required = input.required_categories ?? MARGIN_COST_CATEGORIES;
   const missing: MarginCalculation["missing_inputs"] = [];
+  // Posted hours are a subtotal while a clock is running. Publishing a total or
+  // a margin now would also classify the very first open clock as free labour.
+  if (input.scope_type === "OF" && input.basis === "ACTUAL") {
+    if (Number(input.measurements?.open_time_count) > 0) {
+      missing.push({code: "OF_TIME_OPEN", category: "OPERATOR", message: "Pointage en cours. Terminez le pointage pour intégrer sa durée au coût réel."});
+    }
+    if (Number(input.measurements?.unreconciled_time_count) > 0) {
+      missing.push({code: "OF_TIME_UNRECONCILED", category: "OPERATOR", message: "Des temps ne sont pas rapprochés. Vérifiez le journal des pointages de cet OF."});
+    }
+  }
   let revenue: bigint | null = null;
   if (input.revenue?.availability === "PROVIDED" && input.revenue.amount_ht !== null && input.revenue.currency === MARGIN_CURRENCY) {
     try { revenue = decimal(input.revenue.amount_ht); } catch { revenue = null; }
@@ -400,6 +410,7 @@ export type MarginComparison = {
   updated: MarginCalculation;
   actual: MarginCalculation;
   variances: {
+    actual_vs_quoted?: ReturnType<typeof closedOfCostVariance>;
     actual_vs_standard: {
       available: boolean;
       cost_ht: string | null;
@@ -432,6 +443,38 @@ function variance(left: MarginCalculation, right: MarginCalculation) {
       };
 }
 
+// The sold amount may still be missing even when both sets of costs are complete.
+// Never derive a final variance from a partial subtotal or a different scope.
+function closedOfCostVariance(quoted: MarginCalculation, actual: MarginCalculation) {
+  const absent = (reason: string) => ({ available:false, cost_ht:null, gross_margin_ht:null, reason });
+  if (actual.scope.type !== "OF" || actual.scope.ref !== quoted.scope.ref || actual.as_of !== quoted.as_of ||
+      quoted.basis !== "QUOTED" || actual.basis !== "ACTUAL" || quoted.currency !== actual.currency) {
+    return absent("Les deux coûts ne portent pas sur le même OF et la même date.");
+  }
+  if (quoted.measurements.of_quote_source !== "ISSUED") {
+    return absent("Il manque un chiffrage de devis correspondant à cet OF.");
+  }
+  if (quoted.measurements.of_state !== "TERMINE" && quoted.measurements.of_state !== "CLOTURE") {
+    return absent("L’écart final sera disponible après le solde de l’OF.");
+  }
+  if (Number(actual.measurements.open_time_count) > 0 || Number(actual.measurements.unreconciled_time_count) > 0) {
+    return absent("Vérifiez les pointages ouverts ou les temps non rapprochés avant de comparer.");
+  }
+  if (Number(actual.measurements.invalid_receipt_count) > 0 || Number(actual.measurements.reversed_receipt_count) > 0) {
+    return absent("Vérifiez les entrées en stock de cet OF avant de comparer.");
+  }
+  if (actual.cost_total_ht === null || quoted.cost_total_ht === null) {
+    return absent("Des postes restent à valoriser pour comparer les deux coûts de revient.");
+  }
+  return {
+    available:true,
+    cost_ht: money(decimal(actual.cost_total_ht) - decimal(quoted.cost_total_ht)),
+    gross_margin_ht: actual.gross_margin_ht !== null && quoted.gross_margin_ht !== null
+      ? money(decimal(actual.gross_margin_ht) - decimal(quoted.gross_margin_ht)) : null,
+    reason: null,
+  };
+}
+
 export function compareMargins(
   quoted: MarginCalculation,
   standard: MarginCalculation,
@@ -444,6 +487,7 @@ export function compareMargins(
     updated,
     actual,
     variances: {
+      ...(quoted.scope.type === "OF" ? { actual_vs_quoted: closedOfCostVariance(quoted, actual) } : {}),
       actual_vs_standard: variance(standard, actual),
       updated_vs_quoted: variance(quoted, updated),
     },

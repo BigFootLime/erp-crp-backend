@@ -10,8 +10,15 @@ export const marginScopeParamsSchema = z.object({
 export const marginReadQuerySchema = z.object({
   as_of: z.string().date().optional(),
 });
-export const marginSnapshotBodySchema = z.object({ basis: marginBasisSchema });
+export const marginSnapshotBodySchema = z.object({
+  basis: marginBasisSchema,
+  idempotency_key: z.uuidv4().optional(),
+  expected_calculation_hash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+}).refine(value => (value.idempotency_key === undefined) === (value.expected_calculation_hash === undefined), {
+  message: "La clé de demande et le calcul affiché doivent être fournis ensemble.",
+});
 export const marginSnapshotListQuerySchema = z.object({
+  view: z.literal("review").optional(),
   basis: marginBasisSchema.optional(),
   as_of: z.string().date().optional(),
 });

@@ -14,6 +14,8 @@ export const receiptSubcontractDocumentLabels: Record<DocumentKind, string> = {
   CERTIFICAT_TRAITEMENT: "Certificat de traitement",
 };
 
+const crpDocuments: DocumentKind[] = ["BON_LIVRAISON", "CERTIFICAT_CONFORMITE"];
+export const supplierDocuments: DocumentKind[] = ["BON_LIVRAISON", "CERTIFICAT_CONFORMITE", "CERTIFICAT_MATIERE"];
 const treatmentDocuments: DocumentKind[] = ["BON_LIVRAISON", "CERTIFICAT_TRAITEMENT"];
 const materialDocuments: DocumentKind[] = ["BON_LIVRAISON", "CERTIFICAT_MATIERE"];
 
@@ -47,9 +49,9 @@ async function readReceiptDocuments(
   return rows;
 }
 
-export async function readMissingReceiptDocuments(tx: Db, receptionId: string, receiptLineId: string, kind: "material" | "treatment") {
-  const rows = await readReceiptDocuments(tx, receptionId, receiptLineId, true, false);
-  return (kind === "material" ? materialDocuments : treatmentDocuments).filter(code => !rows.some(doc => doc.kind === code));
+export async function readMissingReceiptDocuments(tx: Db, receptionId: string, receiptLineId: string, kind: "material" | "treatment" | "supplier" | "crp") {
+  const rows = await readReceiptDocuments(tx, receptionId, receiptLineId, kind === "material" || kind === "treatment", false);
+  return (kind === "supplier" ? supplierDocuments : kind === "crp" ? crpDocuments : kind === "material" ? materialDocuments : treatmentDocuments).filter(code => !rows.some(doc => doc.kind === code));
 }
 
 async function assertReceiptDocuments(
@@ -73,8 +75,7 @@ async function assertReceiptDocuments(
 }
 
 export function assertSubcontractReceiptDocuments(tx: Db, receptionId: string, receiptLineId: string, supplierMaterial: boolean) {
-  const requirements: DocumentKind[] = ["BON_LIVRAISON", "CERTIFICAT_CONFORMITE"];
-  if (supplierMaterial) requirements.push("CERTIFICAT_MATIERE");
+  const requirements: DocumentKind[] = supplierMaterial ? supplierDocuments : crpDocuments;
   return assertReceiptDocuments(tx, receptionId, receiptLineId, requirements, "SUBCONTRACT_RETURN_DOCUMENTS_REQUIRED");
 }
 

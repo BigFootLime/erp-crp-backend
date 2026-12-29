@@ -141,6 +141,20 @@ describe("Référentiels Méthodes — contrat d'entrée", () => {
     ).toBe(false)
   })
 
+  it("accepte les taux à la virgule sans arrondi et refuse une date impossible", () => {
+    const rate = { date_effet: "2028-02-29", source: "Note de gestion" }
+    for (const raw of ["47,1256", "47.1256", 47.1256]) {
+      expect(addCostCenterRateSchema.parse({...rate, taux_horaire:raw}).taux_horaire).toBe(47.1256)
+    }
+    expect(addCostCenterRateSchema.safeParse({...rate, date_effet:"2027-02-29",taux_horaire:47}).success).toBe(false)
+  })
+
+  it.each([0.00001, 42.99999, "0.00001", "12,3,4", true, "0xff", "1e2"])(
+    "rejette un taux qui changerait de valeur en base %s", (raw) => {
+      expect(addCostCenterRateSchema.safeParse({ taux_horaire:raw, date_effet:"2028-01-01", source:"Note de gestion" }).success).toBe(false)
+    },
+  )
+
   it("refuse une date d'effet hors format ISO", () => {
     expect(
       addCostCenterRateSchema.safeParse({ taux_horaire: 50, date_effet: "01/07/2026", source: "Note" }).success

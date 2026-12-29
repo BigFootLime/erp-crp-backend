@@ -65,6 +65,14 @@ export async function debitOfMaterial(ofId:number,body:MaterialDebit,audit:Audit
   const count=body.good+body.scrap;
   if (mixed) assertMixedCutBatch(mixed.step,count,operation.remainingQuantity);
   const measured=needs.some(n=>n.debitRule?.form!=='UNIT');
+    // An observed yield or bar surplus must never consume the outstanding
+    // shortfall of a partially covered operation, even with a variance reason.
+    if (operation.cuttingOperation && operation.partial && count > operation.availableQuantity) {
+      const unit = mixed ? 'pièce' : 'brut';
+      const available = operation.availableQuantity;
+      throw new HttpError(409, 'MATERIAL_DEBIT_QUANTITY_EXCEEDED',
+        `Couverture partielle. Déclarez au maximum ${available} ${unit}${available > 1 ? 's' : ''}, rebuts compris. Faites compléter la réservation pour la suite.`, { available });
+    }
     const trackedBars = canRecordBarSurplus(operation) && sources.every(s => s.source.bars?.length);
     const capacity = mixed ? operation.availableQuantity : measured ? operation.maximumActualRemaining : operation.declarableQuantity;
     if (body.good + body.scrap > capacity && !(trackedBars && operation.quantityKind === 'POTENTIAL'))

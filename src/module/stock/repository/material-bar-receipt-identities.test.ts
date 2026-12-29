@@ -20,10 +20,10 @@ function example(lotCode: string, missing = false) {
   const query = vi.fn(async (sql: string, values: [string, string, number, number, string | null]) => {
     if (sql.includes("FROM public.lots")) return { rows: [{ lot_status: "LIBERE" }] };
     if (sql.includes("FROM public.stock_movements")) return { rows: [{ valid: true }] };
-    if (sql.includes("INSERT INTO public.stock_received_bar_counters")) return { rows: [{ last_number: "3" }] };
+    if (sql.includes("public.reserve_material_bar_range")) return { rows: [{ prefix: lotCode === "CUSTOM" ? "MP-8016" : lotCode, last_number: "3" }] };
     if (sql.includes("INSERT INTO public.stock_material_bars(")) {
       const [id, batchId, lengthMm, , code] = values;
-      added.push({ id, batchId, code: code ?? "BAR-00000" + (added.length + 2), lengthMm, initialLengthMm: lengthMm,
+      added.push({ id, batchId, code: code!, lengthMm, initialLengthMm: lengthMm,
         version: 1, createdAt: "2026-01-02" });
     }
     return { rows: [] };
@@ -40,7 +40,7 @@ function example(lotCode: string, missing = false) {
 }
 
 describe("the bars physically created by one receipt", () => {
-  it.each([["MP-8001", "MP-8001-2", "MP-8001-3"], ["CUSTOM", "BAR-000002", "BAR-000003"]])(
+  it.each([["MP-8001", "MP-8001-2", "MP-8001-3"], ["CUSTOM", "MP-8016-2", "MP-8016-3"]])(
     "uses persisted codes in insertion order, without the prior bar for %s", async (lot, first, second) => {
       const fixture = example(lot);
       expect(await lockMaterialBarReceiptLotTx(fixture.tx, "lot")).toBe("LIBERE");

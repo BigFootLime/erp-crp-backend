@@ -34,11 +34,14 @@ describe("#1837 — ordinary editing", () => {
     const normal=mocks.query.getMockImplementation()!
     const source={id:"source",indice:"B",plan_reference:"PLAN",statut:"APPLICABLE"}
     mocks.query.mockImplementation((sql:string,params?:unknown[])=>{
-      if(sql.includes("ORDER BY CASE statut")||sql.includes("FOR SHARE"))return Promise.resolve({rows:[source],rowCount:1})
+      if(sql.includes("ORDER BY CASE statut")||(sql.includes("FROM public.piece_technique_versions")&&sql.includes("FOR SHARE")))return Promise.resolve({rows:[source],rowCount:1})
+      if(sql.includes("FROM public.gammes") && sql.includes("LIMIT 1 FOR SHARE"))return Promise.resolve({rows:[{id:"current-route"}],rowCount:1})
+      if(sql.includes("INSERT INTO public.gammes"))return Promise.resolve({rows:[{id:"copied-route"}],rowCount:1})
       if(sql.includes("INSERT INTO public.piece_technique_versions"))return Promise.resolve({rows:[{...source,id:"new",statut:"BROUILLON",change_level:"MINOR"}],rowCount:1})
       return normal(sql,params)
     })
     expect(await repoPreparePieceEdit("piece",audit)).toMatchObject({version:{id:"new",indice:"B"},created:true})
+    expect(mocks.query).toHaveBeenCalledWith(expect.stringContaining("INSERT INTO public.gammes"),["new","current-route",42])
     expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({body:expect.objectContaining({action:"pieces-techniques.edit.prepare",details:expect.objectContaining({purpose:"EDIT",client_requirement_confirmed:false})})}))
   })
   it("refuses an archived piece and rolls the transaction back",async()=>{

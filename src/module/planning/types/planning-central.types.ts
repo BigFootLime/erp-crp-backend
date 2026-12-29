@@ -36,7 +36,7 @@ export type Estimate = {
 };
 export type SupplierMaterialOrder = {
   operationId: string; orderId: string; orderCode: string; orderLineId: string;
-  supplierId: string; supplierName: string; planned: number; sentAt: string; promisedDate: string | null; leadDays: number | null;
+  supplierId: string; supplierName: string; planned: number; sentAt: string; promisedDate: string | null; leadDays: number | null; leadBasis?:"WORKING"|"CALENDAR";
   returned: number; released: number; lastReturnAt: string | null;
 };
 

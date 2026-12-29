@@ -1,3 +1,5 @@
+import { resolveCharacteristicBounds } from "../domain/quality-plan";
+import { assertLotNotIsolated } from "../../stock/repository/bar-release-guard";
 import { acquireIdempotency, saveReceipt } from "./quality-command-receipt.repository";
 import { SUBCONTRACT_AUTOCONTROL_ISSUED } from "../domain/autocontrol-proof";
 import {reconcileReleasedConsolidationLot} from '../../production/repository/production-receipt-lot-reconciliation.repository';
@@ -228,16 +230,11 @@ function computePointResult(p: {
   const measured = Number(p.measured_value);
   if (!Number.isFinite(measured)) return null;
 
-  let min: number | null = null;
-  let max: number | null = null;
-
-  if (p.nominal_value !== null && p.nominal_value !== undefined && (p.tolerance_min !== null || p.tolerance_max !== null)) {
-    if (p.tolerance_min !== null && p.tolerance_min !== undefined) min = Number(p.nominal_value) + Number(p.tolerance_min);
-    if (p.tolerance_max !== null && p.tolerance_max !== undefined) max = Number(p.nominal_value) + Number(p.tolerance_max);
-  } else {
-    if (p.tolerance_min !== null && p.tolerance_min !== undefined) min = Number(p.tolerance_min);
-    if (p.tolerance_max !== null && p.tolerance_max !== undefined) max = Number(p.tolerance_max);
-  }
+  const {min, max} = resolveCharacteristicBounds({
+    nominal: p.nominal_value,
+    tolerance_min: p.tolerance_min,
+    tolerance_max: p.tolerance_max,
+  });
 
   if (min === null && max === null) return null;
   if (min !== null && measured < min) return "NOK";
@@ -2009,6 +2006,10 @@ type NcSnapshot = {
   non_conformity: {
     id: string;
     reference: string;
+    lot_id: string | null;
+    of_operation_id: string | null;
+    fournisseur_id: string | null;
+    reception_ligne_id: string | null;
     origin: string | null;
     affaire_id: number | null;
     of_id: number | null;
@@ -2036,10 +2037,14 @@ async function reconcileReleasedNcScope(tx: DbQueryer, before: NcSnapshot, after
   }
 }
 
-async function selectNcSnapshot(q: DbQueryer, id: string): Promise<NcSnapshot | null> {
+async function selectNcSnapshot(q: DbQueryer, id: string, lock = false): Promise<NcSnapshot | null> {
   type Row = {
     id: string;
     reference: string;
+    lot_id: string | null;
+    of_operation_id: string | null;
+    fournisseur_id: string | null;
+    reception_ligne_id: string | null;
     origin: string | null;
     affaire_id: string | null;
     of_id: string | null;
@@ -2061,7 +2066,7 @@ async function selectNcSnapshot(q: DbQueryer, id: string): Promise<NcSnapshot | 
     `
       SELECT
         id::text AS id,
-        reference,
+        reference, lot_id::text, of_operation_id::text, fournisseur_id::text, reception_ligne_id::text,
         origin,
         affaire_id::text AS affaire_id,
         of_id::text AS of_id,
@@ -2079,7 +2084,7 @@ async function selectNcSnapshot(q: DbQueryer, id: string): Promise<NcSnapshot | 
         updated_at::text AS updated_at
       FROM non_conformity
       WHERE id = $1::uuid
-      LIMIT 1
+      LIMIT 1 ${lock ? "FOR UPDATE" : ""}
     `,
     [id]
   );
@@ -2090,6 +2095,8 @@ async function selectNcSnapshot(q: DbQueryer, id: string): Promise<NcSnapshot | 
     non_conformity: {
       id: r.id,
       reference: r.reference,
+      lot_id: r.lot_id, of_operation_id: r.of_operation_id,
+      fournisseur_id: r.fournisseur_id, reception_ligne_id: r.reception_ligne_id,
       origin: r.origin,
       affaire_id: toNullableInt(r.affaire_id, "non_conformity.affaire_id"),
       of_id: toNullableInt(r.of_id, "non_conformity.of_id"),
@@ -2398,7 +2405,7 @@ export async function repoGetNonConformity(id: string): Promise<NonConformityDet
   const dispositions = await selectNcDispositions(pool, id);
   const [receiptDispositionContext, receiptOrigin] = await Promise.all([
     readReceiptDispositionContext(pool, id, r.lot_id),
-    readSubcontractReceiptOrigin(pool, id, r.reception_ligne_id, r.lot_id),
+    readSupplierIsolation(pool, id, r.reception_ligne_id, r.lot_id),
   ]);
 
   const actions: QualityActionListItem[] = actionsRes.rows.map((a) => ({
@@ -2621,10 +2628,11 @@ export async function repoPatchNonConformity(params: { id: string; body: PatchNo
   const { id, body, audit } = params;
   const client = await pool.connect();
   const updated = await withRealtimeOutboxTransaction(client, async (tx) => {
-    const before = await selectNcSnapshot(tx, id);
+    const before = await selectNcSnapshot(tx, id, true);
     if (!before) return false;
 
     const patch = body.patch;
+    await assertSupplierNcPatch(tx, before.non_conformity, patch);
     const fields: string[] = [];
     const values: unknown[] = [];
     const push = (v: unknown) => {
@@ -2703,9 +2711,10 @@ export async function repoUpdateNonConformityStatus(params: {
   const { id, body, audit } = params;
   const client = await pool.connect();
   const updated = await withRealtimeOutboxTransaction(client, async (tx) => {
-    const before = await selectNcSnapshot(tx, id);
+    const before = await selectNcSnapshot(tx, id, true);
     if (!before) return false;
 
+    await assertSupplierNcTransition(tx, before.non_conformity, body.status);
     const sets: string[] = [
       `status = $2::quality_nc_status`,
       `updated_by = $3`,
@@ -3075,13 +3084,14 @@ export async function repoCreateNonConformityDisposition(params: {
       ? await import("../../receptions/repository/subcontract-settlement.repository") : null;
     const pending = await settlement?.pendingSettlementTx(tx,id);
     await lockStockLaneTopology(tx);
-    const nc = await tx.query<{ id: string; reference: string; lot_id: string | null }>(
-      `SELECT id::text AS id, reference, lot_id::text AS lot_id FROM public.non_conformity WHERE id = $1::uuid FOR UPDATE`,
+    const nc = await tx.query<{ id: string; reference: string; lot_id: string | null; reception_ligne_id: string | null; status: string }>(
+      `SELECT id::text AS id, reference, lot_id::text AS lot_id, reception_ligne_id::text, status::text FROM public.non_conformity WHERE id = $1::uuid FOR UPDATE`,
       [id]
     );
     const row = nc.rows[0] ?? null;
     if (!row) throw new HttpError(404, "NC_NOT_FOUND", "Non-conformite introuvable");
 
+    const isolatedSource = await assertSupplierDisposition(tx, row, body);
     const ins = await tx.query<{ id: string }>(
       `
         INSERT INTO public.non_conformity_dispositions (
@@ -3120,7 +3130,7 @@ export async function repoCreateNonConformityDisposition(params: {
         body.src_magasin_id && body.src_emplacement_id
           ? { magasin_id: body.src_magasin_id, emplacement_id: body.src_emplacement_id }
           : undefined;
-      const source = await resolveStockSourceForLot(tx, lotId, qty, hint);
+      const source = await resolveStockSourceForLot(tx, lotId, qty, isolatedSource ?? hint);
 
       const movementType = body.disposition_type === "SCRAP" ? "SCRAP" : "OUT";
       const reason = body.disposition_type === "SCRAP" ? "NC_SCRAP" : "NC_RETURN_SUPPLIER";
@@ -3159,6 +3169,7 @@ export async function repoCreateNonConformityDisposition(params: {
         );
       }
       if (body.disposition_type === "RELEASE") {
+        await assertLotNotIsolated(tx, lotId);
         await tx.query(
           `UPDATE public.lots SET lot_status = 'LIBERE', lot_status_note = $2, updated_at = now(), updated_by = $3 WHERE id = $1::uuid`,
           [lotId, `NC ${row.reference} : lot libere`, audit.user_id]
@@ -3641,4 +3652,5 @@ export async function repoPatchAction(params: { id: string; body: PatchActionBod
   return updated ? repoGetAction(id) : null;
 }
 import {recordPreStockReceiptDisposition} from "../../receptions/repository/receipt-disposition.repository";
-import { readReceiptDispositionContext, readSubcontractReceiptOrigin } from "../../receptions/repository/receipt-disposition-context.repository";
+import { assertSupplierDisposition, assertSupplierNcPatch, assertSupplierNcTransition, readSupplierIsolation } from "../../receptions/repository/subcontract-isolation.repository";
+import { readReceiptDispositionContext } from "../../receptions/repository/receipt-disposition-context.repository";

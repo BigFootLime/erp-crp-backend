@@ -78,6 +78,9 @@ const AUTHORITATIVE_SOURCES = [
   "stock_movement_lines",
   "stock_lot_genealogy_edges",
   "stock_reservations",
+  "stock_material_bars",
+  "stock_material_bar_events",
+  "production_material_debits",
   "of_material_consumptions",
   "ordres_fabrication",
   "of_operations",
@@ -229,6 +232,7 @@ export async function svcGetTraceabilityChain(
   const relationFilter = params.relations?.length ? new Set(params.relations) : null;
 
   const ctx: NeighborContext = {
+    root: params.seed,
     includeInvoices: sources.includeInvoices,
     documentParents: sources.parents,
     documents: new Map(),
@@ -248,7 +252,10 @@ export async function svcGetTraceabilityChain(
     nodeTypeFilter,
     relationFilter,
     periodFrom: params.periodFrom ?? null,
-    periodTo: params.periodTo ?? null,
+    // Une borne de recherche plus large ne doit pas dévoiler des preuves
+    // postérieures à la date d'historique explicitement demandée.
+    periodTo: params.asOf && !(params.periodTo && Date.parse(params.periodTo) < Date.parse(asOf))
+      ? asOf : params.periodTo ?? null,
   });
 
   const hydrated = await repoHydrateNodesBatched(graph.nodes, caps, ctx.documents);
@@ -392,6 +399,7 @@ export async function svcSearchTraceability(params: {
   const sources = await resolveTraceabilitySources(params.actorId, params.role, caps);
   const result = await repoSearchTraceability({
     includeInvoices: sources.includeInvoices,
+    documentParents: sources.parents,
     term,
     caps,
     types: params.types?.length ? new Set(params.types) : null,
@@ -417,6 +425,7 @@ export async function svcSearchTraceability(params: {
 /** Objets qui constituent une CONSÉQUENCE et non une simple étape intermédiaire. */
 const IMPACT_TARGET_TYPES: ReadonlySet<TraceabilityNodeType> = new Set<TraceabilityNodeType>([
   "lot",
+  "material_bar",
   "of",
   "bon_livraison",
   "bon_livraison_ligne",

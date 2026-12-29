@@ -31,13 +31,13 @@ export const CODE_FORMATS = {
   },
   bonLivraison: {
     regex: /^(BL-\d{8}|BL-\d{2}-\d{5,})$/,
-    example: "BL-26-15000",
-    hintText: "Formats acceptés : BL-26-15000 ou référence historique.",
+    example: "BL-26-000001",
+    hintText: "Exemple de bon de livraison BL-26-000001. Les anciens numéros restent valides.",
   },
   reception: {
-    regex: /^RF-\d{8}$/,
-    example: "RF-00000001",
-    hintText: "Format attendu: RF-00000001",
+    regex: /^RF-(?:\d{8}|\d{2}-\d{6,19})$/,
+    example: "RF-26-000001",
+    hintText: "Exemple de réception RF-26-000001. Les anciens numéros restent valides.",
   },
   fournisseur: {
     regex: /^FOU-\d{3}$/,

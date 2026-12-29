@@ -29,6 +29,11 @@ export type StationContext = {
   machine_id: string | null;
   user: { id: number; username: string; name: string | null; surname: string | null; role: string | null };
   auto_lock_seconds: number;
+  // Display hints only. Stock and Traceability routes authorize each request.
+  canReturnBar?: boolean;
+  canTraceBar?: boolean;
+  canReadGed?: boolean;
+  canReadMachineDocuments?: boolean;
 };
 
 declare global {
@@ -320,6 +325,13 @@ export function requireStationCapability(capability: StationCapability): Request
           "STATION_CAPABILITY_REQUIRED",
           `La capacité de poste '${capability}' est requise.`
         );
+      }
+      if (req.station && req.user?.id === userId && (capability === "read_dossier" || capability === "read_own_station")) {
+        const allows = (key: string) => profile.is_superadmin || profile.modules.some(m => m.module_key === key && m.allowed);
+        req.station.canReturnBar = allows("stock");
+        req.station.canTraceBar = allows("tracabilite");
+        req.station.canReadGed = allows("ged");
+        req.station.canReadMachineDocuments = allows("production");
       }
       grantAccountModuleAccessToRequest(
         req,

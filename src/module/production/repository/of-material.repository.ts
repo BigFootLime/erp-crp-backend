@@ -1,3 +1,4 @@
+import { openingOperation } from '../domain/material-opening-operation';
 import {mixedBarStep} from '../domain/mixed-bar-cut';
 import {cutShortfallWithinTolerance} from '../domain/operation-readiness';
 import {lotProperties} from '../../stock/repository/heat-lot'
@@ -9,33 +10,32 @@ import type {MaterialLotVerification,MaterialSupplier} from "../validators/of-ma
 import pool from "../../../config/database";
 import {HttpError} from "../../../utils/httpError";
 import {withRealtimeOutboxTransaction} from "../../../shared/realtime/realtime-outbox-transaction";
-import {materialWorkflowEnabled,readOfDossierTx,type DossierDb} from "./of-dossier.repository";
+import {materialWorkflowEnabled,readMaterialDossiersTx,type DossierDb} from "./of-dossier.repository";
 import {evaluateOfPreparation,preparationAudit} from "./production-preparation.repository";
 import type {AuditContext} from "./production.repository";
 import {materialPropertiesFingerprint,coverageFingerprint,materialRequirementForPieces,wholeBlankCountForPieces,materialReservedCapacity,proposeMaterialCoverage,planMaterialPurchase,quantity,type MaterialNeed,type MaterialLot,type MaterialRequirements,type DebitRule} from "../domain/of-material";
 import {physicalMaterialInventoryBlockers} from '../domain/of-material-bars';
 import {readMaterialBarCoverageTx} from './material-bar-coverage.repository';
 import {readFutureMaterialSupplyTx,futureSupplyCompatibility,futureSupplyRequirementsMatch} from './material-future-supply.repository';
-import {readCustomerMaterialCallsTx} from './customer-material-read.repository';
-import {readMaterialDebitsTx} from './material-debit-history.repository';
+import {readCustomerMaterialCallsByOrderTx} from './customer-material-read.repository';
+import {readMaterialDebitsByOrderTx} from './material-debit-history.repository';
 import {materialCarryBlockers} from '../domain/material-reconciliation';
-import {readMaterialOriginPolicyTx} from './of-material-policy.repository';
+import {readMaterialOriginPoliciesTx} from './of-material-policy.repository';
 import {readMaterialReservationAvailabilityTx} from './material-reservation-availability.repository';
 import {assertMaterialOriginLimit,missingPhysicalMaterial} from '../domain/of-material-policy';
 import {materialPurchasePreparations} from '../domain/purchase-preparation';
 import {readPurchasePreparationsTx,savePurchasePreparationsTx} from './purchase-preparation.repository';
 import {fetchFournisseurMini,assertFournisseurCommandable} from '../../commande-fournisseur/repository/commande-fournisseur.repository';
 import {firstMachiningOperationForPrecutStock,frozenCuttingOperations,isPrecutUnitRule,proposeMaterialConfiguration} from '../domain/material-configuration-proposal';
-import {readMaterialConfigurationDefaults} from './material-configuration-defaults.repository';
-import {readWipMaterialOpeningProjectionTx} from '../wip-material-opening/wip-material-opening.repository';
-import {effectivePreparationVersionSql} from './effective-preparation-version.sql';
-import {applyReceiptMaterialObservationsTx} from './receipt-material-observations.repository';
+import {readMaterialConfigurationDefaults,readMaterialReferencesTx} from './material-configuration-defaults.repository';
+import {readWipMaterialOpeningByOrderTx} from '../wip-material-opening/wip-material-opening.repository';
+import { readMaterialOrderFactsTx } from './material-order-facts.repository';
+import {applyReceivedBarProfile, applyReceiptMaterialObservationsTx} from './receipt-material-observations.repository';
 
 import { preferredMaterial } from "../domain/material-alternatives";
 
 const emptyRequirements=():MaterialRequirements=>({grade:null,condition:null,ownerClientId:null,dimensions:{},certificates:[],manualChecks:[]});
 type Purchase={id:string;alternative_article_ids?:string[];article_id:string|null;nom?:string;designation?:string;quantite:number;unite_prix:string|null;fournisseur_id:string|null;pu_achat?:number|null;type_achat:string;gamme_operation_id?:string|null;phase?:number|null;longueur_mm?:number|null;quantite_brut_mm?:number|null;quantite_pieces?:number|null};
-type NeedRow={id:string;source_ref:string;designation:string;technical_version_id:string;technical_hash:string;operation_id:string|null;article_id:string|null;required_qty:number;unit:string|null;supply_mode:"PURCHASE"|"CUSTOMER";requirements:MaterialRequirements;specification_reviewed_at:string|null;debit_rule:DebitRule|null;allow_partial:boolean;supplier_id:string|null;destination_id:string|null;row_version:number;superseded_at:string|null};
 export type NeedConfiguration={operationId:string;requirements:MaterialRequirements;supplyMode:"PURCHASE"|"CUSTOMER";debitRule:DebitRule;allowPartial:boolean;supplierId:string|null;destinationId:string|null};
 export type Candidate=MaterialLot&{oldCustomerOpening?:boolean;oldOwnerConsistent?:boolean;magasinId:string;emplacementId:number;version:string;properties:Record<string,unknown>;propertiesHash:string;qualityControlId:string|null;qualityExplanation:string[];documents:Array<{id:string;label:string;receptionId:string}>};
 const cuttingForPurchase=(purchase:Purchase,finishedPieces:number)=>{
@@ -46,84 +46,63 @@ const cuttingForPurchase=(purchase:Purchase,finishedPieces:number)=>{
   return {longueurCoupeMm:cut,piecesParBrut,brutsParPiece:1/piecesParBrut,nombreBruts,longueurTotaleMm:cut===null?null:quantity(nombreBruts*cut)};
 };
 
-export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfiguration: boolean | 'launch-quantity' = false){
-  const dossier=await readOfDossierTx(tx,ofId);
-  const of=(await tx.query(`SELECT ${effectivePreparationVersionSql("o")}::text AS revision,o.technical_snapshot_sha256 AS hash,o.client_id,o.technical_preparation,
-    o.technical_snapshot->'operations' AS frozen_operations,
-    NOT (o.technical_snapshot_sha256 IS NOT NULL) AND EXISTS(
-      SELECT 1 FROM public.pieces_techniques_achats purchase
-      JOIN public.article_subcontract_definition outsourced ON outsourced.article_id=purchase.article_id
-      JOIN public.articles article ON article.id=outsourced.article_id
-      WHERE purchase.piece_technique_version_id=${effectivePreparationVersionSql("o")} AND purchase.type_achat IN ('SOUS_TRAITANCE','TRAITEMENT')
-        AND outsourced.piece_technique_id=o.piece_technique_id AND outsourced.material_provider='SUPPLIER' AND article.code LIKE 'ST-%'
-    ) AS supplier_draft,
-    COALESCE(o.technical_snapshot->'preparation_evidence'->'purchases',
-      (SELECT jsonb_agg(to_jsonb(p)) FROM public.pieces_techniques_achats p WHERE p.piece_technique_id=o.piece_technique_id AND p.piece_technique_version_id=${effectivePreparationVersionSql("o")}),'[]'::jsonb) AS purchases
-    FROM public.ordres_fabrication o WHERE o.id=$1`,[ofId])).rows[0];
+async function readCoveragePage(tx: DossierDb, ids: readonly number[]) {
+  const dossier = await readMaterialDossiersTx(tx, ids);
+  const facts = await readMaterialOrderFactsTx(tx, ids);
+  const customerCalls = await readCustomerMaterialCallsByOrderTx(tx, ids);
+  const debits = await readMaterialDebitsByOrderTx(tx, ids);
+  const opening = await readWipMaterialOpeningByOrderTx(tx, ids);
+  const readOrigins = await readMaterialOriginPoliciesTx(tx, ids);
+  const references = await readMaterialReferencesTx(tx);
+  return (id: number) => ({
+    dossier: dossier(id), ...facts(id), customerCalls: customerCalls(id), debits: debits(id),
+    openingMaterial: opening(id), readOrigins, references,
+  });
+}
+
+export async function readMaterialCoverageTx(tx:DossierDb, ofId:number, previewConfiguration: boolean | 'launch-quantity' = false) {
+  const page = await readCoveragePage(tx, [ofId]);
+  return projectOrderTx(tx, ofId, page, previewConfiguration, true);
+}
+
+/** Keep at most one page of ledger input and one OF's stock candidates in memory. */
+export async function* readMaterialCoverageByOrderTx(tx: DossierDb, ofIds: readonly number[]) {
+  const pageSize = 48;
+  for (let offset = 0; offset < ofIds.length; offset += pageSize) {
+    const ids = ofIds.slice(offset, offset + pageSize);
+    const page = await readCoveragePage(tx, ids);
+    for (const id of ids) yield await projectOrderTx(tx, id, page, false);
+  }
+}
+
+async function projectOrderTx(
+  tx: DossierDb, ofId: number, page: Awaited<ReturnType<typeof readCoveragePage>>,
+  previewConfiguration: boolean | 'launch-quantity', includeDebitVersions = false,
+) {
+  const { dossier, of, saved, destinations, reconciliations, debitAdjustments,
+    reservations, promises, customerCalls, debits, openingMaterial, readOrigins, references } = page(ofId);
   const cutPurchases=previewConfiguration==='launch-quantity'||(of.purchases as Purchase[]).some(p=>p.alternative_article_ids?.length) ? await readActiveMaterialPurchaseNeedsTx(tx,ofId) : [];
   // Only new supplier-owned subcontract definitions can change a draft's needs.
   // Frozen OFs continue to use their signed technical preparation evidence.
   const exclusions = of.supplier_draft
     ? (await evaluateOfPreparation(tx,ofId)).sources.supplier_manufacturing_exclusions : undefined;
   const purchases=(of.purchases as Purchase[]).filter(p=>p.type_achat==="MATIERE" && !exclusions?.purchases.includes(p.id));
-  const saved=(await tx.query<NeedRow>("SELECT * FROM public.of_material_needs WHERE of_id=$1 AND need_kind='MATIERE' ORDER BY created_at,id",[ofId])).rows;
-  const destinations=(await tx.query<{source_need_id:string;target_need_id:string}>("SELECT source_need_id::text,target_need_id::text FROM public.v_of_material_need_destinations WHERE of_id=$1",[ofId])).rows;
-  const reconciliations=(await tx.query<{id:string;previous_need_id:string;target_need_id:string|null;disposition:'CARRY'|'KEEP_SEPARATE';reason:string;created_at:string;actor:string;reviewed_snapshot:Record<string,unknown>}>(`SELECT r.*,r.created_at::text,u.username AS actor FROM public.of_material_revision_resolutions r JOIN public.users u ON u.id=r.created_by WHERE r.of_id=$1 ORDER BY r.created_at,r.id`,[ofId])).rows;
   const destinationByNeed=new Map(destinations.map(d=>[d.source_need_id,d.target_need_id]));
   const effectiveNeed=(id:string|null)=>id?destinationByNeed.get(id)??id:null;
-  const customerCalls=await readCustomerMaterialCallsTx(tx,ofId);
-  const debits=await readMaterialDebitsTx(tx,ofId);
   // Opening facts are evidence of material already consumed before CERP.
   // They deliberately are not stock movements, reservations or debit rows.
-  const openingMaterial=await readWipMaterialOpeningProjectionTx(tx,ofId);
   // Key by immutable technical source so the virtual need already exposes its
   // consumed opening material before the normal configuration creates its row.
   const openingConsumedBySource=new Map<string,number>();
   for(const opening of openingMaterial)
     openingConsumedBySource.set(opening.sourceRef,(openingConsumedBySource.get(opening.sourceRef)??0)+opening.consumed);
-  const debitAdjustments=(await tx.query<{need_id:string;adjustment:number;good:number}>(`SELECT s.need_id::text,
-    COALESCE(sum(s.yield_good),0)::float8 AS good,
-    sum(COALESCE(s.actual_qty,abs(m.qty))-COALESCE(s.planned_qty,abs(m.qty)))::float8 AS adjustment
-    FROM public.production_material_debit_sources s JOIN public.production_material_debits d ON d.id=s.debit_id
-    JOIN public.stock_movements m ON m.id=s.stock_movement_id WHERE d.of_id=$1 GROUP BY s.need_id`,[ofId])).rows;
   // Corrections carry negative yields. Do not transfer a tolerance to another technical revision.
   const goodByNeed=new Map(debitAdjustments.map(d=>[d.need_id,d.good]));
   const adjustmentsByNeed=new Map<string,number>();
   for(const d of debitAdjustments){const id=effectiveNeed(d.need_id)!;adjustmentsByNeed.set(id,(adjustmentsByNeed.get(id)??0)+d.adjustment);}
-  const reservations=(await tx.query(`SELECT r.id::text,r.material_need_id::text,to_jsonb(r)->>'cut_source_ref' AS cut_source_ref,to_jsonb(r)->>'cut_version_id' AS cut_version_id,r.article_id::text,r.qty_reserved::float8,r.qty_consumed::float8,r.status,r.row_version,r.lot_id::text,
-    r.stock_batch_id::text,(r.expires_at IS NULL OR r.expires_at>now()) AS unexpired,
-    (r.source_type='OF' AND r.of_id=$1 AND r.lot_id IS NOT NULL AND r.stock_batch_id IS NOT NULL AND COALESCE(r.qty_consumed,0)=0 AND COALESCE(r.qty_prepared,0)=0
-      AND r.of_component_requirement_id IS NULL
-      AND NOT EXISTS(SELECT 1 FROM public.of_customer_material_receipt_transfers t WHERE t.reservation_id=r.id)
-      AND NOT EXISTS(SELECT 1 FROM public.production_consolidation_material_holds h WHERE h.producer_reservation_id=r.id)
-      AND NOT EXISTS(SELECT 1 FROM public.production_consolidation_material_transfers t WHERE t.reservation_id=r.id)
-    ) AS replaceable,
-    EXISTS(SELECT 1 FROM public.of_material_receipt_transfers t WHERE t.reservation_id=r.id) AS receipt_bound,
-    l.lot_status,l.lot_code FROM public.stock_reservations r LEFT JOIN public.lots l ON l.id=r.lot_id
-    WHERE(r.of_id=$1 OR(r.source_type='OF' AND r.source_id=$1::text)) AND(r.status IN ('ACTIVE','CONSUMED') OR r.qty_consumed>0)
-      AND(r.status='CONSUMED' OR r.qty_consumed>0 OR r.expires_at IS NULL OR r.expires_at>now()) ORDER BY r.created_at,r.id`,[ofId])).rows;
-  // Allocate receipts along promised quantities in the stable allocation order.
-  // The same physical receipt can never be subtracted from each recipient.
-  const promises=(await tx.query(`WITH allocations AS(
-    SELECT b.*,(CASE WHEN b.besoin_type='OF_MATERIAL' THEN b.quantite_couverte ELSE b.quantite_couverte*COALESCE(pl.coef_conversion,1) END) AS stock_assigned,
-      sum(CASE WHEN b.besoin_type='OF_MATERIAL' THEN b.quantite_couverte ELSE b.quantite_couverte*COALESCE(pl.coef_conversion,1) END) OVER(PARTITION BY b.ligne_id ORDER BY b.created_at,b.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier
-    FROM public.commande_fournisseur_ligne_besoin b JOIN public.commande_fournisseur_ligne pl ON pl.id=b.ligne_id WHERE NOT b.annule)
-    SELECT b.id::text,b.ligne_id::text AS line_id,b.material_need_id::text,b.besoin_ref,b.stock_assigned::float8 AS assigned,c.id::text AS command_id,c.code,c.statut,
-      c.created_at::text AS ordered_at,l.delai_jours AS lead_days,
-      COALESCE(l.date_promesse,c.date_promesse)::text AS due,l.article_id::text,COALESCE(l.unite_stock,l.unite) AS unite,l.updated_at::text,
-      l.unite AS purchase_unit,COALESCE(l.coef_conversion,1)::float8 AS coefficient,m.client_proprietaire_id AS owner_client_id,
-      COALESCE(l.magasin_id,c.magasin_livraison_id)::text AS destination_id,
-      LEAST(b.stock_assigned,GREATEST(0,COALESCE(r.received,0)-COALESCE(b.stock_receipt_offset,b.earlier,0)))::float8 AS received,
-      COALESCE(t.transferred,0)::float8 AS transferred
-    FROM allocations b JOIN public.commande_fournisseur_ligne l ON l.id=b.ligne_id JOIN public.commande_fournisseur c ON c.id=l.commande_id
-    LEFT JOIN public.articles_matiere m ON m.article_id=l.article_id
-    LEFT JOIN LATERAL(SELECT sum(rl.qty_received*COALESCE(rl.stock_conversion_coef,l.coef_conversion,1)) AS received FROM public.reception_fournisseur_lignes rl
-      JOIN public.receptions_fournisseurs rh ON rh.id=rl.reception_id WHERE rl.commande_fournisseur_ligne_id=l.id AND rh.status<>'CANCELLED') r ON true
-    LEFT JOIN LATERAL(SELECT sum(sr.qty_reserved) AS transferred FROM public.of_material_receipt_transfers t JOIN public.stock_reservations sr ON sr.id=t.reservation_id WHERE t.purchase_need_id=b.id) t ON true
-    WHERE b.besoin_of_id=$1 AND c.statut<>'ANNULEE' AND l.statut_ligne<>'ANNULEE' ORDER BY b.created_at,b.id`,[ofId])).rows;
   const articleIds=[...new Set(purchases.flatMap(p=>p.article_id?[p.article_id,...(p.alternative_article_ids??[])]:[]))];
-  const futureSupplies=await readFutureMaterialSupplyTx(tx,articleIds);
-  const defaults=await readMaterialConfigurationDefaults(tx,articleIds,dossier.operations.map(o=>o.id));
+  const futureSupplies=articleIds.length ? await readFutureMaterialSupplyTx(tx,articleIds) : [];
+  const defaults=await readMaterialConfigurationDefaults(tx,articleIds,dossier.operations.map(o=>o.id),references);
   const draftOperations=!of.hash&&of.revision?(await tx.query<{id:string;phase:number;label:string;sourceId:string;type_operation:string|null}>(
     `SELECT p.id::text,p.phase,p.designation AS label,p.id::text AS "sourceId",p.type_operation
      FROM public.pieces_techniques_operations p WHERE p.gamme_id=(
@@ -136,7 +115,7 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
   const cuttingOperationIds=cuttingOperations.map(op=>op.id);
   const firstMachining = of.hash ? firstMachiningOperationForPrecutStock(dossier.operations, of.frozen_operations) : undefined;
   const articles=defaults.articles;
-  const lots=(await tx.query<Candidate>(`SELECT l.id::text,b.id::text AS "batchId",l.article_id::text AS "articleId",l.lot_code AS code,a.unite AS unit,l.lot_status AS quality,
+  const lots=articleIds.length ? (await tx.query<Candidate>(`SELECT l.id::text,b.id::text AS "batchId",l.article_id::text AS "articleId",l.lot_code AS code,a.unite AS unit,l.lot_status AS quality,
     GREATEST(0,LEAST(b.qty_total-b.qty_reserved-b.qty_depreciated,s.qty_total-s.qty_reserved-s.qty_depreciated))::float8 AS available,s.id::text AS "stockLevelId",GREATEST(0,s.qty_total-s.qty_reserved-s.qty_depreciated)::float8 AS "levelAvailable",
     COALESCE(l.received_at::text,l.created_at::text) AS "receivedAt",COALESCE(w.stock_scope,l.stock_scope) AS "stockScope",
     l.material_properties->>'grade' AS grade,l.material_properties->>'condition' AS condition,
@@ -151,7 +130,7 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     JOIN public.articles a ON a.id=l.article_id LEFT JOIN public.articles_matiere m ON m.article_id=a.id
     LEFT JOIN public.warehouses w ON w.id=s.warehouse_id
     JOIN public.emplacements e ON e.location_id=s.location_id WHERE l.article_id=ANY($1::uuid[]) AND b.qty_total>0
-    ORDER BY l.received_at NULLS LAST,l.created_at,l.id,b.id`,[articleIds])).rows;
+    ORDER BY l.received_at NULLS LAST,l.created_at,l.id,b.id`,[articleIds])).rows : [];
   const qualityByLot=new Map<string,{available:number;blocks:string[];explanation:string[];controlId:string|null;opening?:boolean}>();
   for(const lot of lots){
     if(!qualityByLot.has(lot.id)){
@@ -180,22 +159,22 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     lot.qualityAvailable=decision.available;lot.qualityBlocks=decision.blocks;lot.qualityExplanation=decision.explanation;lot.qualityControlId=decision.controlId;
   }
   await applyReceiptMaterialObservationsTx(tx, lots);
-  const documents=(await tx.query(`WITH RECURSIVE ancestry(lot_id,ancestor_id) AS(
+  const documents=lots.length ? (await tx.query(`WITH RECURSIVE ancestry(lot_id,ancestor_id) AS(
     SELECT id,id FROM public.lots WHERE id=ANY($1::uuid[])
     UNION SELECT a.lot_id,e.parent_lot_id FROM ancestry a JOIN public.stock_lot_genealogy_edges e ON e.child_lot_id=a.ancestor_id
       JOIN public.production_material_remnants r ON r.lot_id=e.child_lot_id AND r.stock_movement_id=e.stock_movement_id)
     SELECT DISTINCT a.lot_id::text,d.id::text,COALESCE(d.label,d.original_name) AS label,d.reception_id::text AS "receptionId",d.sha256
     FROM public.reception_fournisseur_documents d JOIN public.reception_fournisseur_lignes rl ON rl.reception_id=d.reception_id AND(d.reception_line_id IS NULL OR d.reception_line_id=rl.id)
-    JOIN ancestry a ON a.ancestor_id=rl.lot_id WHERE d.removed_at IS NULL AND d.document_type='CERTIFICAT_MATIERE' ORDER BY 2`,[lots.map(l=>l.id)])).rows;
+    JOIN ancestry a ON a.ancestor_id=rl.lot_id WHERE d.removed_at IS NULL AND d.document_type='CERTIFICAT_MATIERE' ORDER BY 2`,[lots.map(l=>l.id)])).rows : [];
   for(const lot of lots){
     lot.documents=documents.filter(d=>d.lot_id===lot.id);
     lot.propertiesHash=materialPropertiesFingerprint({articleId:lot.articleId,unit:lot.unit,ownerClientId:lot.ownerClientId,properties:lot.properties});
     const evidence=lot.properties.certificate_evidence;
     lot.certificates=Array.isArray(evidence)?evidence.filter(e=>lot.documents.some(d=>d.id===e.documentId)).map(e=>e.label):[];
   }
-  const checks=(await tx.query(`SELECT need_id::text,lot_id::text,requirements_hash,lot_properties_hash,manual_checks_confirmed FROM public.of_material_lot_checks WHERE need_id=ANY($1::uuid[])`,[saved.map(n=>n.id)])).rows;
-  const catalogs=(await tx.query(`SELECT id::text,article_id::text,fournisseur_id::text,reference_fournisseur,delai_jours,unite,unite_stock,coef_conversion::float8,prix_unitaire::float8,devise,moq::float8,lot_achat::float8,updated_at::text
-    FROM public.fournisseur_catalogue WHERE article_id=ANY($1::uuid[]) AND actif AND(valid_from IS NULL OR valid_from<=current_date) AND(valid_to IS NULL OR valid_to>=current_date) ORDER BY updated_at DESC,id`,[articleIds])).rows;
+  const checks=saved.length ? (await tx.query(`SELECT need_id::text,lot_id::text,requirements_hash,lot_properties_hash,manual_checks_confirmed FROM public.of_material_lot_checks WHERE need_id=ANY($1::uuid[])`,[saved.map(n=>n.id)])).rows : [];
+  const catalogs=articleIds.length ? (await tx.query(`SELECT id::text,article_id::text,fournisseur_id::text,reference_fournisseur,delai_jours,unite,unite_stock,coef_conversion::float8,prix_unitaire::float8,devise,moq::float8,lot_achat::float8,updated_at::text
+    FROM public.fournisseur_catalogue WHERE article_id=ANY($1::uuid[]) AND actif AND(valid_from IS NULL OR valid_from<=current_date) AND(valid_to IS NULL OR valid_to>=current_date) ORDER BY updated_at DESC,id`,[articleIds])).rows : [];
   const usedLegacy=new Set<string>();
   const groups=purchases.map(primary=>{
     const alternatives=primary.alternative_article_ids??[];
@@ -222,13 +201,24 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     const row=saved.find(n=>n.source_ref===p.id&&n.technical_version_id===of.revision&&!n.superseded_at);
     const article=articles.find(a=>a.id===p.article_id);
     const proposal=proposeMaterialConfiguration(p,article,cuttingOperations,of.client_id);
-    const precutOperationId = firstMachining && !article?.source_bar_length_mm && isPrecutUnitRule(proposal.debitRule)
+    const openingOperationId = openingOperation(openingMaterial, p, dossier.operations,
+      proposal.debitRule, dossier.quantity, proposal.requirements.ownerClientId);
+    const precutOperationId = !openingOperationId && firstMachining && !article?.source_bar_length_mm && isPrecutUnitRule(proposal.debitRule)
       ? firstMachining.id : null;
-    const configurationProposal = precutOperationId
+    const configurationProposal = openingOperationId
+      ? {...proposal, operationId: openingOperationId, sources: ["Consommation déjà constatée à la reprise de l’OF"]}
+      : precutOperationId
       ? {...proposal, operationId: precutOperationId, sources: [...proposal.sources, "Bruts unitaires déjà découpés"]}
       : proposal;
     const proposed=(previewConfiguration||alternatives.length>0)&&!row&&(configurationProposal.operationId||previewConfiguration==='launch-quantity'||alternatives.length>0)&&configurationProposal.debitRule?.form!=='SHEET'?configurationProposal:null;
-    const requirements=row?.requirements??proposed?.requirements??emptyRequirements();
+    // Recorded ownership takes precedence over the purchase default, even
+    // before the operator confirms the dimensions and stock rule.
+    const ownerPolicy=article?.client_proprietaire_id
+      ? article.client_proprietaire_id===of.client_id ? "CUSTOMER" as const : "DIFFERENT_CUSTOMER" as const
+      : null;
+    const ownerConflict=ownerPolicy==="DIFFERENT_CUSTOMER" || !!(ownerPolicy && row &&
+      (row.supply_mode!=="CUSTOMER" || row.requirements.ownerClientId!==of.client_id || row.supplier_id));
+    const requirements=row?.requirements??proposed?.requirements??{...emptyRequirements(),ownerClientId:proposal.requirements.ownerClientId};
     const debitRule=row?.debit_rule??proposed?.debitRule??null;
     const operationId=row?row.operation_id:configurationProposal.operationId;
     const operation=[...dossier.operations,...draftOperations].find(op=>op.id===operationId)??null;
@@ -255,6 +245,9 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     const need:MaterialNeed={key:p.id,articleId:p.article_id,unit:row?.unit??proposed?.debitRule?.stockUnit??p.unite_prix??article?.unite??null,required,requirements,
       reserved:physical,consumed,expected:expected.reduce((sum,b)=>sum+Math.max(0,b.assigned-b.received),0)+customer.reduce((sum,c)=>sum+Math.max(0,c.quantity-c.received),0),receivedBlocked:expected.reduce((sum,b)=>sum+Math.max(0,b.received-b.transferred),0)+customer.reduce((sum,c)=>sum+Math.max(0,c.received-c.transferred),0)};
     const blockers:string[]=[];
+    if(ownerConflict)blockers.push(ownerPolicy==="DIFFERENT_CUSTOMER"
+      ? "Cette matière appartient à un autre client. Vérifiez l’article dans la définition matière de l’OF."
+      : "Cette matière appartient au client. Confirmez à nouveau son origine dans « Définir la matière ».");
     if(!of.hash)blockers.push("Valider et figer la définition technique de cet OF.");
     if(!row?.specification_reviewed_at)blockers.push("Confirmer les exigences et l’opération consommatrice.");
     if(!operation)blockers.push(cuttingOperationIds.length
@@ -268,7 +261,7 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     if(expected.some(p=>p.unite?.trim().toUpperCase()!==need.unit?.trim().toUpperCase()))blockers.push("Vérifier la conversion des approvisionnements déjà affectés à ce besoin.");
     const choice=of.technical_preparation?.material_supplier_choices?.[p.id];
     const currentChoice=choice?.version===of.revision?choice:null;
-    const supplierId=currentChoice?currentChoice.supplierId??null:row?row.supplier_id:p.fournisseur_id;
+    const supplierId=ownerPolicy ? null : currentChoice?currentChoice.supplierId??null:row?row.supplier_id:p.fournisseur_id;
     const catalog=catalogs.find(c=>c.article_id===p.article_id&&c.fournisseur_id===supplierId&&(
       c.unite===need.unit&&(!c.coef_conversion||c.coef_conversion===1) ||
       article?.source_bar_length_mm&&c.unite_stock===need.unit&&/^barres?$/i.test(c.unite.trim())
@@ -278,20 +271,38 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     const openPurchase=cutPurchases.find(item=>item.snapshot.sourceRef===p.id);
     return {...need,primaryArticleId:primary.article_id,alternativeArticleIds:alternatives,traceability:article?.traceability??null,openPurchase:openPurchase?{id:openPurchase.id,status:openPurchase.status,quantity:openPurchase.snapshot.quantity,
       assigned:openPurchase.snapshot.assigned,unit:openPurchase.snapshot.unit,updatedAt:openPurchase.updatedAt}:null,id:row?.id??null,designation:p.designation??p.nom??article?.code??"Matière à définir",articleCode:article?.code??null,articleUnit:article?.unite??null,
-      operationId:operation?.id??null,operationLabel:operation?.label??null,supplyMode:row?.supply_mode??proposed?.supplyMode??"PURCHASE",allowPartial:row?.allow_partial??false,
-      debitRule,reviewed:!!row?.specification_reviewed_at,supplierId,destinationId:currentChoice?currentChoice.destinationId??null:row?.destination_id??null,
+      operationId:operation?.id??null,operationLabel:operation?.label??null,ownerPolicy,ownerConflict,
+      supplyMode:ownerPolicy ? "CUSTOMER" as const : row?.supply_mode??configurationProposal.supplyMode,allowPartial:row?.allow_partial??false,
+      debitRule,reviewed:!ownerConflict && !!row?.specification_reviewed_at,supplierId,destinationId:currentChoice?currentChoice.destinationId??null:row?.destination_id??null,
       catalog,price,currency:catalog?.devise??"EUR",blockers,reservations:attached,promises:expected,
       sourceBarLengthMm:article?.source_bar_length_mm??null,
-      configurationProposal, precutOperationId,
+      configurationProposal, precutOperationId, openingOperationId,
       cutting:cuttingForPurchase(p,dossier.quantity),
       rowVersion:row?.row_version??null,consumptionAdjustment,openingConsumed,shortfallAccepted,
       consumptionOrigins:openingConsumed>0?["CUTOVER_OPENING" as const]:[]};
     });
   });
-  const originPolicy=await readMaterialOriginPolicyTx(tx,[ofId],lots.map(l=>l.id));
+  const originPolicy=await readOrigins(ofId,lots.map(l=>l.id));
   const barArticles=new Set(groups.flat().filter(n=>n.debitRule?.form==='BAR'||previewConfiguration==='launch-quantity'&&n.sourceBarLengthMm).map(n=>n.articleId));
   const barInventories=await readMaterialBarCoverageTx(tx,lots.filter(l=>barArticles.has(l.articleId)).map(l=>l.batchId));
-  for(const lot of lots)if(barArticles.has(lot.articleId))lot.barInventory=barInventories[lot.batchId];
+  for (const lot of lots) {
+    const unitProfile=lot.properties.received_unit_profile;
+    if (lot.ownerClientId && lot.ownerClientId===of.client_id && unitProfile && typeof unitProfile==="object") {
+      const frozen=unitProfile as Record<string,unknown>;
+      applyReceivedBarProfile(lot,frozen,[]);
+      const length=frozen.longueur_mm;
+      if (lot.dimensions.longueur_mm==null && typeof length==="number" && Number.isFinite(length) && length>0) {
+        lot.dimensions.longueur_mm=length;
+      }
+    }
+    if (!barArticles.has(lot.articleId)) continue;
+    const inventory = barInventories[lot.batchId];
+    lot.barInventory = inventory;
+    const profile = lot.properties.received_bar_profile;
+    if (inventory?.status === "CONFIRMED" && profile && typeof profile === "object") {
+      applyReceivedBarProfile(lot, profile as Record<string, unknown>, inventory.bars);
+    }
+  }
   // Per-need checks are never generalized to another reference or revision.
   const remaining=new Map(lots.map(l=>[l.batchId,l.available]));
   const remainingQuality=new Map(lots.map(l=>[l.id,l.qualityAvailable??0]));
@@ -336,13 +347,36 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
       targets:coverage.filter(t=>t.id).map(t=>({id:t.id!,designation:t.designation,required:t.required,blockers:[...t.blockers,...materialCarryBlockers(identity,t)]}))};
   });
   const previousNeeds=historicalNeeds.filter(n=>!reconciliations.some(r=>r.previous_need_id===n.id));
-  const preparation=await readPurchasePreparationsTx(tx,materialPurchasePreparations({ofId,
-    technicalVersion:of.revision as string|null,technicalHash:of.hash as string|null,needs:coverage,previousNeeds,operations:dossier.operations}),ofId,'MATIERE');
+  const ledger = {...(purchases.some(p=>p.alternative_article_ids?.length)?{purchases}:{}),...(cutPurchases.length?{cutPurchases}:{}),saved,reservations,promises,lots,checks,catalogs,documents,futureSupplies,customerCalls,debitAdjustments,debits,openingMaterial,destinations,reconciliations,originPolicy,defaults,draftOperations,barInventories};
+  const debitVersions: Record<string,string> = {};
+  if (includeDebitVersions && dossier.executionStatus === "EN_COURS" && dossier.status === "COMPLETE") {
+    const active = dossier.operations.filter(op => op.status === "RUNNING" && saved.some(n => n.operation_id === op.id));
+    if (active.length) {
+      const inventory = coverageFingerprint(ledger);
+      for (const source of active) {
+        // Only a later, non-material phase transitioning TODO → RUNNING
+        // is neutral to a debit. Keep every slot, resource, close, cancellation,
+        // revision, source reservation, physical bar and quality decision.
+        const operations = dossier.operations.map(op =>
+          op.phase > source.phase && op.status === "RUNNING" && !saved.some(n => n.operation_id === op.id)
+            ? { ...op, status: "TODO" } : op);
+        debitVersions[source.id] = coverageFingerprint({ operation:source.id, inventory,
+          dossier:dossier.debitFacts, client:of.client_id, operations });
+      }
+    }
+  }
   return {enabled:true as const,ofId,number:dossier.number,quantity:dossier.quantity,dossierStatus:dossier.status,executionStatus:dossier.executionStatus,technicalVersion:of.revision as string|null,
     technicalHash:of.hash as string|null,clientId:of.client_id as string|null,operations:dossier.operations,cuttingOperationIds,originPolicy,references:defaults.references,
-    version:coverageFingerprint({dossier:dossier.version,...(purchases.some(p=>p.alternative_article_ids?.length)?{purchases}:{}),...(cutPurchases.length?{cutPurchases}:{}),saved,reservations,promises,lots,checks,catalogs,documents,futureSupplies,customerCalls,debitAdjustments,debits,openingMaterial,destinations,reconciliations,originPolicy,defaults,draftOperations,barInventories}),needs:coverage,customerCalls,debits,
-    previousNeeds,purchasePreparations:preparation.items,purchasePreparationsSyncRequired:preparation.requiresSync,
-    retainedNeeds:historicalNeeds.filter(n=>reconciliations.some(r=>r.previous_need_id===n.id&&r.disposition==='KEEP_SEPARATE')),reconciliations,
+    version:coverageFingerprint({dossier:dossier.version,...ledger}), ...(Object.keys(debitVersions).length ? {debitVersions} : {}),needs:coverage,customerCalls,debits,
+    previousNeeds,
+    retainedNeeds:historicalNeeds.filter(n=>reconciliations.some(r=>r.previous_need_id===n.id&&r.disposition==='KEEP_SEPARATE')),reconciliations};
+}
+
+// The procurement editors need these lists. Planning only needs the ledger above.
+export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfiguration: boolean | 'launch-quantity' = false){
+  const material = await readMaterialCoverageTx(tx, ofId, previewConfiguration);
+  const preparation = await readPurchasePreparationsTx(tx, materialPurchasePreparations(material), ofId, 'MATIERE');
+  return {...material, purchasePreparations:preparation.items, purchasePreparationsSyncRequired:preparation.requiresSync,
     suppliers:(await tx.query("SELECT id::text,COALESCE(nom,raison_sociale) AS name FROM public.fournisseurs WHERE actif IS NOT FALSE ORDER BY COALESCE(nom,raison_sociale)")).rows,
     destinations:(await tx.query("SELECT id::text,COALESCE(code,code_magasin) AS name FROM public.magasins ORDER BY COALESCE(code,code_magasin)")).rows};
 }
@@ -367,7 +401,7 @@ export async function getOfMaterial(ofId:number):Promise<(Awaited<ReturnType<typ
   }
   catch(error){await tx.query("ROLLBACK");throw error;}finally{tx.release();}
 }
-export async function materialCommand<T>(ofId:number,type:string,body:{expectedVersion:string;idempotencyKey:string;sourceRef?:string},audit:AuditContext,action:(tx:PoolClient,current:Awaited<ReturnType<typeof readMaterialTx>>)=>Promise<T>,authorizeTransaction?:(tx:PoolClient)=>Promise<void>){
+export async function materialCommand<T>(ofId:number,type:string,body:{expectedVersion:string;idempotencyKey:string;sourceRef?:string;operationId?:string},audit:AuditContext,action:(tx:PoolClient,current:Awaited<ReturnType<typeof readMaterialTx>>)=>Promise<T>,authorizeTransaction?:(tx:PoolClient)=>Promise<void>){
   return withRealtimeOutboxTransaction(await pool.connect(),async tx=>{
     // Station adapters recheck and lock their live identity even on a replay.
     await authorizeTransaction?.(tx);
@@ -384,7 +418,9 @@ export async function materialCommand<T>(ofId:number,type:string,body:{expectedV
     if(producer)throw new HttpError(409,'OF_COVERED_BY_CONSOLIDATION','La matière de cet OF est suivie dans son OF de regroupement.',
       {producerOfId:producer.producer_of_id});
     const current=await readMaterialTx(tx,ofId);
-    if(current.version!==body.expectedVersion)throw new HttpError(409,"MATERIAL_COVERAGE_CHANGED","Le stock, le dossier ou un achat a changé. Actualisez la proposition avant de confirmer.");
+    const reviewedDebit = type === "DEBIT" && body.operationId
+      && current.debitVersions?.[body.operationId] === body.expectedVersion;
+    if(!reviewedDebit && current.version!==body.expectedVersion)throw new HttpError(409,"MATERIAL_COVERAGE_CHANGED","Le stock, le dossier ou un achat a changé. Actualisez la proposition avant de confirmer.");
     const response=await action(tx,current);
     await preparationAudit(tx,audit,ofId,`production.of.material.${type.toLowerCase()}`,{request:type==='CUSTOMER_MAIL'?{idempotencyKey:body.idempotencyKey}:body});
     await tx.query("INSERT INTO public.of_material_commands(idempotency_key,actor_id,of_id,command_type,payload_hash,response) VALUES($1::uuid,$2,$3,$4,$5,$6::jsonb)",[body.idempotencyKey,audit.user_id,ofId,type,hash,JSON.stringify(response)]);
@@ -394,6 +430,19 @@ export async function materialCommand<T>(ofId:number,type:string,body:{expectedV
 
 export async function saveMaterialConfigurationTx(tx:PoolClient,ofId:number,technicalVersion:string,technicalHash:string,
   need:{key:string;articleId:string|null;designation:string},configuration:NeedConfiguration,total:number,actor:AuditContext['user_id'],reviewed=true){
+    if (need.articleId) {
+      // Re-read and lock the article for both explicit edits and cut-plan reservations.
+      const owner=(await tx.query<{owner:string|null;client:string|null}>(`
+        SELECT m.client_proprietaire_id::text AS owner,o.client_id::text AS client
+        FROM public.articles_matiere m CROSS JOIN public.ordres_fabrication o
+        WHERE m.article_id=$1::uuid AND o.id=$2 FOR SHARE OF m`,[need.articleId,ofId])).rows[0];
+      if (owner?.owner && (owner.client!==owner.owner || configuration.supplyMode!=="CUSTOMER"
+        || configuration.requirements.ownerClientId!==owner.owner || configuration.supplierId)) {
+        throw new HttpError(422,"MATERIAL_ARTICLE_CUSTOMER_OWNED",owner.client!==owner.owner
+          ? "Cette matière appartient à un autre client. Choisissez un article compatible avec l’OF."
+          : "Cette matière appartient au client. Confirmez l’origine « Fournie par le client » sans fournisseur.");
+      }
+    }
     await tx.query(`INSERT INTO public.of_material_needs(of_id,source_ref,technical_version_id,technical_hash,operation_id,article_id,designation,required_qty,unit,supply_mode,requirements,specification_reviewed_at,specification_reviewed_by,debit_rule,allow_partial,supplier_id,destination_id,created_by,updated_by)
       VALUES($1,$2,$3::uuid,$4,$5::uuid,$6::uuid,$7,$8,$9,$10,$11::jsonb,CASE WHEN $17 THEN now() END,CASE WHEN $17 THEN $12::integer END,$13::jsonb,$14,$15::uuid,$16::uuid,$12,$12)
       ON CONFLICT(of_id,technical_version_id,source_ref) WHERE superseded_at IS NULL DO UPDATE SET operation_id=EXCLUDED.operation_id,required_qty=EXCLUDED.required_qty,unit=EXCLUDED.unit,supply_mode=EXCLUDED.supply_mode,requirements=EXCLUDED.requirements,specification_reviewed_at=EXCLUDED.specification_reviewed_at,specification_reviewed_by=EXCLUDED.specification_reviewed_by,debit_rule=EXCLUDED.debit_rule,allow_partial=EXCLUDED.allow_partial,supplier_id=EXCLUDED.supplier_id,destination_id=EXCLUDED.destination_id,row_version=of_material_needs.row_version+1,updated_at=now(),updated_by=EXCLUDED.updated_by`,
@@ -422,7 +471,16 @@ export async function configureOfMaterial(ofId:number,sourceRef:string,body:{exp
     if(hasDebit&&need.id&&(c.operationId!==need.operationId||materialPropertiesFingerprint(c.debitRule)!==materialPropertiesFingerprint(need.debitRule)||c.supplyMode!==need.supplyMode||materialPropertiesFingerprint(c.requirements)!==materialPropertiesFingerprint(need.requirements)))
       throw new HttpError(409,'MATERIAL_DEBIT_DEFINITION_FROZEN','Un débit est déjà tracé : son opération, sa conversion, ses exigences et son origine sont conservées. Faites traiter la modification des pièces déjà fabriquées par les méthodes et la qualité.');
     const confirmedPrecut = c.operationId === need.precutOperationId && isPrecutUnitRule(c.debitRule);
-    if(!current.cuttingOperationIds.includes(c.operationId)&&!confirmedPrecut&&!(hasDebit&&need.id&&c.operationId===need.operationId))
+    const opening = !need.id && need.openingOperationId ? need.configurationProposal : null;
+    if (opening && (c.operationId !== need.openingOperationId || c.supplyMode !== opening.supplyMode ||
+        c.requirements.ownerClientId !== opening.requirements.ownerClientId || c.allowPartial ||
+        c.debitRule.form !== opening.debitRule?.form || c.debitRule.stockUnit !== opening.debitRule.stockUnit ||
+        c.debitRule.unitsPerBlank !== opening.debitRule.unitsPerBlank || c.debitRule.kerfPerBlank !== opening.debitRule.kerfPerBlank ||
+        (c.debitRule.piecesPerBlank ?? 1) !== (opening.debitRule.piecesPerBlank ?? 1) ||
+        materialRequirementForPieces(c.debitRule, current.quantity) !== need.openingConsumed))
+      throw new HttpError(409, 'MATERIAL_OPENING_MISMATCH',
+        'La matière a déjà été consommée. Conservez la phase, l’origine et la quantité de la reprise.');
+    if(!opening&&!current.cuttingOperationIds.includes(c.operationId)&&!confirmedPrecut&&!(hasDebit&&need.id&&c.operationId===need.operationId))
       throw new HttpError(422,'MATERIAL_CUTTING_OPERATION_REQUIRED','Choisissez une phase Découpe ou une première phase d’usinage compatible avec des bruts prédécoupés unitaires.');
     if(current.customerCalls.some(call=>call.need_id===need.id&&call.status!=='CANCELLED')&&(c.supplyMode!=='CUSTOMER'||c.requirements.ownerClientId!==need.requirements.ownerClientId))
       throw new HttpError(409,'CUSTOMER_MATERIAL_CALL_ACTIVE','Un appel client existe : conservez son propriétaire et son origine, ou annulez l’appel non réceptionné avant de modifier la fourniture.');
@@ -430,7 +488,7 @@ export async function configureOfMaterial(ofId:number,sourceRef:string,body:{exp
     if(c.supplyMode==="PURCHASE"&&c.requirements.ownerClientId)throw new HttpError(422,"MATERIAL_OWNER_INVALID","La matière achetée par CERP ne peut pas utiliser les lots appartenant à un client.");
     const article=(await tx.query("SELECT unite FROM public.articles WHERE id=$1::uuid",[need.articleId])).rows[0];
     if(!article||c.debitRule.stockUnit!==article.unite)throw new HttpError(422,"MATERIAL_STOCK_UNIT_REQUIRED","La conversion doit aboutir à l’unité de stock de l’article.");
-    const total=materialRequirementForPieces(c.debitRule,(await readOfDossierTx(tx,ofId)).quantity);
+    const total=materialRequirementForPieces(c.debitRule,current.quantity);
     const before={operationId:need.operationId,requirements:need.requirements,supplyMode:need.supplyMode,debitRule:need.debitRule,allowPartial:need.allowPartial,supplierId:need.supplierId,destinationId:need.destinationId};
     const hasCommitments=need.reserved+need.consumed+need.expected+need.receivedBlocked>0;
     if(need.id&&hasCommitments&&materialPropertiesFingerprint(before)!==materialPropertiesFingerprint(c))

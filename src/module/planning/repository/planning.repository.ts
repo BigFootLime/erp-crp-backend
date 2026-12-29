@@ -1630,6 +1630,9 @@ export async function repoListPlanningEvents(filters: ListPlanningEventsQueryDTO
 
   if (!filters.include_archived) {
     where.push("e.archived_at IS NULL");
+    where.push(`(op.revision_id IS NULL OR EXISTS (
+      SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE'
+    ))`);
   }
 
   const fromP = push(filters.from);
@@ -1662,6 +1665,7 @@ export async function repoListPlanningEvents(filters: ListPlanningEventsQueryDTO
   type Row = {
     id: string;
     kind: PlanningEventListItem["kind"];
+    machine_unavailable: boolean;
     status: PlanningEventListItem["status"];
     priority: PlanningEventListItem["priority"];
     of_id: string | null;
@@ -1710,7 +1714,12 @@ export async function repoListPlanningEvents(filters: ListPlanningEventsQueryDTO
       SELECT
         e.id::text AS id,
         e.kind::text AS kind,
+        EXISTS (
+          SELECT 1 FROM public.production_machine_unavailability u
+           WHERE u.planning_event_id=e.id AND u.machine_id=e.machine_id AND u.archived_at IS NULL
+        ) AS machine_unavailable,
         CASE
+          WHEN e.status='CANCELLED' THEN 'CANCELLED'
           WHEN e.kind = 'OF_OPERATION'::planning_event_kind AND e.of_operation_id IS NOT NULL THEN
             CASE op.status::text
               WHEN 'DONE' THEN 'DONE'
@@ -1780,6 +1789,7 @@ export async function repoListPlanningEvents(filters: ListPlanningEventsQueryDTO
   const items: PlanningEventListItem[] = dataRes.rows.map((row) => ({
     id: row.id,
     kind: row.kind,
+    ...(row.machine_unavailable ? { machine_unavailable: true } : {}),
     status: row.status,
     priority: row.priority,
     of_id: toNullableInt(row.of_id, "planning_events.of_id"),

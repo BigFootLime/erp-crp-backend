@@ -12,7 +12,8 @@ const idempotencyKey = z.string().trim().min(8).max(120).regex(/^[A-Za-z0-9._:-]
 const hourlyRateChange = z.object({
   dataset_code: z.literal("HOURLY_RATES"),
   record_key: uuid,
-  value: z.object({ amount: z.number().finite().positive().max(100_000), currency }),
+  value: z.object({ amount: z.number().finite().positive().max(100_000)
+    .refine((value) => Math.round(value * 10_000) / 10_000 === value, "Le taux accepte 4 décimales au maximum."), currency }),
 }).strict();
 
 const productionCalendarChange = z.object({

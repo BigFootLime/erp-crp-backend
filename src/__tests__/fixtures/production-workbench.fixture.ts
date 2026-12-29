@@ -10,6 +10,8 @@ export async function seedProductionWorkbenchFixture(
     componentQuantity?: number;
     qualityDraft?: boolean;
     indexImpact?: boolean;
+    machiningOnly?: boolean;
+    uploadOwnPlan?: boolean;
   } = {},
 ) {
   const url = new URL(process.env.DATABASE_URL || "http://invalid");
@@ -60,7 +62,7 @@ export async function seedProductionWorkbenchFixture(
       VALUES($1::uuid,$2::uuid,'A',$3,'BROUILLON',true,now(),now(),CURRENT_DATE,1,$3,$3,now(),'NONE',$4)`,
       [version, piece, code, options.indexImpact ?? null],
     );
-    if (!options.child) {
+    if (!options.child && !options.machiningOnly) {
       const materialArticle = randomUUID();
       await tx.query(
         `INSERT INTO public.articles(id,code,designation,article_type,unite,lot_tracking,is_active,article_category,stock_managed,family_code,root_article_id,version_number,plan_index,status,is_sold,row_version)
@@ -110,11 +112,12 @@ export async function seedProductionWorkbenchFixture(
       [gamme, version, code, user],
     );
     await tx.query(
-      `INSERT INTO public.pieces_techniques_operations(piece_technique_id,gamme_id,phase,ordre,designation,type_operation,cf_id,machine_family_code,coef,tp,tf_unit,qte,taux_horaire,temps_fabrication,temps_total,cout_mo)
-      VALUES($1::uuid,$2::uuid,10,10,'Fraisage','FRAISAGE',$3::uuid,'F',1,0.1,0.25,1,50,0.25,0.35,17.5)`,
-      [piece, gamme, cf],
+      `INSERT INTO public.pieces_techniques_operations(piece_technique_id,gamme_id,phase,ordre,designation,type_operation,cf_id,machine_family_code,coef,tp,tf_unit,qte,taux_horaire,temps_fabrication,temps_total,cout_mo,taux_horaire_source,taux_horaire_effective_at)
+      VALUES($1::uuid,$2::uuid,10,10,'Fraisage','FRAISAGE',$3::uuid,'F',1,0.1,0.25,1,50,0.25,0.35,17.5,
+        CASE WHEN $4::boolean THEN 'CENTRE_FRAIS' END,CASE WHEN $4::boolean THEN CURRENT_DATE END)`,
+      [piece, gamme, cf, options.machiningOnly===true],
     );
-    await tx.query(
+    if (!options.uploadOwnPlan) await tx.query(
       `INSERT INTO public.ged_document_links(document_id,entity_type,entity_id,link_role,created_by) VALUES('92000000-0000-4000-8000-000000000005','PIECE_TECHNIQUE_VERSION',$1,'PLAN_CLIENT',$2)`,
       [version, user],
     );

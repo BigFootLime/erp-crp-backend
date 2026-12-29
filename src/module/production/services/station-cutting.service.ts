@@ -1,3 +1,4 @@
+import { MATERIAL_BAR_REUSABLE_MIN_MM } from "../../stock/domain/material-bars";
 import { HttpError } from "../../../utils/httpError";
 import type { StationContext } from "../middlewares/station-authorization.middleware";
 import type { AuditContext } from "../repository/production.repository";
@@ -10,7 +11,7 @@ import {
   authorizeCuttingTx,
   cuttingPointageTx,
 } from "../repository/station-cutting.repository";
-import { cuttingScanSource } from "../domain/station-cutting-scan";
+import { cuttingScanSource, findCuttingNumber } from "../domain/station-cutting-scan";
 import { repoFindScanEvent } from "../../identification/identification.repository";
 import { resolveIdentification } from "../../identification/identification.service";
 import { roleHasOfCapability } from "../domain/of-rbac";
@@ -18,10 +19,11 @@ import type { PoolClient } from "pg";
 
 export type CuttingTransactionAuthorization = (tx: PoolClient) => Promise<void>;
 
-function operatorMaterial(data: Awaited<ReturnType<typeof getOfMaterial>>) {
+function operatorMaterial(data: Awaited<ReturnType<typeof getOfMaterial>>, operationId: string) {
   if (!data.enabled) return data;
   return {
     ...data,
+    version: data.debitVersions?.[operationId] ?? data.version,
     permissions: {
       canConfigure: false,
       canVerifyLot: false,
@@ -53,13 +55,15 @@ export async function readStationCutting(
   const operation = readiness.enabled
     ? readiness.operations.find((op) => op.id === operationId)
     : null;
-  if (!material.enabled || !operation?.materialOperation)
+  if (!material.enabled || !operation || (!operation.materialOperation && !operation.precutUnits))
     throw new HttpError(
       409,
       "STATION_CUTTING_UNAVAILABLE",
       "La préparation matière n’est pas disponible.",
     );
-  return { material: operatorMaterial(material), operation, readinessVersion: readiness.enabled ? readiness.version : undefined };
+  return { material: operatorMaterial(material, operationId), operation,
+    canReturnBar: station.canReturnBar === true, canTraceBar: station.canTraceBar === true,
+    reusableMinimumMm: MATERIAL_BAR_REUSABLE_MIN_MM, readinessVersion: readiness.enabled ? readiness.version : undefined };
 }
 export async function debitStationCutting(
   station: StationContext,
@@ -81,7 +85,7 @@ export async function debitStationCutting(
     resolvePointage: (tx) =>
       cuttingPointageTx(tx, station, ofId, body.operationId),
   });
-  return { ...result, coverage: operatorMaterial(result.coverage) };
+  return { ...result, coverage: operatorMaterial(result.coverage, body.operationId) };
 }
 export async function scanStationCutting(
   station: StationContext,
@@ -92,6 +96,11 @@ export async function scanStationCutting(
 ) {
   await assertCuttingRead(station, ofId, operationId);
   const previous = await repoFindScanEvent(eventId);
+  if (/^(?:MP-\d+(?:-\d+)?|\d+-\d+)$/i.test(code.trim())) {
+    if (previous) throw new HttpError(409, "IDENTIFICATION_EVENT_ID_REUSED", "Répétez la recherche de la barre.");
+    const material = await getOfMaterial(ofId);
+    return findCuttingNumber(material.enabled ? material.needs : [], operationId, code);
+  }
   const resolved = await resolveIdentification(
     {
       event_id: eventId,

@@ -1,3 +1,4 @@
+import { frozenPurchasesSql } from '../production/repository/frozen-purchases.sql';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { ExternalServicePreparation } from './subcontract-flow.types';
@@ -7,7 +8,7 @@ import { isSubcontractPieceUnit } from './subcontract-procurement.domain';
 type Row = {
   id: string; operation_id: string; purchase_id: string; designation:string; quantity: number; snapshot: unknown;
   catalogue_id: string | null; supplier_id: string | null; supplier_name: string | null;
-  unit: string | null; delay: number | null; order_line_ids: string[]; updated_at: string; packaged_quantity:number; supplier_active:boolean;
+  unit: string | null; delay: number | null; lead_basis:"WORKING"|"CALENDAR"; order_line_ids: string[]; updated_at: string; packaged_quantity:number; supplier_active:boolean;
 };
 export type ExternalPreparationState = { preparations: ExternalServicePreparation[]; issues: string[] };
 
@@ -33,7 +34,9 @@ export async function readExternalPreparationsTx(tx: Pick<PoolClient,'query'>, o
     SELECT prep.id::text,op.id::text AS operation_id,prep.source_ref::text AS purchase_id,prep.designation,
       fab.quantite_lancee::float8 AS quantity,prep.snapshot,
       cat.id::text AS catalogue_id,COALESCE(f.id,prep.supplier_id)::text AS supplier_id,COALESCE(f.nom,f.raison_sociale) AS supplier_name,
-      cat.unite AS unit,cat.delai_jours AS delay,prep.updated_at::text,(f.id IS NOT NULL) AS supplier_active,
+      cat.unite AS unit,COALESCE(cat.delai_jours,sd.lead_time_days) AS delay,
+      CASE WHEN cat.delai_jours IS NULL AND sd.lead_time_basis='CALENDAR' THEN 'CALENDAR' ELSE 'WORKING' END AS lead_basis,
+      prep.updated_at::text,(f.id IS NOT NULL) AS supplier_active,
       (COALESCE((SELECT sum(work.qty_planned) FROM public.subcontract_work_packages work
         JOIN public.subcontract_purchase_origins origin ON origin.line_id=work.supplier_order_line_id
         WHERE work.of_operation_id=op.id AND work.status<>'CANCELLED'
@@ -51,6 +54,7 @@ export async function readExternalPreparationsTx(tx: Pick<PoolClient,'query'>, o
     LEFT JOIN public.fournisseur_catalogue cat ON cat.id::text=prep.snapshot->'service'->'selection'->>'catalogueId'
       AND cat.article_id=prep.article_id AND cat.actif
       AND(cat.valid_from IS NULL OR cat.valid_from<=current_date) AND(cat.valid_to IS NULL OR cat.valid_to>=current_date)
+    LEFT JOIN public.article_subcontract_definition sd ON sd.article_id=cat.article_id
     LEFT JOIN public.fournisseurs f ON f.id=cat.fournisseur_id AND f.actif IS NOT FALSE
     WHERE op.id=ANY($1::uuid[]) AND prep.kind='PRESTATION' AND prep.status<>'PERIMEE'
       AND prep.technical_hash IS NOT DISTINCT FROM fab.technical_snapshot_sha256
@@ -67,7 +71,7 @@ export async function readExternalPreparationsTx(tx: Pick<PoolClient,'query'>, o
           AND origin.preparation_snapshot->'purchase'->>'id'=purchase->>'id'),0)
           + ${supplierMaterialCoverage("purchase->>'id'")}>=fab.quantite_lancee+$2::numeric AS covered
     FROM public.of_operations op JOIN public.ordres_fabrication fab ON fab.id=op.of_id,
-      LATERAL jsonb_array_elements(COALESCE(fab.technical_snapshot->'preparation_evidence'->'purchases','[]'::jsonb)) purchase
+      LATERAL jsonb_array_elements(COALESCE(${frozenPurchasesSql("fab")},'[]'::jsonb)) purchase
     WHERE op.id=ANY($1::uuid[]) AND purchase->>'type_achat' IN('SOUS_TRAITANCE','TRAITEMENT')
       AND(purchase->>'gamme_operation_id'=op.source_piece_operation_id::text
         OR (purchase->>'gamme_operation_id' IS NULL AND NOT EXISTS(
@@ -105,7 +109,7 @@ export async function readExternalPreparationsTx(tx: Pick<PoolClient,'query'>, o
     }
     const preparation={id:row.id,operationId:row.operation_id,purchaseId:row.purchase_id,catalogueId:selection.data.catalogueId,label:row.designation,
       supplierId:row.supplier_id,supplierName:row.supplier_name??'Fournisseur',quantity:targetQuantity,
-      due:selection.data.due,leadDays:row.delay,orderLineIds:row.order_line_ids};
+      due:selection.data.due,leadDays:row.delay,leadBasis:row.lead_basis,orderLineIds:row.order_line_ids};
     state.preparations.push({...preparation,version:createHash('sha256').update(JSON.stringify([preparation,row.updated_at])).digest('hex')});
   }
   return result;

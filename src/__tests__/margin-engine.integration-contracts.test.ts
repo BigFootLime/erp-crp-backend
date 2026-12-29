@@ -174,7 +174,12 @@ describe("margin mutation audit contract", () => {
     expect(source).toMatch(/repoInsertAuditLog\(\{[\s\S]*?tx,/);
     expect(source).toMatch(/MARGIN_INPUT_VERSION_CREATED[\s\S]*?client\.query\("COMMIT"\)/);
     expect(source).toMatch(/MARGIN_RATE_VERSION_CREATED[\s\S]*?client\.query\("COMMIT"\)/);
-    expect(source).toMatch(/MARGIN_RECALCULATION_SNAPSHOTTED[\s\S]*?client\.query\("COMMIT"\)/);
+    const engine = path.join(repoRoot,"src","module","margin-engine");
+    const tx = fs.readFileSync(path.join(engine,"repository","margin-read-transaction.ts"),"utf8");
+    const service = fs.readFileSync(path.join(engine,"services","margin-engine.service.ts"),"utf8");
+    expect(service).toMatch(/withMarginReading\(effectiveAsOf, "SAVE", async \(tx\)[\s\S]*?repoCreateSnapshotTx\(tx,/);
+    expect(source).toMatch(/repoCreateSnapshotTx\([\s\S]*?client\.query[\s\S]*?INSERT INTO public\.margin_recalculations[\s\S]*?await auditMutation\(client, audit, "MARGIN_RECALCULATION_SNAPSHOTTED"[\s\S]*?return created;/);
+    expect(tx).toMatch(/await work\(tx,[\s\S]*?await tx\.query\("COMMIT"\)[\s\S]*?await tx\.query\("ROLLBACK"\)/);
   });
 
   it("revalidates a versioned rate scope against the live target when reading inputs", () => {

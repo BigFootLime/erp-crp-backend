@@ -32,7 +32,7 @@ export function approvedStationLinkSql(ofAlias: "b" | "c") {
  * expose programs, native CAM files, stock, price, paths or technical JSON. */
 export function stationOfDocumentsSql() {
   return `
-    SELECT dv.id::text AS id, frozen.document->>'title' AS label, dv.original_name,
+    SELECT dv.id::text AS id, d.id::text AS document_id, frozen.document->>'title' AS label, dv.original_name,
            frozen.document->>'role' AS role, dv.version_number, frozen.position,
            blob.mime_type, blob.size_bytes, blob.sha256
     FROM jsonb_array_elements(${validatedOfDocumentsSql("b")}) WITH ORDINALITY AS frozen(document, position)

@@ -54,8 +54,9 @@ export const deleteGammeOperationSVC = (
   gammeId: string,
   operationId: string,
   expectedUpdatedAt: string,
-  audit: AuditContext
-) => repoDeleteGammeOperation(gammeId, operationId, expectedUpdatedAt, audit)
+  audit: AuditContext,
+  renumber?: ReorderOperationsBodyDTO["renumber"]
+) => repoDeleteGammeOperation(gammeId, operationId, expectedUpdatedAt, audit, renumber)
 export const reorderGammeOperationsSVC = (gammeId: string, body: ReorderOperationsBodyDTO, audit: AuditContext) =>
   repoReorderGammeOperations(gammeId, body.order, audit, body.renumber)
 

@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { offStockServiceEligibilitySql, receiptArticleContextSql, receiptRequiredCertificateSql } from './receipt-article-context';
+import { directSupplierBarSql, offStockServiceEligibilitySql, receiptArticleContextSql, receiptRequiredCertificateSql } from './receipt-article-context';
 import { subcontractDispatchRequiredSql, subcontractReturnOrderLineSql, supplierSubcontractOrderLineSql } from './treatment-receipt-access';
 import pool from '../../../config/database';
 import { coverageFingerprint,quantity } from '../../production/domain/of-material';
@@ -57,7 +57,10 @@ export async function readExpectedReceiptLinesTx(tx:Pick<PoolClient,'query'>,fil
     COALESCE(fee.qty_planned,l.quantite)::float8 AS ordered,fee.billing_mode AS "subcontractBillingMode",
     COALESCE(r.received,0)::float8 AS received,GREATEST(0,COALESCE(fee.qty_planned,l.quantite)-l.qty_annulee-COALESCE(r.received,0))::float8 AS remaining,
     COALESCE(s.qty,0)::float8 AS stocked,COALESCE(l.receipt_stock_managed,a.stock_managed,false) AS "stockManaged",
-    CASE WHEN fee.id IS NOT NULL THEN true WHEN free_service.eligible THEN false ELSE COALESCE(l.receipt_quality_required,a.receipt_quality_required,true) END AS "qualityRequired",
+    CASE WHEN fee.id IS NOT NULL THEN true WHEN free_service.eligible THEN false
+      WHEN ${directSupplierBarSql} THEN false
+      WHEN a.article_category='matiere' AND EXISTS (SELECT FROM public.articles_matiere mp WHERE mp.article_id=a.id AND mp.barre_a_decouper)
+        THEN true ELSE COALESCE(l.receipt_quality_required,a.receipt_quality_required,true) END AS "qualityRequired",
     COALESCE(l.receipt_consumption_mode,a.consumption_mode,'UNIT') AS "consumptionMode",
     ${subcontractDispatchRequiredSql('l')} AS "dispatchRequired",
     CASE WHEN ${subcontractReturnOrderLineSql('l')} THEN true END AS "treatmentReturn",

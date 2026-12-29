@@ -21,6 +21,12 @@ export type AsBuiltLotHeader = {
 }
 
 export type AsBuiltOfLite = {
+  link_kind?: "OUTPUT" | "SUBCONTRACT_RETURN"
+  receipt_number?: string | null
+  received_qty?: number | null
+  received_unit?: string | null
+  source_nc_id?: string | null
+  remaining_isolated_qty?: number | null
   id: number
   numero: string
   statut: string
@@ -50,6 +56,19 @@ export type AsBuiltBonLivraisonLite = {
 }
 
 export type AsBuiltNonConformityLite = {
+  qty?: number | null
+  unit?: string | null
+  root_cause?: string | null
+  dispositions?: Array<{
+    id: string
+    type: string
+    qty: number
+    unit: string
+    decided_at: string | null
+    movement_id: string
+    movement_no: string | null
+    derogation_code: string | null
+  }>
   id: string
   reference: string
   status: string
@@ -99,6 +118,7 @@ export type AsBuiltPreview = {
 }
 
 export type AsBuiltGenerateResult = {
+  publication_pending?: boolean
   asbuilt_version_id: string
   version: number
   pdf_document_id: string

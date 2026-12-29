@@ -59,7 +59,7 @@ describe("Secondary PDF families / immutable layout fixtures", () => {
     const text = pages.join(" ").normalize("NFD").replace(/[\u0300-\u036f\s]/g, "").toUpperCase();
     for (const token of ["OP-ANON-42", "PSEUDONYMISES", "PLAN-042", "L-MAT-012", "RECT-001", "MV-042",
       "CQ-025", "MIC-01", "CERT-018", "AUCUNCERTIFICATCONFORMEVALIDE", "DER-041", "BL-DEMO-22",
-      "SANSMOUVEMENTDESORTIE", "NC-012", "GENERATED", "DEFINITIONFIGEENONDOCUMENTEE"]) {
+      "SANSMOUVEMENTDESORTIE", "NC-012", "GENEREE", "DEFINITIONFIGEENONDOCUMENTEE"]) {
       expect(text).toContain(token);
     }
   });

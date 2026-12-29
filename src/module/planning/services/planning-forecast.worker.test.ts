@@ -3,7 +3,7 @@ const m=vi.hoisted(()=>({query:vi.fn(),connect:vi.fn(),snapshot:vi.fn(),material
 vi.mock('../../../config/database',()=>({default:{query:m.query,connect:m.connect}}));
 vi.mock('../repository/planning-central.repository',()=>({readCentralSnapshot:m.snapshot,readCentralDependencies:async()=>[{predecessorId:'program:done',successorId:'op:1'}]}));
 vi.mock('../../production/repository/of-dossier.repository',()=>({materialWorkflowEnabled:async()=>true}));
-vi.mock('../../production/repository/of-material.repository',()=>({readMaterialTx:m.material}));
+vi.mock('../../production/repository/of-material.repository',()=>({readMaterialTx:m.material,readMaterialCoverageTx:m.material,async *readMaterialCoverageByOrderTx(tx:unknown,ids:number[]){for(const id of ids)yield await m.material(tx,id);}}));
 vi.mock('../../production/repository/operation-readiness.repository',()=>({readOperationReadinessTx:m.readiness}));
 vi.mock('../../production/repository/material-reservation-availability.repository',()=>({readMaterialReservationAvailabilityTx:async()=>new Map([['p',{usable:60,reservations:new Map([['r',60]]),blockers:[]}]])}));
 vi.mock('../../../shared/realtime/realtime-outbox.service',()=>({enqueueEntityChanged:m.event}));

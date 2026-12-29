@@ -39,9 +39,20 @@ describe.skipIf(!isolated)("special process purchase pricing on isolated Postgre
     await db.query("INSERT INTO public.units(code,label) VALUES('mm','Millimètre') ON CONFLICT DO NOTHING")
     for (const id of ids) await db.query(`INSERT INTO public.articles(id,root_article_id,code,designation,family_code,version_number,plan_index,status,article_type,article_category,unite,stock_managed,lot_tracking)
       VALUES($1,$1,$2,'PL-7075-T651','TEST',1,1,'VALIDE','PURCHASED','matiere','mm',true,true)`,[id,'PL-'+id.slice(0,8)])
-    const created=await addAchatSVC(piece,purchase({type_achat:'MATIERE',article_id:ids[0],alternative_article_ids:ids.slice(1)}))
+    expect(()=>purchase({type_achat:'MATIERE', planned_blank_count:100, usable_blank_count:105})).toThrow()
+    expect(()=>purchase({type_achat:'MATIERE', planned_blank_count:100})).toThrow()
+    expect(()=>purchase({type_achat:'MATIERE', planned_blank_count:100, usable_blank_count:0})).toThrow()
+    const created=await addAchatSVC(piece,purchase({type_achat:'MATIERE',article_id:ids[0],alternative_article_ids:ids.slice(1),
+      planned_blank_count:105,usable_blank_count:100,coefficient_chute:999}))
+    expect(created).toMatchObject({planned_blank_count:105, usable_blank_count:100, coefficient_chute:1.05})
+    expect(await updateAchatSVC(piece,created!.id!,{planned_blank_count:5,usable_blank_count:3}))
+      .toMatchObject({planned_blank_count:5,usable_blank_count:3,coefficient_chute:1.666666667})
     expect(created?.alternative_article_ids).toEqual(ids.slice(1))
     const updated=await updateAchatSVC(piece,created!.id!,{alternative_article_ids:[ids[2],ids[1]]})
+    expect(updated?.coefficient_chute).toBe(1.666666667)
+    expect(await updateAchatSVC(piece,created!.id!,{coefficient_chute:2})).toMatchObject({coefficient_chute:1.666666667})
+    expect(await updateAchatSVC(piece,created!.id!,{planned_blank_count:null,usable_blank_count:null,coefficient_chute:null}))
+      .toMatchObject({planned_blank_count:null, usable_blank_count:null,coefficient_chute:null})
     expect(updated?.alternative_article_ids).toEqual([ids[2],ids[1]])
     expect((await updateAchatSVC(piece,created!.id!,{alternative_article_ids:[]}))?.alternative_article_ids).toEqual([])
   })
@@ -74,7 +85,7 @@ describe.skipIf(!isolated)("special process purchase pricing on isolated Postgre
     const plain = await addAchatSVC(piece, purchase({ piece_technique_version_id:version, prix:1 }));
     const min = await addAchatSVC(piece, purchase({ piece_technique_version_id:version, quantite:1, prix:2, pu_achat:5, minimum_facturation_ht:12 }));
     const evidence = await db.query(`SELECT p.id, ${TECHNICAL_PURCHASE_SNAPSHOT_SQL} AS candidate,
-      to_jsonb(p) - 'forfait_ht' - 'minimum_facturation_ht' - 'alternative_article_ids' AS legacy
+      to_jsonb(p) - 'forfait_ht' - 'minimum_facturation_ht' - 'alternative_article_ids' - 'planned_blank_count' - 'usable_blank_count' AS legacy
       FROM public.pieces_techniques_achats p WHERE p.id=ANY($1::uuid[])`, [[plain!.id,min!.id]]);
     const old = evidence.rows.find(row => row.id===plain!.id);
     const updated = evidence.rows.find(row => row.id===min!.id);

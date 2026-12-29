@@ -63,6 +63,7 @@ function capacity(overrides: Partial<PlanningCapacityRawRow> = {}): PlanningCapa
     machine_code: "M-01",
     machine_name: "Tour 1",
     week_start: "2026-08-10",
+    unavailable_minutes: 0,
     available_minutes: 1_000,
     calendar_count: 1,
     calendar_freshness_at: "2026-08-14T07:00:00.000Z",
@@ -91,6 +92,68 @@ function build(snapshot: PlanningIntelligenceSnapshot) {
 }
 
 describe("SOL-21 planning and execution intelligence", () => {
+  it("counts the real finish in its own period and releases a future slot already completed", () => {
+    const done = event({ operation_ended_at: "2026-08-09T15:00:00Z", machine_available:false, planned_hours:null });
+    const result = build({ events:[done], pointages:[], quantities:[], wip:[], capacity:[
+      capacity(), capacity({ planned_event:done, planned_minutes:60, blocked_slot:true }),
+    ] });
+    expect(result.kpis.schedule_adherence.value).toBe(100);
+    expect.soft(result.kpis.throughput.value).toBe(0);
+    expect.soft(result.action_queue).toEqual([]);
+    expect.soft(result.capacity[0]).toMatchObject({planned_minutes:0,state:"AVAILABLE",drilldown:[]});
+    expect.soft(result.conflicts).toEqual([]);
+  });
+
+  it("does not import an overdue slot into this period when the finish is within it", () => {
+    const late = event({ start_ts:"2026-08-09T12:00Z", end_ts:"2026-08-09T15:00Z", operation_ended_at:"2026-08-10T00:00Z" });
+    const result = build({events:[late], pointages:[], quantities:[], wip:[], capacity:[]});
+    expect.soft(result.kpis.schedule_adherence.value).toBeNull();
+    expect(result.kpis.throughput.value).toBe(1);
+    expect.soft(result.kpis.planned_time.value).toBeNull();
+  });
+
+  it("leaves a completed slot in history, without recommending to move it", () => {
+    const done = event({machine_available:false});
+    const result = build({events:[done], pointages:[], quantities:[], wip:[], capacity:[
+      capacity({planned_event:done, planned_minutes:120, available_minutes:0, blocked_slot:true}),
+    ]});
+    expect(result.capacity[0].planned_minutes).toBe(120);
+    expect.soft(result.action_queue).toEqual([]);
+    expect.soft(result.capacity[0].drilldown[0]).toMatchObject({completed:true});
+    expect.soft(result.capacity[0].drilldown[0].blocked_slot).not.toBe(true);
+  });
+
+  it("sends a blocked slot to its own OF even below the overload threshold", () => {
+    const snapshot = build({ events: [], pointages: [], quantities: [], wip: [], capacity: [
+      capacity({planned_event: event(), planned_minutes: 90}),
+      capacity({planned_event: event({event_id: "second", operation_ended_at:null, operation_status:"TODO", of_id: 22, of_numero: "OF 22", phase: 20}),
+        planned_minutes: 40, blocked_slot: true}),
+    ] });
+    expect(snapshot.capacity[0]).toMatchObject({state:"BOTTLENECK", utilization_pct:13});
+    expect(snapshot.action_queue[0]).toMatchObject({of_id:22, priority:'P0',
+      action_path:'/production/planning?focusOf=22&q=OF+22&at=2026-08-14&operation=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'});
+    expect(snapshot.action_queue[0]?.title).toContain("Créneau indisponible");
+    expect(snapshot.action_queue[0]?.explanation).toContain("phase 20");
+    expect(snapshot.capacity[0]?.drilldown[1]?.focus_date).toBe("2026-08-14");
+  });
+
+  it("opens the local day of an overnight shift and limits an older start to the affected week", () => {
+    const result = build({events:[], pointages:[], quantities:[], wip:[], capacity:[
+      capacity({planned_event:event({operation_status:"TODO", operation_ended_at:null,
+        start_ts:"2026-08-12T23:15:00Z"}), planned_minutes:60, blocked_slot:true}),
+      capacity({planned_event:event({event_id:"earlier", operation_status:"RUNNING", operation_ended_at:null,
+        start_ts:"2026-08-05T12:15:00Z"}), planned_minutes:60, blocked_slot:true}),
+    ]});
+    expect(result.capacity[0]?.drilldown.map(event => event.focus_date)).toEqual(["2026-08-13","2026-08-10"]);
+  });
+
+  it("names a machine without capacity rather than displaying an unknown percentage", () => {
+    const snapshot = build({ events: [], pointages: [], quantities: [], wip: [],
+      capacity: [capacity({planned_event:event({operation_ended_at:null, operation_status:"TODO"}), planned_minutes: 120, available_minutes:0})] });
+    expect(snapshot.action_queue[0]?.title).toContain("Aucune capacité");
+    expect(snapshot.action_queue[0]?.title).not.toContain("?");
+  });
+
   it("calculates traceable KPIs, bottlenecks, stop causes and actionable conflicts", () => {
     const first = event();
     const second = event({

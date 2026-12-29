@@ -115,11 +115,15 @@ export const updateCostCenterSchema = z.object({
 export type UpdateCostCenterBodyDTO = z.infer<typeof updateCostCenterSchema>;
 
 export const addCostCenterRateSchema = z.object({
-  // Un taux à 0 reste possible (poste non valorisé assumé) mais exige, comme
-  // tout autre taux, une provenance écrite : ADR-0020 §6.
-  taux_horaire: z.coerce.number().positive("Le taux horaire doit être strictement positif").max(100_000),
+  // PostgreSQL stocke quatre décimales. Refuser toute altération avant l'audit.
+  taux_horaire: z.union([
+    z.number().finite(),
+    z.string().trim().regex(/^\d+(?:[.,]\d{1,4})?$/, "Saisissez un taux avec 4 décimales au maximum.")
+      .transform((value) => Number(value.replace(",", "."))),
+  ]).pipe(z.number().positive("Le taux horaire doit être strictement positif").max(100_000)
+    .refine((value) => Math.round(value * 10_000) / 10_000 === value, "Le taux accepte 4 décimales au maximum.")),
   devise: z.string().trim().length(3).toUpperCase().optional(),
-  date_effet: isoDate,
+  date_effet: z.string().trim().pipe(z.iso.date({ error: "Indiquez une date d'effet valide." })),
   source: z.string().trim().min(3, "La provenance du taux est obligatoire (au moins 3 caractères)").max(200),
   commentaire: z.string().trim().max(2000).optional().nullable(),
 });

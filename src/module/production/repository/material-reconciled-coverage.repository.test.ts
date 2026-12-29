@@ -2,10 +2,10 @@ import {beforeEach,expect,it,vi} from 'vitest';
 import {materialOriginQueryFixture} from '../../../__tests__/fixtures/material-origin-queries.fixture';
 const m=vi.hoisted(()=>({connect:vi.fn()}));
 vi.mock('../../../config/database',()=>({default:{connect:m.connect}}));
-vi.mock('./of-dossier.repository',()=>({materialWorkflowEnabled:async()=>true,readOfDossierTx:async()=>({version:'dossier',number:'OF-TEST',quantity:100,status:'COMPLETE',operations:[{id:'cut',label:'Découpe',phase:10}]})}));
+vi.mock('./of-dossier.repository',()=>({materialWorkflowEnabled:async()=>true,readMaterialDossiersTx:async()=>()=>({version:'dossier',number:'OF-TEST',quantity:100,status:'COMPLETE',operations:[{id:'cut',label:'Découpe',phase:10}]})}));
 vi.mock('./material-future-supply.repository',()=>({readFutureMaterialSupplyTx:async()=>[]}));
-vi.mock('./customer-material-read.repository',()=>({readCustomerMaterialCallsTx:async()=>[]}));
-vi.mock('./material-debit-history.repository',()=>({readMaterialDebitsTx:async()=>[]}));
+vi.mock('./customer-material-read.repository',()=>({readCustomerMaterialCallsByOrderTx:async()=>()=>[]}));
+vi.mock('./material-debit-history.repository',()=>({readMaterialDebitsByOrderTx:async()=>()=>[]}));
 vi.mock('./production-preparation.repository',()=>({preparationAudit:async()=>{}}));
 import {readMaterialTx,configureOfMaterial} from './of-material.repository';
 const requirements={grade:'6082',condition:'T651',ownerClientId:null,dimensions:{longueur_mm:85},certificates:[],manualChecks:[]};
@@ -78,12 +78,30 @@ it.each([false, 'launch-quantity'] as const)('rattache la seule découpe figée 
   expect(data.needs[0]).toMatchObject({operationId:'cut',reviewed:false,configurationProposal:{operationId:'cut'}});
 });
 
-it.each(['TOURNAGE',null])('refuse une nouvelle matière sur une phase nommée Découpe de type %s',async kind=>{
+it('distingue le brut déjà découpé du débit de barre sur une phase de tournage',async()=>{
+  const original=tx.query.getMockImplementation()!;
+  tx.query.mockImplementation(async(sql:string,params:unknown[]=[])=>{
+    if(sql.startsWith('SELECT * FROM public.of_material_needs'))return {rows:[]};
+    const result=await original(sql,params);
+    if(sql.includes('AS purchases'))result.rows[0].frozen_operations=[{phase:10,type_operation:'TOURNAGE'}];
+    return result;
+  });
+  const data=await readMaterialTx(tx as never,19);
+  expect(data.cuttingOperationIds).toEqual([]);
+  expect(data.needs[0]).toMatchObject({precutOperationId:'cut',configurationProposal:{operationId:'cut',debitRule:{form:'UNIT'}}});
+  await expect(configureOfMaterial(19,'new-source',{expectedVersion:data.version,idempotencyKey:'key',
+    configuration:{operationId:'cut',requirements,supplyMode:'PURCHASE',debitRule:{...rule,kerfPerBlank:1},allowPartial:false,supplierId:null,destinationId:null}},
+    {user_id:1} as never)).rejects.toMatchObject({code:'MATERIAL_CUTTING_OPERATION_REQUIRED'});
+  expect(tx.query.mock.calls.some(c=>c[0].startsWith('INSERT INTO public.of_material_needs'))).toBe(false);
+});
+
+it.each(['TOURNAGE',null])('refuse le débit d’une barre sur une phase nommée Découpe de type %s',async kind=>{
   const original=tx.query.getMockImplementation()!;
   tx.query.mockImplementation(async(sql:string,params:unknown[]=[])=>{
     if(sql.startsWith('SELECT * FROM public.of_material_needs'))return {rows:[]};
     const result=await original(sql,params);
     if(sql.includes('AS purchases'))result.rows[0].frozen_operations=[{phase:10,type_operation:kind}];
+    if(sql.startsWith('SELECT a.id::text,a.code,a.unite'))result.rows[0].source_bar_length_mm=6000;
     return result;
   });
   const data=await readMaterialTx(tx as never,19);

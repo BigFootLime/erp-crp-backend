@@ -17,6 +17,7 @@ import {
   computeOperationTimes,
   freezeRate,
   hoursToMinutes,
+  operationMinutes,
   methodesCapabilitiesFor,
   minutesToHours,
   nextPhaseNumber,
@@ -82,6 +83,20 @@ describe("Méthodes — conversions de temps", () => {
 })
 
 describe("Méthodes — formules de temps", () => {
+  it("affiche les minutes des cycles historiques sans arrondir une seconde fois ni écraser un total distinct", () => {
+    const row = {tp:0.05,tf_unit:0.033333,coef:1,qte:1,temps_fabrication:0.0333,temps_total:0.0833}
+    expect(operationMinutes(row)).toEqual({temps_fabrication_minutes:2, temps_final_minutes:5})
+    expect(operationMinutes({...row, temps_total:0.12}).temps_final_minutes).toBe(7.2)
+    expect(operationMinutes({...row, temps_fabrication:0.05}).temps_fabrication_minutes).toBe(3)
+    const cycle = {tp:0.083333,tf_unit:0.01875,coef:1,qte:1,temps_fabrication:0.0188,temps_total:0.1021}
+    expect(operationMinutes(cycle)).toEqual({temps_fabrication_minutes:1.125, temps_final_minutes:6.125})
+  })
+
+  it("valorise 1,125 minute à 120 €/h sans arrondir le cycle au préalable", () => {
+    const times = computeOperationTimes({temps_preparation:0,temps_unitaire:minutesToHours(1.125),quantite_base:1,coefficient:1})
+    expect(computeLabourCost(times.temps_final,120)).toBe(2.25)
+  })
+
   it("temps_fabrication = temps_unitaire × quantité × coefficient", () => {
     const result = computeOperationTimes({
       temps_preparation: minutesToHours(30),

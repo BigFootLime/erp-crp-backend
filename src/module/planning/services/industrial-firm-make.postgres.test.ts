@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pool from "../../../config/database";
 import { createPilotFixtureArticle } from "../../../__tests__/fixtures/demand-pilot.fixture";
 import { seedWorkbenchStock } from "../../../__tests__/fixtures/production-workbench.fixture";
+import { readIndustrialDecisions } from "./industrial-decision-access";
 import { reservePilotOfMaterial } from "../../../__tests__/fixtures/industrial-pilot-material.fixture";
 import { releasePilotOf } from "../../../__tests__/fixtures/industrial-pilot-release.fixture";
 import { importDemand } from "../../demand-pilot/repository/demand-ingest.repository";
@@ -166,6 +167,12 @@ describe.skipIf(!isolated)("firm demand to technically validated OF", () => {
     const execution = await executeIndustrialProposals(queued.id, { proposal_indexes: [index], request_key: executionKey }, technicalAudit());
     expect(execution).toMatchObject({ outcomes: [expect.objectContaining({ status: "EXECUTED", target_type: "OF" })] });
     const ofId = Number((execution.outcomes[0] as { target_id: string }).target_id);
+    const supervisor = {supervise:true, readOf:true, readBuy:false, make:true, buy:false, suppliers:false};
+    const [linked] = await readIndustrialDecisions(queued.id,supervisor);
+    expect(linked).toMatchObject({proposal_index:index,status:"EXECUTED",target_type:"OF",target_id:String(ofId),
+      code:expect.stringMatching(/^OF-/)});
+    const hidden = await readIndustrialDecisions(queued.id,{...supervisor,readOf:false,make:false});
+    expect(hidden).toEqual([{proposal_index:index,status:"EXECUTED",target_type:null,target_id:null,code:null,reason:null,target_status:null}]);
     const sizes = await pool.query<{ launched: number; ordered: number }>(
       `SELECT of.quantite_lancee::float8 AS launched, line.quantite::float8 AS ordered
        FROM public.ordres_fabrication of JOIN public.commande_ligne line ON line.id=of.commande_ligne_id
@@ -214,6 +221,7 @@ describe.skipIf(!isolated)("firm demand to technically validated OF", () => {
     expect(placement.operations[0].resource).not.toBe(placement.operations[1].resource);
     expect(Date.parse(placement.operations[1].start)).toBeGreaterThanOrEqual(Date.parse(placement.operations[0].end));
     await expect(releasePilotOf(ofId, actor, placement.operations)).resolves.toMatchObject({ statut: "EN_COURS", releases: 1 });
+    expect(await readIndustrialDecisions(queued.id,supervisor)).toMatchObject([{target_id:String(ofId),target_status:"EN_COURS"}]);
     const queuedAgain = await enqueueIndustrialRun({ client_id: client, start, label: "Vision firm MAKE replay", capacity_percent: 100, months: 18, weeks: 26 }, actor);
     const recalculated = await waitRun(queuedAgain.id);
     expect(recalculated.status).toBe("READY");

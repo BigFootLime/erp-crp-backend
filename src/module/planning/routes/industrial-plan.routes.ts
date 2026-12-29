@@ -25,6 +25,7 @@ import {
   updateIndustrialSettings,
 } from "../repository/industrial-settings.repository";
 import { industrialExecutionSchema } from "../validators/industrial-execution.validators";
+import { industrialDecisionAccess, readIndustrialDecisions } from "../services/industrial-decision-access";
 import { executeIndustrialProposals } from "../services/industrial-proposal-execution.service";
 import { buildAuditContext } from "../controllers/planning.controller";
 import { saveArticleMapping } from "../../demand-pilot/repository/demand-mapping.repository";
@@ -131,7 +132,17 @@ router.get(
   "/runs/:id",
   requirePlanningCapability("read_capacity"),
   asyncHandler(async (req, res) => {
-    res.json(await industrialRunById(z.string().uuid().parse(req.params.id)));
+    const id = z.string().uuid().parse(req.params.id);
+    const run = await industrialRunById(id);
+    if (run.status !== "VALIDATED") {
+      res.json(run);
+      return;
+    }
+    const access = await industrialDecisionAccess(req);
+    const { supervise, make, buy, suppliers } = access;
+    res.json({ ...run, decision_access: { supervise, make, buy, suppliers },
+      decisions: await readIndustrialDecisions(id, access,
+        run.result?.proposals?.map((row: {kind:string}) => row.kind)) });
   }),
 );
 router.post(
@@ -155,6 +166,7 @@ router.post(
         z.string().uuid().parse(req.params.id),
         industrialExecutionSchema.parse(req.body),
         buildAuditContext(req),
+        await industrialDecisionAccess(req),
       ),
     );
   }),

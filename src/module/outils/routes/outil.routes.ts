@@ -1,5 +1,6 @@
 // src/module/outils/routes/outils.routes.ts
 import { Router } from "express";
+import { toolTargetChoices, toolMovementJournal } from "../controllers/tool-targets";
 import { outilController, outilSupportController } from "../controllers/outil.controller";
 import { authenticateToken } from "../../auth/middlewares/auth.middleware";
 import { asyncHandler } from "../../../utils/asyncHandler";
@@ -71,7 +72,9 @@ router.get("/aretes", asyncHandler(outilSupportController.getAretes));
 router.get("", asyncHandler(outilController.getFiltered));
 router.get("/workshop-page", authenticateToken, requireOutillageCapability("read"), asyncHandler(outilController.getWorkshopPage));
 router.get("/summary", authenticateToken, asyncHandler(outilController.getSummary));
-router.get("/recent-movements", authenticateToken, asyncHandler(outilController.getRecentMovements));
+router.get("/destinations", authenticateToken, requireOutillageCapability("read"), asyncHandler(toolTargetChoices));
+router.get("/movement-journal", authenticateToken, requireOutillageCapability("read"), asyncHandler(toolMovementJournal));
+router.get("/recent-movements", authenticateToken, requireOutillageCapability("read"), asyncHandler(outilController.getRecentMovements));
 router.get("/import-batches/summary", authenticateToken, asyncHandler(outilController.getImportBatchesSummary));
 
 // Private catalogue sources must precede /:id routes and never be exposed by static hosting.
@@ -95,11 +98,11 @@ router.get("/low-stock", authenticateToken, asyncHandler(outilController.getLowS
 router.get("/rapports/variations-prix", authenticateToken, requireOutillageCapability("read"), asyncHandler(getPriceVariationReport));
 
 // ✅ Détail par id
-router.get("/:id/pricing", authenticateToken, asyncHandler(outilController.getPricing));
+router.get("/:id/pricing", authenticateToken, requireOutillageCapability("read"), asyncHandler(outilController.getPricing));
 router.get("/:id/offres-fournisseurs", authenticateToken, requireOutillageCapability("read"), asyncHandler(getToolSupplierOffers));
 router.post("/:id/offres-fournisseurs", authenticateToken, requireOutillageCapability("configure"), asyncHandler(postToolSupplierOffer));
 router.get("/:id/prix/history", authenticateToken, requireOutillageCapability("read"), asyncHandler(getToolIndicativePriceHistory));
-router.get("/:id", asyncHandler(outilController.getById));
+router.get("/:id", authenticateToken, requireOutillageCapability("read"), asyncHandler(outilController.getById));
 
 // ✅ Lookup par code barre (référence fabricant)
 router.get("/ref_fabricant/:ref_fabricant", asyncHandler(outilController.getByReferenceFabricant));

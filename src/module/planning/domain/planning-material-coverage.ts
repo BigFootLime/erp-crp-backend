@@ -1,4 +1,4 @@
-import type { readMaterialTx } from '../../production/repository/of-material.repository';
+import type { readMaterialCoverageTx } from '../../production/repository/of-material.repository';
 import type { MaterialReservationAvailability } from '../../production/repository/material-reservation-availability.repository';
 import { quantity } from '../../production/domain/of-material';
 import type { Allocation, CentralTask, CoverageSource, Demand } from '../types/planning-central.types';
@@ -13,7 +13,7 @@ const remainder = (a: number, b: number) => quantity(Math.max(0, Number(a) - Num
 /** Read-only evidence from the owning material module. No proposed free quantity
  * becomes an allocation. Each receipt leaves the future slice immediately; its
  * transferred part is represented only by the canonical stock reservation. */
-export function projectMaterialCoverage(material: Awaited<ReturnType<typeof readMaterialTx>>, tasks: CentralTask[], reservations: MaterialReservationAvailability, now: string): PlanningCoverage {
+export function projectMaterialCoverage(material: Awaited<ReturnType<typeof readMaterialCoverageTx>>, tasks: CentralTask[], reservations: MaterialReservationAvailability, now: string): PlanningCoverage {
   const sources = new Map<string, CoverageSource>(), demands: Demand[] = [], allocations: Allocation[] = [];
   for (const need of material.needs) {
     const id = `material:${material.ofId}:${need.id ?? need.key}`;

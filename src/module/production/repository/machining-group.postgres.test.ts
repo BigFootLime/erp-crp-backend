@@ -68,10 +68,12 @@ describe.skipIf(!isolated)("regroupement d’usinage HTTP sur PostgreSQL isolé"
       );
       CREATE TABLE of_dossier_validations (id uuid DEFAULT gen_random_uuid(), of_id bigint, source_hash text, decided_at timestamptz DEFAULT now(), invalidated_at timestamptz);
       CREATE TABLE of_revisions (id uuid PRIMARY KEY, statut text, snapshot jsonb);
-      CREATE TABLE pieces_techniques_operations (id uuid PRIMARY KEY, type_operation text);
+      CREATE TABLE pieces_techniques_operations (id uuid PRIMARY KEY, type_operation text, consignes text, designation_2 text);
+      CREATE TABLE workshop_operation_settings (of_operation_id uuid PRIMARY KEY,settings jsonb NOT NULL);
       CREATE TABLE of_operations (
         id uuid PRIMARY KEY, of_id bigint REFERENCES ordres_fabrication(id), phase int, designation text,
         revision_id uuid, source_piece_operation_id uuid, status text DEFAULT 'TODO', started_at timestamptz, ended_at timestamptz,
+        numero_programme text, programme_ponctuel text, notes text,
         tp numeric DEFAULT 0, tf_unit numeric DEFAULT 0, qte numeric DEFAULT 1, coef numeric DEFAULT 1
       );
       CREATE TABLE production_consolidations (producer_of_id bigint, state text);
@@ -143,6 +145,34 @@ describe.skipIf(!isolated)("regroupement d’usinage HTTP sur PostgreSQL isolé"
     await validateDossier(additionalId);
     return { pair: { base_of_id: baseId, additional_of_id: additionalId }, baseOp, incomingOp, passivation };
   }
+
+  it("compare les programmes dans leur ordre d’exécution, y compris les corrections propres à l’OF", async () => {
+    const { pair,baseOp,incomingOp } = await seed(71,72);
+    const correction = async (id:string,programs:string[]) => owner.query(
+      `INSERT INTO workshop_operation_settings(of_operation_id,settings)
+       VALUES($1,$2::jsonb) ON CONFLICT(of_operation_id) DO UPDATE SET settings=EXCLUDED.settings`,
+      [id, JSON.stringify({programmes_complementaires:programs})]);
+    const preview = () => post("machining-groups/preview",pair);
+    await owner.query(`UPDATE ordres_fabrication SET technical_snapshot =
+       jsonb_set(technical_snapshot,'{operations,0,programmes_complementaires}','["P20-FIN","P20-POL"]') WHERE id=71`);
+    const changed = await preview();
+    expect(changed.body.code,JSON.stringify(changed.body)).toBe("MACHINING_GROUP_NO_COMMON_OPERATION");
+    await correction(incomingOp,["P20-POL","P20-FIN"]);
+    expect((await preview()).body.code).toBe("MACHINING_GROUP_NO_COMMON_OPERATION");
+    await correction(incomingOp,["P20-FIN","P20-POL"]);
+    const eligible = await preview();
+    expect(eligible.status,JSON.stringify(eligible.body)).toBe(200);
+    await correction(baseOp,["P20-FIN"]);
+    const command = { ...pair, expected_version:eligible.body.expected_version, idempotency_key:randomUUID() };
+    expect((await post("machining-groups",command)).body.code).toBe("MACHINING_GROUP_NO_COMMON_OPERATION");
+    await correction(incomingOp,["P20-FIN"]);
+    const outdated = await post("machining-groups",command);
+    expect(outdated.status, JSON.stringify(outdated.body)).toBe(409);
+    expect(outdated.body.code).toBe("MACHINING_GROUP_PREVIEW_CHANGED");
+    expect((await owner.query("SELECT * FROM production_machining_group_members WHERE of_id IN (71,72)")).rows).toEqual([]);
+    await owner.query("UPDATE of_operations SET programme_ponctuel='P20-EXCEPTION' WHERE id=$1",[baseOp]);
+    expect((await preview()).body.code).toBe("MACHINING_GROUP_NO_COMMON_OPERATION");
+  });
 
   it("lie les deux OF, conserve leurs opérations, bloque la quantité et garde la trace de déliaison", async () => {
     const { pair, passivation } = await seed(11, 12, "done");

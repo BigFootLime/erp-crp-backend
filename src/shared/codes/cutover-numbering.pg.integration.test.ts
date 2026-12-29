@@ -6,6 +6,7 @@ import {
   activateCutoverBusinessNumberSequenceTx,
   generateAffaireCode,
   generateBlCode,
+  generateReceptionCode,
 } from "./code-generator.service";
 import {
   activateCutoverFinanceSharedSeriesTx,
@@ -45,6 +46,9 @@ describePg("cutover numbering PostgreSQL allocation", () => {
     const identity = await db.query<{ name: string }>("SELECT current_database() AS name");
     if (identity.rows[0]?.name !== "cerp_cutover_1710") throw new Error("Unexpected database identity");
     await db.query(`
+      CREATE TABLE IF NOT EXISTS public.bon_livraison(numero varchar(30) UNIQUE);
+      CREATE SEQUENCE IF NOT EXISTS public.bon_livraison_no_seq;
+      CREATE SEQUENCE IF NOT EXISTS public.reception_fournisseur_no_seq;
       CREATE TABLE IF NOT EXISTS public.users(id integer PRIMARY KEY, username text NOT NULL);
       INSERT INTO public.users(id,username) VALUES(1,'numbering-fixture-admin') ON CONFLICT(id) DO NOTHING;
       DO $$ BEGIN
@@ -81,6 +85,9 @@ describePg("cutover numbering PostgreSQL allocation", () => {
   beforeEach(async () => {
     await db.query("TRUNCATE public.cutover_business_number_sequences,public.cutover_finance_shared_sequences,public.financial_cutover_events");
     await db.query("UPDATE public.financial_cutover_gate SET phase='IDLE',started_at=NULL,started_by=NULL,started_batch_id=NULL,activated_at=NULL,activated_by=NULL,activation_evidence_reference=NULL,updated_at=now() WHERE singleton=TRUE");
+    await db.query("TRUNCATE public.bon_livraison");
+    await db.query("ALTER SEQUENCE public.bon_livraison_no_seq RESTART WITH 1");
+    await db.query("ALTER SEQUENCE public.reception_fournisseur_no_seq RESTART WITH 1");
     await db.query("ALTER SEQUENCE public.proforma_client_reference_seq RESTART WITH 700");
     await applyPatch();
   });
@@ -93,6 +100,67 @@ describePg("cutover numbering PostgreSQL allocation", () => {
       { scope: "AFFAIRE_LIVRAISON", next_value: "24000", active: false },
       { scope: "BON_LIVRAISON", next_value: "15000", active: false },
     ]);
+  });
+
+  it("keeps historical references and distinct BL and RF sequences during concurrent writes and rollback", async () => {
+    const dec = { date: new Date("2026-12-31T22:59:59Z") };
+    const jan = { date: new Date("2026-12-31T23:00:00Z") };
+    await db.query("INSERT INTO bon_livraison VALUES('BL-00000001'),('BL-25-15234')");
+    await db.query("SELECT nextval('public.bon_livraison_no_seq')");
+    await withClient(async client => {
+      await client.query("BEGIN");
+      try {
+        expect(await generateBlCode(client, dec)).toBe("BL-26-000002");
+      } finally {
+        await client.query("ROLLBACK");
+      }
+    });
+    const batch = await Promise.all(Array.from({ length: 16 }, async () => {
+      const code = await generateBlCode(db as never, jan);
+      await db.query("INSERT INTO bon_livraison VALUES($1)", [code]);
+      return code;
+    }));
+    expect(batch.sort()).toEqual(Array.from({ length: 16 }, (_, i) => "BL-27-" + String(i + 3).padStart(6, "0")));
+    expect(await generateReceptionCode(db as never, jan)).toBe("RF-27-000001");
+    expect((await db.query("SELECT count(*)::int AS n FROM bon_livraison WHERE numero IN ('BL-00000001','BL-25-15234')")).rows).toEqual([{n: 2}]);
+    expect((await db.query("SELECT active FROM cutover_business_number_sequences WHERE scope='BON_LIVRAISON'")).rows).toEqual([{active:false}]);
+  });
+
+  it("keeps the series stable until the draft transaction ends without blocking other standard drafts", async () => {
+    await withClient(async draft => {
+      await draft.query("BEGIN");
+      try {
+        expect(await generateBlCode(draft, { date: new Date("2026-03-01T10:00:00Z") })).toBe("BL-26-000001");
+        await expect(db.query("SELECT scope FROM cutover_business_number_sequences WHERE scope = 'BON_LIVRAISON' FOR UPDATE NOWAIT"))
+          .rejects.toMatchObject({ code: "55P03" });
+        await expect(db.query("SELECT scope FROM cutover_business_number_sequences WHERE scope = 'BON_LIVRAISON' FOR SHARE NOWAIT"))
+          .resolves.toMatchObject({ rowCount: 1 });
+      } finally {
+        await draft.query("ROLLBACK");
+      }
+    });
+    await expect(db.query("SELECT scope FROM cutover_business_number_sequences WHERE scope = 'BON_LIVRAISON' FOR UPDATE NOWAIT"))
+      .resolves.toMatchObject({ rowCount: 1 });
+  });
+
+  it("never activates an overlapping delivery series", async () => {
+    await db.query("INSERT INTO bon_livraison VALUES('BL-26-016000')");
+    const activate = (nextValue: number) => withClient(async client => {
+      await client.query("BEGIN");
+      try {
+        const result = await activateCutoverBusinessNumberSequenceTx(client, { scope: "BON_LIVRAISON", nextValue, actorId: 1 });
+        await client.query("COMMIT");
+        return result;
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      }
+    });
+    await expect(activate(15000)).rejects.toMatchObject({ code: "CUTOVER_NUMBERING_CANNOT_DECREASE" });
+    await db.query("SELECT setval('public.bon_livraison_no_seq',17000,true)");
+    await expect(activate(16001)).rejects.toMatchObject({ code: "CUTOVER_NUMBERING_CANNOT_DECREASE" });
+    await expect(activate(17001)).resolves.toMatchObject({ activated: true });
+    expect(await generateBlCode(db as never, { date: new Date("2027-01-02T18:00:00Z") })).toBe("BL-27-017001");
   });
 
   it("allocates unique counters concurrently and keeps the raw suffix through the Paris year rollover", async () => {
@@ -110,6 +178,7 @@ describePg("cutover numbering PostgreSQL allocation", () => {
 
     const bl = await Promise.all(Array.from({ length: 16 }, () => generateBlCode(db as never, { date: new Date("2027-01-01T10:00:00.000Z") })));
     expect(new Set(bl).size).toBe(16);
+    expect(bl.every(value => /^BL-27-0150\d\d$/.test(value))).toBe(true);
     expect(bl.map((value) => Number(value.slice(-5))).sort((a, b) => a - b)).toEqual(Array.from({ length: 16 }, (_, index) => 15000 + index));
   });
 

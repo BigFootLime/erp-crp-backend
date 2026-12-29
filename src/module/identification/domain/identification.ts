@@ -66,7 +66,7 @@ const ENTITY_MODULE: Readonly<Record<IdentificationEntityType, string>> = {
 const ENTITY_PREFIX: Readonly<Record<IdentificationEntityType, string>> = {
   STOCK_ARTICLE: "ART",
   STOCK_LOT: "LOT",
-  STOCK_MATERIAL_BAR: "BAR",
+  STOCK_MATERIAL_BAR: "MP",
   STOCK_LOCATION: "LOC",
   WORK_ORDER: "OF",
   PURCHASE_ORDER: "BCF",
@@ -144,7 +144,13 @@ export function roleCanManageEntity(role: string | null | undefined, entityType:
 
 export function buildHumanCode(entityType: IdentificationEntityType, canonicalCode: string): string {
   const normalized = canonicalCode.trim().replace(/\s+/g, " ");
+  if (entityType === "STOCK_MATERIAL_BAR") {
+    if (!/^MP-[0-9]{4,}-[1-9][0-9]*$/.test(normalized)) throw new Error("INVALID_MATERIAL_BAR_CODE");
+    return normalized;
+  }
   if (!normalized) throw new Error("EMPTY_CANONICAL_CODE");
+  // Finished production lots already include the LOT prefix in lots.lot_code.
+  if (entityType === "STOCK_LOT" && /^LOT-[0-9]{4}-[0-9]{6,}$/.test(normalized)) return normalized.slice(0,160);
   return `${ENTITY_PREFIX[entityType]}-${normalized}`.slice(0, 160);
 }
 

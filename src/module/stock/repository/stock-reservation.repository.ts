@@ -498,6 +498,7 @@ async function transitionReservation(
     | {
         command_type: "RESERVATION_RELEASE";
         body: StockReservationActionBodyDTO;
+        quarantineBarId?: string;
       }
     | {
         command_type: "RESERVATION_CONSUME";
@@ -512,7 +513,8 @@ async function transitionReservation(
       audit,
       idempotency_key: idempotencyKey,
       command_type: args.command_type,
-      request_payload: { reservation_id: id, ...args.body },
+      request_payload: { reservation_id: id, ...args.body,
+        ...(args.command_type === "RESERVATION_RELEASE" && args.quarantineBarId ? { quarantineBarId: args.quarantineBarId } : {}) },
     });
     if (command.existing) {
       if (!transaction) await client.query("COMMIT");
@@ -551,6 +553,8 @@ async function transitionReservation(
       : null;
 
     const reservation = await client.query<{
+      source_type: string;
+      source_id: string;
       article_id: string;
       location_id: string;
       lot_id: string | null;
@@ -564,6 +568,7 @@ async function transitionReservation(
     }>(
       `
         SELECT
+          source_type, source_id,
           article_id::text AS article_id,
           location_id::text AS location_id,
           lot_id::text AS lot_id,
@@ -582,6 +587,11 @@ async function transitionReservation(
     if (!row) {
       if (!transaction) await client.query("ROLLBACK");
       return null;
+    }
+    const quarantineBar = args.command_type === "RESERVATION_RELEASE" && transaction ? args.quarantineBarId : undefined;
+    if ((row.source_type === "BAR_QUARANTINE" || quarantineBar) &&
+        (!quarantineBar || row.source_type !== "BAR_QUARANTINE" || row.source_id !== quarantineBar)) {
+      throw new HttpError(409, "BAR_QUARANTINE_PROTECTED", "Cette barre est en quarantaine. Ouvrez son lot dans Stock pour la libérer.");
     }
     if (row.status !== "ACTIVE") {
       throw new HttpError(409, "INVALID_STATUS", "Only ACTIVE reservations can transition");
@@ -773,6 +783,16 @@ export function repoReleaseUnconsumedStockReservationTx(
   idempotencyKey: string,
 ): Promise<StockReservationDetail | null> {
   return transitionReservation(id, audit, idempotencyKey, { command_type: "RESERVATION_RELEASE", body }, tx);
+}
+
+/** Called only by the lot decision or a coordinated transfer that keeps the hold. */
+export function releaseBarHoldTx(
+  tx: PoolClient, id: string, barId: string, body: StockReservationActionBodyDTO,
+  audit: AuditContext, key: string,
+) {
+  return transitionReservation(id, audit, key, {
+    command_type: "RESERVATION_RELEASE", body, quarantineBarId: barId,
+  }, tx);
 }
 
 export function repoConsumeStockReservation(

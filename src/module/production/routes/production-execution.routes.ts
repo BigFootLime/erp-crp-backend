@@ -19,6 +19,7 @@ import {
   getExecution,
   listActivityCategories,
   listExecutions,
+  workshopMonitor,
   operatorBoard,
   pauseExecution,
   previewFinishOperation,
@@ -56,6 +57,7 @@ router.get("/activity-categories", requireProductionExecutionCapability("read"),
 // autorisé — le backend re-vérifie systématiquement de toute façon.
 router.get("/capabilities", capabilities);
 
+router.get("/monitor", requireProductionExecutionCapability("read"), workshopMonitor);
 router.get("/center", requireProductionExecutionCapability("read"), executionCenter);
 router.get("/indicators", requireProductionExecutionCapability("read"), executionIndicators);
 router.get("/operator-board", requireProductionExecutionCapability("read"), operatorBoard);

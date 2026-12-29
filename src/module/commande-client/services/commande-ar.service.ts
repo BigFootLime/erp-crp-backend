@@ -2,7 +2,7 @@ import { hasModuleAppearance } from "../../../shared/pdf/document-appearance";
 import crypto from "node:crypto";
 import { HttpError } from "../../../utils/httpError";
 import { sendTransactionalEmail, type ResendSendResult } from "../../../shared/email/resend.service";
-import { isTestEmailEnvironment, resolveOutboundEmailRecipients, testSafeEmailSubject } from "../../../shared/email/test-email-routing";
+import { isIsolatedEmailSink, isTestEmailEnvironment, resolveOutboundEmailRecipients, testSafeEmailSubject } from "../../../shared/email/test-email-routing";
 import { readIssuerParty } from "../../../shared/documents/issuer-identity.repository";
 import {
   CONTENT_WIDTH,
@@ -523,6 +523,11 @@ export async function svcGenerateCommandeAr(params: {
   }
 }
 
+function arDeliveryMode(): NonNullable<CommandeArDraft["delivery_mode"]> {
+  if (isIsolatedEmailSink()) return "ISOLATED";
+  return isTestEmailEnvironment() ? "TEST_ACCOUNT" : "CUSTOMER";
+}
+
 function publicCommandeArDraft(draft: CommandeArStoredDraft, recipientSuggestions: CommandeArRecipientSuggestion[], reused = false): CommandeArDraft {
   return {
       ar_id: draft.ar_id,
@@ -541,6 +546,7 @@ function publicCommandeArDraft(draft: CommandeArStoredDraft, recipientSuggestion
       preview_path: draft.preview_path,
       is_obsolete: false,
       reused_draft: reused,
+      delivery_mode: arDeliveryMode(),
       recipient_suggestions: recipientSuggestions,
   };
 }
@@ -552,8 +558,12 @@ export async function svcSendCommandeAr(params: {
   body: SendCommandeArBodyDTO;
 }): Promise<CommandeArSendResult> {
   const recipientEmails = params.body.recipient_emails.map((email) => email.trim().toLowerCase());
-  const isolatedSink = process.env.CERP_E2E_ISOLATED === "1" && process.env.CERP_E2E_MANAGED_STACK === "1" && process.env.CERP_E2E_EMAIL_SINK === "1";
-  if (!recipientEmails.length && (!isTestEmailEnvironment() || isolatedSink)) {
+  const mode = arDeliveryMode();
+  const isolatedSink = mode === "ISOLATED";
+  if (isolatedSink && recipientEmails.some(email => !email.endsWith("@example.local"))) {
+    throw new HttpError(422, "COMMANDE_AR_ISOLATED_RECIPIENT", "Choisissez une adresse de recette en @example.local.");
+  }
+  if (!recipientEmails.length && mode !== "TEST_ACCOUNT") {
     throw new HttpError(422, "COMMANDE_AR_RECIPIENT_REQUIRED", "Sélectionnez un destinataire pour envoyer l’accusé de réception.");
   }
   const recipientContactIds = [...params.body.recipient_contact_ids];
@@ -582,7 +592,7 @@ export async function svcSendCommandeAr(params: {
   try {
     // The actor comes from authentication, never from the recipient form. The
     // isolated harness still permits only its loopback example.local sink.
-    const testSenderEmail = isTestEmailEnvironment() && !isolatedSink
+    const testSenderEmail = mode === "TEST_ACCOUNT"
       ? await repoReadActiveArSenderEmail(params.user_id)
       : undefined;
     let delivery: ReturnType<typeof resolveOutboundEmailRecipients>;
@@ -744,6 +754,7 @@ export async function svcListCommandeArVersions(params: {
       currentSnapshot: contentSnapshot,
     }),
     reused_draft: false,
+    delivery_mode: arDeliveryMode(),
     recipient_suggestions: recipientSuggestions,
   }));
   const current = versions.find((version) => version.status === "GENERATED" && !version.is_obsolete) ?? versions[0] ?? null;

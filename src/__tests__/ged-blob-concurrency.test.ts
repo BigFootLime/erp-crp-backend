@@ -188,7 +188,8 @@ function installDatabaseScenario(kind: ScenarioKind, durablePath: string) {
         }
       }
 
-      if (sql.includes("SELECT d.id::text AS document_id") && sql.includes("LIMIT 1")) {
+      if (sql.includes("FROM public.ged_blobs b") && sql.includes("JOIN public.ged_document_versions v") &&
+          sql.includes("WHERE b.sha256 = $1 AND d.archived_at IS NULL")) {
         if (role === "a" && kind !== "ack-b-first") {
           aAtFailure.resolve()
           await allowAFailure.promise

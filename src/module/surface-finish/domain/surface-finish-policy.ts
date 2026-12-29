@@ -660,16 +660,31 @@ export type DesignationContext = {
   couleur: string | null;
   epaisseur_nominale_um: number | null;
   epaisseur_min_um: number | null;
+  epaisseur_max_um?: number | null;
   classe: string | null;
   perimetre: FinishScope;
   zones: readonly string[];
 };
 
-function formatMicrometers(value: number | null): string | null {
-  if (value === null) return null;
-  const rounded = Math.round(value * 100) / 100;
-  const text = Number.isInteger(rounded) ? String(rounded) : String(rounded).replace(".", ",");
-  return `${text} µm`;
+/** Les valeurs sont déjà normalisées à quatre décimales en µm par
+ * thicknessToMicrometers. Ne pas leur imposer un second arrondi dans le texte. */
+export function formatThicknessSentence(spec: Pick<CanonicalFinishSpec,
+  "epaisseur_min_um" | "epaisseur_nominale_um" | "epaisseur_max_um"
+>): string | null {
+  const format = (value: number) => String(value).replace(".", ",");
+  const { epaisseur_min_um: min, epaisseur_nominale_um: nom, epaisseur_max_um: max } = spec;
+  const limits = min != null && max != null ? `${format(min)} à ${format(max)} µm`
+    : min != null ? `${format(min)} µm min.`
+    : max != null ? `${format(max)} µm max.` : null;
+  if (nom == null) return limits;
+  return `${format(nom)} µm${limits ? " (" + limits + ")" : ""}`;
+}
+
+function containsQualifier(description: string, value: string): boolean {
+  const normalize = (text: string) => " " + text.toLocaleLowerCase("fr")
+    .replace(/(\d)[.](?=\d)/g, "$1,")
+    .replace(/[^\p{L}\p{N},]+/gu, " ").trim() + " ";
+  return normalize(description).includes(normalize(value));
 }
 
 /**
@@ -694,9 +709,13 @@ export function buildGeneratedDesignation(ctx: DesignationContext): string {
 
   const qualifiers: string[] = [];
   const teinte = canonicalRal(ctx.teinte_ral) ?? canonicalText(ctx.couleur);
-  if (teinte) qualifiers.push(teinte);
-  const epaisseur = formatMicrometers(ctx.epaisseur_nominale_um ?? ctx.epaisseur_min_um);
-  if (epaisseur) qualifiers.push(epaisseur);
+  if (teinte && !containsQualifier(finition!, teinte)) qualifiers.push(teinte);
+  const epaisseur = formatThicknessSentence({
+    epaisseur_nominale_um: ctx.epaisseur_nominale_um,
+    epaisseur_min_um: ctx.epaisseur_nominale_um === null ? ctx.epaisseur_min_um : null,
+    epaisseur_max_um: ctx.epaisseur_nominale_um === null ? ctx.epaisseur_max_um ?? null : null,
+  });
+  if (epaisseur && !containsQualifier(finition!, epaisseur)) qualifiers.push(epaisseur);
   const classe = canonicalText(ctx.classe);
   if (classe) qualifiers.push(`cl. ${classe}`);
   if (ctx.perimetre === "ZONES" && ctx.zones.length > 0) {

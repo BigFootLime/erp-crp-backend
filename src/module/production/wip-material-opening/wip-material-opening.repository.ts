@@ -1,3 +1,4 @@
+import { readOrderRows } from '../repository/of-scoped-rows.repository';
 import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
@@ -310,18 +311,44 @@ export async function bindWipMaterialOpeningTx(tx: PoolClient, input: WipOpening
 }
 
 /** Read-only opening facts used by the normal material projection. */
-export async function readWipMaterialOpeningProjectionTx(tx: Pick<PoolClient, "query">, ofId: number): Promise<WipMaterialOpeningProjection[]> {
+export async function readWipMaterialOpeningProjectionTx(tx: Pick<PoolClient, "query">, ofId: number) {
+  return (await readWipMaterialOpeningByOrderTx(tx, [ofId]))(ofId);
+}
+
+export async function readWipMaterialOpeningByOrderTx(tx: Pick<PoolClient, "query">, ids: readonly number[]) {
   const installed = await tx.query<{ installed: boolean }>("SELECT to_regclass('public.data_cutover_wip_material_opening_bindings') IS NOT NULL AS installed");
-  if (!installed.rows[0]?.installed) return [];
-  const result = await tx.query<{ need_id: string | null; source_ref: string; consumed: number; checkpoint_id: string }>(
+  if (!installed.rows[0]?.installed) return (): WipMaterialOpeningProjection[] => [];
+  const rows = await readOrderRows<{
+    need_id: string | null; source_ref: string; consumed: number; checkpoint_id: string;
+    completed: WipMaterialOpeningProjection["completed"] | null;
+  }>(tx, ids, id =>
     `SELECT need.id::text AS need_id,binding.technical_purchase_id::text AS source_ref,
-            binding.quantity_consumed::float8 AS consumed,binding.checkpoint_id::text
+            binding.quantity_consumed::float8 AS consumed,binding.checkpoint_id::text,
+            (SELECT jsonb_agg(jsonb_build_object(
+                'operationId', op.id, 'phase', op.phase, 'sourceId', op.source_piece_operation_id,
+                'articleId', line.article_id, 'unit', line.unit, 'ownerClientId', line.owner_client_id
+              ) ORDER BY op.phase,op.id)
+               FROM public.data_cutover_wip_material_checkpoints header
+               JOIN public.data_cutover_wip_material_checkpoint_lines line ON line.checkpoint_id=header.id
+               JOIN public.data_cutover_wip_resumptions resume ON resume.material_checkpoint_id=header.id
+                 AND resume.opening_state_id=header.opening_state_id AND resume.piece_technique_version_id=header.historical_version_id
+               JOIN public.ordres_fabrication fab ON fab.id=resume.of_id AND fab.piece_technique_version_id=header.historical_version_id
+                 AND fab.piece_technique_id=header.piece_technique_id AND fab.quantite_lancee=header.quantity_launched
+                 AND fab.technical_snapshot_sha256 IS NOT NULL
+                 AND fab.technical_snapshot#>>'{preparation_evidence,cutover_opening_state_id}'=header.opening_state_id::text
+               JOIN public.data_cutover_wip_operation_checkpoints cp ON cp.resumption_id=resume.id
+               JOIN public.of_operations op ON op.id=cp.of_operation_id AND op.of_id=fab.id AND op.phase=cp.phase
+              WHERE header.id=binding.checkpoint_id AND line.technical_purchase_id=binding.technical_purchase_id
+                AND resume.of_id=binding.of_id AND header.material_state='ALL_ALREADY_CONSUMED'
+                AND line.quantity_consumed=binding.quantity_consumed AND line.quantity_consumed>0
+                AND cp.checkpoint_status='COMPLETED' AND cp.quantity_pending_control=0) AS completed
        FROM public.data_cutover_wip_material_opening_bindings binding
        LEFT JOIN public.of_material_needs need ON need.of_id=binding.of_id
          AND need.source_ref=binding.technical_purchase_id::text
          AND need.need_kind='MATIERE' AND need.superseded_at IS NULL
-      WHERE binding.of_id=$1::bigint
-      ORDER BY binding.technical_purchase_id,binding.checkpoint_id`, [ofId],
+      WHERE binding.of_id=${id}::bigint
+      ORDER BY binding.technical_purchase_id,binding.checkpoint_id`,
   );
-  return result.rows.map((row) => ({ needId: row.need_id, sourceRef: row.source_ref, consumed: row.consumed, origin: "CUTOVER_OPENING", checkpointId: row.checkpoint_id }));
+  return (id: number): WipMaterialOpeningProjection[] => rows(id).map((row) => ({ needId: row.need_id, sourceRef: row.source_ref, consumed: row.consumed, origin: "CUTOVER_OPENING", checkpointId: row.checkpoint_id,
+    ...(row.completed?.length ? { completed: row.completed } : {}) }));
 }

@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { HttpError } from "../../../utils/httpError";
+import { assertToolReceiptNotPostedTx } from "../../outils/repository/tool-receipt-guard";
 import { outilRepository } from "../../outils/repository/outil.repository";
 import { assertReceiptLotQualityEligibility } from "../../qualite/repository/quality-operational-gate.repository";
 import { consumableCommand } from "../../production/repository/consumable-command.repository";
@@ -23,10 +24,13 @@ export async function postToolReceiptTx(
       coefficient: number;
       unit: string;
       lot_id: string | null;
+      supplier: string | null;
+      bill: string | null;
       quality: boolean;
       status: string;
     }>(
-      `SELECT l.receipt_tool_id AS tool_id,l.qty_received::float8 AS received,COALESCE(l.stock_conversion_coef,1)::float8 AS coefficient,l.stock_unit AS unit,l.lot_id::text,l.receipt_quality_required AS quality,r.status
+      `SELECT l.receipt_tool_id AS tool_id,l.qty_received::float8 AS received,COALESCE(l.stock_conversion_coef,1)::float8 AS coefficient,l.stock_unit AS unit,l.lot_id::text,l.receipt_quality_required AS quality,
+      r.fournisseur_id::text AS supplier,r.supplier_reference AS bill,r.status
     FROM public.reception_fournisseur_lignes l JOIN public.receptions_fournisseurs r ON r.id=l.reception_id
     WHERE l.id=$1::uuid AND r.id=$2::uuid FOR UPDATE OF l,r`,
       [lineId, receptionId],
@@ -74,6 +78,7 @@ export async function postToolReceiptTx(
       unit: line.unit,
     });
   }
+  await assertToolReceiptNotPostedTx(tx,"purchase-order",line.tool_id,line.supplier,line.bill);
   await tx.query(
     "SELECT id_outil FROM public.gestion_outils_outil WHERE id_outil=$1 FOR UPDATE",
     [line.tool_id],
@@ -85,7 +90,7 @@ export async function postToolReceiptTx(
     type: "entrée",
     utilisateur: String(audit.user_id),
     user_id: audit.user_id,
-    reason: "RECEPTION_FOURNISSEUR",
+    reason: line.bill ? "Réception fournisseur · " + line.bill : "RECEPTION_FOURNISSEUR",
     source: "reception",
     note: `Réception ${receptionId} · ligne ${lineId}`,
   });

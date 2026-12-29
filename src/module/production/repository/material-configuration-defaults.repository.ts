@@ -13,13 +13,17 @@ export const MATERIAL_GRADE_REFERENCES_SQL = `SELECT code AS id,concat_ws(' · '
   FROM public.stock_nuances WHERE is_active IS NOT FALSE ORDER BY code`;
 export const MATERIAL_CONDITION_REFERENCES_SQL = `SELECT code AS id,concat_ws(' · ',code,NULLIF(designation,'')) AS name
   FROM public.stock_etats WHERE is_active IS NOT FALSE ORDER BY code`;
-export async function readMaterialConfigurationDefaults(tx: DossierDb, articleIds: string[], operationIds: string[]) {
-    const articles = (await tx.query<MaterialArticleDefaults>(MATERIAL_ARTICLE_DEFAULTS_SQL, [articleIds])).rows;
+export async function readMaterialConfigurationDefaults(tx: DossierDb, articleIds: string[], operationIds: string[], references?: Awaited<ReturnType<typeof readMaterialReferencesTx>>) {
+    const articles = articleIds.length ? (await tx.query<MaterialArticleDefaults>(MATERIAL_ARTICLE_DEFAULTS_SQL, [articleIds])).rows : [];
     const operations = (await tx.query<{
         id: string;
         phase: number;
         sourceId: string | null;
     }>(MATERIAL_OPERATION_DEFAULTS_SQL, [operationIds])).rows;
+    return { articles, operations, references: references ?? await readMaterialReferencesTx(tx) };
+}
+
+export async function readMaterialReferencesTx(tx: DossierDb) {
     const grades = (await tx.query<{
         id: string;
         name: string;
@@ -28,5 +32,5 @@ export async function readMaterialConfigurationDefaults(tx: DossierDb, articleId
         id: string;
         name: string;
     }>(MATERIAL_CONDITION_REFERENCES_SQL)).rows;
-    return { articles, operations, references: { grades, conditions } };
+    return { grades, conditions };
 }
