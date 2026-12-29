@@ -81,7 +81,7 @@ export const createGammeRevisionSchema = z.object({
 })
 export type CreateGammeRevisionBodyDTO = z.infer<typeof createGammeRevisionSchema>["body"]
 
-// Opération de gamme. Noms métier mappés aux colonnes DB : numero_operation→phase,
+// Opération de gamme. Le numéro transmis par les anciens clients ne sert qu’au contrôle de cohérence.
 // temps_preparation→tp, temps_cycle→tf_unit.
 //
 // TROIS CHAMPS NE SONT PLUS ACCEPTÉS EN ENTRÉE :
@@ -160,8 +160,15 @@ const operationCore = z
   })
   .merge(rejectedInputs)
 
+const expectedOperations = z.array(z.object({ id: uuid, updated_at: z.string().trim().min(1) }))
+
 export const addGammeOperationSchema = z.object({
-  body: operationCore.superRefine((body, ctx) => {
+  body: operationCore.extend({
+    renumber: z.object({ expected_operations: expectedOperations }).strict().optional(),
+  }).superRefine((body, ctx) => {
+    if (body.numero_operation !== undefined && body.numero_operation % 10 !== 0) {
+      ctx.addIssue({ code: "custom", path: ["numero_operation"], message: "La phase est attribuée automatiquement de dix en dix. Rechargez la gamme." })
+    }
     if (
       body.type_operation !== "SOUS_TRAITANCE"
       && body.machine_ids !== undefined
@@ -182,7 +189,7 @@ export const updateGammeOperationSchema = z.object({
 export type UpdateGammeOperationBodyDTO = z.infer<typeof updateGammeOperationSchema>["body"]
 
 const confirmedRenumber = z.object({
-  expected_operations: z.array(z.object({ id: uuid, updated_at: z.string().trim().min(1) })).min(1),
+  expected_operations: expectedOperations.min(1),
 })
 
 export const deleteGammeOperationSchema = z.object({

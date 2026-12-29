@@ -230,70 +230,37 @@ export function computeLabourCost(tempsFinalHeures: number, taux: number | null)
 /* -------------------------------------------------------------------------- */
 
 export const PHASE_STEP = 10;
-export const PHASE_MIN = 1;
 export const PHASE_MAX = 999_999;
 
-/**
- * Phase de la prochaine opération : `max(phase) + 10`, donc 10, 20, 30… sur une
- * gamme vierge. Les phases existantes ne sont JAMAIS renumérotées.
- */
-export function nextPhaseNumber(existingPhases: readonly (number | null | undefined)[]): number {
-  const valid = existingPhases.filter((p): p is number => typeof p === "number" && Number.isFinite(p));
-  if (valid.length === 0) return PHASE_STEP;
-  const next = Math.max(...valid) + PHASE_STEP;
-  if (next > PHASE_MAX) {
-    throw new HttpError(422, "PHASE_RANGE_EXHAUSTED", "La numérotation des phases est saturée pour cette gamme.");
+/** Les phases suivent les positions, y compris dans une révision aux anciens numéros irréguliers. */
+export function phaseForPosition(position: number): number {
+  const phase = position * PHASE_STEP;
+  if (!Number.isSafeInteger(position) || position < 1 || phase > PHASE_MAX) {
+    throw new HttpError(422, "PHASE_RANGE_EXHAUSTED", "Cette gamme a trop de phases pour être numérotée de dix en dix.");
   }
-  return next;
+  return phase;
 }
 
-/**
- * Phase proposée pour une INSERTION entre deux opérations, sans renuméroter
- * quoi que ce soit. `null` en amont = insertion en tête, `null` en aval =
- * insertion en queue. Renvoie `null` quand aucun entier libre n'existe entre
- * les deux : c'est alors une renumérotation explicite qu'il faut demander, pas
- * un décalage silencieux.
- */
-export function suggestInsertPhase(
-  phaseBefore: number | null | undefined,
-  phaseAfter: number | null | undefined
-): number | null {
-  const before = typeof phaseBefore === "number" && Number.isFinite(phaseBefore) ? phaseBefore : null;
-  const after = typeof phaseAfter === "number" && Number.isFinite(phaseAfter) ? phaseAfter : null;
-
-  if (before === null && after === null) return PHASE_STEP;
-  if (before === null) {
-    const candidate = Math.floor((after as number) / 2);
-    return candidate >= PHASE_MIN && candidate < (after as number) ? candidate : null;
+/** La prévisualisation et la transaction utilisent le même ordre de gamme. */
+export function planOperationInsertion(
+  rows: readonly { id: string; type_operation: string | null }[],
+  afterId: string | null,
+  type?: string | null,
+): { index: number; phase: number } {
+  const anchor = afterId === null ? rows.length - 1 : rows.findIndex(row => row.id === afterId);
+  if (afterId !== null && anchor < 0) {
+    throw new HttpError(409, "OPERATION_NOT_FOUND", "L’opération choisie a changé. Rechargez la gamme avant d’insérer la nouvelle opération.");
   }
-  if (after === null) {
-    const candidate = before + PHASE_STEP;
-    return candidate <= PHASE_MAX ? candidate : null;
-  }
-  if (after - before < 2) return null;
-  return before + Math.floor((after - before) / 2);
+  phaseForPosition(rows.length + 1);
+  const firstMaterial = type === "DECOUPE" && !rows.some(row => row.type_operation === "DECOUPE");
+  const index = firstMaterial ? 0 : anchor + 1;
+  return { index, phase: phaseForPosition(index + 1) };
 }
 
-/** Une phase déjà prise n'est jamais écrasée ni décalée en silence. */
-export function assertPhaseAvailable(
-  existingPhases: readonly (number | null | undefined)[],
-  phase: number,
-  ignoreOperationPhase?: number | null
-): void {
-  if (!Number.isInteger(phase) || phase < PHASE_MIN || phase > PHASE_MAX) {
-    throw new HttpError(
-      422,
-      "PHASE_INVALID",
-      `Le numéro de phase doit être un entier entre ${PHASE_MIN} et ${PHASE_MAX}.`
-    );
-  }
-  if (typeof ignoreOperationPhase === "number" && ignoreOperationPhase === phase) return;
-  if (existingPhases.some((p) => p === phase)) {
-    throw new HttpError(
-      409,
-      "PHASE_ALREADY_USED",
-      `La phase ${phase} existe déjà dans cette gamme. Choisissez un autre numéro : les phases existantes ne sont pas renumérotées automatiquement.`
-    );
+/** Un ancien client peut répéter le numéro prévu, sans jamais pouvoir en imposer un. */
+export function assertExpectedPhase(requested: number | null | undefined, expected: number | null): void {
+  if (requested != null && requested !== expected) {
+    throw new HttpError(409, "PHASE_AUTOMATIC", "Le CERP attribue les phases de dix en dix. Rechargez la gamme et utilisez les flèches pour changer l’ordre.");
   }
 }
 

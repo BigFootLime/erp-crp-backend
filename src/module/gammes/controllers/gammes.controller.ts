@@ -174,11 +174,7 @@ export const deleteGammeOperation: RequestHandler = async (req, res, next) => {
   }
 }
 
-/**
- * Prochain numéro de phase. `max(phase) + 10` par défaut ; un entier libre entre
- * deux phases avec `after_operation_id`. Le serveur reste autoritaire : l'interface
- * AFFICHE cette proposition, elle ne la recalcule pas dans son coin.
- */
+/** Prévisualisation par position, avec la première gestion matière en tête. */
 export const nextGammeOperationPhase: RequestHandler = async (req, res, next) => {
   try {
     const after = typeof req.query.after_operation_id === "string" ? req.query.after_operation_id : null

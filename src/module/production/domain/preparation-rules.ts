@@ -157,8 +157,7 @@ function missingPurchaseFields(purchase: PurchaseEvidence, supplierRequired: boo
 }
 
 function hasSupplierProvidedBlank(facts: PreparationFacts, supplierRequired: boolean): boolean {
-  if (!facts.version_id || facts.manufacturing_mode !== "SIMPLE" || facts.component_count !== 0 ||
-      facts.decisions.material?.mode === "REQUIRED") return false;
+  if (!facts.version_id || facts.manufacturing_mode !== "SIMPLE" || facts.component_count !== 0) return false;
   const operations = [...(facts.operations ?? [])].sort((a, b) => (a.phase ?? 0) - (b.phase ?? 0));
   const [first, next] = operations;
   if (!first?.id || first.phase == null || first.phase === next?.phase ||
@@ -169,6 +168,17 @@ function hasSupplierProvidedBlank(facts: PreparationFacts, supplierRequired: boo
     purchase.piece_technique_version_id === facts.version_id && purchase.gamme_operation_id === first.id,
   );
   return purchases.length === 1 && missingPurchaseFields(purchases[0], supplierRequired).length === 0;
+}
+
+/** Guide the operator with the same evidence used for validation. This hint
+ * is not persisted in the approved dossier or its hash. */
+export function materialDecisionMode(f: PreparationFacts, rulesVersion = PREPARATION_RULES_VERSION) {
+  if (f.index_rework || f.symmetric_finishing) return "AUTOMATIC";
+  if (f.purchases.some(p => p.type_achat === "MATIERE" && p.piece_technique_version_id === f.version_id)) return "REQUIRED";
+  if (rulesVersion < 2 || f.manufacturing_mode === "ASSEMBLY") return "CHOICE";
+  if (rulesVersion >= SUPPLIER_MATERIAL_RULES_VERSION &&
+      hasSupplierProvidedBlank(f, rulesVersion < DISPATCH_SUPPLIER_RULES_VERSION)) return "SUPPLIER";
+  return "REQUIRED";
 }
 
 export function suitableSymmetricFinishingRoute(facts: Pick<PreparationFacts,
@@ -238,6 +248,7 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
   // written to the shared profile when the parent only assembles subcomponents.
   const assembly = !legacy && f.manufacturing_mode === "ASSEMBLY"
     && (f.operations?.length ?? 0) > 0 && f.operations?.every(op => Boolean(op.type_operation));
+  const materialMode = materialDecisionMode(f, rulesVersion);
   const hasCut = f.operations?.some(op => op.type_operation === "DECOUPE");
   const hasExternal = f.operations?.some(op => op.type_operation === "SOUS_TRAITANCE");
   for (const [key, label, category] of [
@@ -253,8 +264,7 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
     );
     const absentFromAssembly = assembly && !decision && rows.length === 0
       && (key === "material" ? !hasCut : !hasExternal);
-    const suppliedWithBlank = key === "material" && rulesVersion >= SUPPLIER_MATERIAL_RULES_VERSION
-      && rows.length === 0 && hasSupplierProvidedBlank(f, supplierAtPreparation);
+    const suppliedWithBlank = key === "material" && materialMode === "SUPPLIER" && decision?.mode !== "REQUIRED";
     if(key==="material" && f.index_rework){
       const valid=!hasCut && !rows.length && !assembly;
       items.push({key,label,scope:"OF",required:!valid,status:valid?"NOT_REQUIRED":"BLOCKED",
@@ -270,7 +280,7 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
       continue;
     }
     const notRequired = absentFromAssembly || suppliedWithBlank || (
-      (legacy || key !== "material" || f.manufacturing_mode === "ASSEMBLY") &&
+      (key !== "material" || materialMode === "CHOICE") &&
       decision?.mode === "NOT_REQUIRED" &&
       (decision.reason?.trim().length ?? 0) >= 3 &&
       rows.length === 0);

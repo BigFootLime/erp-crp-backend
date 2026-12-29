@@ -10,7 +10,7 @@ import { repoAssignPreparationPoste, repoPrepareOperationProgramming } from "./p
 import { repoSubmitOfTechnicalPreparation, repoValidateOfTechnicalPreparation } from "./production.repository";
 import { repoGenerateSelfInspection } from "./self-inspection.repository";
 import { repoCreateGammeRevision } from "../../gammes/repository/gammes.repository";
-import { repoCreateGammeOperation, repoListGammeOperations, repoPublishGamme, repoUpdateGammeOperation } from "../../gammes/repository/gamme-operations.repository";
+import { repoCreateGammeOperation, repoListGammeOperations, repoReorderGammeOperations, repoPublishGamme, repoUpdateGammeOperation } from "../../gammes/repository/gamme-operations.repository";
 import { readOperationQualifications } from "../../planning/repository/planning-operation-resources.repository";
 import { assertOperationResourceCompatible } from "../../planning/repository/planning.repository";
 import { readPlanningProcurementTx } from "../../planning/repository/planning-procurement.repository";
@@ -38,8 +38,13 @@ async function confirmQuantity(f: Fixture, id: number) {
 }
 
 async function addControl(f: Fixture, gammeId: string) {
+  // A fresh stack has no default inspection bench. Qualify this routing only.
+  const station = await pool.query<{ id: string }>(
+    "INSERT INTO public.postes(code,label,is_active) VALUES($1,'Contrôle de recette',true) RETURNING id::text",
+    ["CT-" + randomUUID().slice(0, 12)],
+  );
   return repoCreateGammeOperation(gammeId, {
-    numero_operation:30, designation:"Contrôle final", type_operation:"CONTROLE",
+    designation:"Contrôle final", type_operation:"CONTROLE", poste_id: station.rows[0].id,
     temps_unitaire_minutes:2,
   },f.audit);
 }
@@ -273,9 +278,13 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
 
     const { gamme } = await repoCreateGammeRevision(f.gamme, {}, f.audit, randomUUID());
     const external = await repoCreateGammeOperation(gamme.id, {
-      numero_operation: 5, designation: "Ébauche avec matière fournisseur", type_operation: "SOUS_TRAITANCE",
+      designation: "Ébauche avec matière fournisseur", type_operation: "SOUS_TRAITANCE",
       temps_unitaire_minutes: 0,
     }, f.audit);
+    const draftOps = await repoListGammeOperations(gamme.id);
+    await repoReorderGammeOperations(gamme.id, [external.id, ...draftOps.filter(op => op.id !== external.id).map(op => op.id)], f.audit, {
+      expected_operations: draftOps.map(op => ({ id: op.id, updated_at: op.updated_at! })),
+    });
     const original = await evaluateOfPreparation(pool, id);
     const decisions = await repoSavePreparationDecisions(id, {
       version_id: f.version, expected_version: original.profile_version, expected_updated_at: original.of.updated_at,
@@ -288,7 +297,7 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
       fournisseur_id: "50000000-0000-4000-8000-000000000001",
       preparation_of: { id, expected_updated_at: decisions.of.updated_at },
     } }).body, f.audit);
-    expect(purchase).toMatchObject({ gamme_operation_id: external.id, phase: 5 });
+    expect(purchase).toMatchObject({ gamme_operation_id: external.id, phase: 10 });
     expect((await evaluateOfPreparation(pool,id)).items).toContainEqual(
       expect.objectContaining({key:"routing",status:"BLOCKED",detail:expect.stringContaining("Contrôle")}));
     await addControl(f,gamme.id);
@@ -303,7 +312,7 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
     expect(frozen.items.find(item => item.key === "material")?.status).toBe("NOT_REQUIRED");
     expect((await readMaterialTx(pool, id)).needs).toHaveLength(0);
     const operations = (await pool.query("SELECT id::text, phase FROM public.of_operations WHERE of_id=$1 ORDER BY phase", [id])).rows;
-    expect(operations.map(operation => operation.phase)).toEqual([5, 10, 30]);
+    expect(operations.map(operation => operation.phase)).toEqual([10, 20, 30]);
     expect((await readPlanningProcurementTx(pool, id)).entries).toContainEqual(expect.objectContaining({
       kind: "PRESTATION", articleId: article, operationId: operations[0].id,
     }));
@@ -500,6 +509,7 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
     await updateAchatSVC(f.piece, purchase!.id!, { fournisseur_id:"50000000-0000-4000-8000-000000000001" }, f.audit);
     const updated = await confirmQuantity(f,id);
     expect(updated.items.find(i => i.key === "treatment")).toMatchObject({status:"READY",required:true});
+    expect(updated.items.filter(item => item.status === "BLOCKED" || (item.required && item.status !== "READY"))).toEqual([]);
     expect(updated.ready).toBe(true);
     expect(updated.gamme_id).toBe(draft.gamme.id);
     expect(updated.sources.operations).toContainEqual(expect.objectContaining({ id: op.id, phase: 20, designation: finishTitle }));
@@ -599,6 +609,7 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
         },
       }, f.audit);
       const reviewed = await confirmQuantity(f,id);
+      expect(reviewed.items.filter(item => item.status === "BLOCKED" || (item.required && item.status !== "READY"))).toEqual([]);
       await repoSubmitOfTechnicalPreparation({
         id, body: { expected_updated_at: reviewed.of.updated_at }, audit: f.audit,
       });

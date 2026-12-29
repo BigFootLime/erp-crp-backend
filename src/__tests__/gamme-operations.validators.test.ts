@@ -92,6 +92,11 @@ describe("Opération de gamme — contrat d'entrée", () => {
     expect(addGammeOperationSchema.safeParse({ body: { designation: "X", numero_operation: 0 } }).success).toBe(false)
     expect(addGammeOperationSchema.safeParse({ body: { designation: "X", numero_operation: 12.5 } }).success).toBe(false)
     expect(addGammeOperationSchema.safeParse({ body: { designation: "X", numero_operation: 10 } }).success).toBe(true)
+    for (const phase of [5, 15, 35]) {
+      expect(addGammeOperationSchema.safeParse({ body: { designation: "X", numero_operation: phase } }).success).toBe(false)
+    }
+    const automatic = { designation: "X", renumber: { expected_operations: [] } }
+    expect(addGammeOperationSchema.parse({ body: automatic }).body).toEqual(automatic)
   })
 
   it("exige un verrou optimiste pour modifier, supprimer et publier", () => {
