@@ -24,6 +24,26 @@ import { repoBindSymmetricOfSplit, repoGetSymmetricOfSplit, repoReleaseSymmetric
 
 const managed = process.env.CERP_E2E_ISOLATED === "1" && process.env.CERP_E2E_MANAGED_STACK === "1";
 
+type Fixture = Awaited<ReturnType<typeof seedProductionWorkbenchFixture>>;
+
+async function confirmQuantity(f: Fixture, id: number) {
+  const evaluation = await evaluateOfPreparation(pool,id);
+  expect(evaluation.stock_candidates).toEqual([]);
+  const confirmed=await repoReviewPreparationStock(id,{
+    source_hash:evaluation.stock_hash,expected_updated_at:evaluation.of.updated_at,
+    reason:"Aucun lot de recette disponible, quantité de cet OF confirmée.",
+  },f.audit);
+  expect(confirmed.items.find(item=>item.key==="stock_compatibility")?.status).toBe("READY");
+  return confirmed;
+}
+
+async function addControl(f: Fixture, gammeId: string) {
+  return repoCreateGammeOperation(gammeId, {
+    numero_operation:30, designation:"Contrôle final", type_operation:"CONTROLE",
+    temps_unitaire_minutes:2,
+  },f.audit);
+}
+
 describe.skipIf(!managed)("PT documents in a managed disposable workbench", () => {
   afterAll(() => pool.end());
 
@@ -51,7 +71,8 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
         },
       }, fixture.audit);
     };
-    const commonPrep = await approveWithoutExternalWork(common, commonId);
+    await approveWithoutExternalWork(common, commonId);
+    const commonPrep = await confirmQuantity(common, commonId);
     await repoValidateOfTechnicalPreparation({id:commonId,body:{expected_updated_at:commonPrep.of.updated_at},audit:common.audit});
     const input = {leftOfId:leftId,rightOfId:rightId,idempotencyKey:randomUUID()};
     await expect(repoBindSymmetricOfSplit(commonId,input,common.audit)).rejects.toMatchObject({code:"SYMMETRIC_SPLIT_DUPLICATE_MATERIAL"});
@@ -72,7 +93,7 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
       [split!.id,common.audit.user_id])).rejects.toMatchObject({code:"23514"});
     for (const fixture of [left,right]) {
       const id = fixture.ids[0];
-      const prepared = await evaluateOfPreparation(pool,id);
+      const prepared = await confirmQuantity(fixture,id);
       expect(prepared.items.find(item=>item.key==='material')).toMatchObject({status:"NOT_REQUIRED",scope:"OF"});
       expect(prepared.ready).toBe(true);
       await repoValidateOfTechnicalPreparation({id,body:{expected_updated_at:prepared.of.updated_at},audit:fixture.audit});
@@ -268,7 +289,10 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
       preparation_of: { id, expected_updated_at: decisions.of.updated_at },
     } }).body, f.audit);
     expect(purchase).toMatchObject({ gamme_operation_id: external.id, phase: 5 });
-    const ready = await evaluateOfPreparation(pool, id);
+    expect((await evaluateOfPreparation(pool,id)).items).toContainEqual(
+      expect.objectContaining({key:"routing",status:"BLOCKED",detail:expect.stringContaining("Contrôle")}));
+    await addControl(f,gamme.id);
+    const ready = await confirmQuantity(f,id);
     expect(ready.items.find(item => item.key === "material")).toMatchObject({ status: "NOT_REQUIRED", required: false });
     expect(ready.items.filter(item => item.required && item.status !== "READY")).toEqual([]);
     expect(ready.ready).toBe(true);
@@ -279,13 +303,13 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
     expect(frozen.items.find(item => item.key === "material")?.status).toBe("NOT_REQUIRED");
     expect((await readMaterialTx(pool, id)).needs).toHaveLength(0);
     const operations = (await pool.query("SELECT id::text, phase FROM public.of_operations WHERE of_id=$1 ORDER BY phase", [id])).rows;
-    expect(operations.map(operation => operation.phase)).toEqual([5, 10]);
+    expect(operations.map(operation => operation.phase)).toEqual([5, 10, 30]);
     expect((await readPlanningProcurementTx(pool, id)).entries).toContainEqual(expect.objectContaining({
       kind: "PRESTATION", articleId: article, operationId: operations[0].id,
     }));
   });
 
-  it("reuses unchanged no-programming and no-stock decisions and preserves them through OF validation", async () => {
+  it("réutilise la programmation inchangée et demande une nouvelle confirmation de quantité sur chaque OF", async () => {
     const f = await seedProductionWorkbenchFixture();
     const [originalId, repeatId, reviewId, newIndexId] = f.ids;
     await pool.query("UPDATE public.pieces_techniques_operations SET numero_programme='QA-CNC' WHERE gamme_id=$1", [f.gamme]);
@@ -308,17 +332,24 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
     await repoValidateOfTechnicalPreparation({ id: originalId, body: { expected_updated_at: original.of.updated_at }, audit: f.audit });
     const frozenOriginal = await evaluateOfPreparation(pool, originalId);
 
-    const repeat = await evaluateOfPreparation(pool, repeatId);
+    let repeat = await evaluateOfPreparation(pool, repeatId);
     expect(repeat.of.quantite_lancee).not.toBe(original.of.quantite_lancee);
     expect(repeat.stock_candidates).toEqual([]);
-    expect(repeat.stock_review).toMatchObject({ decision: "NO_REUSE", inherited_from_of_id: originalId, source_hash: repeat.stock_hash });
+    expect(repeat.stock_review).toBeNull();
+    expect(repeat.items).toContainEqual(expect.objectContaining({key:"stock_compatibility",status:"MISSING"}));
+    await expect(repoValidateOfTechnicalPreparation({id:repeatId, body:{expected_updated_at:repeat.of.updated_at}, audit:f.audit})).rejects.toMatchObject({
+      status:422,code:"OF_TECHNICAL_PREPARATION_INCOMPLETE",details:{missing_sections: ["stock_compatibility"]},
+    });
+    repeat=await confirmQuantity(f,repeatId);
+    expect(repeat.stock_review).toMatchObject({decision:"NO_REUSE",source_hash:repeat.stock_hash});
     expect(repeat.items).toContainEqual(expect.objectContaining({ key: "stock_compatibility", status: "READY" }));
     expect(repeat.programming_operations[0]).toMatchObject({ status: "NOT_REQUIRED", inherited_from_of_id: originalId });
     expect(repeat.of.technical_preparation?.operation_programming).toBeUndefined();
     await repoValidateOfTechnicalPreparation({ id: repeatId, body: { expected_updated_at: repeat.of.updated_at }, audit: f.audit });
     const frozenRepeat = await evaluateOfPreparation(pool, repeatId);
     expect(frozenRepeat.of.technical_snapshot_sha256).toBeTruthy();
-    expect(frozenRepeat.stock_review?.inherited_from_of_id).toBe(originalId);
+    expect(frozenRepeat.stock_review?.decision).toBe("NO_REUSE");
+    expect(frozenRepeat.stock_review?.inherited_from_of_id ?? null).toBeNull();
     expect((await pool.query("SELECT decision,source_hash FROM public.of_stock_reviews WHERE of_id=$1", [repeatId])).rows[0])
       .toEqual({ decision: "NO_REUSE", source_hash: repeat.stock_hash });
     expect(frozenRepeat.of.technical_preparation?.operation_programming?.[operation.operation_id])
@@ -372,7 +403,7 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
     expect(missing.ready).toBe(false);
     expect(missing.resource_preparation).toMatchObject([{phase:10,issue:"Aucun poste de travail configuré pour Assemblage."}]);
     await configure(poste);
-    const draft = await evaluateOfPreparation(pool,id);
+    const draft = await confirmQuantity(f,id);
     expect(draft.resource_preparation).toMatchObject([{phase:10,source:"DEFAULT",resource:"Montage de recette",issue:null}]);
     expect(draft.version?.manufacturing_mode).toBe("ASSEMBLY");
     expect(draft.sources.components).toHaveLength(1);
@@ -461,13 +492,13 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
     }, f.audit)).rejects.toMatchObject({ code: "OF_PREPARATION_LOCKED" });
     const purchase = await addAchatSVC(f.piece, body, f.audit);
     expect(purchase?.gamme_operation_id).toBe(op.id);
-    const incomplete = await evaluateOfPreparation(pool, id);
-    expect(incomplete.items.find(i => i.key === "treatment")).toMatchObject({
-      status:"MISSING", required:true, detail:expect.stringContaining("fournisseur"),
-    });
-    expect(incomplete.ready).toBe(false);
+    const withoutSupplier = await evaluateOfPreparation(pool, id);
+    expect(withoutSupplier.items.find(i => i.key === "treatment")).toMatchObject({status:"READY",required:true});
+    expect(withoutSupplier.sources.purchases.find(p=>p.id===purchase?.id)?.fournisseur_id).toBeNull();
+    expect(withoutSupplier.ready).toBe(false);
+    await addControl(f,draft.gamme.id);
     await updateAchatSVC(f.piece, purchase!.id!, { fournisseur_id:"50000000-0000-4000-8000-000000000001" }, f.audit);
-    const updated = await evaluateOfPreparation(pool, id);
+    const updated = await confirmQuantity(f,id);
     expect(updated.items.find(i => i.key === "treatment")).toMatchObject({status:"READY",required:true});
     expect(updated.ready).toBe(true);
     expect(updated.gamme_id).toBe(draft.gamme.id);
@@ -484,7 +515,7 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
     }, f.audit);
     expect((await pool.query("SELECT count(*)::int AS total FROM public.pieces_techniques_achats WHERE gamme_operation_id=$1", [op.id])).rows[0].total).toBe(1);
 
-    const reviewed = await evaluateOfPreparation(pool, id);
+    const reviewed = await confirmQuantity(f,id);
     const withSheet = await repoGenerateSelfInspection(id, reviewed.of.updated_at, f.audit);
     await repoSubmitOfTechnicalPreparation({ id, body: { expected_updated_at: withSheet.of.updated_at }, audit: f.audit });
     const submitted = await evaluateOfPreparation(pool, id);
@@ -557,7 +588,7 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
     )).rows[0].updated_at;
     async function validatePrepared(id: number) {
       const evaluated = await evaluateOfPreparation(pool, id);
-      const reviewed = await repoSavePreparationDecisions(id, {
+      await repoSavePreparationDecisions(id, {
         expected_updated_at: evaluated.of.updated_at,
         version_id: f.version,
         expected_version: evaluated.profile_version,
@@ -567,6 +598,7 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
           subcontract: { mode: "NOT_REQUIRED", reason: "Fabrication interne" },
         },
       }, f.audit);
+      const reviewed = await confirmQuantity(f,id);
       await repoSubmitOfTechnicalPreparation({
         id, body: { expected_updated_at: reviewed.of.updated_at }, audit: f.audit,
       });
@@ -576,6 +608,8 @@ describe.skipIf(!managed)("PT documents in a managed disposable workbench", () =
       });
       return evaluateOfPreparation(pool, id);
     }
+    await expect(repoPublishGamme(first.gamme.id, await timestamp(first.gamme.id), f.audit, false)).rejects.toMatchObject({code:"GAMME_NOT_PUBLISHABLE"});
+    await addControl(f,first.gamme.id);
     await repoPublishGamme(first.gamme.id, await timestamp(first.gamme.id), f.audit, false);
     const existing = await evaluateOfPreparation(pool, f.ids[0]);
     expect(existing.gamme_id).toBe(f.gamme);

@@ -8,11 +8,11 @@
 import type { PoolClient } from "pg";
 
 import db from "../../../config/database";
+import { appendCostCenterRateTx } from "./cost-center-rate-write";
 import { HttpError } from "../../../utils/httpError";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import {
   assertDesignationTemplateAllowed,
-  assertRateSupersedes,
   assertOptimisticVersion,
   pickApplicableRate,
   type CostCenterRate,
@@ -260,7 +260,7 @@ function mapCostCenter(row: Record<string, unknown>): CostCenterDTO {
   return {
     id: String(row.id),
     code: String(row.code),
-    designation: String(row.designation),
+    designation: String(row.designation ?? ""),
     type_cf: (row.type_cf as string | null) ?? null,
     section: (row.section as string | null) ?? null,
     machine_family_code: (row.machine_family_code as string | null) ?? null,
@@ -538,67 +538,16 @@ export async function repoAddCostCenterRate(
   const client = await db.connect();
   try {
     await client.query("BEGIN");
-    const cf = await client.query<{ devise: string }>(
-      `SELECT devise FROM public.centres_frais WHERE id = $1 FOR UPDATE`,
-      [cfId]
-    );
-    if (cf.rowCount === 0) {
-      await client.query("ROLLBACK").catch(() => {});
-      throw new HttpError(404, "NOT_FOUND", "Centre de frais introuvable");
-    }
-
-    const openRes = await client.query(
-      `SELECT ${RATE_COLS} FROM public.production_cost_center_rates
-        WHERE cf_id = $1 AND date_fin IS NULL
-        ORDER BY date_effet DESC LIMIT 1`,
-      [cfId]
-    );
-    const openRow = openRes.rows[0];
-    const openRate: CostCenterRate | null = openRow
-      ? {
-          id: String(openRow.id),
-          taux_horaire: toNumber(openRow.taux_horaire) ?? 0,
-          devise: String(openRow.devise),
-          date_effet: String(openRow.date_effet),
-          date_fin: null,
-        }
-      : null;
-
-    assertRateSupersedes(openRate, input.date_effet);
-
-    const inserted = await client.query<{ id: string }>(
-      `INSERT INTO public.production_cost_center_rates
-         (cf_id, taux_horaire, devise, date_effet, source, commentaire, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7)
-       RETURNING id::text AS id`,
-      [
-        cfId,
-        input.taux_horaire,
-        input.devise ?? cf.rows[0].devise ?? "EUR",
-        input.date_effet,
-        input.source.trim(),
-        input.commentaire ?? null,
-        audit.user_id,
-      ]
-    );
-
-    if (openRate) {
-      await client.query(
-        `UPDATE public.production_cost_center_rates
-            SET date_fin = ($2::date - INTERVAL '1 day')::date,
-                superseded_at = now(),
-                superseded_by = $3
-          WHERE id = $1`,
-        [openRate.id, input.date_effet, inserted.rows[0].id]
-      );
-    }
-
-    await insertAudit(client, audit, "methodes.centre_frais.tarif.create", "cost_center_rate", inserted.rows[0].id, {
+    const { id, previousId } = await appendCostCenterRateTx(client, {
+      centerId: cfId, amount: input.taux_horaire, currency: input.devise, from: input.date_effet,
+      source: input.source, comment: input.commentaire, actor: audit.user_id,
+    }, "methodes");
+    await insertAudit(client, audit, "methodes.centre_frais.tarif.create", "cost_center_rate", id, {
       cf_id: cfId,
       taux_horaire: input.taux_horaire,
       date_effet: input.date_effet,
       source: input.source,
-      remplace: openRate?.id ?? null,
+      remplace: previousId,
     });
     await client.query("COMMIT");
   } catch (error) {

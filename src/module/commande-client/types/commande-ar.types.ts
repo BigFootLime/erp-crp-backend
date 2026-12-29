@@ -26,6 +26,7 @@ export type CommandeArDraft = {
   is_obsolete: boolean;
   reused_draft: boolean;
   recipient_suggestions: CommandeArRecipientSuggestion[];
+  delivery_mode?: "ISOLATED" | "TEST_ACCOUNT" | "CUSTOMER";
 };
 
 export type CommandeArVersionsResult = {

@@ -1,22 +1,30 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CentralTask } from '../types/planning-central.types';
 import { materialDelays, type MaterialSignals } from '../domain/material-delay';
+import { readPlanningCoverageTx, type SnapshotCoverage } from './planning-coverage.repository';
 import { hydratePlanningSupply } from './planning-supply-state';
 
 const { loadMaterial, loadAvailability } = vi.hoisted(() => ({
   loadMaterial: vi.fn(),
   loadAvailability: vi.fn(),
 }));
-vi.mock('../../production/repository/of-material.repository', () => ({ readMaterialTx: loadMaterial }));
+vi.mock('../../production/repository/of-material.repository', () => ({
+  readMaterialCoverageTx: loadMaterial,
+  async *readMaterialCoverageByOrderTx(tx: unknown, ids: number[]) {
+    for (const id of ids) yield await loadMaterial(tx, id);
+  },
+}));
 vi.mock('../../production/repository/material-reservation-availability.repository', () => ({
   readMaterialReservationAvailabilityTx: loadAvailability,
 }));
+
+vi.mock('../../production/repository/of-dossier.repository', () => ({ materialWorkflowEnabled: async () => true }));
 
 const now = '2026-12-15T08:00:00.000Z';
 const due = '2027-01-22';
 const slot = { start: '2027-01-13T06:30:00.000Z', end: '2027-01-13T07:15:00.000Z' };
 
-async function inspect(executionStatus: string, received = 0, transferred = 0, phaseStatus = 'TODO') {
+async function inspect(executionStatus: string, received = 0, transferred = 0, phaseStatus = 'TODO', projection?: SnapshotCoverage) {
   const task = {
     id: 'op:cut', ofId: 50, operationId: 'cut', phase: 10, source: 'OPERATION', view: 'cutting',
     commitment: phaseStatus === 'DONE' ? 'DONE' : 'COMMITTED', committed: { ...slot }, readiness: 'READY',
@@ -36,16 +44,32 @@ async function inspect(executionStatus: string, received = 0, transferred = 0, p
   loadAvailability.mockResolvedValue(new Map([['bar', { usable: transferred, reservations: new Map(), blockers: [] }]]));
   const signals: MaterialSignals = new Map();
   const tx = { query: vi.fn(async () => ({ rows: [] })) };
-  await hydratePlanningSupply(tx as never, [task], signals);
+  await hydratePlanningSupply(tx as never, [task], signals, projection);
   expect(tx.query).toHaveBeenCalledTimes(1);
   expect(task.committed).toEqual(slot);
   expect(task.version).not.toBe('v1');
-  return { task, signals, impact: materialDelays([task], signals).get(task.id) };
+  return { tx, task, signals, impact: materialDelays([task], signals).get(task.id) };
 }
 
 describe('PLA-07 et PLA-19 · lecture des pièces et des engagements conservés', () => {
   beforeEach(() => { vi.clearAllMocks(); vi.useFakeTimers(); vi.setSystemTime(new Date(now)); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it('réutilise les quantités d’un instantané, puis relit la matière à la simulation suivante', async () => {
+    const projection: SnapshotCoverage = { now, byOrder: new Map() };
+    const { task, tx } = await inspect('EN_COURS', 0, 0, 'TODO', projection);
+    const first = await readPlanningCoverageTx(tx as never, [task], now, projection);
+    expect(first.demands).toHaveLength(1);
+    expect(first.demands[0].coverage).toMatchObject({ ofId: 50, sourceRef: 'bar', usableReserved: 0 });
+    expect(loadMaterial).toHaveBeenCalledTimes(1);
+    expect(loadAvailability).toHaveBeenCalledTimes(1);
+    const next: SnapshotCoverage = { now, byOrder: new Map() };
+    const { task: second } = await inspect('EN_COURS', 102, 102, 'TODO', next);
+    const updated = await readPlanningCoverageTx(tx as never, [second], now, next);
+    expect(updated.demands[0].coverage?.usableReserved).toBe(102);
+    expect(loadMaterial).toHaveBeenCalledTimes(2);
+    expect(loadAvailability).toHaveBeenCalledTimes(2);
+  });
 
   it.each(['TERMINE', 'CLOTURE', 'ANNULE'])('ne propose pas de report sur un OF %s dont une phase reste à faire', async status => {
     const { task, signals } = await inspect(status);

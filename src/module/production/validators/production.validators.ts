@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WORKSTATION_TYPES } from "../domain/workstation-defaults";
 
 const uuid = z.string().guid();
 
@@ -223,8 +224,17 @@ export const listPostesQuerySchema = z.object({
 
 export type ListPostesQueryDTO = z.infer<typeof listPostesQuerySchema>;
 
+export const workstationAssignmentSchema = z.object({
+  type:z.enum(WORKSTATION_TYPES),
+  expected_updated_at:z.string().min(1).max(64).nullable(),
+  expected_poste_id:z.string().uuid().nullable(),
+}).strict();
+
+export type WorkstationAssignment = z.infer<typeof workstationAssignmentSchema>;
+
 export const createPosteSchema = z.object({
   body: z.object({
+    workstation_assignment:workstationAssignmentSchema.optional(),
     code: z.string().trim().min(1).max(50),
     label: z.string().trim().min(1).max(200),
     machine_id: uuid.optional().nullable(),
@@ -239,6 +249,7 @@ export type CreatePosteBodyDTO = z.infer<typeof createPosteSchema>["body"];
 
 export const updatePosteSchema = z.object({
   body: z.object({
+    workstation_assignment:workstationAssignmentSchema.optional(),
     code: z.string().trim().min(1).max(50).optional(),
     label: z.string().trim().min(1).max(200).optional(),
     machine_id: uuid.optional().nullable(),

@@ -13,7 +13,18 @@ export type IndustrialArticle = {
   targetStock: string;
   technicalIssues: string[];
 };
-export type IndustrialBom = { parent: string; child: string; factor: string };
+export type IndustrialBom = {
+  parent: string;
+  child: string;
+  /** Units per component, or linear units per physical blank when cutting. */
+  factor: string;
+  cutting?: {
+    piecesPerBlank: number;
+    planned: number | null;
+    usable: number | null;
+    coefficient: string;
+  };
+};
 export type IndustrialDemand = {
   id: string;
   article: string;

@@ -9,7 +9,7 @@ par l'ERP.
 | Périmètre | Proposition | Format après activation |
 | --- | ---: | --- |
 | Affaires de livraison | 24000 | `AFF-LIV-26-24000` |
-| Bons de livraison | 15000 | `BL-26-15000` |
+| Bons de livraison | 15000 | `BL-26-015000` |
 
 Le compteur numérique ne repart jamais à zéro en janvier. L'année affichée est
 calculée dans le fuseau Europe/Paris : une affaire créée après le changement
@@ -24,8 +24,22 @@ après MFA SuperAdmin :
 - `activateCutoverFinanceSharedSeriesTx` pour la série fiscale commune.
 
 Une activation refuse une baisse, une réinitialisation ou une seconde
-configuration active. Tant que l'activation n'a pas eu lieu, les générateurs
-conservent exactement les anciens formats et compteurs.
+configuration active. Pour les BL, elle vérifie également le dernier numéro
+réservé sur la séquence courante et les suffixes des BL déjà présents. Le
+changement de série et la création d’un BL se coordonnent sur la même ligne.
+
+## Numéros des nouveaux documents logistiques
+
+Un BL porte le préfixe `BL`, l’année de création à Paris sur deux chiffres,
+puis au moins six chiffres. Par exemple, `BL-26-000042` est suivi de
+`BL-27-000043` si la création suivante a lieu en janvier. Une réception suit
+la même règle avec son propre compteur, par exemple `RF-26-000042`.
+La référence externe du fournisseur est conservée séparément. Avant
+activation, ces documents utilisent toujours les séquences PostgreSQL déjà
+en service. L’affichage de l’année ne déclenche aucune bascule. Un numéro
+fourni par `nextval` reste consommé après annulation de la transaction.
+Les BL historiques à huit chiffres et les numéros à cinq chiffres après
+l’année restent recherchables sans réécriture des archives.
 
 ## Finance
 

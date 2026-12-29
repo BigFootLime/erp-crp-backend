@@ -13,6 +13,26 @@ type ScannedSource = { type: 'STOCK_LOT' | 'STOCK_MATERIAL_BAR'; id: string; cod
 const unavailable = () => new HttpError(409, 'STATION_CUTTING_SOURCE_NOT_RESERVED',
   'Cette matière n’est pas réservée et utilisable pour cette découpe. Vérifiez la préparation de l’OF.');
 
+/** A typed MP number selects from the operation's own rows, just like pressing
+ * the list button. It is not a QR scan and never creates a label or a bar. */
+export function findCuttingNumber(needs: readonly CuttingScanNeed[], operationId: string, input: string) {
+  const number = input.trim().toUpperCase();
+  const code = number.startsWith("MP-") ? number : "MP-" + number;
+  const matches = new Map<string, ScannedSource>();
+  for (const need of needs) {
+    if (need.operationId !== operationId) continue;
+    for (const { lot } of need.candidates) {
+      if (lot.code === code) matches.set(lot.id, { type: 'STOCK_LOT', id: lot.id, code });
+      for (const bar of need.barInventories?.[lot.batchId]?.bars ?? []) {
+        if (bar.code === code) matches.set(bar.id, { type: 'STOCK_MATERIAL_BAR', id: bar.id, code });
+      }
+    }
+  }
+  const [entity] = matches.values();
+  if (matches.size !== 1 || !entity) throw unavailable();
+  return cuttingScanSource(needs, operationId, entity);
+}
+
 /** Identify only the requested bar's holds; a lot scan never guesses a bar. */
 export function cuttingScanSource(needs: readonly CuttingScanNeed[], operationId: string, entity: ScannedSource) {
   const scoped = needs.filter(need => need.operationId === operationId);

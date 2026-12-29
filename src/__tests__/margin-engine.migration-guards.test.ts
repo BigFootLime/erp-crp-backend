@@ -68,7 +68,7 @@ describe("margin engine migration guards", () => {
   it("calculates technical operation cost with the quote quantity applied once to unit time", () => {
     expect(repository).not.toMatch(/op\.cout_mo\s*\*\s*dl\.quantite/i);
     expect(repository).toContain("db.query<CostRow>(QUOTE_MARGIN_SOURCES_SQL");
-    expect(QUOTE_MARGIN_SOURCES_SQL).toContain("round((op.tp+op.tf_unit*dl.quantite)*op.coef*op.taux_horaire,6)::text");
+    expect(QUOTE_MARGIN_SOURCES_SQL.replace(/\s/g,"")).toContain("round((op.tp+op.tf_unit*op.qte*dl.quantite*op.coef)*op.taux_horaire,6)::text");
     expect(QUOTE_MARGIN_SOURCES_SQL).not.toMatch(/op\.cout_mo\s*\*\s*dl\.quantite|op\.taux_horaire\s*\*\s*dl\.quantite/i);
   });
 });

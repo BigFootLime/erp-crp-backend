@@ -7,6 +7,8 @@ export type ReceiptDispositionContext = {
 };
 
 export type SubcontractReceiptOrigin = {
+  receiptId: string;
+  remainingQty?: number;
   receiptLineId: string;
   lineNumber: number;
   receiptNumber: string;

@@ -3,9 +3,11 @@ import {
   formatCumpDecimal as fmt,
   parseCumpDecimal as qty,
 } from "../../stock/domain/cump-decimal";
+import { wholeBlankCountForPieces } from "../../production/domain/of-material";
 import { canonicalizeStockUnitCode } from "../../../shared/stock-unit";
 import type {
   IndustrialArticle,
+  IndustrialBom,
   IndustrialCell,
   IndustrialDemand,
   IndustrialInput,
@@ -18,6 +20,23 @@ const min = (a: bigint, b: bigint) => (a < b ? a : b);
 const max = (a: bigint, b: bigint) => (a > b ? a : b);
 const ceil = (a: bigint, b: bigint) => (a + b - 1n) / b;
 const numeric = (a: bigint) => Number(fmt(a));
+function materialDemand(launch: bigint, edge: IndustrialBom): bigint {
+  const size = qty(edge.factor)
+  const cut = edge.cutting
+  if (!cut) return ceil(launch * size, SCALE)
+  // Use the physical yield from the order first. Buying a fraction of a
+  // blank, even when it would round to an exact number of mm, cannot cover it.
+  const blanks = wholeBlankCountForPieces(Number(launch) / Number(SCALE), cut.piecesPerBlank)
+  if (blanks === null) throw new Error("Quantité de lancement ou rendement de découpe invalide.")
+  const {planned, usable} = cut
+  if (planned != null && usable != null && planned >= usable && usable > 0) {
+    return ceil(BigInt(blanks) * BigInt(planned), BigInt(usable)) * size
+  }
+  // Old loss coefficients are ratios, not a percent. Keep their precision
+  // without silently making a partial blank available to manufacturing.
+  return ceil(BigInt(blanks) * qty(cut.coefficient), SCALE) * size
+}
+
 function grossLaunch(netGood: bigint, yieldRatio: bigint, batch: bigint) {
   return ceil(netGood * 100n * SCALE, yieldRatio * batch) * batch;
 }
@@ -389,7 +408,7 @@ export function calculateIndustrialPlan(
             allocation: null,
             kind: "INTERNAL",
             dependent: true,
-            quantity: fmt(ceil(launch * qty(edge.factor), SCALE)),
+            quantity: fmt(materialDemand(launch, edge)),
             due: release,
             origins: n.origins,
             priceEur: null,

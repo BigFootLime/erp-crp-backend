@@ -87,7 +87,7 @@ describe("#475 article/stock unit contract", () => {
     const body = createArticleSchema.parse({ body: {
       traceability: { no_certificate: true, no_heat_number: true }, article_category: "matiere", article_categories: ["matiere_premiere"], family_code: "PL",
       unite: barToCut ? "u" : "mm",
-      article_matiere: { barre_a_decouper: barToCut, nuance_id: 1, etat_id: 2, largeur_mm: 57, epaisseur_mm: 1 },
+      article_matiere: { barre_a_decouper: barToCut, nuance_id: 1, etat_id: 2, largeur_mm: 57, epaisseur_mm: 1.5, ...(barToCut ? {} : { longueur_brut_mm: 650.25 }) },
     } }).body;
     const result = await repoCreateArticleTx({ query } as never, body, { user_id: 1 } as never);
     expect(result.unite).toBe(barToCut ? "mm" : "u");
@@ -106,7 +106,8 @@ describe("#475 article/stock unit contract", () => {
       if (sql.includes("FROM public.articles") && sql.includes("FOR UPDATE")) return { rows: [{
         id: ARTICLE_ID, code: "MP-PL-5754-H111-57x1", designation: "Tôle", article_type: "PURCHASED",
         article_category: "matiere", article_categories: ["matiere_premiere"], family_code: "PL",
-        row_version: 1, stock_managed: true, lot_tracking: true, barre_a_decouper: currentBar,
+        row_version: 1, stock_managed: true, lot_tracking: true,
+        article_matiere: { barre_a_decouper: currentBar, largeur_mm: 57, epaisseur_mm: 1.5, ...(currentBar ? {} : { longueur_brut_mm: 650.25 }) },
         unite: currentBar ? "mm" : "u", piece_technique_id: null,
       }] };
       if (sql.includes("FROM public.units")) return { rows: [{ id: MILLIMETRE_UNIT_ID }] };
@@ -117,7 +118,7 @@ describe("#475 article/stock unit contract", () => {
     routeDb.poolQuery.mockResolvedValue({ rows: [] });
     const patch = updateArticleSchema.parse({ body: {
       expected_row_version: 1, unite: "kg",
-      ...(nextBar === undefined ? {} : { article_matiere: { barre_a_decouper: nextBar, largeur_mm: 57, epaisseur_mm: 1 } }),
+      ...(nextBar === undefined ? {} : { article_matiere: { barre_a_decouper: nextBar, ...(nextBar ? {} : { longueur_brut_mm: 700.05 }) } }),
     } }).body;
     await repoUpdateArticle(ARTICLE_ID, patch, { user_id: 1 } as never);
     const update = routeDb.clientQuery.mock.calls.find(([sql]) => String(sql).includes("UPDATE public.articles\n"));

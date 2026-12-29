@@ -90,6 +90,22 @@ async function requireActiveMachine(tx: DbQueryer, machineId: string) {
   return machine;
 }
 
+const MACHINE_CAUSES: Record<MachineUnavailability["cause"], string> = {
+  PREVENTIVE_MAINTENANCE: "Maintenance préventive",
+  BREAKDOWN: "Panne",
+  QUALIFICATION: "Qualification",
+  RESERVATION: "Réservation",
+  WORKSHOP_CLOSURE: "Fermeture de l’atelier",
+  OPERATOR_ABSENCE: "Absence opérateur",
+  OTHER: "Autre",
+};
+
+const CURRENT_MACHINE_OPERATION = `
+  op.status <> 'DONE' AND o.statut NOT IN ('TERMINE','CLOTURE','ANNULE')
+  AND (op.revision_id IS NULL OR EXISTS (
+    SELECT 1 FROM public.of_revisions rev WHERE rev.id=op.revision_id AND rev.statut='ACTIVE'
+  ))`;
+
 const UNAVAILABILITY_SELECT = `
   SELECT
     u.id::text AS id,
@@ -155,17 +171,20 @@ export async function repoGetMachineParkContext(machineId: string): Promise<Mach
       [machineId]
     ),
     pool.query<{ planned_minutes: number }>(
-      `SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(end_ts, now() + interval '7 days') - GREATEST(start_ts, now()))) / 60), 0)::int AS planned_minutes
-         FROM public.planning_events
-        WHERE machine_id = $1::uuid AND archived_at IS NULL AND status NOT IN ('CANCELLED')
-          AND end_ts > now() AND start_ts < now() + interval '7 days'`,
+      `SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(e.end_ts, now() + interval '7 days') - GREATEST(e.start_ts, now()))) / 60), 0)::int AS planned_minutes
+         FROM public.planning_events e
+         LEFT JOIN public.of_operations op ON op.id=e.of_operation_id
+         LEFT JOIN public.ordres_fabrication o ON o.id=op.of_id
+        WHERE e.machine_id=$1::uuid AND e.archived_at IS NULL AND e.status NOT IN ('DONE','CANCELLED')
+          AND e.end_ts > now() AND e.start_ts < now() + interval '7 days'
+          AND (e.of_operation_id IS NULL OR (${CURRENT_MACHINE_OPERATION}))`,
       [machineId]
     ),
     pool.query<{ id: number; numero: string; statut: string; operation_count: number }>(
       `SELECT o.id::int AS id, o.numero, o.statut::text AS statut, count(op.id)::int AS operation_count
          FROM public.ordres_fabrication o
          JOIN public.of_operations op ON op.of_id = o.id
-        WHERE op.machine_id = $1::uuid AND o.statut NOT IN ('CLOTURE', 'ANNULE')
+        WHERE op.machine_id=$1::uuid AND ${CURRENT_MACHINE_OPERATION}
         GROUP BY o.id, o.numero, o.statut ORDER BY o.updated_at DESC LIMIT 20`,
       [machineId]
     ),
@@ -174,22 +193,22 @@ export async function repoGetMachineParkContext(machineId: string): Promise<Mach
   const now = Date.now();
   const active = unavailabilityResult.rows.find((item) => Date.parse(item.start_ts) <= now && Date.parse(item.end_ts) > now) ?? null;
   let availableNow = true;
-  let reason = "No active unavailability in the canonical planning calendar.";
+  let reason = "Aucun arrêt en cours.";
   if (machine.archived_at) {
     availableNow = false;
-    reason = "Machine archived.";
+    reason = "Machine archivée.";
   } else if (machine.status !== "ACTIVE") {
     availableNow = false;
-    reason = `Structural status: ${machine.status}.`;
+    reason = machine.status === "IN_MAINTENANCE" ? "Machine en maintenance." : "Machine hors service.";
   } else if (!machine.scheduling_enabled) {
     availableNow = false;
-    reason = "Planning disabled for this machine.";
+    reason = "Planification désactivée pour cette machine.";
   } else if (machine.is_available===false || machine.maintenance_hold) {
     availableNow=false;
     reason=machine.maintenance_hold?"Arrêt requis par une anomalie de maintenance non levée.":"Machine déclarée indisponible.";
   } else if (active) {
     availableNow = false;
-    reason = `Active unavailability: ${active.cause}.`;
+    reason = MACHINE_CAUSES[active.cause] ?? "Arrêt en cours.";
   }
 
   return {
@@ -200,7 +219,7 @@ export async function repoGetMachineParkContext(machineId: string): Promise<Mach
     maintenance_due: dueResult.rows,
     planned_minutes_next_7d: Number(loadResult.rows[0]?.planned_minutes ?? 0),
     capacity_minutes_next_7d: null,
-    capacity_reason: "Not calculated: no canonical workshop opening-hours calendar is configured.",
+    capacity_reason: "Non calculée pour cette machine.",
     linked_open_ofs: ofsResult.rows,
   };
 }
@@ -233,7 +252,7 @@ export async function createMachineUnavailabilityTx(
       params.body.cause === "PREVENTIVE_MAINTENANCE" || params.body.cause === "BREAKDOWN" ? "MAINTENANCE" : "CUSTOM",
       params.body.cause === "BREAKDOWN" ? "CRITICAL" : "NORMAL",
       params.machineId,
-      `Indisponibilité machine — ${params.body.cause}`,
+      `Indisponibilité machine — ${MACHINE_CAUSES[params.body.cause]}`,
       params.body.comment ?? null,
       params.body.start_ts,
       params.body.end_ts,
@@ -279,7 +298,12 @@ export async function repoCreateMachineUnavailability(params: CreateMachineUnava
   }
 }
 
-type ArchiveMachineUnavailabilityParams = { machineId: string; unavailabilityId: string; audit: AuditContext };
+type ArchiveMachineUnavailabilityParams = {
+  machineId: string;
+  unavailabilityId: string;
+  audit: AuditContext;
+  expected?: { start_ts: string; end_ts: string };
+};
 
 /** Cancel the canonical pair inside the caller's transaction; keep its audit history. */
 export async function archiveMachineUnavailabilityTx(
@@ -304,6 +328,27 @@ export async function repoArchiveMachineUnavailability(params: ArchiveMachineUna
     await client.query("BEGIN");
     await client.query("SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE");
     await client.query("SELECT id FROM public.machines WHERE id=$1::uuid FOR UPDATE", [params.machineId]);
+    // Publication of a calendar rule has its own audited, locked path. A
+    // single manual cancellation cannot detach an occurrence from that rule.
+    const { rows: [slot] } = await client.query<{ managed: boolean; matches: boolean }>(
+      `SELECT u.source='maintenance_schedule' OR EXISTS (
+                SELECT 1 FROM public.production_maintenance_schedule_occurrences occ
+                WHERE occ.unavailability_id=u.id
+              ) AS managed,
+              (u.source='machine_park' AND u.maintenance_plan_id IS NULL AND e.status='PLANNED'
+                AND e.start_ts > clock_timestamp()
+                AND e.start_ts=$3::timestamptz AND e.end_ts=$4::timestamptz) AS matches
+         FROM public.production_machine_unavailability u
+         JOIN public.planning_events e ON e.id=u.planning_event_id AND e.machine_id=u.machine_id
+        WHERE u.id=$1::uuid AND u.machine_id=$2::uuid AND u.archived_at IS NULL AND e.archived_at IS NULL
+        FOR UPDATE OF u,e`,
+      [params.unavailabilityId, params.machineId, params.expected?.start_ts ?? null, params.expected?.end_ts ?? null]
+    );
+    if (!slot) throw new HttpError(404, "MACHINE_UNAVAILABILITY_NOT_FOUND", "Cette indisponibilité est introuvable.");
+    if (slot.managed) throw new HttpError(409, "MACHINE_SCHEDULE_MANAGED", "Modifiez la règle d’entretien dans le planning.");
+    if (params.expected && !slot.matches) {
+      throw new HttpError(409, "MACHINE_SLOT_CHANGED", "Le créneau a changé ou a déjà commencé. Vérifiez le planning de la machine.");
+    }
     await archiveMachineUnavailabilityTx(client, params);
     await client.query("COMMIT");
     return true;

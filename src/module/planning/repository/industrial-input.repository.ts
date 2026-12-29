@@ -100,12 +100,25 @@ async function catalog(db: Db, seed: string[]) {
         factor: string | null;
         definition: string;
         type: string;
+        cutting: IndustrialBom["cutting"] | null;
       }>(
         `
     SELECT p.piece_technique_version_id::text AS version,p.article_id::text AS child,p.id::text AS definition,p.type_achat AS type,
-     CASE WHEN p.longueur_mm IS NOT NULL OR p.quantite_brut_mm IS NOT NULL THEN
-       CASE WHEN upper(a.unite)='MM' THEN (COALESCE(p.longueur_mm,p.quantite_brut_mm)*COALESCE(NULLIF(p.coefficient_chute,0),1))::text END
-     ELSE p.quantite::text END AS factor FROM public.pieces_techniques_achats p LEFT JOIN public.articles a ON a.id=p.article_id
+     CASE WHEN p.type_achat='MATIERE'
+       AND ((COALESCE(p.longueur_mm,p.quantite_brut_mm)>0 AND upper(btrim(a.unite)) IN ('MM','M'))
+         OR (upper(btrim(a.unite))='U' AND p.quantite_pieces>0))
+       THEN jsonb_build_object('piecesPerBlank',COALESCE(p.quantite_pieces,1),
+          'planned',p.planned_blank_count,'usable',p.usable_blank_count,
+          'coefficient',COALESCE(NULLIF(p.coefficient_chute,0),1)::text)
+     END AS cutting,
+     -- A U blank has a size of one unit, even on historical rows carrying a
+     -- length. Without an explicit yield, preserve the per-piece quantity.
+     CASE WHEN p.type_achat='MATIERE' AND upper(btrim(a.unite))='U' AND p.quantite_pieces>0 THEN '1'
+       WHEN p.type_achat='MATIERE' AND upper(btrim(a.unite)) IN ('MM','M') AND COALESCE(p.longueur_mm,p.quantite_brut_mm) IS NOT NULL THEN
+          trim_scale(COALESCE(p.longueur_mm,p.quantite_brut_mm)*CASE WHEN upper(btrim(a.unite))='M' THEN 0.001 ELSE 1 END)::text
+       WHEN p.type_achat<>'MATIERE' AND COALESCE(p.longueur_mm,p.quantite_brut_mm) IS NOT NULL THEN
+          CASE WHEN upper(a.unite)='MM' THEN (COALESCE(p.longueur_mm,p.quantite_brut_mm)*COALESCE(NULLIF(p.coefficient_chute,0),1))::text END
+       ELSE p.quantite::text END AS factor FROM public.pieces_techniques_achats p LEFT JOIN public.articles a ON a.id=p.article_id
     WHERE p.piece_technique_version_id=ANY($1::uuid[]) ORDER BY p.id`,
         [versions],
       )
@@ -117,7 +130,9 @@ async function catalog(db: Db, seed: string[]) {
         ...direct,
         ...purchases.filter((e) => e.version === parent.version),
       ]) {
-        if (!edge.child || !(Number(edge.factor) > 0)) {
+        const cutting = "cutting" in edge ? edge.cutting : null;
+        if (!edge.child || !(Number(edge.factor) > 0) || (cutting &&
+          (!(cutting.piecesPerBlank > 0) || !(Number(cutting.coefficient) > 0)))) {
           const issue =
             "Recette à qualifier : " + parent.code + " / " + edge.definition;
           parent.technicalIssues.push(issue);
@@ -137,6 +152,7 @@ async function catalog(db: Db, seed: string[]) {
           parent: parent.id,
           child: edge.child,
           factor: edge.factor!,
+          ...(cutting ? { cutting } : {}),
         });
         children.add(edge.child);
       }
@@ -180,7 +196,15 @@ export async function readIndustrialInput(
   const seeds = (
     await db.query<{ id: string }>(
       `SELECT id::text FROM (
-  SELECT article_id AS id FROM public.article_client_links WHERE client_id=$1
+  -- Creating a technical piece also adds an inactive placeholder to the customer
+  -- directory. An actual demand below, or the BOM exploration, still includes it.
+  SELECT link.article_id AS id FROM public.article_client_links link
+  WHERE link.client_id=$1 AND NOT EXISTS (
+    SELECT 1 FROM public.article_technical_drafts draft
+    JOIN public.articles a ON a.id=draft.article_id AND a.row_version=draft.initial_version
+    WHERE draft.article_id=link.article_id AND a.status='EN_DEVIS' AND NOT a.is_active
+      AND NOT a.stock_managed AND NOT EXISTS(SELECT 1 FROM public.stock_levels sl WHERE sl.article_id=a.id)
+  )
   UNION SELECT l.article_id FROM public.commande_ligne l JOIN public.commande_client c ON c.id=l.commande_id WHERE c.client_id=$1 AND l.article_id IS NOT NULL
   UNION SELECT l.article_id FROM public.client_contract_lines l JOIN public.client_contracts c ON c.id=l.contract_id WHERE c.client_id=$1 AND c.status='ACTIVE'
  ) scope ORDER BY id LIMIT 501`,

@@ -29,7 +29,8 @@ export function materialSearchTerms(input: string): string[] {
     .replace(/[Ø⌀]\s*(?=\d)/g, "")
     .replace(/(\d)\s*[X×*]\s*(?=\d)/g, "$1 ")
     .replace(/(\d)\s*MM\b/g, "$1")
-    .trim().split(/\s+/).filter(Boolean);
+    .trim().split(/\s+/).filter(Boolean)
+    .map(term => /^\d{1,10}[.,]\d{1,3}$/.test(term) ? String(Number(term.replace(",", "."))) : term);
 }
 
 // A numeric term must match a whole dimension. Keep grades such as 6082 searchable as text.
@@ -41,12 +42,12 @@ export function materialSearchSql(terms: string): string {
       material_nuance.norme_fr, material_nuance.norme_en, material_nuance.norme_werkstoff, material_nuance.norme_usa,
       material_etat.code, material_etat.designation, material_sous_etat.code, material_sous_etat.designation
     )), 'ÀÂÄÁÃÅÇÈÉÊËÌÍÎÏÑÒÓÔÖÕÙÚÛÜÝŸ', 'AAAAAACEEEEIIIINOOOOOUUUUYY'), search.term) = 0
-    AND NOT COALESCE(search.term = ANY(ARRAY[
+    AND NOT COALESCE((CASE WHEN search.term ~ '^[0-9]{1,10}([.][0-9]{1,3})?$' THEN search.term::numeric END) = ANY(ARRAY[
       article_material.largeur_mm, article_material.largeur_plat_mm, article_material.epaisseur_mm,
       article_material.hauteur_mm, article_material.diametre_mm, article_material.longueur_mm,
       article_material.longueur_brut_mm, article_material.longueur_coupe_mm,
       article_material.longueur_barre_source_mm, article_material.longueur_unitaire_mm
-    ]::text[]), false)
+    ]::numeric[]), false)
   ))`;
 }
 
@@ -76,7 +77,8 @@ export async function repoGetArticleMaterialFacets(): Promise<Facets> {
     ORDER BY facet.field, facet.label, facet.value
   `);
   for (const { field, value, label } of rows) {
-    facets[field].push({ value: String(value), label: label || String(value) });
+    const canonical = field.endsWith("_mm") ? String(Number(value)) : String(value);
+    facets[field].push({ value: canonical, label: label || canonical.replace(".", ",") });
   }
   return facets;
 }

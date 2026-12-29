@@ -272,12 +272,23 @@ export async function enqueueIndustrialRun(
     return row;
   });
 }
+// The central forecast worker runs every 30 s. A snapshot taken between a
+// purchase and its forecast can switch from unknown capacity to calculated
+// capacity while the planner is reviewing it. Give one worker cycle a chance.
+// Never wait under a lock, or starve a run if changes keep arriving.
+const waitingForCapacitySql = `(
+  status='QUEUED' AND created_at > now()-interval '35 seconds'
+  AND EXISTS (SELECT 1 FROM public.app_feature_flags WHERE key='PRODUCTION_MATERIAL_WORKFLOW' AND enabled)
+  AND EXISTS (SELECT 1 FROM public.planning_forecast_state WHERE singleton AND last_error IS NULL)
+  AND EXISTS (SELECT 1 FROM public.planning_recalculation_jobs WHERE processed_at IS NULL)
+)`;
+
 export async function industrialRunById(id: string) {
   const run = (
     await pool.query(
       "SELECT " +
         columns +
-        ",result FROM public.industrial_plan_runs WHERE id=$1",
+        `,result,${waitingForCapacitySql} AS awaiting_capacity FROM public.industrial_plan_runs WHERE id=$1`,
       [id],
     )
   ).rows[0];
@@ -305,14 +316,16 @@ export async function listIndustrialRuns(clientId: string) {
     ).rows,
   };
 }
-export async function processIndustrialRun() {
+export async function processIndustrialRun({waitForForecast = false}: {waitForForecast?: boolean} = {}) {
   const token = randomUUID();
   const claim = (
     await pool.query<Run>(
       `UPDATE public.industrial_plan_runs SET status='RUNNING',claimed=$1,updated_at=now() WHERE id=(
- SELECT id FROM public.industrial_plan_runs WHERE status='QUEUED' OR (status='RUNNING' AND updated_at<now()-interval '10 minutes')
+ SELECT id FROM public.industrial_plan_runs
+ WHERE (status='QUEUED' OR (status='RUNNING' AND updated_at<now()-interval '10 minutes'))
+ AND (NOT $2::boolean OR NOT ${waitingForCapacitySql})
  ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING ${columns}`,
-      [token],
+      [token,waitForForecast],
     )
   ).rows[0];
   if (!claim) return false;
@@ -398,7 +411,7 @@ export function startIndustrialPlanMaintenance() {
     stopped = false;
   const tick = () => {
     if (active || stopped) return;
-    active = processIndustrialRun()
+    active = processIndustrialRun({waitForForecast:true})
       .catch((e: unknown) => {
         if ((e as { code?: string }).code !== "42P01")
           logger.error("industrial_queue_failed", {

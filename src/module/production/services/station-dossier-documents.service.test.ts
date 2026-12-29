@@ -33,6 +33,31 @@ beforeEach(() => {
   mocks.audit.mockResolvedValue(undefined);
 });
 
+it("ne transmet que le téléchargement interne d’une notice du poste et protège les références externes", async () => {
+  const machine = {id:"ecc280ce-83f4-4bdf-b3a0-e7259186747e", name:"Tour CN"};
+  const machineFile = {id:setting.id, machine_id:machine.id, title:"Montage", document_type:"MANUAL", revision:"2",
+    mime_type:"application/pdf", size_bytes:1234, sha256:"e".repeat(64), stored:true,
+    url:"file:///atelier/prive.doc",storage_path:"hidden/storage.pdf"};
+  const folder = { ...raw, machine, of_core:{...raw.of_core, machine_id:machine.id}, machine_documents:[machineFile] };
+  mocks.dossier.mockResolvedValue(folder);
+  const received = await svcDossier({...params, station:{...station, canReadMachineDocuments:true}});
+  expect(received.machine_documents).toMatchObject([{id:setting.id,download_path:
+    "/production/machines/"+machine.id+"/documents/"+setting.id+"/download",url:null}]);
+  expect(JSON.stringify(received.machine_documents)).not.toMatch(/hidden|file:|storage_path/);
+  const locked = await svcDossier({...params,station:{...station,canReadMachineDocuments:false}});
+  expect(locked.machine_documents).toMatchObject([{download_path:null}]);
+  for (const jwtActor of [null,{...login,id:99}]) {
+    const other = await svcDossier({...params, jwtActor,station:{...station,canReadMachineDocuments:true}});
+    expect(other.machine_documents).toMatchObject([{download_path:null,url:null}]);
+  }
+  for (const change of [{stored:false},{machine_id:plan.id},{id:"../"+plan.id},{sha256:null},{size_bytes:0},
+    {mime_type:"text/html"}]) {
+    mocks.dossier.mockResolvedValueOnce({...folder,machine_documents:[{...machineFile,...change}]});
+    expect((await svcDossier({...params,station:{...station,canReadMachineDocuments:true}})).machine_documents)
+      .toMatchObject([{download_path:null,url:null}]);
+  }
+});
+
 it("le profil Atelier seul reçoit le plan visé et une seule fiche sans information de gestion", async () => {
   const view = await svcDossier(params);
   expect(mocks.dossier).toHaveBeenCalledWith({ofId:75,operationId:"op-20",userId:8});

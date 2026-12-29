@@ -6,7 +6,10 @@ import { resumeWipOpeningTx } from "../wip-opening/wip-opening.repository";
 import { readWipOpeningCheckpointsTx } from "../wip-opening/wip-opening-read.repository";
 import type { WipOpeningInput } from "../wip-opening/wip-opening.types";
 import { bindWipMaterialOpeningTx, readWipMaterialOpeningProjectionTx, resolveWipMaterialCheckpointTx, validateWipMaterialOpeningTx } from "./wip-material-opening.repository";
-import { readMaterialTx, getOfMaterial, configureOfMaterial } from "../repository/of-material.repository";
+import { repoFetchNeighborsBatched } from '../../traceability/repository/traceability-neighbors.repository';
+import { frozenPurchasesSql } from '../repository/frozen-purchases.sql';
+import { assertLegacyMaterialWrite } from '../../stock/repository/of-material-write-guard';
+import { readMaterialTx, readMaterialCoverageByOrderTx, getOfMaterial, configureOfMaterial } from "../repository/of-material.repository";
 import { readMaterialOriginPolicyTx } from "../repository/of-material-policy.repository";
 
 const url = process.env.CERP_WIP_SERVICE_INTEGRATION_URL;
@@ -26,7 +29,7 @@ const ids = {
 };
 
 function assertDedicatedClone() {
-  if (!url) throw new Error("Dedicated WIP test database is required");
+  if (!url || process.env.DATABASE_URL !== url) throw new Error("The WIP test and service must use the same dedicated database");
   const parsed = new URL(url);
   if (!( ["localhost", "127.0.0.1"].includes(parsed.hostname) && parsed.port === "55471" && /^\/cerp_cutover_wip_service_1710_[a-z0-9_]+$/.test(parsed.pathname))) {
     throw new Error("Refusing a non-dedicated WIP database");
@@ -93,6 +96,17 @@ describePg("native WIP material service on dedicated schema", () => {
     await applyPatches();
   });
   afterAll(async () => { await db?.end(); });
+
+  it("preserves explicit empty purchases and only reads the root collection on signed snapshots", async () => {
+    const { rows } = await db.query(`SELECT o.id, ${frozenPurchasesSql('o')} AS purchases FROM (VALUES
+      (1,'{"achats":[{"id":"initial"}]}'::jsonb,'signed'),
+      (2,'{"achats":[{"id":"initial"}],"preparation_evidence":{"purchases":[]}}'::jsonb,'signed'),
+      (3,'{"achats":[{"id":"initial"}],"preparation_evidence":{"purchases":null}}'::jsonb,'signed'),
+      (4,'{"achats":[{"id":"initial"}]}'::jsonb,NULL),
+      (5,'{"achats":[],"preparation_evidence":{"purchases":[{"id":"retained"}]}}'::jsonb,'signed')
+    ) o(id,technical_snapshot,technical_snapshot_sha256) ORDER BY o.id`);
+    expect(rows.map(row => row.purchases)).toEqual([[{id:'initial'}], [], [{id:'initial'}], null, [{id:'retained'}]]);
+  });
 
   it("creates one native draft OF and immutable opening checkpoints without fake declarations, and rolls back the fixture", async () => {
     const tx = await db.connect();
@@ -189,9 +203,54 @@ describePg("native WIP material service on dedicated schema", () => {
     if (!virtual.enabled) throw new Error('Material workflow must be enabled for the isolated service fixture');
     const virtualNeed = virtual.needs.find((item) => item.key === purchase);
     expect(virtualNeed).toMatchObject({ id: null, openingConsumed: 5, consumed: 5, consumptionOrigins: ['CUTOVER_OPENING'] });
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await expect(assertLegacyMaterialWrite(client, resumed.ofId, virtualNeed!.articleId))
+        .rejects.toMatchObject({ code: 'OF_MATERIAL_COVERAGE_REQUIRED' });
+      const neighbour = await client.query('SELECT id::int FROM public.ordres_fabrication WHERE id<>$1 ORDER BY id LIMIT 1', [resumed.ofId]);
+      if (neighbour.rows.length) {
+        const idsToRead = [neighbour.rows[0].id, resumed.ofId];
+        const seen: number[] = [];
+        for await (const item of readMaterialCoverageByOrderTx(client, idsToRead)) {
+          seen.push(item.ofId);
+          const need = item.needs.find(n => n.key === purchase);
+          if (item.ofId === resumed.ofId) {
+            expect(need).toMatchObject({ openingConsumed: 5, consumed: 5, missing: 0 });
+            expect(item.originPolicy.usedOrigins).toHaveLength(1);
+          } else expect(need).toBeUndefined();
+        }
+        expect(seen).toEqual(idsToRead);
+      }
+    } finally { await client.query('ROLLBACK'); client.release(); }
     const originPolicy = await readMaterialOriginPolicyTx(db, [resumed.ofId]);
     expect(originPolicy.usedOrigins).toHaveLength(1);
 
+    const orderId = String(resumed.ofId);
+    const orderRef = { type: 'of' as const, id: orderId };
+    const lotRef = { type: 'lot' as const, id: originPolicy.usedOrigins[0] };
+    const readOpening = async (direction: 'upstream' | 'downstream', asOf: string | null = null) =>
+      (await repoFetchNeighborsBatched([direction === 'upstream' ? orderRef : lotRef], direction, {
+        asOf, lateralOn: direction === 'upstream' ? 'downstream' : 'upstream',
+      })).filter(edge => edge.relation === 'CONSUMED_BY' && edge.from.id === lotRef.id && edge.to.id === orderId);
+    const traces = await readOpening('upstream');
+    expect(traces).toHaveLength(1);
+    expect(traces[0]).toMatchObject({ proof_level: 'proven', historical_status: 'CUTOVER_OPENING', qty: 5, unit: 'kg' });
+    expect((await readOpening('downstream'))[0]?.evidence_ref).toBe(traces[0].evidence_ref);
+    expect(await readOpening('upstream', '2000-01-01T00:00:00Z')).toHaveLength(0);
+    const completedId = virtual.operations.find(op => op.phase === 10)!.id;
+    const pendingId = virtual.operations.find(op => op.phase === 20)!.id;
+    expect(virtualNeed?.openingOperationId).toBe(completedId);
+    for (const [operationId, unitsPerBlank] of [[pendingId, 1], [completedId, 2]] as const) {
+      await expect(configureOfMaterial(resumed.ofId, purchase, {
+        expectedVersion: virtual.version, idempotencyKey: randomUUID(),
+        configuration: {
+          operationId, requirements: { grade: null, condition: null, ownerClientId: null, dimensions: {}, certificates: [], manualChecks: [] },
+          supplyMode: 'PURCHASE', supplierId: null, destinationId: null, allowPartial: false,
+          debitRule: { form: 'UNIT', stockUnit: 'kg', unitsPerBlank, kerfPerBlank: 0, yieldValidated: true },
+        },
+      }, { user_id: ids.user } as never)).rejects.toMatchObject({ code: 'MATERIAL_OPENING_MISMATCH' });
+    }
     const configured = await configureOfMaterial(resumed.ofId, purchase, {
       expectedVersion: virtual.version, idempotencyKey: randomUUID(),
       configuration: {

@@ -34,7 +34,7 @@ export async function getCutoverCapabilities(access: CutoverAccess) {
     numbering: {
       affair_next: null, delivery_next: null,
       proposed_affair_next: 24000, proposed_delivery_next: 15000,
-      affair_example: "AFF-LIV-26-24000", delivery_example: "BL-26-15000",
+      affair_example: "AFF-LIV-26-24000", delivery_example: "BL-26-015000",
       financial_shared: true, financial_shared_documents: ["FACTURE", "FACTURE_ACOMPTE", "AVOIR"],
       proforma_separate: true, active: false, next_financial_number: null, next_proforma_number: null,
       continuous_across_years: true,

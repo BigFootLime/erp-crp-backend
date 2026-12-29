@@ -1,9 +1,13 @@
 import type { PoolClient } from "pg";
+import { activeOfOperationSql } from "../../production/repository/active-of-operation.sql";
+import { plannedOperationHoursSql } from "../../production/domain/planned-operation-duration";
 
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import type { CreateAuditLogBodyDTO } from "../../audit-logs/validators/audit-logs.validators";
+import { readCentralResources, type MachineCalendarBasis } from './planning-central.repository';
+import type { Interval } from '../types/planning-central.types';
 import { defaultPlanningPreferences } from "../domain/planning-intelligence";
 import { isReservedPlanningClientColor } from "../domain/planning-client-color-policy";
 import type {
@@ -85,7 +89,7 @@ async function listEvents(query: PlanningIntelligenceQueryDTO): Promise<Planning
              e.end_ts::text AS end_ts,
              e.updated_at::text AS updated_at,
              op.ended_at::text AS operation_ended_at,
-             CASE WHEN op.temps_total_planned > 0 THEN op.temps_total_planned::float8 ELSE NULL END AS planned_hours,
+             NULLIF(${plannedOperationHoursSql("ofa.quantite_lancee", "op")}, 0)::float8 AS planned_hours,
              COALESCE(e.machine_id, poste.machine_id, op.machine_id)::text AS machine_id,
              machine.code AS machine_code,
              machine.name AS machine_name,
@@ -98,6 +102,9 @@ async function listEvents(query: PlanningIntelligenceQueryDTO): Promise<Planning
         LEFT JOIN public.machines machine ON machine.id = COALESCE(e.machine_id, poste.machine_id, op.machine_id)
        WHERE e.archived_at IS NULL
          AND e.kind::text = 'OF_OPERATION'
+         AND e.status::text <> 'CANCELLED'
+         AND ${activeOfOperationSql("op")}
+         AND ofa.statut IS DISTINCT FROM 'ANNULE'
          AND (
            tstzrange(e.start_ts, e.end_ts, '[)') && tstzrange($1::timestamptz, $2::timestamptz, '[)')
            OR (op.ended_at >= $1::timestamptz AND op.ended_at < $2::timestamptz)
@@ -109,6 +116,34 @@ async function listEvents(query: PlanningIntelligenceQueryDTO): Promise<Planning
     [query.from, query.to, query.machine_id ?? null, query.workshop_zone ?? null]
   );
   return rows.map((row) => mapEvent(row as Record<string, unknown>));
+}
+
+// A shop-floor finish is a fact even when no corresponding slot was booked.
+// Resolve the actual machine first when a station changed during production.
+async function countCompletions(query: PlanningIntelligenceQueryDTO) {
+  const { rows } = await pool.query<{ count: number; latest: string | null }>(
+    `SELECT count(*)::int AS count, max(op.ended_at)::text AS latest
+       FROM public.of_operations op
+       JOIN public.ordres_fabrication ofa ON ofa.id = op.of_id
+       LEFT JOIN public.machines machine ON machine.id = COALESCE(
+         (SELECT p.machine_id FROM public.production_pointages p
+           WHERE p.operation_id = op.id AND p.machine_id IS NOT NULL AND p.status = 'DONE'
+           ORDER BY p.end_ts DESC NULLS LAST, p.id DESC LIMIT 1),
+         op.machine_id,
+         (SELECT COALESCE(e.machine_id, poste.machine_id)
+            FROM public.planning_events e LEFT JOIN public.postes poste ON poste.id = e.poste_id
+           WHERE e.of_operation_id = op.id AND e.archived_at IS NULL
+             AND e.kind = 'OF_OPERATION' AND e.status <> 'CANCELLED'
+           ORDER BY e.end_ts DESC, e.id DESC LIMIT 1)
+       )
+      WHERE op.status = 'DONE' AND ofa.statut <> 'ANNULE'
+        AND ${activeOfOperationSql("op")}
+        AND op.ended_at >= $1::timestamptz AND op.ended_at < $2::timestamptz
+        AND ($3::uuid IS NULL OR machine.id = $3::uuid)
+        AND ($4::text IS NULL OR machine.workshop_zone = $4::text)`,
+    [query.from, query.to, query.machine_id ?? null, query.workshop_zone ?? null]
+  );
+  return rows[0];
 }
 
 async function listPointages(query: PlanningIntelligenceQueryDTO): Promise<PlanningIntelligencePointageRow[]> {
@@ -210,6 +245,7 @@ async function listWip(query: PlanningIntelligenceQueryDTO): Promise<PlanningWip
           SELECT op.*
             FROM public.of_operations op
            WHERE op.of_id = ofa.id
+             AND ${activeOfOperationSql("op")}
              AND op.status::text NOT IN ('DONE', 'CANCELLED')
            ORDER BY CASE WHEN op.status::text = 'RUNNING' THEN 0 ELSE 1 END, op.phase
            LIMIT 1
@@ -257,126 +293,66 @@ type CapacityBase = {
   calendar_freshness_at: string | null;
 };
 
-async function listCapacityBase(query: PlanningIntelligenceQueryDTO): Promise<CapacityBase[]> {
-  const { rows } = await pool.query(
-    `
-      WITH calendar_state AS (
-        SELECT count(*)::int AS calendar_count,
-               max(updated_at)::text AS calendar_freshness_at,
-               (SELECT selected.timezone FROM public.programmation_calendars selected WHERE selected.active ORDER BY selected.updated_at DESC, selected.id LIMIT 1) AS timezone,
-               (SELECT selected.working_days FROM public.programmation_calendars selected WHERE selected.active ORDER BY selected.updated_at DESC, selected.id LIMIT 1) AS working_days,
-               (SELECT selected.day_start FROM public.programmation_calendars selected WHERE selected.active ORDER BY selected.updated_at DESC, selected.id LIMIT 1) AS day_start,
-               (SELECT selected.day_end FROM public.programmation_calendars selected WHERE selected.active ORDER BY selected.updated_at DESC, selected.id LIMIT 1) AS day_end,
-               (SELECT selected.id FROM public.programmation_calendars selected WHERE selected.active ORDER BY selected.updated_at DESC, selected.id LIMIT 1) AS calendar_id
-          FROM public.programmation_calendars
-         WHERE active
-      ), settings AS (
-        SELECT calendar_state.*,
-               CASE WHEN calendar_count = 1 THEN timezone ELSE $3::text END AS effective_timezone
-          FROM calendar_state
-      ), weeks AS (
-        SELECT generate_series(
-                 date_trunc('week', $1::timestamptz AT TIME ZONE settings.effective_timezone)::date,
-                 date_trunc('week', ($2::timestamptz - interval '1 microsecond') AT TIME ZONE settings.effective_timezone)::date,
-                 interval '1 week'
-               )::date AS week_start,
-               settings.*
-          FROM settings
-      ), work_slots AS (
-        SELECT week.week_start,
-               ((day.value::date + week.day_start) AT TIME ZONE week.effective_timezone) AS slot_start,
-               ((day.value::date + week.day_end) AT TIME ZONE week.effective_timezone) AS slot_end
-          FROM weeks week
-          CROSS JOIN LATERAL generate_series(week.week_start, week.week_start + 6, interval '1 day') AS day(value)
-         WHERE week.calendar_count = 1
-           AND EXTRACT(ISODOW FROM day.value)::int = ANY(week.working_days)
-           AND NOT EXISTS (
-             SELECT 1 FROM public.programmation_calendar_closures closure
-              WHERE closure.calendar_id = week.calendar_id
-                AND day.value::date BETWEEN closure.start_date AND closure.end_date
-           )
-      ), machines_scope AS (
-        SELECT machine.id, machine.code, machine.name
-          FROM public.machines machine
-         WHERE machine.archived_at IS NULL
-           AND ($4::uuid IS NULL OR machine.id = $4::uuid)
-           AND ($5::text IS NULL OR machine.workshop_zone = $5::text)
-      ), capacity_by_machine_week AS (
-        SELECT machine.id AS machine_id,
-               machine.code AS machine_code,
-               machine.name AS machine_name,
-               week.week_start,
-               week.calendar_count,
-               week.calendar_freshness_at,
-               CASE WHEN week.calendar_count = 1 THEN
-                 COALESCE(SUM(EXTRACT(EPOCH FROM (slot.slot_end - slot.slot_start)) / 60.0), 0)::float8
-               ELSE NULL END AS nominal_minutes,
-               CASE WHEN week.calendar_count = 1 THEN
-                 COALESCE(SUM((
-                   SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (
-                     LEAST(event.end_ts, slot.slot_end) - GREATEST(event.start_ts, slot.slot_start)
-                   )) / 60.0), 0)
-                     FROM public.production_machine_unavailability unavailable
-                     JOIN public.planning_events event ON event.id = unavailable.planning_event_id
-                    WHERE unavailable.machine_id = machine.id
-                      AND unavailable.archived_at IS NULL
-                      AND event.archived_at IS NULL
-                      AND event.status::text <> 'CANCELLED'
-                      AND tstzrange(event.start_ts, event.end_ts, '[)')
-                          && tstzrange(slot.slot_start, slot.slot_end, '[)')
-                 )), 0)::float8
-               ELSE 0 END AS unavailable_minutes,
-               GREATEST(
-                 week.calendar_freshness_at::timestamptz,
-                 (
-                   SELECT MAX(GREATEST(unavailable.updated_at, event.updated_at))
-                     FROM public.production_machine_unavailability unavailable
-                     JOIN public.planning_events event ON event.id = unavailable.planning_event_id
-                    WHERE unavailable.machine_id = machine.id
-                      AND unavailable.archived_at IS NULL
-                      AND event.archived_at IS NULL
-                      AND event.status::text <> 'CANCELLED'
-                      AND tstzrange(event.start_ts, event.end_ts, '[)') && tstzrange(
-                            week.week_start::timestamp AT TIME ZONE week.effective_timezone,
-                            (week.week_start + 7)::timestamp AT TIME ZONE week.effective_timezone,
-                            '[)'
-                          )
-                 )
-               )::text AS capacity_freshness_at
-          FROM weeks week
-          CROSS JOIN machines_scope machine
-          LEFT JOIN work_slots slot ON slot.week_start = week.week_start
-         GROUP BY machine.id, machine.code, machine.name, week.week_start,
-                  week.calendar_count, week.calendar_freshness_at, week.effective_timezone
-      )
-      SELECT machine.id::text AS machine_id,
-             machine.code AS machine_code,
-             machine.name AS machine_name,
-             week.week_start::text AS week_start,
-             CASE WHEN week.nominal_minutes IS NOT NULL
-                  THEN GREATEST(0, week.nominal_minutes - week.unavailable_minutes)
-                  ELSE NULL END AS available_minutes,
-             week.unavailable_minutes,
-             week.calendar_count,
-             week.capacity_freshness_at AS calendar_freshness_at
-        FROM capacity_by_machine_week week
-        JOIN machines_scope machine ON machine.id = week.machine_id
-       ORDER BY week.week_start, machine.code
-    `,
-    [query.from, query.to, query.timezone, query.machine_id ?? null, query.workshop_zone ?? null]
-  );
-  return rows.map((raw) => {
-    const row = raw as Record<string, unknown>;
-    return {
-      machine_id: String(row.machine_id),
-      machine_code: String(row.machine_code),
-      machine_name: String(row.machine_name),
-      week_start: String(row.week_start).slice(0, 10),
-      available_minutes: nullableNum(row.available_minutes),
-      unavailable_minutes: num(row.unavailable_minutes),
-      calendar_count: num(row.calendar_count),
-      calendar_freshness_at: text(row.calendar_freshness_at),
+// The report shows full civil weeks in the selected reporting zone.
+// Machines retain their own local timezone, shifts, closures and exceptions.
+const CAPACITY_WEEKS = `WITH weeks AS (
+  SELECT generate_series(
+    date_trunc('week', $1::timestamptz AT TIME ZONE $3::text)::date,
+    date_trunc('week', ($2::timestamptz - interval '1 microsecond') AT TIME ZONE $3::text)::date,
+    interval '1 week'
+  )::date AS week_start, $3::text AS timezone
+)`;
+
+type Span = { start: number; end: number };
+function spans(intervals: Interval[], week: Span): Span[] {
+  return intervals.map(interval => ({
+    start: Math.max(week.start, Date.parse(interval.start)), end: Math.min(week.end, Date.parse(interval.end)),
+  })).filter(interval => interval.end > interval.start);
+}
+function workedMinutes(intervals: Span[], { start, end }: Span) {
+  return intervals.reduce((total, span) => total + Math.max(0, Math.min(end, span.end) - Math.max(start, span.start)), 0) / 60000;
+}
+
+async function listCapacityBase(query: PlanningIntelligenceQueryDTO) {
+  const { rows } = await pool.query<{
+    machine_id: string; machine_code: string; machine_name: string; week_start: string;
+    start_ts: Date; end_ts: Date; calendar_count: number; updated_at: string | null;
+  }>(`${CAPACITY_WEEKS}
+    SELECT m.id::text AS machine_id, m.code AS machine_code, m.name AS machine_name,
+           week.week_start::text AS week_start,
+           week.week_start::timestamp AT TIME ZONE week.timezone AS start_ts,
+           (week.week_start+7)::timestamp AT TIME ZONE week.timezone AS end_ts,
+           (SELECT count(*)::int FROM public.programmation_calendars WHERE active) AS calendar_count,
+           (SELECT max(e.updated_at)::text FROM public.planning_events e
+             WHERE e.machine_id=m.id AND e.kind<>'OF_OPERATION' AND e.archived_at IS NULL
+               AND e.start_ts < (week.week_start+7)::timestamp AT TIME ZONE week.timezone
+               AND e.end_ts > week.week_start::timestamp AT TIME ZONE week.timezone) AS updated_at
+      FROM weeks week CROSS JOIN public.machines m
+     WHERE m.archived_at IS NULL AND ($4::uuid IS NULL OR m.id=$4::uuid)
+       AND ($5::text IS NULL OR m.workshop_zone=$5::text)
+     ORDER BY week.week_start,m.code`,
+    [query.from, query.to, query.timezone, query.machine_id ?? null, query.workshop_zone ?? null]);
+  const basis = new Map<string, MachineCalendarBasis>();
+  const resources = rows.length ? await readCentralResources(pool, rows[0].start_ts.toISOString(),
+    rows[rows.length-1].end_ts.toISOString(), true, basis) : [];
+  const byId = new Map(resources.map(resource => [resource.id, resource]));
+  return rows.map(row => {
+    const week = { start: row.start_ts.getTime(), end: row.end_ts.getTime() };
+    const id = 'machine:' + row.machine_id;
+    const resource = byId.get(id);
+    const calendar = basis.get(id);
+    const normal = spans(calendar?.openings ?? [], week);
+    const available = spans(resource?.capacityEnabled ? resource.availability : [], week);
+    const minutes = calendar ? workedMinutes(available, week) : null;
+    const base: CapacityBase = {
+      machine_id: row.machine_id, machine_code: row.machine_code, machine_name: row.machine_name,
+      week_start: row.week_start, calendar_count: calendar ? 1 : row.calendar_count > 1 ? row.calendar_count : 0,
+      calendar_freshness_at: row.updated_at && (!calendar?.updatedAt || Date.parse(row.updated_at)>Date.parse(calendar.updatedAt))
+        ? row.updated_at : calendar?.updatedAt ?? null,
+      available_minutes: minutes,
+      unavailable_minutes: minutes === null ? 0 : Math.max(0, workedMinutes(normal, week) - minutes),
     };
+    return { base, normal, available };
   });
 }
 
@@ -388,21 +364,7 @@ async function listCapacityPlanned(query: PlanningIntelligenceQueryDTO): Promise
 }>> {
   const { rows } = await pool.query(
     `
-      WITH calendar_state AS (
-        SELECT count(*)::int AS calendar_count,
-               (SELECT selected.timezone FROM public.programmation_calendars selected WHERE selected.active ORDER BY selected.updated_at DESC, selected.id LIMIT 1) AS timezone
-          FROM public.programmation_calendars WHERE active
-      ), settings AS (
-        SELECT CASE WHEN calendar_count = 1 THEN timezone ELSE $3::text END AS timezone FROM calendar_state
-      ), weeks AS (
-        SELECT generate_series(
-                 date_trunc('week', $1::timestamptz AT TIME ZONE settings.timezone)::date,
-                 date_trunc('week', ($2::timestamptz - interval '1 microsecond') AT TIME ZONE settings.timezone)::date,
-                 interval '1 week'
-               )::date AS week_start,
-               settings.timezone
-          FROM settings
-      )
+      ${CAPACITY_WEEKS}
       SELECT e.id::text AS event_id,
              COALESCE(e.of_id, operation.of_id)::text AS of_id,
              ofa.numero AS of_numero,
@@ -415,7 +377,7 @@ async function listCapacityPlanned(query: PlanningIntelligenceQueryDTO): Promise
              e.end_ts::text AS end_ts,
              e.updated_at::text AS updated_at,
              operation.ended_at::text AS operation_ended_at,
-             CASE WHEN operation.temps_total_planned > 0 THEN operation.temps_total_planned::float8 ELSE NULL END AS planned_hours,
+             NULLIF(${plannedOperationHoursSql("ofa.quantite_lancee", "operation")}, 0)::float8 AS planned_hours,
              machine.id::text AS machine_id,
              machine.code AS machine_code,
              machine.name AS machine_name,
@@ -440,6 +402,8 @@ async function listCapacityPlanned(query: PlanningIntelligenceQueryDTO): Promise
        WHERE e.archived_at IS NULL
          AND e.kind::text = 'OF_OPERATION'
          AND e.status::text <> 'CANCELLED'
+         AND ${activeOfOperationSql("operation")}
+         AND ofa.statut IS DISTINCT FROM 'ANNULE'
          AND ($4::uuid IS NULL OR machine.id = $4::uuid)
          AND ($5::text IS NULL OR machine.workshop_zone = $5::text)
        ORDER BY week.week_start, machine.code, e.start_ts
@@ -460,21 +424,7 @@ async function listCapacityPlanned(query: PlanningIntelligenceQueryDTO): Promise
 async function listCapacityActual(query: PlanningIntelligenceQueryDTO): Promise<Array<{ machine_id: string; week_start: string; actual_minutes: number }>> {
   const { rows } = await pool.query(
     `
-      WITH calendar_state AS (
-        SELECT count(*)::int AS calendar_count,
-               (SELECT selected.timezone FROM public.programmation_calendars selected WHERE selected.active ORDER BY selected.updated_at DESC, selected.id LIMIT 1) AS timezone
-          FROM public.programmation_calendars WHERE active
-      ), settings AS (
-        SELECT CASE WHEN calendar_count = 1 THEN timezone ELSE $3::text END AS timezone FROM calendar_state
-      ), weeks AS (
-        SELECT generate_series(
-                 date_trunc('week', $1::timestamptz AT TIME ZONE settings.timezone)::date,
-                 date_trunc('week', ($2::timestamptz - interval '1 microsecond') AT TIME ZONE settings.timezone)::date,
-                 interval '1 week'
-               )::date AS week_start,
-               settings.timezone
-          FROM settings
-      )
+      ${CAPACITY_WEEKS}
       SELECT pointage.machine_id::text AS machine_id,
              week.week_start::text AS week_start,
              SUM(GREATEST(0, EXTRACT(EPOCH FROM (
@@ -509,7 +459,7 @@ async function listCapacityActual(query: PlanningIntelligenceQueryDTO): Promise<
 }
 
 export async function repoGetPlanningIntelligenceSnapshot(query: PlanningIntelligenceQueryDTO): Promise<PlanningIntelligenceSnapshot> {
-  const [events, pointages, quantities, wip, base, planned, actual] = await Promise.all([
+  const [events, pointages, quantities, wip, base, planned, actual, completions] = await Promise.all([
     listEvents(query),
     listPointages(query),
     listQuantities(query),
@@ -517,25 +467,32 @@ export async function repoGetPlanningIntelligenceSnapshot(query: PlanningIntelli
     listCapacityBase(query),
     listCapacityPlanned(query),
     listCapacityActual(query),
+    countCompletions(query),
   ]);
-  const byKey = new Map(base.map((row) => [`${row.machine_id}:${row.week_start}`, row]));
-  const capacity: PlanningCapacityRawRow[] = base.map((row) => ({
-    ...row,
-    planned_event: null,
-    planned_minutes: 0,
-    actual_minutes: 0,
+  const byKey = new Map(base.map(row => [`${row.base.machine_id}:${row.base.week_start}`, row]));
+  const capacity: PlanningCapacityRawRow[] = base.map(row => ({
+    ...row.base, planned_event: null, planned_minutes: 0, actual_minutes: 0,
   }));
   for (const item of planned) {
-    const baseRow = byKey.get(`${item.machine_id}:${item.week_start}`);
-    if (!baseRow) continue;
-    capacity.push({ ...baseRow, planned_event: item.event, planned_minutes: item.planned_minutes, actual_minutes: 0 });
+    const row = byKey.get(`${item.machine_id}:${item.week_start}`);
+    if (!row) continue;
+    const event = { start: Date.parse(item.event.start_ts), end: Date.parse(item.event.end_ts) };
+    // A scheduled slot spanning a break does not consume the break. A collision
+    // with an unavailability must still be visible to the planner.
+    const configured = row.base.available_minutes !== null;
+    const scheduled = configured ? workedMinutes(row.normal, event) : item.planned_minutes;
+    const useful = configured ? workedMinutes(row.available, event) : item.planned_minutes;
+    capacity.push({
+      ...row.base, planned_event: item.event, planned_minutes: scheduled, actual_minutes: 0,
+      blocked_slot: configured && (scheduled === 0 || useful < scheduled),
+    });
   }
   for (const item of actual) {
-    const baseRow = byKey.get(`${item.machine_id}:${item.week_start}`);
-    if (!baseRow) continue;
-    capacity.push({ ...baseRow, planned_event: null, planned_minutes: 0, actual_minutes: item.actual_minutes });
+    const row = byKey.get(`${item.machine_id}:${item.week_start}`);
+    if (!row) continue;
+    capacity.push({ ...row.base, planned_event: null, planned_minutes: 0, actual_minutes: item.actual_minutes });
   }
-  return { events, pointages, quantities, wip, capacity };
+  return { events, pointages, quantities, wip, capacity, completions };
 }
 
 function mapPreferences(row: Record<string, unknown> | undefined): PlanningPreferences {

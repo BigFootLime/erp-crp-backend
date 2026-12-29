@@ -158,6 +158,12 @@ export async function identificationCapabilities(actor: IdentificationActor) {
   };
 }
 
+function rejectSettledBar(entity: {entity_type: IdentificationEntityType; status: string | null}) {
+  if (entity.entity_type === "STOCK_MATERIAL_BAR" && entity.status === "SOLDE") {
+    throw new HttpError(409, "BAR_LABEL_SETTLED", "Barre soldée. Consultez sa traçabilité pour retrouver le reste à étiqueter.");
+  }
+}
+
 export async function issueLabel(params: { body: IssueIdentificationLabelDTO; actor: IdentificationActor; idempotencyKey?: string }) {
   assertActor(params.actor);
   await assertCanManage(params.actor, params.body.entity_type);
@@ -166,6 +172,7 @@ export async function issueLabel(params: { body: IssueIdentificationLabelDTO; ac
     const receipt = await repoAcquireReceipt(client, { actor: params.actor, key, command_type: "LABEL_ISSUE", payload: params.body });
     if (receipt.replay) return { ...(receipt.replay as { label: ReturnType<typeof presentLabel> }), idempotent_replay: true };
     const entity = await repoFindEntity(params.body.entity_type, params.body.entity_id, client);
+    rejectSettledBar(entity);
     const forbidden = forbiddenStatusReason(entity.entity_type, entity.status, "TRACEABILITY");
     if (forbidden) throw new HttpError(409, "IDENTIFICATION_ENTITY_STATUS_FORBIDDEN", `${forbidden} : aucune nouvelle étiquette ne peut être émise.`);
     if (await repoFindActiveLabel(entity.entity_type, entity.entity_id, client)) {
@@ -200,10 +207,11 @@ export async function printLabel(params: { labelId: string; body: PrintIdentific
   const key = requireIdempotencyKey(params.idempotencyKey);
   const stored = await withIdentificationTransaction(async (client) => {
     const receipt = await repoAcquireReceipt(client, { actor: params.actor, key, command_type: "LABEL_PRINT", payload: { label_id: params.labelId, ...params.body } });
-    if (receipt.replay) return { ...(receipt.replay as { label_id: string; event_type: "PRINT" | "REPRINT"; body: PrintIdentificationLabelDTO }), idempotent_replay: true };
     const label = await repoFindLabelById(params.labelId, client, true);
     if (!label) throw new HttpError(404, "IDENTIFICATION_LABEL_NOT_FOUND", "Étiquette introuvable.");
     if (label.status !== "ACTIVE") throw new HttpError(410, "IDENTIFICATION_LABEL_INVALIDATED", "Cette étiquette n'est plus active.");
+    if (label.entity_type === "STOCK_MATERIAL_BAR") rejectSettledBar(await repoFindEntity(label.entity_type, label.entity_id, client));
+    if (receipt.replay) return { ...(receipt.replay as { label_id: string; event_type: "PRINT" | "REPRINT"; body: PrintIdentificationLabelDTO }), idempotent_replay: true };
     const eventType: "PRINT" | "REPRINT" = (await repoPrintCount(label.id, client)) === 0 ? "PRINT" : "REPRINT";
     if (eventType === "REPRINT" && !params.body.reason) throw new HttpError(422, "IDENTIFICATION_REPRINT_REASON_REQUIRED", "Le motif de réimpression est obligatoire.");
     await repoInsertPrintEvent(client, { label_id: label.id, event_type: eventType, symbology: params.body.symbology, label_profile: params.body.label_profile, reason: params.body.reason, actor: params.actor });
@@ -250,8 +258,9 @@ export async function replaceLabel(params: { labelId: string; reason: string; ac
     if (!oldLabel) throw new HttpError(404, "IDENTIFICATION_LABEL_NOT_FOUND", "Étiquette introuvable.");
     if (oldLabel.status !== "ACTIVE") throw new HttpError(409, "IDENTIFICATION_LABEL_NOT_ACTIVE", "Seule une étiquette active peut être remplacée.");
     const entity = await repoFindEntity(oldLabel.entity_type, oldLabel.entity_id, client);
+    rejectSettledBar(entity);
     await repoInvalidateLabel(client, { label: oldLabel, actor: params.actor, reason: params.reason });
-    const newLabel = await repoInsertLabel(client, { public_id: crypto.randomUUID(), entity, human_code: oldLabel.human_code, site_code: oldLabel.site_code ?? undefined, actor: params.actor });
+    const newLabel = await repoInsertLabel(client, { public_id: crypto.randomUUID(), entity, human_code: entity.display_code ?? oldLabel.human_code, site_code: oldLabel.site_code ?? undefined, actor: params.actor });
     const previous = await repoInvalidateLabel(client, { label: oldLabel, actor: params.actor, reason: params.reason, replacementId: newLabel.id });
     const response = { previous_label: presentLabel(previous), label: presentLabel(newLabel), idempotent_replay: false };
     await repoInsertAudit(client, { actor: params.actor, action: "IDENTIFICATION_LABEL_REPLACED", entity_type: oldLabel.entity_type, entity_id: oldLabel.entity_id, label_id: oldLabel.id, details: { reason: params.reason, replacement_label_id: newLabel.id, replacement_public_id: newLabel.public_id } });
@@ -335,11 +344,16 @@ export async function resolveIdentification(input: ResolveIdentificationDTO, act
     throw error;
   }
   const forbidden = forbiddenStatusReason(label.entity_type, entity.status, input.flow);
-  if (forbidden) return recordScan(input, actor, { ok: false, result_code: "FORBIDDEN_STATUS", message: `${forbidden} : l'action demandée est interdite.`, requires_online_confirmation: true, label_id: label.id, entity_type: label.entity_type, entity_id: label.entity_id });
+  if (forbidden) return recordScan(input, actor, { ok: false, result_code: "FORBIDDEN_STATUS",
+    message: entity.entity_type === "STOCK_MATERIAL_BAR" && entity.status === "SOLDE"
+      ? "Barre soldée. Consultez sa traçabilité ou scannez la nouvelle étiquette."
+      : `${forbidden} : l'action demandée est interdite.`, requires_online_confirmation: true, label_id: label.id, entity_type: label.entity_type, entity_id: label.entity_id });
   return recordScan(input, actor, {
     ok: true, result_code: "RESOLVED", message: "Identifiant vérifié. Confirmez l'action dans le module métier.",
-    requires_online_confirmation: true, target_route: entity.entity_type === "STOCK_MATERIAL_BAR" && entity.parent_entity_id ? targetRoute("STOCK_LOT", entity.parent_entity_id) : targetRoute(label.entity_type, label.entity_id),
-    label: presentLabel(label), entity: { type: entity.entity_type, id: entity.entity_id, code: entity.entity_type === "STOCK_MATERIAL_BAR" ? entity.display_code ?? buildHumanCode(entity.entity_type, entity.canonical_code) : entity.canonical_code, label: entity.label, status: entity.status },
+    requires_online_confirmation: true, target_route: entity.entity_type === "STOCK_MATERIAL_BAR" && input.flow === "TRACEABILITY"
+      ? "/traceabilite?type=material_bar&id=" + encodeURIComponent(entity.entity_id)
+      : entity.entity_type === "STOCK_MATERIAL_BAR" && entity.parent_entity_id ? targetRoute("STOCK_LOT", entity.parent_entity_id) : targetRoute(label.entity_type, label.entity_id),
+    label: presentLabel(label), entity: { type: entity.entity_type, id: entity.entity_id, code: entity.canonical_code, label: entity.label, status: entity.status },
     label_id: label.id, entity_type: label.entity_type, entity_id: label.entity_id,
   });
 }

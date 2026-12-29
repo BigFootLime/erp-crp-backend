@@ -168,3 +168,17 @@ with `(created_at,id)` to satisfy the selector's order; `available_at` is an
 included filter column. The measured EXPLAIN estimated cost fell from about
 183,000 to 5.91, and test readiness returned to healthy without dropping any
 business or audit evidence. This is not a production migration.
+
+## Stock atelier et imputation du mouvement · version candidate du 29 décembre 2026
+
+Le patch commun `20261229_tool_movement_context.sql` ne dépend d’aucune table d’offres ou de tarifs. Effectuer le précontrôle et la vérification associés. Le registre de stock existant reste la source des quantités. Le contexte enregistre le lien exact au mouvement, l’auteur, la confirmation, l’affaire et la machine choisies. Pour un prélèvement sur réservation, il conserve l’OF et l’affaire correspondante. Aucun rattachement historique n’est déduit. Le rôle applicatif ne peut ni modifier ni supprimer une imputation.
+
+- Le disponible correspond au stock physique diminué des réservations encore ouvertes. Recalcul après verrouillage de la référence. Une référence fabricant ambiguë doit être choisie dans la liste.
+- Les recherches de destination et le journal utilisent les droits de la session sur les modules concernés. Une référence d’affaire remplacée reste consultable dans le journal historique.
+- Une réponse perdue se reprend avec le contenu et la clé de la première tentative. Pour les sorties et les retours, la clé est unique par compte et peut être fournie dans le corps avec confirmation par l’en-tête. Le journal permet de vérifier le mouvement pendant la reprise.
+- L’extension de prix réels reste propre à Test. Sur une base sans cette extension, ouvrir les commandes fournisseurs pour préparer l’achat. Ne pas installer les scripts réservés à Test en production.
+- Un brouillon créé depuis une offre outillage n’augmente jamais le stock. La demande `tool_replenishment` est réservée à un compte habilité aux achats et à l’outillage. Un article consommable associé à l’outil est repris dans la transaction et son unité vérifiée. Le lien doit exister avant la commande pour déclencher l’entrée outillage à réception. Sans article associé, le brouillon libre reste à compléter. Aucune conversion boîte / unité n’est implicite.
+- Enregistrer un bon de commande CERP dans Réceptions. Réserver la saisie directe au bon hors commande. Les deux parcours partagent un contrôle sur fournisseur, outil et référence du bon sans différence de casse ou d’espaces de bord. Une livraison fractionnée dans Réceptions conserve ses propres règles. Le journal indique le numéro du bon et le nombre d’outils entrés.
+- Si la livraison a déjà été entrée hors commande, vérifier le journal et le dossier fournisseur avec le magasinier et le service achats. Ne pas changer le numéro du bon pour forcer la réception.
+
+Les tests intégrés `tool-movements.postgres.test.ts` nécessitent la pile fictive SOL-05. Les préparations Chromium sont activées séparément par `CERP_E2E_TOOLS_FIXTURE`, `CERP_E2E_TOOLS_PURCHASE_FIXTURE` et `CERP_E2E_TOOLS_ORDER_FIXTURE`. Ne pas réutiliser les données de l’essai précédent. Les preuves relient un mouvement à la fois, sans reporter un coût d’achat théorique sur l’affaire.

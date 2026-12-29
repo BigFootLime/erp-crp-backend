@@ -170,9 +170,9 @@ describe("/api/v1/planning", () => {
   });
 
   it("GET /api/v1/planning/execution-intelligence exposes a source-backed empty state", async () => {
-    for (let index = 0; index < 7; index += 1) {
-      mocks.poolQuery.mockResolvedValueOnce({ rows: [] });
-    }
+    mocks.poolQuery.mockImplementation(async (sql: string) => ({
+      rows: sql.includes("max(op.ended_at)") ? [{count: 0, latest: null}] : [],
+    }));
     const res = await request(app)
       .get("/api/v1/planning/execution-intelligence")
       .set("Authorization", "Bearer fake")
@@ -201,7 +201,8 @@ describe("/api/v1/planning", () => {
       conflicts: [],
     });
     expect(res.body.metadata.sources).toContain("public.production_pointages");
-    expect(mocks.poolQuery).toHaveBeenCalledTimes(7);
+    expect(mocks.poolQuery).toHaveBeenCalledTimes(8);
+    expect(mocks.poolQuery.mock.calls.filter(([sql]) => sql.includes("max(op.ended_at)"))).toHaveLength(1);
   });
 
   it("GET /api/v1/planning/preferences returns non-business defaults when no row exists", async () => {

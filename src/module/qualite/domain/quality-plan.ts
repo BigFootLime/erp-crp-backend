@@ -88,22 +88,33 @@ export type QualityCharacteristicSpec = {
   trigger: QualityTrigger;
 };
 
+// Le plan fournit des écarts signés avec une cote nominale et des bornes
+// absolues sinon. On additionne les décimales en base 10 avant de revenir au
+// type des mesures. Un epsilon accepterait aussi des mesures hors tolérance.
+function decimalParts(value: number) {
+  const [mantissa, exponent = "0"] = value.toString().split("e");
+  const [integer, fraction = ""] = mantissa.split(".");
+  return { digits: BigInt(integer + fraction), power: Number(exponent) - fraction.length };
+}
+
+function limit(nominal: number | null, offset: number | null): number | null {
+  if (offset == null) return null;
+  if (nominal == null || !Number.isFinite(Number(nominal)) || !Number.isFinite(Number(offset))) return Number(offset);
+  const a = decimalParts(Number(nominal));
+  const b = decimalParts(Number(offset));
+  const power = Math.min(a.power, b.power);
+  const digits = a.digits * 10n ** BigInt(a.power - power) + b.digits * 10n ** BigInt(b.power - power);
+  return Number(`${digits}e${power}`);
+}
+
 export function resolveCharacteristicBounds(spec: {
   nominal: number | null;
   tolerance_min: number | null;
   tolerance_max: number | null;
 }): { min: number | null; max: number | null } {
-  const hasNominal = spec.nominal !== null && Number.isFinite(spec.nominal);
-  const hasTolerance = spec.tolerance_min !== null || spec.tolerance_max !== null;
-  if (hasNominal && hasTolerance) {
-    return {
-      min: spec.tolerance_min === null ? null : Number(spec.nominal) + Number(spec.tolerance_min),
-      max: spec.tolerance_max === null ? null : Number(spec.nominal) + Number(spec.tolerance_max),
-    };
-  }
   return {
-    min: spec.tolerance_min === null ? null : Number(spec.tolerance_min),
-    max: spec.tolerance_max === null ? null : Number(spec.tolerance_max),
+    min: limit(spec.nominal, spec.tolerance_min),
+    max: limit(spec.nominal, spec.tolerance_max),
   };
 }
 
@@ -388,7 +399,8 @@ export function computeExecutionVerdict(params: {
 // ses autres caractéristiques obligatoires sont encore manquantes.
 export function computeExecutionQuantities(
   computation: VerdictComputation,
-  population: number
+  population: number,
+  bars?: ReadonlyArray<{ lengthMm: number }>
 ): { controlled: number; conforming: number } {
   const evaluatedUnits = new Set<number>();
   const nonconformingUnits = new Set<number>();
@@ -396,6 +408,14 @@ export function computeExecutionQuantities(
     if (evaluation.result === "PENDING") continue;
     evaluatedUnits.add(evaluation.sample_no);
     if (evaluation.result === "NOK") nonconformingUnits.add(evaluation.sample_no);
+  }
+  if (bars?.length) {
+    // Each index refers to a frozen physical bar, never to a millimetre.
+    const mm = (conforming: boolean) => bars.reduce((sum, bar, index) =>
+      evaluatedUnits.has(index + 1) && !(conforming && nonconformingUnits.has(index + 1))
+        ? sum + Math.round(bar.lengthMm * 1000) : sum, 0) / 1000;
+    if (computation.verdict === "CONFORME" && evaluatedUnits.size > 0) return { controlled: population, conforming: population };
+    return { controlled: mm(false), conforming: computation.verdict === "PARTIEL" ? mm(true) : 0 };
   }
   const sampled = Math.min(evaluatedUnits.size, population > 0 ? population : evaluatedUnits.size);
   const controlled = computation.verdict === "CONFORME" && sampled > 0 && population > 0
@@ -618,6 +638,7 @@ export type PlanSnapshotSources = {
   article: { id: string | null; code: string | null; designation: string | null };
   piece: { id: string | null; code: string | null; designation: string | null; version: string | null };
   population: number;
+  bar_samples?: readonly { id: string; code: string; lengthMm: number }[];
   sampling_algorithm: string;
   required_documents: readonly { id: string; label: string; revision: string | null }[];
 };
@@ -647,6 +668,7 @@ export function buildPlanSnapshot(sources: PlanSnapshotSources): PlanSnapshot {
     article: sources.article,
     piece: sources.piece,
     population: sources.population,
+    ...(sources.bar_samples?.length ? {bar_samples: sources.bar_samples} : {}),
     sampling_algorithm: sources.sampling_algorithm,
     required_documents: sources.required_documents.map((doc) => ({
       id: doc.id,
@@ -676,7 +698,7 @@ export function buildPlanSnapshot(sources: PlanSnapshotSources): PlanSnapshot {
         acceptance_rule: spec.acceptance_rule,
         sampling: spec.sampling,
         trigger: spec.trigger,
-        required_samples: requiredSampleCount(spec, sources.population),
+        required_samples: requiredSampleCount(spec, sources.bar_samples?.length || sources.population),
       })),
   };
 

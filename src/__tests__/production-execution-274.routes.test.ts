@@ -169,6 +169,27 @@ beforeEach(() => {
 /* Authentification et refus par défaut                                       */
 /* -------------------------------------------------------------------------- */
 
+describe("#274 suivi par OF et phase", () => {
+  it("refuse le tableau d’équipe à un lecteur de ses propres pointages avant tout accès SQL", async () => {
+    const res = await request(app).get(`${BASE}/monitor`).set("x-test-role", OPERATOR);
+    expect(res.status).toBe(403);
+    expect(mocks.poolConnect).not.toHaveBeenCalled();
+  });
+
+  it("sert le chef d’atelier sur un instantané de lecture, sans cache partagé", async () => {
+    const board = { synchronizedAt:"2026-12-28T13:00:00Z", total:0, items:[], workshops:[], stations:[],
+      counts:{RUNNING:0,BLOCKED:0,REVIEW:0,PAUSED:0,FINISHED:0} };
+    mocks.clientQuery.mockResolvedValueOnce({rows:[]}).mockResolvedValueOnce({rows:[board]}).mockResolvedValueOnce({rows:[]});
+    const res = await request(app).get(`${BASE}/monitor?q=OF-1&state=BLOCKED`).set("x-test-role",CHEF);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject(board);
+    expect(res.headers["cache-control"]).toContain("no-store");
+    expect(mocks.clientQuery).toHaveBeenNthCalledWith(1,expect.stringContaining("READ ONLY"));
+    expect(mocks.clientQuery).toHaveBeenNthCalledWith(2,expect.any(String),["OF-1",null,null,null,null,"BLOCKED",20,0]);
+    expect(mocks.clientRelease).toHaveBeenCalledOnce();
+  });
+});
+
 describe("#274 authentification et refus par défaut", () => {
   it("refuse 401 sans authentification", async () => {
     const res = await request(app).get(`${BASE}/`).set("x-test-anonymous", "1");

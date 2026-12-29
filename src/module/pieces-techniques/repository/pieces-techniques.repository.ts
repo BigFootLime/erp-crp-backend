@@ -17,6 +17,7 @@ import { classifyUploadReconciliation, withUploadTransaction } from "../../../sh
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository";
 import { syncFabricatedArticleTechnicalClientTx } from "../../stock/repository/article-commercial.repository";
 import { applicableBomScopeSql } from './bom-version-scope.sql';
+import { assertPrecutPurchaseTx } from "./precut-purchase.repository";
 import { linkPurchaseOperationTx, lockPurchasePreparationOfTx } from "./purchase-operation-link.repository";
 import type { CreateAuditLogBodyDTO } from "../../audit-logs/validators/audit-logs.validators";
 import type {
@@ -1637,6 +1638,18 @@ function purchaseAlternativeError(error: unknown) {
   return error;
 }
 
+type BlankCounts = {planned_blank_count?:number|null; usable_blank_count?:number|null; coefficient_chute?:number|null}
+function blankLossFactor(row: BlankCounts) {
+  const planned = row.planned_blank_count
+  const usable = row.usable_blank_count
+  if (planned === undefined && usable === undefined) return row.coefficient_chute ?? null
+  if (planned === null && usable === null) return row.coefficient_chute ?? null
+  if (!planned || !usable || usable > planned) {
+    throw new HttpError(422,"PURCHASE_BLANK_COUNTS","Vérifiez les deux nombres de bruts.")
+  }
+  return Number((planned / usable).toFixed(9))
+}
+
 type AchatRow = {
   alternative_article_ids: string[];
   traceability: Achat["traceability"];
@@ -1655,6 +1668,8 @@ type AchatRow = {
   quantite_brut_mm: number | null;
   longueur_mm: number | null;
   coefficient_chute: number | null;
+  planned_blank_count: number | null;
+  usable_blank_count: number | null;
   quantite_pieces: number | null;
   prix_par_quantite: number | null;
   tarif: number | null;
@@ -1689,7 +1704,7 @@ async function repoListAchats(pieceTechniqueId: string,queryer:Pick<PoolClient,"
       quantite::float8 AS quantite,
       quantite_brut_mm::float8 AS quantite_brut_mm,
       longueur_mm::float8 AS longueur_mm,
-      coefficient_chute::float8 AS coefficient_chute,
+      coefficient_chute::float8 AS coefficient_chute, planned_blank_count, usable_blank_count,
       quantite_pieces::float8 AS quantite_pieces,
       prix_par_quantite::float8 AS prix_par_quantite,
       tarif::float8 AS tarif,
@@ -1726,6 +1741,7 @@ async function repoListAchats(pieceTechniqueId: string,queryer:Pick<PoolClient,"
     quantite: Number(r.quantite),
     quantite_brut_mm: r.quantite_brut_mm === null ? null : Number(r.quantite_brut_mm),
     longueur_mm: r.longueur_mm === null ? null : Number(r.longueur_mm),
+    planned_blank_count:r.planned_blank_count, usable_blank_count:r.usable_blank_count,
     coefficient_chute: r.coefficient_chute === null ? null : Number(r.coefficient_chute),
     quantite_pieces: r.quantite_pieces === null ? null : Number(r.quantite_pieces),
     prix_par_quantite: r.prix_par_quantite === null ? null : Number(r.prix_par_quantite),
@@ -2374,11 +2390,11 @@ async function insertAchats(
           total_achat_ttc,
           designation,
           designation_2,
-          designation_3, forfait_ht, minimum_facturation_ht, type_achat, article_id, alternative_article_ids
+          designation_3, forfait_ht, minimum_facturation_ht, type_achat, article_id, alternative_article_ids, planned_blank_count, usable_blank_count
         )
         VALUES (
           $1::uuid,$2,$3::uuid,$4,$5::uuid,$6,$7,$8,
-          $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27::uuid,$28::uuid[]
+          $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27::uuid,$28::uuid[],$29,$30
         )
         RETURNING
           id::text AS id,
@@ -2393,7 +2409,7 @@ async function insertAchats(
           quantite::float8 AS quantite,
           quantite_brut_mm::float8 AS quantite_brut_mm,
           longueur_mm::float8 AS longueur_mm,
-          coefficient_chute::float8 AS coefficient_chute,
+          coefficient_chute::float8 AS coefficient_chute, planned_blank_count, usable_blank_count,
           quantite_pieces::float8 AS quantite_pieces,
           prix_par_quantite::float8 AS prix_par_quantite,
           tarif::float8 AS tarif,
@@ -2420,7 +2436,7 @@ async function insertAchats(
         a.quantite,
         a.quantite_brut_mm ?? null,
         a.longueur_mm ?? null,
-        a.coefficient_chute ?? null,
+        blankLossFactor(a),
         a.quantite_pieces ?? null,
         a.prix_par_quantite ?? null,
         a.tarif ?? null,
@@ -2437,7 +2453,7 @@ async function insertAchats(
         a.minimum_facturation_ht ?? null,
         a.type_achat ?? 'DIVERS',
         a.article_id ?? null,
-        a.alternative_article_ids ?? [],
+        a.alternative_article_ids ?? [], a.planned_blank_count ?? null, a.usable_blank_count ?? null,
       ]
     );
     const r = res.rows[0];
@@ -2456,7 +2472,8 @@ async function insertAchats(
       quantite: Number(r.quantite),
       quantite_brut_mm: r.quantite_brut_mm === null ? null : Number(r.quantite_brut_mm),
       longueur_mm: r.longueur_mm === null ? null : Number(r.longueur_mm),
-      coefficient_chute: r.coefficient_chute === null ? null : Number(r.coefficient_chute),
+      planned_blank_count:r.planned_blank_count, usable_blank_count:r.usable_blank_count,
+    coefficient_chute: r.coefficient_chute === null ? null : Number(r.coefficient_chute),
       quantite_pieces: r.quantite_pieces === null ? null : Number(r.quantite_pieces),
       prix_par_quantite: r.prix_par_quantite === null ? null : Number(r.prix_par_quantite),
       tarif: r.tarif === null ? null : Number(r.tarif),
@@ -2836,7 +2853,7 @@ export async function repoDuplicatePieceTechnique(id: string, userId: number | n
           quantite::float8 AS quantite,
           quantite_brut_mm::float8 AS quantite_brut_mm,
           longueur_mm::float8 AS longueur_mm,
-          coefficient_chute::float8 AS coefficient_chute,
+          coefficient_chute::float8 AS coefficient_chute, planned_blank_count, usable_blank_count,
           quantite_pieces::float8 AS quantite_pieces,
           prix_par_quantite::float8 AS prix_par_quantite,
           tarif::float8 AS tarif,
@@ -3015,11 +3032,11 @@ export async function repoDuplicatePieceTechnique(id: string, userId: number | n
               total_achat_ttc,
               designation,
               designation_2,
-              designation_3, forfait_ht, minimum_facturation_ht, type_achat, article_id, alternative_article_ids
+              designation_3, forfait_ht, minimum_facturation_ht, type_achat, article_id, alternative_article_ids, planned_blank_count, usable_blank_count
             )
             VALUES (
               $1::uuid,$2,$3::uuid,$4,$5::uuid,$6,$7,$8,
-              $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27::uuid,$28::uuid[]
+              $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27::uuid,$28::uuid[],$29,$30
             )
           `,
           [
@@ -3033,7 +3050,7 @@ export async function repoDuplicatePieceTechnique(id: string, userId: number | n
             a.quantite,
             a.quantite_brut_mm ?? null,
             a.longueur_mm ?? null,
-            a.coefficient_chute ?? null,
+            blankLossFactor(a),
             a.quantite_pieces ?? null,
             a.prix_par_quantite ?? null,
             a.tarif ?? null,
@@ -3050,7 +3067,7 @@ export async function repoDuplicatePieceTechnique(id: string, userId: number | n
             a.minimum_facturation_ht ?? null,
             a.type_achat ?? 'DIVERS',
             a.article_id ?? null,
-            a.alternative_article_ids ?? [],
+            a.alternative_article_ids ?? [], a.planned_blank_count ?? null, a.usable_blank_count ?? null,
           ]
         );
       }
@@ -3612,9 +3629,27 @@ export async function repoAddAchat(
   const client=await db.connect();
   try {
   await client.query("BEGIN");
+    const saved = await addAchatTx(client, pieceTechniqueId, body, audit);
+    await client.query("COMMIT");
+    return saved;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw purchaseAlternativeError(error);
+  } finally {
+    client.release();
+  }
+}
+
+/** Même écriture de nomenclature depuis une ligne d’achat ou une opération, dans la transaction appelante. */
+export async function addAchatTx(
+  client: PoolClient,
+  pieceTechniqueId: string,
+  body: AddAchatBodyDTO & { total_achat_ht: number; total_achat_ttc: number },
+  audit?: AuditContext
+): Promise<Achat | null> {
   const exists = await client.query<{ ok: number }>("SELECT 1::int AS ok FROM pieces_techniques WHERE id = $1::uuid", [pieceTechniqueId]);
-  if (!exists.rows[0]?.ok) {await client.query("ROLLBACK");return null;}
-  const preparationOf = body.preparation_of && body.gamme_operation_id
+  if (!exists.rows[0]?.ok) return null;
+  const preparationOf = body.preparation_of && (body.gamme_operation_id || body.precut_operation_id)
     ? await lockPurchasePreparationOfTx(client, pieceTechniqueId, body.preparation_of)
     : undefined;
 
@@ -3624,6 +3659,8 @@ export async function repoAddAchat(
     const count=Number((await client.query(`SELECT count(*) AS count FROM public.pieces_techniques_achats WHERE piece_technique_id=$1::uuid AND piece_technique_version_id IS NOT DISTINCT FROM $2::uuid AND type_achat='MATIERE'`,[pieceTechniqueId,body.piece_technique_version_id??null])).rows[0].count);
     if(count>=2)throw new HttpError(422,'MATERIAL_LIMIT_REACHED','Deux matières premières au maximum par dossier de pièce.');
   }
+  if (body.precut_operation_id && (!audit || !preparationOf)) throw new HttpError(422,"PURCHASE_PRECUT_CONTEXT","Sélectionnez l’OF à préparer.");
+  const precut = body.precut_operation_id && preparationOf ? await assertPrecutPurchaseTx(client,preparationOf,body) : null;
   if (body.gamme_operation_id && (!["TRAITEMENT", "MATIERE", "SOUS_TRAITANCE"].includes(body.type_achat)
     || !body.article_id || !body.piece_technique_version_id || !audit)) {
     throw new HttpError(422, "PS_OPERATION_CONTEXT", "Sélectionnez l’article et la version de pièce avant de rattacher une opération.");
@@ -3668,11 +3705,11 @@ export async function repoAddAchat(
         designation_3,
         type_achat,
         article_id,
-        piece_technique_version_id, forfait_ht, minimum_facturation_ht, alternative_article_ids
+        piece_technique_version_id, forfait_ht, minimum_facturation_ht, alternative_article_ids, planned_blank_count, usable_blank_count
       )
       VALUES (
         $1::uuid,$2,$3::uuid,$4,$5::uuid,$6,$7,$8,
-        $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::uuid,$26::uuid,$27,$28,$29::uuid[]
+        $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::uuid,$26::uuid,$27,$28,$29::uuid[],$30,$31
       )
       RETURNING
         id::text AS id,
@@ -3688,7 +3725,7 @@ export async function repoAddAchat(
         quantite::float8 AS quantite,
         quantite_brut_mm::float8 AS quantite_brut_mm,
         longueur_mm::float8 AS longueur_mm,
-        coefficient_chute::float8 AS coefficient_chute,
+        coefficient_chute::float8 AS coefficient_chute, planned_blank_count, usable_blank_count,
         quantite_pieces::float8 AS quantite_pieces,
         prix_par_quantite::float8 AS prix_par_quantite,
         tarif::float8 AS tarif,
@@ -3716,7 +3753,7 @@ export async function repoAddAchat(
       body.quantite,
       body.quantite_brut_mm ?? null,
       body.longueur_mm ?? null,
-      body.coefficient_chute ?? null,
+      blankLossFactor(body),
       body.quantite_pieces ?? null,
       body.prix_par_quantite ?? null,
       body.tarif ?? null,
@@ -3734,7 +3771,7 @@ export async function repoAddAchat(
       body.piece_technique_version_id ?? null,
       body.forfait_ht ?? null,
       body.minimum_facturation_ht ?? null,
-      body.alternative_article_ids ?? [],
+      body.alternative_article_ids ?? [], body.planned_blank_count ?? null, body.usable_blank_count ?? null,
     ]
   );
 
@@ -3755,6 +3792,7 @@ export async function repoAddAchat(
     quantite: Number(r.quantite),
     quantite_brut_mm: r.quantite_brut_mm === null ? null : Number(r.quantite_brut_mm),
     longueur_mm: r.longueur_mm === null ? null : Number(r.longueur_mm),
+    planned_blank_count:r.planned_blank_count, usable_blank_count:r.usable_blank_count,
     coefficient_chute: r.coefficient_chute === null ? null : Number(r.coefficient_chute),
     quantite_pieces: r.quantite_pieces === null ? null : Number(r.quantite_pieces),
     prix_par_quantite: r.prix_par_quantite === null ? null : Number(r.prix_par_quantite),
@@ -3771,14 +3809,18 @@ export async function repoAddAchat(
     designation_2: r.designation_2,
     designation_3: r.designation_3,
   };
+  if(precut && saved?.id && audit){
+    await repoInsertAuditLog({user_id:audit.user_id,body:{event_type:"ACTION",action:"pieces-techniques.purchase.precut",
+      page_key:audit.page_key,entity_type:"pieces_techniques_achats",entity_id:saved.id,details:precut},
+      ip:audit.ip,user_agent:audit.user_agent,device_type:audit.device_type,os:audit.os,browser:audit.browser,tx:client});
+  }
   if(body.gamme_operation_id&&saved?.id&&audit){
     const binding=await linkPurchaseOperationTx(client,{pieceId:pieceTechniqueId,lineId:saved.id,operationId:body.gamme_operation_id,actorId:audit.user_id,preparationOf});
     await repoInsertAuditLog({user_id:audit.user_id,body:{event_type:'ACTION',action:'pieces-techniques.purchase.operation.link',page_key:audit.page_key,entity_type:'pieces_techniques_achats',entity_id:saved.id,details:binding},ip:audit.ip,user_agent:audit.user_agent,device_type:audit.device_type,os:audit.os,browser:audit.browser,tx:client});
     saved.gamme_operation_id=binding.operation_id;
     saved.phase=binding.phase ?? saved.phase;
   }
-  await client.query('COMMIT');return saved;
-  }catch(error){await client.query('ROLLBACK');throw purchaseAlternativeError(error);}finally{client.release();}
+  return saved;
 }
 
 export async function repoLinkExistingPurchaseOperation(pieceId:string,lineId:string,operationId:string|null,audit:AuditContext,preparation?:PurchasePreparationOf):Promise<Achat|null>{
@@ -3816,7 +3858,14 @@ export async function repoUpdateAchat(
   if (body.fournisseur_code !== undefined) sets.push(`fournisseur_code = ${push(body.fournisseur_code)}`);
   if (body.quantite_brut_mm !== undefined) sets.push(`quantite_brut_mm = ${push(body.quantite_brut_mm)}`);
   if (body.longueur_mm !== undefined) sets.push(`longueur_mm = ${push(body.longueur_mm)}`);
-  if (body.coefficient_chute !== undefined) sets.push(`coefficient_chute = ${push(body.coefficient_chute)}`);
+  if (body.planned_blank_count !== undefined || body.usable_blank_count !== undefined) {
+    sets.push(`planned_blank_count = ${push(body.planned_blank_count)}`);
+    sets.push(`usable_blank_count = ${push(body.usable_blank_count)}`);
+    sets.push(`coefficient_chute = ${push(blankLossFactor(body))}`);
+  } else if (body.coefficient_chute !== undefined) {
+    // Older clients cannot overwrite a measured yield without its two source counts.
+    sets.push(`coefficient_chute = CASE WHEN planned_blank_count IS NULL THEN ${push(body.coefficient_chute)} ELSE coefficient_chute END`);
+  }
   if (body.quantite_pieces !== undefined) sets.push(`quantite_pieces = ${push(body.quantite_pieces)}`);
   if (body.prix_par_quantite !== undefined) sets.push(`prix_par_quantite = ${push(body.prix_par_quantite)}`);
   if (body.tarif !== undefined) sets.push(`tarif = ${push(body.tarif)}`);
@@ -3859,7 +3908,7 @@ export async function repoUpdateAchat(
       quantite::float8 AS quantite,
       quantite_brut_mm::float8 AS quantite_brut_mm,
       longueur_mm::float8 AS longueur_mm,
-      coefficient_chute::float8 AS coefficient_chute,
+      coefficient_chute::float8 AS coefficient_chute, planned_blank_count, usable_blank_count,
       quantite_pieces::float8 AS quantite_pieces,
       prix_par_quantite::float8 AS prix_par_quantite,
       tarif::float8 AS tarif,
@@ -3898,6 +3947,7 @@ export async function repoUpdateAchat(
     quantite: Number(r.quantite),
     quantite_brut_mm: r.quantite_brut_mm === null ? null : Number(r.quantite_brut_mm),
     longueur_mm: r.longueur_mm === null ? null : Number(r.longueur_mm),
+    planned_blank_count:r.planned_blank_count, usable_blank_count:r.usable_blank_count,
     coefficient_chute: r.coefficient_chute === null ? null : Number(r.coefficient_chute),
     quantite_pieces: r.quantite_pieces === null ? null : Number(r.quantite_pieces),
     prix_par_quantite: r.prix_par_quantite === null ? null : Number(r.prix_par_quantite),

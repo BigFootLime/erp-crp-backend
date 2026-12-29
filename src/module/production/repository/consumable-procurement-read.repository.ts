@@ -1,3 +1,4 @@
+import { frozenPurchasesSql } from './frozen-purchases.sql';
 import type { PoolClient } from "pg";
 import pool from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
@@ -54,7 +55,7 @@ async function readPurchasePromisesTx(tx:Db,ofId:number):Promise<PromiseEvidence
 export async function readOfConsumablesTx(tx:Db,ofId:number){
   const dossier=await readOfDossierTx(tx,ofId);
   const of=(await tx.query<{version:string|null;hash:string|null;revisionId:string|null;revisionCode:string|null;purchases:FrozenPurchase[]}>(`SELECT o.piece_technique_version_id::text AS version,o.technical_snapshot_sha256 AS hash,r.id::text AS "revisionId",r.revision_code AS "revisionCode",
-    COALESCE(o.technical_snapshot->'preparation_evidence'->'purchases','[]') AS purchases FROM public.ordres_fabrication o LEFT JOIN public.of_revisions r ON r.of_id=o.id AND r.statut='ACTIVE' WHERE o.id=$1`,[ofId])).rows[0];
+    COALESCE(${frozenPurchasesSql("o")},'[]') AS purchases FROM public.ordres_fabrication o LEFT JOIN public.of_revisions r ON r.of_id=o.id AND r.statut='ACTIVE' WHERE o.id=$1`,[ofId])).rows[0];
   if(!of)throw new HttpError(404,"OF_NOT_FOUND","OF introuvable.");
   const purchases=of.purchases.filter(p=>p.type_achat==="CONSOMMABLE");
   const articleIds=[...new Set(purchases.flatMap(p=>p.article_id?[p.article_id]:[]))];

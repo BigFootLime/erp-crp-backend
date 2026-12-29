@@ -1,3 +1,5 @@
+import { frozenPurchasesSql } from '../production/repository/frozen-purchases.sql';
+import { compatibleSubcontractVersionsSql } from "./subcontract-version.sql";
 import { treatmentRequirements } from "../commande-fournisseur/domain/treatment-purchase-requirements";
 import {effectivePreparationVersionSql} from '../production/repository/effective-preparation-version.sql';
 import {preparationAudit} from '../production/repository/production-preparation.repository';
@@ -86,21 +88,22 @@ export async function readSubcontractProcurementTx(tx: Db, ofId: number, selecti
     }>(`
     SELECT o.id::int,o.numero AS number,o.quantite_lancee::float8 AS quantity,o.statut::text AS status,o.technical_snapshot_sha256 AS hash,
       ${effectivePreparationVersionSql("o")}::text AS "technicalVersion",r.id::text AS "ofRevisionId",
-      COALESCE(o.technical_snapshot->'preparation_evidence'->'purchases',
+      COALESCE(${frozenPurchasesSql("o")},
         (SELECT jsonb_agg(to_jsonb(p)) FROM public.pieces_techniques_achats p WHERE p.piece_technique_id=o.piece_technique_id AND p.piece_technique_version_id=${effectivePreparationVersionSql("o")}),'[]'::jsonb) AS purchases
     FROM public.ordres_fabrication o LEFT JOIN public.of_revisions r ON r.of_id=o.id AND r.statut='ACTIVE' WHERE o.id=$1`, [ofId])).rows[0];
     if (!of)
         throw new HttpError(404, 'OF_NOT_FOUND', 'OF introuvable.');
     const servicePurchases = of.purchases.filter(p => ['SOUS_TRAITANCE', 'TRAITEMENT'].includes(p.type_achat));
     const { rows: policies } = await tx.query<{
-        articleId: string; materialProvider: MaterialProvider; planVersionId: string | null; pieceVersionId: string;
+        articleId: string; materialProvider: MaterialProvider; planVersionId: string | null;
     }>(`SELECT d.article_id::text AS "articleId",d.material_provider AS "materialProvider",
-        d.plan_document_version_id::text AS "planVersionId",d.piece_technique_version_id::text AS "pieceVersionId"
+        d.plan_document_version_id::text AS "planVersionId"
       FROM public.article_subcontract_definition d JOIN public.articles a ON a.id=d.article_id
-      WHERE d.article_id=ANY($1::uuid[]) AND (d.plan_document_version_id IS NOT NULL OR a.code LIKE 'ST-%')`,
-      [servicePurchases.flatMap(purchase => purchase.article_id ? [purchase.article_id] : [])]);
+      WHERE d.article_id=ANY($1::uuid[]) AND d.piece_technique_version_id IN (${compatibleSubcontractVersionsSql("$2")})
+        AND (d.plan_document_version_id IS NOT NULL OR a.code LIKE 'ST-%')`,
+      [servicePurchases.flatMap(purchase => purchase.article_id ? [purchase.article_id] : []),of.technicalVersion]);
     const purchases = servicePurchases.map(purchase => {
-        const policy = policies.find(policy => policy.articleId === purchase.article_id && policy.pieceVersionId === of.technicalVersion);
+        const policy = policies.find(policy => policy.articleId === purchase.article_id);
         return policy ? { ...purchase, materialProvider: policy.materialProvider, planVersionId: policy.planVersionId } : purchase;
     });
     const operations = (await tx.query<{
@@ -135,6 +138,8 @@ export async function readSubcontractProcurementTx(tx: Db, ofId: number, selecti
         price: number | null;
         currency: string;
         delay: number | null;
+        leadBasis: "CALENDAR"|"WORKING";
+        delaySource: "ARTICLE"|"CATALOGUE"|null;
         reference: string | null;
         forfait: number | null;
         minimumInvoice: number | null;
@@ -143,10 +148,14 @@ export async function readSubcontractProcurementTx(tx: Db, ofId: number, selecti
     }>(`
     SELECT c.id::text,c.article_id::text AS "articleId",c.fournisseur_id::text AS "supplierId",COALESCE(f.nom,f.raison_sociale) AS "supplierName",
       (profile.preferred_catalogue_id IS NOT DISTINCT FROM c.id) AS preferred,
-      c.unite AS unit,c.prix_unitaire::float8 AS price,c.devise AS currency,c.delai_jours AS delay,c.reference_fournisseur AS reference,
+      c.unite AS unit,c.prix_unitaire::float8 AS price,c.devise AS currency,COALESCE(c.delai_jours,sd.lead_time_days) AS delay,
+      CASE WHEN c.delai_jours IS NULL AND sd.lead_time_basis='CALENDAR' THEN 'CALENDAR' ELSE 'WORKING' END AS "leadBasis",
+      CASE WHEN c.delai_jours IS NOT NULL THEN 'CATALOGUE' WHEN sd.lead_time_days IS NOT NULL THEN 'ARTICLE' END AS "delaySource",
+      c.reference_fournisseur AS reference,
       c.forfait_ht::float8 AS forfait,c.minimum_facturation_ht::float8 AS "minimumInvoice",c.moq::float8 AS "minimumQuantity",c.exigence_qualite AS "qualityRequirement"
     FROM public.fournisseur_catalogue c JOIN public.fournisseurs f ON f.id=c.fournisseur_id
     LEFT JOIN public.article_procurement_profile profile ON profile.article_id=c.article_id
+    LEFT JOIN public.article_subcontract_definition sd ON sd.article_id=c.article_id
     WHERE c.article_id=ANY($1::uuid[]) AND c.actif AND f.actif IS NOT FALSE AND COALESCE(f.status,'') NOT IN ('archive','inactif')
       AND(c.valid_from IS NULL OR c.valid_from<=current_date) AND(c.valid_to IS NULL OR c.valid_to>=current_date) ORDER BY 4,c.id`, [purchases.flatMap(p => p.article_id ? [p.article_id] : [])])).rows;
     const drafts = (await tx.query<{
@@ -267,7 +276,7 @@ export async function prepareSubcontractProcurement(ofId: number, body: Subcontr
         }
         const commands = await createMaterialDraftsTx(tx, body.rows.map(row => ({ type: 'SOUS_TRAITANCE' as const, needId: null, ofId, sourceRef: purchase.id, articleId: purchase.article_id!, designation: `${purchase.designation ?? purchase.nom ?? operation.label} · ${row.originId ? serviceOrigins.find(o => o.id === row.originId)!.label : supplierMaterial ? 'Matière fournie par le sous-traitant' : 'Sans MP directe'}`,
             supplierId: offer.supplierId, currency: offer.currency, destinationId: body.destinationId, unit: offer.unit, quantity: row.quantity, assigned: 0, price: offer.price, due: body.due, delay: offer.delay, catalogueId: offer.id, supplierReference: offer.reference, requirements: policy.requirements, documentRequirements: policy.documents, operation: operation.label,
-            subcontract: { operationId: operation.id, materialOriginId: row.originId, snapshot: { purchase, operation, ...policy.snapshot, unit: offer.unit, origin: row.originId, quantity: row.quantity, reason: body.reason, technicalHash: current.of.hash, predecessors: current.predecessorState.find(s => s.operationId === operation.id) } } })), audit);
+            subcontract: { operationId: operation.id, materialOriginId: row.originId, snapshot: { purchase, operation, ...policy.snapshot, leadBasis:offer.leadBasis, delaySource:offer.delaySource, unit: offer.unit, origin: row.originId, quantity: row.quantity, reason: body.reason, technicalHash: current.of.hash, predecessors: current.predecessorState.find(s => s.operationId === operation.id) } } })), audit);
         const procurement = await readSubcontractProcurementTx(tx, ofId, { purchaseId: body.purchaseId, operationId: body.operationId,
             catalogueId: body.catalogueId, destinationId: body.destinationId, due: body.due });
         await savePurchasePreparationsTx(tx, procurement.purchasePreparations, 'PRESTATION', ofId, procurement.version, audit);

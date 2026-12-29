@@ -1,3 +1,4 @@
+import { operationInspection } from "../controllers/operation-inspection.controller";
 import { Router } from "express";
 import {readCutting,debitCutting,scanCutting,executeCutting} from '../controllers/station-cutting.controller';
 
@@ -106,6 +107,7 @@ router.post(
   syncOfflineStation
 );
 
+router.get("/dossier/:ofId/:operationId/inspection", requireStationSession, requireStationCapability("read_dossier"), operationInspection(true));
 router.get(
   "/dossier/:ofId/:operationId",
   requireStationSession,

@@ -131,6 +131,7 @@ export async function repoSaveProgrammingTask(
     expected_task_updated_at?: string;
     assignee_id: number;
     estimated_hours: number;
+    study_hours?: number;
     status: "TODO" | "DONE";
     progress_percent?: number;
     program_reference?: string;
@@ -163,10 +164,11 @@ export async function repoSaveProgrammingTask(
         status: string;
         assignee_id: number;
         estimated_hours: string;
+        study_hours: string | null;
         program_reference: string | null;
         progress_percent: number;
       }>(
-        `SELECT id::text,updated_at::text,status,assignee_id,estimated_hours,program_reference,
+        `SELECT id::text,updated_at::text,status,assignee_id,estimated_hours,study_hours,program_reference,
           COALESCE((to_jsonb(piece_version_programming_tasks)->>'progress_percent')::int,CASE WHEN status='DONE' THEN 100 ELSE 0 END) AS progress_percent FROM public.piece_version_programming_tasks
          WHERE piece_technique_version_id=$1::uuid AND
            (CASE WHEN $3::boolean THEN of_id=$2::bigint WHEN $4::uuid IS NOT NULL THEN id=$4::uuid AND of_id IS NULL ELSE of_id IS NULL END) FOR UPDATE`,
@@ -179,10 +181,23 @@ export async function repoSaveProgrammingTask(
         "CONCURRENT_MODIFICATION",
         "La tâche a changé. Actualisez-la.",
       );
+    // The planning engine consumes estimated_hours once. A study duration
+    // describes part of that total and must survive legacy progress updates.
+    const previousStudy = task?.study_hours == null ? null : Number(task.study_hours);
+    const study = input.study_hours ?? previousStudy;
+    if (!Number.isFinite(input.estimated_hours) || input.estimated_hours < 0.0005 ||
+        (study !== null && (!Number.isFinite(study) || study < 0 || study > input.estimated_hours))) {
+      throw new HttpError(422, 'PROGRAMMING_DURATION_INVALID',
+        "Vérifiez les durées. Le temps d’étude doit être compris dans la charge totale prévue.");
+    }
+    const definitionChanged = task && (input.assignee_id !== task.assignee_id ||
+      input.estimated_hours !== Number(task.estimated_hours) || study !== previousStudy);
     const progress=programmingProgress(input.status,input.progress_percent,task?.progress_percent??0);
-    if(task?.status==='DONE' && input.progress_percent!==undefined)throw new HttpError(409,'PROGRAMMING_ALREADY_COMPLETED','Ce programme est déjà réalisé. Son avancement reste à 100 %.');
-    const progressOnly=Boolean(task && input.progress_percent!==undefined && !input.decisions &&
-      input.assignee_id===task.assignee_id && input.estimated_hours===Number(task.estimated_hours));
+    if (task?.status === 'DONE' && (input.progress_percent !== undefined || definitionChanged ||
+        (input.program_reference !== undefined && task.program_reference !== input.program_reference))) {
+      throw new HttpError(409, 'PROGRAMMING_ALREADY_COMPLETED', 'Ce programme est déjà réalisé. Son avancement reste à 100 %.');
+    }
+    const progressOnly=Boolean(task && input.progress_percent!==undefined && !input.decisions && !definitionChanged);
     if (lateProgramming) {
       assertExecutionEvidenceMutable(of, input.expected_updated_at);
       const started = (await tx.query<{started:boolean}>(`SELECT EXISTS(SELECT 1 FROM public.of_operations op
@@ -197,14 +212,19 @@ export async function repoSaveProgrammingTask(
       (choice?.mode !== 'TASK' || !task ||
         task.status === "DONE" ||
         (input.status !== "DONE" && !progressOnly) ||
-        input.assignee_id !== task.assignee_id ||
-        input.estimated_hours !== Number(task.estimated_hours))
+        definitionChanged)
     )
       throw new HttpError(
         409,
         "PROGRAMMING_DEFINITION_FROZEN",
         "La définition est figée. Seule la réalisation de la tâche prévue peut être enregistrée.",
       );
+    if (!of.technical_snapshot_sha256 && task && !progressOnly) {
+      const referenced = (await tx.query<{used:boolean}>(`SELECT EXISTS(SELECT 1 FROM public.ordres_fabrication
+        WHERE technical_snapshot_sha256 IS NOT NULL AND technical_snapshot->'preparation_decisions'->'programming'->>'task_id'=$1) AS used`, [task.id])).rows[0]?.used;
+      if (referenced && (task.status === 'DONE' || input.status !== 'DONE' || definitionChanged))
+        throw new HttpError(409, 'PROGRAMMING_DEFINITION_FROZEN', 'Cette programmation est déjà prévue dans un dossier validé. Seule sa réalisation peut être enregistrée.');
+    }
     const user = (
       await tx.query(
         `SELECT u.id FROM public.users u WHERE u.id=$1 AND ${PROGRAMMING_ASSIGNEE_PREDICATE_SQL}`,
@@ -219,9 +239,9 @@ export async function repoSaveProgrammingTask(
       );
     const saved = (
       await tx.query<{ id: string }>(
-        `INSERT INTO public.piece_version_programming_tasks(piece_technique_version_id,assignee_id,estimated_hours,status,program_reference,completed_at,completed_by,updated_by,of_id,progress_percent)
-      VALUES($1::uuid,$2,$3,$4,$5,CASE WHEN $4='DONE' THEN now() END,CASE WHEN $4='DONE' THEN $6::integer END,$6,$7,$8)
-      ON CONFLICT ${ownTask ? '(of_id) WHERE of_id IS NOT NULL' : '(piece_technique_version_id) WHERE of_id IS NULL'} DO UPDATE SET assignee_id=excluded.assignee_id,estimated_hours=excluded.estimated_hours,status=excluded.status,
+        `INSERT INTO public.piece_version_programming_tasks(piece_technique_version_id,assignee_id,estimated_hours,status,program_reference,completed_at,completed_by,updated_by,of_id,progress_percent,study_hours)
+      VALUES($1::uuid,$2,$3,$4,$5,CASE WHEN $4='DONE' THEN now() END,CASE WHEN $4='DONE' THEN $6::integer END,$6,$7,$8,$9)
+      ON CONFLICT ${ownTask ? '(of_id) WHERE of_id IS NOT NULL' : '(piece_technique_version_id) WHERE of_id IS NULL'} DO UPDATE SET assignee_id=excluded.assignee_id,estimated_hours=excluded.estimated_hours,study_hours=excluded.study_hours,status=excluded.status,
        program_reference=excluded.program_reference,progress_percent=excluded.progress_percent,completed_at=excluded.completed_at,completed_by=excluded.completed_by,updated_by=excluded.updated_by,updated_at=now() RETURNING id::text`,
         [
           of.version_id,
@@ -232,6 +252,7 @@ export async function repoSaveProgrammingTask(
           audit.user_id,
           ownTask ? id : null,
           progress,
+          study,
         ],
       )
     ).rows[0];
@@ -268,12 +289,6 @@ export async function repoSaveProgrammingTask(
         of.version_id,
         audit,
       );
-    if (!of.technical_snapshot_sha256 && task) {
-      const referenced = (await tx.query<{used:boolean}>(`SELECT EXISTS(SELECT 1 FROM public.ordres_fabrication
-        WHERE technical_snapshot_sha256 IS NOT NULL AND technical_snapshot->'preparation_decisions'->'programming'->>'task_id'=$1) AS used`, [task.id])).rows[0]?.used;
-      if (referenced && (task.status === 'DONE' || (input.status !== 'DONE' && !progressOnly) || input.assignee_id !== task.assignee_id || input.estimated_hours !== Number(task.estimated_hours)))
-        throw new HttpError(409, 'PROGRAMMING_DEFINITION_FROZEN', 'Cette programmation est déjà prévue dans un dossier validé. Seule sa réalisation peut être enregistrée.');
-    }
     }
     if (ownTask) {
       await tx.query(`UPDATE public.ordres_fabrication SET
@@ -286,7 +301,7 @@ export async function repoSaveProgrammingTask(
       audit,
       id,
       "production.preparation.programming.save",
-      { task_id: saved.id, ...input },
+      { task_id: saved.id, ...input, study_hours: study },
     );
     return persistPreparationEvaluation(tx, id);
   });

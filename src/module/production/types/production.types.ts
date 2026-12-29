@@ -1,3 +1,4 @@
+import type { TimeOrigin } from "../../gammes/domain/operation-time-origin";
 import type {
   MachineStatusDTO,
   MachineTypeDTO,
@@ -143,6 +144,8 @@ export type OfOperation = {
   type_operation?: string | null;
   consignes?: string | null;
   numero_programme?: string | null;
+  origine_temps?: TimeOrigin;
+  programmes_complementaires?: string[];
   programme_ponctuel?: string | null;
   plan_reference?: string | null;
   indice_externe?: string | null;
@@ -165,6 +168,8 @@ export type OfOperation = {
   temps_total_planned: number;
   planned_duration_minutes: number;
   temps_total_real: number;
+  /** Closed segments before per-segment minute rounding. Display only. */
+  observed_operator_seconds?: number | null;
   status: OfOperationStatusDTO;
   started_at: string | null;
   ended_at: string | null;

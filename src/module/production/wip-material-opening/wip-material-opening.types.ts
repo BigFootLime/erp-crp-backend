@@ -80,6 +80,7 @@ export type WipMaterialOpeningProjection = {
   consumed: number;
   origin: "CUTOVER_OPENING";
   checkpointId: string;
+  completed?: Array<{ operationId: string; phase: number; sourceId: string | null; articleId: string; unit: string; ownerClientId: string | null }>;
 };
 
 export type WipMaterialOpeningWriter = {

@@ -39,7 +39,7 @@ export async function previewMaterialBarCompensationTx(tx: Db, originalId: strin
   let sourceBatchId = original.batchId;
   if (original.type === 'TRANSFER') {
     const destinations = (await tx.query<{ batchId: string }>(`SELECT stock_batch_id::text AS "batchId" FROM public.stock_movements
-      WHERE doc_type='STOCK_TRANSFER_INTERNAL' AND doc_id=$1::uuid AND movement_type='IN' AND status='POSTED'`, [original.id])).rows;
+      WHERE doc_type='STOCK_TRANSFER_INTERNAL' AND doc_id::text=$1::text AND movement_type='IN' AND status='POSTED'`, [original.id])).rows;
     if (destinations.length !== 1 || !destinations[0].batchId) changed('Le transfert d’origine est incomplet.');
     sourceBatchId = destinations[0].batchId;
   }

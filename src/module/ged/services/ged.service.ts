@@ -32,6 +32,7 @@ import { GED_FOLDER_PARENTS } from "../domain/ged-business-folders";
 import {
   assertDistinctApprover,
   assertGedCapability,
+  roleHasGedCapability,
   assertVersionTransition,
   type GedVersionStatus,
 } from "../domain/ged-policy";
@@ -720,7 +721,7 @@ export async function releaseQuarantine(actor: GedActor, sessionId: string): Pro
       if (metadata.kind === "new_document") {
         const duplicate = await repoFindDocumentByBlobHash(tx, sha256);
         if (duplicate && !allowsDuplicatePlan) {
-          throw new HttpError(409, "GED_FILE_DUPLICATE", `Ce fichier existe déjà sous le code ${duplicate.code}.`);
+          throw new HttpError(409, "GED_FILE_DUPLICATE", "Ce fichier existe déjà dans la GED. Vérifiez le dépôt d’origine.");
         }
       }
       const written = await writeBlobFromPath(releaseFile, sha256);
@@ -848,6 +849,29 @@ export async function deleteQuarantine(actor: GedActor, sessionId: string): Prom
   await repoClearQuarantineKey(sessionId);
 }
 
+/**
+ * The scan session was committed before the upload transaction. Rollback
+ * on a duplicate must not leave the uploader's clean copy in the admin queue.
+ * Only finalize a scan we own, never one rescanned or handled elsewhere.
+ */
+async function discardCleanDuplicate(actor: GedActor, scan: DeferredScan, sha256: string) {
+  if (scan.verdict.status !== "clean") return;
+  const discarded = await withGedTransaction(async tx => {
+    const row = await repoGetQuarantineSessionForUpdate(tx, scan.sessionId);
+    if (!row || row.status !== "QUARANTINE" || row.quarantine_status !== "quarantined" ||
+        row.document_id || row.quarantine_key !== scan.quarantineKey || row.sha256 !== sha256 ||
+        row.created_by?.id !== actor.id || row.scan_status !== "pending" || row.scan_attempts !== 0) return false;
+    await recordCleanScan(tx, actor, scan, null, null);
+    await repoMarkQuarantineDeleted(tx, scan.sessionId, "GED_FILE_DUPLICATE");
+    await repoLogAccess(tx, {
+      document_id: null, version_id: null, event_type: "QUARANTINE_DELETED", actor_id: actor.id,
+      details: { session_id: scan.sessionId, reason_code:"GED_FILE_DUPLICATE" },
+    });
+    return true;
+  });
+  if (discarded) await cleanupPublishedQuarantine(scan);
+}
+
 export type UploadDocumentInput = {
   class_key: string;
   title: string;
@@ -916,12 +940,21 @@ export async function uploadDocument(
       const written = await writeBlobFromPath(publicationFile, expectedSha256);
       promotionCompleted = true;
 
-      const duplicate = await repoFindDocumentByBlobHash(tx, written.sha256);
+      // Never reveal a reference from another business parent. A same-OF
+      // shortcut requires a validated parent, read authorisation and the
+      // exact, currently applicable version for this evidence type.
+      const duplicate = await repoFindDocumentByBlobHash(tx, written.sha256,
+        canonicalLink?.entityType === "ORDRE_FABRICATION" && input.link?.link_role &&
+        roleHasGedCapability(actor.role, "read") ? {
+          ofId: canonicalLink.entityId, classKey: documentClass.class_key, role: input.link.link_role,
+        } : undefined);
       if (duplicate && !allowsDuplicatePlan) {
+        const version = duplicate.same_of_version;
         throw new HttpError(
-          409,
-          "GED_FILE_DUPLICATE",
-          `Ce fichier est déjà présent dans la GED sous le code ${duplicate.code}.`
+          409, "GED_FILE_DUPLICATE",
+          version ? "Ce fichier est déjà rattaché à cet OF. Ouvrez-le pour le vérifier."
+            : "Ce fichier existe déjà dans la GED. Vérifiez le document et son rattachement ou choisissez un autre fichier.",
+          version ? {document_id:duplicate.document_id, version_id:version} : undefined,
         );
       }
 
@@ -994,6 +1027,9 @@ export async function uploadDocument(
         publicationFiles
       );
     } else {
+      if (deferredScan && err instanceof HttpError && err.code === "GED_FILE_DUPLICATE") {
+        await discardCleanDuplicate(actor, deferredScan, expectedSha256);
+      }
       // A rollback-uncertain error deliberately preserves the blob. All other
       // transaction failures already ran the confirmed-rollback hook.
       throw err;

@@ -1,3 +1,5 @@
+import { authorizePosteAssignment, posteOperationTypes } from "../controllers/production.controller";
+import { operationInspection, operationFiles } from "../controllers/operation-inspection.controller";
 import { previewOfLaunchQuantity, previewMaterialCutPlan, updateOfLaunchQuantity, updateMaterialCutPlan } from '../controllers/of-launch-quantity.controller';
 import { ofAssemblyUsage } from "../controllers/of-assembly-usage.controller";
 import {productionWorkbenchConfig} from '../controllers/production-workbench.controller';
@@ -245,9 +247,10 @@ router.delete("/machines/:id", requireMachineCapability("archive"), archiveMachi
 
 // Postes
 router.get("/postes", listPostes);
+router.get("/postes/operation-types", posteOperationTypes);
 router.get("/postes/:id", getPoste);
-router.post("/postes", createPoste);
-router.patch("/postes/:id", updatePoste);
+router.post("/postes", authorizePosteAssignment, createPoste);
+router.patch("/postes/:id", authorizePosteAssignment, updatePoste);
 router.delete("/postes/:id", requireAdmin, archivePoste);
 
 // OF — lectures au JWT (consommées par planning/commandes/affaires),
@@ -317,6 +320,8 @@ router.post('/ofs/:id/workbench/inspection-template',requireOfCapability('edit_p
 router.post('/ofs/:id/workbench/operation-programming',requireOfCapability('edit_prelaunch'),prepareOperationProgramming);
 router.post('/ofs/:id/workbench/reopen-before-planning',requireOfCapability('edit_prelaunch'),reopenPreplanDossier);
 router.post('/ofs/:id/workbench/manual-poste',requireOfCapability('edit_prelaunch'),assignPreparationPoste);
+router.get('/ofs/:ofId/operations/:operationId/documents',requireOfCapability('read'),operationFiles);
+router.get('/ofs/:ofId/operations/:operationId/inspection',requireOfCapability('read'),operationInspection(false));
 router.get('/ofs/:id/workbench/self-inspection/:sheetId',requireOfCapability('read'),downloadSelfInspection);
 router.post("/ofs/generate/preview", requireOfCapability("generate"), previewOfGeneration);
 router.post("/ofs/generate", requireOfCapability("generate"), generateOfs);

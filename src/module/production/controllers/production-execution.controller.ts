@@ -17,6 +17,7 @@ import {
   incidentExecutionSchema,
   listActivityCategoriesQuerySchema,
   listExecutionsQuerySchema,
+  workshopMonitorQuerySchema,
   operatorBoardQuerySchema,
   pauseExecutionSchema,
   rejectExecutionSchema,
@@ -42,6 +43,7 @@ import {
   svcGetExecution,
   svcListActivityCategories,
   svcListExecutions,
+  svcWorkshopMonitor,
   svcOperatorBoard,
   svcPauseExecution,
   svcPreviewFinishOperation,
@@ -106,6 +108,12 @@ export const listActivityCategories = asyncHandler(async (req, res) => {
 
 export const capabilities = asyncHandler(async (req, res) => {
   res.json(await svcCapabilities(requireActor(req)));
+});
+
+export const workshopMonitor = asyncHandler(async (req, res) => {
+  const query = workshopMonitorQuerySchema.parse(req.query);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json(await svcWorkshopMonitor(requireActor(req), query));
 });
 
 export const listExecutions = asyncHandler(async (req, res) => {

@@ -1,3 +1,5 @@
+import { PLANNED_OPERATION_HOURS_SQL } from "../domain/planned-operation-duration";
+import { MACHINING_OPERATION_TYPES } from "../domain/machining-group";
 import { WORKSHOP_INSTRUCTION_JOINS } from "./workshop-instructions.sql";
 import { planningOwner } from "./machining-series.sql";
 import { resumablePauseSql } from "./execution-pause.sql";
@@ -23,6 +25,7 @@ import type { PoolClient } from "pg";
 
 import { EMPTY_CUT_CANDIDATE_SQL } from "./empty-cut.sql";
 import pool from "../../../config/database";
+import type { TabletAssignmentDTO } from "../validators/station.validators";
 import { HttpError } from "../../../utils/httpError";
 import { stationOfDocumentsSql } from "./station-dossier-documents.sql";
 import { frozenStationPlansSql } from "./station-plan.sql";
@@ -197,13 +200,14 @@ export async function repoListStationAudit(params: {
 /* -------------------------------------------------------------------------- */
 
 const DEVICE_COLUMNS = `
-  d.id, d.public_code, d.label, d.site, d.workshop_zone, d.assignment_mode,
+  d.id, d.public_code, d.label, d.site, d.workshop_zone, d.operator_home, d.assignment_mode,
   d.machine_id, d.status, d.auto_lock_seconds, d.session_max_seconds,
   d.last_seen_at, d.last_seen_app_version, d.enrolled_at, d.revoked_at,
   d.revoke_reason, d.created_at, d.updated_at
 `;
 
 export type DeviceRow = DeviceState & {
+  operator_home?: "WORKSHOP" | "CUTTING" | null;
   label: string;
   site: string | null;
   workshop_zone: string | null;
@@ -222,6 +226,7 @@ function mapDevice(r: Record<string, unknown>): DeviceRow {
     label: r.label as string,
     site: (r.site as string | null) ?? null,
     workshop_zone: (r.workshop_zone as string | null) ?? null,
+    operator_home: r.operator_home==="WORKSHOP" || r.operator_home==="CUTTING" ? r.operator_home : null,
     assignment_mode: r.assignment_mode as DeviceAssignmentMode,
     machine_id: (r.machine_id as string | null) ?? null,
     status: r.status as DeviceStatus,
@@ -267,6 +272,7 @@ export async function repoFindDeviceById(id: string, tx?: DbQueryer): Promise<De
 }
 
 export async function repoListDevices(params: {
+  device_id?: string;
   status?: string;
   workshop_zone?: string;
   q?: string;
@@ -274,6 +280,10 @@ export async function repoListDevices(params: {
 }): Promise<DeviceRow[]> {
   const where: string[] = [];
   const values: unknown[] = [];
+  if (params.device_id) {
+    values.push(params.device_id);
+    where.push(`d.id = $${values.length}::uuid`);
+  }
   if (params.status) {
     values.push(params.status);
     where.push(`d.status = $${values.length}`);
@@ -381,48 +391,53 @@ export async function repoEnrollDevice(params: {
  * The Directory UUID is the local primary key: no client-selected mapping,
  * no secret and no rebinding table are needed.
  */
+async function ensureDirectoryTabletTx(client:PoolClient, params:{directoryTabletDeviceId:string;actorUserId:number}):Promise<DeviceRow> {
+  const publicCode = `T${params.directoryTabletDeviceId.replace(/-/g, "").slice(0, 31).toUpperCase()}`;
+  const created = await client.query<{ id: string }>(
+    `INSERT INTO public.production_devices
+       (id,public_code,label,assignment_mode,status,enrolled_by,created_by,updated_by)
+     VALUES ($1::uuid,$2,$3,'MOBILE','ACTIVE',$4,$4,$4)
+     ON CONFLICT (id) DO NOTHING
+     RETURNING id`,
+    [params.directoryTabletDeviceId, publicCode, `Tablette partagée ${publicCode.slice(-6)}`, params.actorUserId]
+  );
+  const existing = await client.query<{ id: string; status: DeviceStatus; public_code: string }>(
+    "SELECT id,status,public_code FROM public.production_devices WHERE id=$1::uuid FOR UPDATE",
+    [params.directoryTabletDeviceId]
+  );
+  if (!existing.rows.length) throw new HttpError(503, "STATION_DEVICE_UNAVAILABLE", "Le registre des tablettes est indisponible.");
+  if (existing.rows[0]!.public_code !== publicCode) {
+    throw new HttpError(409, "STATION_DEVICE_MAPPING_CONFLICT", "Cette tablette est liée à un poste local différent.");
+  }
+  if (existing.rows[0]!.status !== "ACTIVE") {
+    throw new HttpError(403, "STATION_DEVICE_UNAVAILABLE", "Cette tablette n'est plus autorisée.");
+  }
+  if (created.rows.length) {
+    await repoStationAudit(
+      {
+        event_type: "DEVICE_ENROLLED",
+        device_id: params.directoryTabletDeviceId,
+        user_id: params.actorUserId,
+        detail: { source: "DIRECTORY_TABLET", public_code: publicCode, assignment_mode: "MOBILE" },
+      },
+      client
+    );
+  }
+  const device = await repoFindDeviceById(params.directoryTabletDeviceId, client);
+  if (!device) throw new HttpError(503, "STATION_DEVICE_UNAVAILABLE", "Le registre des tablettes est indisponible.");
+  if (device.status !== "ACTIVE") throw new HttpError(403, "STATION_DEVICE_UNAVAILABLE", "Cette tablette n'est plus autorisée.");
+  return device;
+}
+
 export async function repoEnsureDirectoryTabletDevice(params: {
   directoryTabletDeviceId: string;
   actorUserId: number;
 }): Promise<DeviceRow> {
-  const publicCode = `T${params.directoryTabletDeviceId.replace(/-/g, "").slice(0, 31).toUpperCase()}`;
   let client: PoolClient | null = null;
   try {
     client = await pool.connect();
     await client.query("BEGIN");
-    const created = await client.query<{ id: string }>(
-      `INSERT INTO public.production_devices
-         (id,public_code,label,assignment_mode,status,enrolled_by,created_by,updated_by)
-       VALUES ($1::uuid,$2,$3,'MOBILE','ACTIVE',$4,$4,$4)
-       ON CONFLICT (id) DO NOTHING
-       RETURNING id`,
-      [params.directoryTabletDeviceId, publicCode, `Tablette partagée ${publicCode.slice(-6)}`, params.actorUserId]
-    );
-    const existing = await client.query<{ id: string; status: DeviceStatus; public_code: string }>(
-      "SELECT id,status,public_code FROM public.production_devices WHERE id=$1::uuid FOR UPDATE",
-      [params.directoryTabletDeviceId]
-    );
-    if (!existing.rows.length) throw new HttpError(503, "STATION_DEVICE_UNAVAILABLE", "Le registre des tablettes est indisponible.");
-    if (existing.rows[0]!.public_code !== publicCode) {
-      throw new HttpError(409, "STATION_DEVICE_MAPPING_CONFLICT", "Cette tablette est liée à un poste local différent.");
-    }
-    if (existing.rows[0]!.status !== "ACTIVE") {
-      throw new HttpError(403, "STATION_DEVICE_UNAVAILABLE", "Cette tablette n'est plus autorisée.");
-    }
-    if (created.rows.length) {
-      await repoStationAudit(
-        {
-          event_type: "DEVICE_ENROLLED",
-          device_id: params.directoryTabletDeviceId,
-          user_id: params.actorUserId,
-          detail: { source: "DIRECTORY_TABLET", public_code: publicCode, assignment_mode: "MOBILE" },
-        },
-        client
-      );
-    }
-    const device = await repoFindDeviceById(params.directoryTabletDeviceId, client);
-    if (!device) throw new HttpError(503, "STATION_DEVICE_UNAVAILABLE", "Le registre des tablettes est indisponible.");
-    if (device.status !== "ACTIVE") throw new HttpError(403, "STATION_DEVICE_UNAVAILABLE", "Cette tablette n'est plus autorisée.");
+    const device = await ensureDirectoryTabletTx(client,params);
     await client.query("COMMIT");
     return device;
   } catch (error) {
@@ -437,14 +452,18 @@ export async function repoEnsureDirectoryTabletDevice(params: {
 export async function repoUpdateDevice(params: {
   id: string;
   patch: Record<string, unknown>;
+  assignment?: TabletAssignmentDTO;
   actorUserId: number;
 }): Promise<DeviceRow> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
 
+    if(params.assignment) {
+      await ensureDirectoryTabletTx(client,{directoryTabletDeviceId:params.id,actorUserId:params.actorUserId});
+    }
     const { rows: currentRows } = await client.query(
-      `SELECT id, status, assignment_mode, machine_id FROM public.production_devices WHERE id = $1 FOR UPDATE`,
+      `SELECT id, status, operator_home, assignment_mode, machine_id,workshop_zone FROM public.production_devices WHERE id = $1 FOR UPDATE`,
       [params.id]
     );
     const current = currentRows[0];
@@ -468,9 +487,28 @@ export async function repoUpdateDevice(params: {
       );
     }
 
+    const nextHome="operator_home" in params.patch ? params.patch.operator_home : current.operator_home;
+    const reassigned = nextMode!==current.assignment_mode || nextMachine!==current.machine_id ||
+      nextHome!==current.operator_home || ("workshop_zone" in params.patch && params.patch.workshop_zone!==current.workshop_zone);
+    const expected=params.assignment?.expected;
+    if(expected && reassigned && (current.operator_home!==expected.operator_home ||
+      current.assignment_mode!==expected.assignment_mode || current.machine_id!==expected.machine_id)){
+      throw new HttpError(409,"STATION_ASSIGNMENT_CHANGED","L’affectation a changé. Relisez le poste avant de confirmer.");
+    }
+    if(nextMode==="FIXED" && nextHome==="CUTTING"){
+      throw new HttpError(409,"STATION_ASSIGNMENT_INVALID","Choisissez une machine fixe ou la file Découpe.");
+    }
+    if (nextMachine && (reassigned || params.assignment)) {
+      const machine=await client.query("SELECT id FROM public.machines WHERE id=$1 AND archived_at IS NULL AND status='ACTIVE' FOR SHARE",[nextMachine]);
+      if(!machine.rowCount) throw new HttpError(409,"STATION_MACHINE_UNAVAILABLE","Cette machine n’est plus active. Choisissez un autre poste.");
+    }
+
     const sets: string[] = [];
     const values: unknown[] = [];
+    const editable=new Set(["label","site","workshop_zone","assignment_mode","machine_id","status","auto_lock_seconds","session_max_seconds"]);
+    if(params.assignment) editable.add("operator_home");
     for (const [key, value] of Object.entries(params.patch)) {
+      if(!editable.has(key)) throw new HttpError(400,"STATION_FIELD_UNKNOWN","Cette propriété de la tablette ne peut pas être modifiée.");
       values.push(value);
       sets.push(`${key} = $${values.length}`);
     }
@@ -483,19 +521,26 @@ export async function repoUpdateDevice(params: {
       values
     );
 
+    const closed=reassigned || params.patch.status==="DISABLED"
+      ? (await client.query(`UPDATE public.operator_device_sessions SET state='CLOSED',closed_at=now(),close_reason=$2
+          WHERE device_id=$1 AND state IN ('ACTIVE','LOCKED')`,
+          [params.id,reassigned?"DEVICE_REASSIGNED":"DEVICE_DISABLED"])).rowCount ?? 0 : 0;
     await repoStationAudit(
       {
         event_type: params.patch.status === "DISABLED" ? "DEVICE_DISABLED" : "DEVICE_UPDATED",
         device_id: params.id,
         user_id: params.actorUserId,
-        detail: { fields: Object.keys(params.patch) },
+        detail: { fields:Object.keys(params.patch), closed_sessions:closed,
+          ...(reassigned ? {previous_machine_id:current.machine_id,machine_id:nextMachine,
+            previous_home:current.operator_home,operator_home:nextHome,assignment_mode:nextMode}:{}),
+        },
       },
       client
     );
 
-    await client.query("COMMIT");
-    const updated = await repoFindDeviceById(params.id);
+    const updated = await repoFindDeviceById(params.id,client);
     if (!updated) throw new HttpError(404, "STATION_DEVICE_UNKNOWN", "Appareil introuvable.");
+    await client.query("COMMIT");
     return updated;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -885,9 +930,14 @@ export async function repoOpenSession(params: {
 
     // Verrou d'appareil : deux badges présentés simultanément ne créent pas
     // deux sessions vivantes.
-    await client.query(`SELECT id FROM public.production_devices WHERE id = $1 FOR UPDATE`, [
-      params.device.id,
-    ]);
+    const locked=(await client.query(`SELECT status,assignment_mode,machine_id,workshop_zone,operator_home,session_max_seconds
+      FROM public.production_devices WHERE id = $1 FOR UPDATE`, [params.device.id])).rows[0];
+    if(!locked || locked.status!=="ACTIVE")
+      throw new HttpError(403,"STATION_DEVICE_UNAVAILABLE","Cette tablette n’est plus autorisée.");
+    if(locked.assignment_mode!==params.device.assignment_mode || locked.machine_id!==params.device.machine_id ||
+       locked.workshop_zone!==params.device.workshop_zone || locked.operator_home!==(params.device.operator_home ?? null) ||
+       (locked.assignment_mode==="FIXED" && params.machine_id!==locked.machine_id))
+      throw new HttpError(409,"STATION_ASSIGNMENT_CHANGED","L’affectation vient de changer. Actualisez le poste avant de vous identifier.");
 
     const previous = await repoFindLiveSessionForDevice(params.device.id, client);
     if (previous) {
@@ -921,7 +971,7 @@ export async function repoOpenSession(params: {
         params.machine_id,
         params.identification_method,
         hashSessionToken(token),
-        params.device.session_max_seconds,
+        locked.session_max_seconds,
         params.app_version ?? null,
       ]
     );
@@ -1109,6 +1159,16 @@ export async function repoFindMachineOccupancy(machineId: string): Promise<Machi
 /* File de travail                                                            */
 /* -------------------------------------------------------------------------- */
 
+// Classify a frozen first machining step using unit blanks separately from a
+// cutting step. The material and pointage services still authorize every post.
+const PRE_CUT_MACHINING_SQL = `EXISTS (
+  SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(o.technical_snapshot->'operations')='array'
+    THEN o.technical_snapshot->'operations' ELSE '[]'::jsonb END) AS frozen
+   WHERE frozen->>'phase' = op.phase::text
+     AND frozen->>'type_operation' IN ('${MACHINING_OPERATION_TYPES.join("','")}')
+     AND mn.debit_rule @> '{"form":"UNIT","unitsPerBlank":1,"kerfPerBlank":0}'::jsonb
+)`;
+
 export type WorklistRow = {
   operation_id: string;
   phase: number;
@@ -1183,7 +1243,7 @@ export async function repoWorklist(params: {
     `
     WITH candidate_ops AS (
       SELECT op.id AS operation_id, op.phase, op.designation, op.status::text AS operation_status,
-             op.temps_total_planned, op.temps_total_real, COALESCE(planned.machine_id, op.machine_id) AS machine_id,
+             ${PLANNED_OPERATION_HOURS_SQL} AS temps_total_planned, op.temps_total_real, COALESCE(planned.machine_id, op.machine_id) AS machine_id,
              o.id AS of_id, o.numero AS of_numero, o.statut::text AS of_statut,
              pa.message AS plan_alert,pa.decision<>'continue' AS plan_blocked,
              o.priority::text AS of_priority, to_char(o.date_fin_prevue, 'YYYY-MM-DD') AS date_fin_prevue,
@@ -1208,6 +1268,7 @@ export async function repoWorklist(params: {
         LEFT JOIN LATERAL (
           SELECT true AS prepared FROM public.of_material_needs mn
            WHERE $5::boolean AND mn.of_id=o.id AND mn.operation_id=op.id AND mn.need_kind='MATIERE'
+             AND NOT ${PRE_CUT_MACHINING_SQL}
              AND mn.superseded_at IS NULL AND mn.technical_version_id=o.piece_technique_version_id
            LIMIT 1
         ) material ON true
@@ -1221,6 +1282,9 @@ export async function repoWorklist(params: {
         ) validation ON true
        WHERE o.statut::text NOT IN ('ANNULE', 'TERMINE')
          AND ${INDEPENDENT_OF_SQL}
+         AND (op.revision_id IS NULL OR EXISTS (
+           SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'
+         ))
          AND NOT ${subcontractOperationSql("op", "o")}
          AND (op.status::text NOT IN ('DONE', 'CANCELLED')
            OR ($5::boolean AND material.prepared IS TRUE AND ${EMPTY_CUT_CANDIDATE_SQL}))
@@ -1234,9 +1298,6 @@ export async function repoWorklist(params: {
              o.technical_readiness='VALIDATED' AND o.technical_snapshot_sha256 IS NOT NULL
              AND o.piece_technique_version_id IS NOT NULL
              AND validation.source_hash IS NOT NULL AND validation.invalidated_at IS NULL
-             AND (op.revision_id IS NULL OR EXISTS (
-               SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'
-             ))
              AND EXISTS (
                SELECT 1 FROM public.planning_events slot
                 WHERE slot.of_operation_id=${planningOwner("op")} AND slot.archived_at IS NULL
@@ -1295,6 +1356,9 @@ export async function repoWorklist(params: {
            EXISTS (
              SELECT 1 FROM public.of_operations prev
               WHERE prev.of_id = c.of_id
+                AND (prev.revision_id IS NULL OR EXISTS (
+                  SELECT 1 FROM public.of_revisions r WHERE r.id=prev.revision_id AND r.statut='ACTIVE'
+                ))
                 AND prev.phase < c.phase
                 AND prev.status::text NOT IN ('DONE', 'CANCELLED')
            ) AS has_pending_predecessor,
@@ -1416,6 +1480,7 @@ export async function repoWorklist(params: {
 /* -------------------------------------------------------------------------- */
 
 export type DossierRaw = {
+  of_core?: Record<string, unknown>;
   of: Record<string, unknown>;
   operation: Record<string, unknown>;
   client: Record<string, unknown> | null;
@@ -1460,10 +1525,13 @@ export async function repoDossier(params: {
              o.structure_path, o.quantity_per_parent, o.quantity_cumulative, o.notes,
              op.id AS operation_id, op.phase, op.designation AS operation_designation,
              to_jsonb(op)->>'machining_series_leader_id' AS series_owner,
-             op.status::text AS operation_status, op.temps_total_planned, op.temps_total_real,
+             op.status::text AS operation_status, ${PLANNED_OPERATION_HOURS_SQL} AS temps_total_planned, op.temps_total_real,
              op.machine_id, op.poste_id, op.notes AS operation_notes,
              op.source_piece_operation_id, op.tp, op.tf_unit, op.qte, op.coef,
-             workshop.kind AS operation_type, workshop.instruction, workshop.program, workshop.ponctuel,
+             EXISTS (SELECT 1 FROM public.of_material_needs mn WHERE mn.of_id=o.id AND mn.operation_id=op.id
+               AND mn.need_kind='MATIERE' AND mn.superseded_at IS NULL
+               AND mn.technical_version_id=o.piece_technique_version_id AND ${PRE_CUT_MACHINING_SQL}) AS precut_units,
+             workshop.kind AS operation_type, workshop.instruction, workshop.program, workshop.ponctuel, workshop.extra_programs,
              (
                SELECT sum(q.qty_good)::float8 FROM public.production_quantity_declarations q
                WHERE q.operation_id = (
@@ -1480,6 +1548,9 @@ export async function repoDossier(params: {
         LEFT JOIN public.pieces_techniques_operations source ON source.id = op.source_piece_operation_id
         ${WORKSHOP_INSTRUCTION_JOINS}
        WHERE o.id = $1 AND op.id = $2 AND ${INDEPENDENT_OF_SQL}
+         AND (op.revision_id IS NULL OR EXISTS (
+           SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'
+         ))
     )
     SELECT
       to_jsonb(b) - 'technical_snapshot' AS of_core,
@@ -1502,6 +1573,18 @@ export async function repoDossier(params: {
       END AS client,
       to_jsonb(m) AS machine,
       to_jsonb(po) AS poste,
+
+      EXISTS (
+        SELECT 1 FROM public.ged_document_links linked
+        JOIN public.ged_documents plan ON plan.id=linked.document_id AND plan.archived_at IS NULL
+          AND plan.class_key='PLAN_CLIENT'
+        JOIN public.ged_document_versions ver ON ver.document_id=plan.id
+        JOIN public.ged_upload_sessions scan ON scan.id=ver.upload_session_id
+          AND scan.scan_status='clean' AND scan.quarantine_status='released'
+        WHERE linked.entity_type IN ('OF','ORDRE_FABRICATION','ORDRE-FABRICATION')
+          AND linked.entity_id=b.of_id::text AND linked.link_role='PLAN_CLIENT'
+          AND ver.status NOT IN ('OBSOLETE','REJECTED')
+      ) AS has_submitted_plan,
 
       -- Exact approved plan versions captured by the OF; superseded versions remain readable.
       COALESCE((
@@ -1528,7 +1611,7 @@ export async function repoDossier(params: {
       -- Instruction de l'opération : consignes de la gamme + dossier atelier.
       jsonb_build_array(jsonb_build_object(
         'source','GAMME','phase',b.phase,'designation',b.operation_designation,
-        'designation_2',NULL,'consignes',b.instruction,'numero_programme',b.program,'programme_ponctuel',b.ponctuel,
+        'designation_2',NULL,'consignes',b.instruction,'numero_programme',b.program,'programmes_complementaires',b.extra_programs,'programme_ponctuel',b.ponctuel,
         'type_operation',b.operation_type,'tp',b.tp,'tf_unit',b.tf_unit
       )) AS instructions,
 
@@ -1628,7 +1711,8 @@ export async function repoDossier(params: {
         SELECT jsonb_agg(jsonb_build_object(
                  'id', md.id, 'title', md.title, 'document_type', md.document_type,
                  'revision', md.revision, 'mime_type', md.mime_type,
-                 'size_bytes', md.size_bytes, 'sha256', md.sha256, 'url', md.url
+                 'size_bytes', md.size_bytes, 'sha256', md.sha256, 'machine_id', md.machine_id,
+                 'stored', NULLIF(BTRIM(md.storage_path), '') IS NOT NULL
                ) ORDER BY md.document_type, md.title)
           FROM public.production_machine_documents md
          WHERE md.machine_id = b.machine_id AND md.removed_at IS NULL
@@ -1662,18 +1746,18 @@ export async function repoDossier(params: {
       (
         SELECT jsonb_build_object(
                  'id', p.id, 'activity_code', p.activity_code, 'start_ts', p.start_ts,
-                 'operator_user_id', p.operator_user_id, 'machine_id', p.machine_id,
+                 'operator_user_id', p.operator_user_id, 'machine_id', p.machine_id, 'poste_id', p.poste_id,
                  'elapsed_minutes', floor(EXTRACT(EPOCH FROM (now() - p.start_ts)) / 60)
                )
           FROM public.production_pointages p
-         WHERE p.operation_id = b.operation_id AND p.status = 'RUNNING'
-         ORDER BY p.start_ts DESC
+         WHERE p.operation_id = b.operation_id AND p.of_id = b.of_id AND p.status = 'RUNNING'
+         ORDER BY (p.operator_user_id = $3) DESC, p.start_ts DESC, p.id
          LIMIT 1
       ) AS active_execution,
       (
         SELECT jsonb_build_object(
           'id', p.id, 'activity_code', p.activity_code, 'end_ts', p.end_ts,
-          'operator_user_id', p.operator_user_id, 'machine_id', p.machine_id
+          'operator_user_id', p.operator_user_id, 'machine_id', p.machine_id, 'poste_id', p.poste_id
         ) FROM public.production_pointages p
         WHERE p.operation_id=b.operation_id AND p.of_id=b.of_id AND p.operator_user_id=$3
           AND ${resumablePauseSql}
@@ -1738,8 +1822,10 @@ export async function repoDossier(params: {
 /* Résolution de scan                                                         */
 /* -------------------------------------------------------------------------- */
 
-export async function repoResolveScan(code: string, materialOnly = false): Promise<
-  { of_id: number; of_numero: string; operation_id: string | null; phase: number | null } | null
+export type StationPhaseChoice = { operation_id: string; phase: number; designation: string; status: string };
+
+export async function repoResolveScan(code: string, materialOnly = false, fixedMachineId?: string): Promise<
+  { of_id: number; of_numero: string; operation_id: string | null; phase: number | null; choices?: StationPhaseChoice[] } | null
 > {
   // Formats acceptés : « OF-2026-0007 », « OF-2026-0007/30 », une URL CERP se
   // terminant par l'un des deux, ou un identifiant numérique d'OF.
@@ -1763,41 +1849,49 @@ export async function repoResolveScan(code: string, materialOnly = false): Promi
   const phase = match[2] ? Number(match[2]) : null;
   if (phase !== null && phase > 2147483647) return null;
 
+  // Resolve the order exactly once. Preserve all permitted phases of that
+  // order, including two equally numbered phases, for the operator to choose.
+  const values = [numero, phase, numericOfId(numero), materialOnly, ...(fixedMachineId ? [fixedMachineId] : [])];
   const { rows } = await pool.query(
-    `SELECT o.id, o.numero,
-            (SELECT op.id FROM public.of_operations op
-              WHERE op.of_id = o.id
-                AND ($2::int IS NULL OR op.phase = $2)
-                 AND (op.status::text NOT IN ('DONE','CANCELLED') OR ($4::boolean AND ${EMPTY_CUT_CANDIDATE_SQL}))
-                 AND (NOT $4::boolean OR EXISTS (
-                   SELECT 1 FROM public.of_material_needs mn
-                    WHERE mn.operation_id=op.id AND mn.of_id=o.id
-                      AND mn.need_kind='MATIERE' AND mn.superseded_at IS NULL
-                      AND mn.technical_version_id=o.piece_technique_version_id))
-              ORDER BY op.phase LIMIT 1) AS operation_id,
-            (SELECT op.phase FROM public.of_operations op
-              WHERE op.of_id = o.id
-                AND ($2::int IS NULL OR op.phase = $2)
-                 AND (op.status::text NOT IN ('DONE','CANCELLED') OR ($4::boolean AND ${EMPTY_CUT_CANDIDATE_SQL}))
-                 AND (NOT $4::boolean OR EXISTS (
-                   SELECT 1 FROM public.of_material_needs mn
-                    WHERE mn.operation_id=op.id AND mn.of_id=o.id
-                      AND mn.need_kind='MATIERE' AND mn.superseded_at IS NULL
-                      AND mn.technical_version_id=o.piece_technique_version_id))
-              ORDER BY op.phase LIMIT 1) AS phase
-       FROM public.ordres_fabrication o
+    `WITH scanned AS (
+       SELECT o.* FROM public.ordres_fabrication o
       WHERE (o.numero = $1 OR ($3::bigint IS NOT NULL AND o.id = $3::bigint))
         AND ${INDEPENDENT_OF_SQL}
+        AND o.statut::text NOT IN ('ANNULE', 'TERMINE')
       ORDER BY (o.numero = $1) DESC, o.id
-      LIMIT 1`,
-    [numero, phase, numericOfId(numero), materialOnly]
+      LIMIT 1
+    )
+    SELECT o.id, o.numero, op.id AS operation_id, op.phase, op.designation, op.status::text AS status
+      FROM scanned o
+      LEFT JOIN public.of_operations op ON op.of_id = o.id
+       AND ($2::int IS NULL OR op.phase = $2)
+       AND (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions r
+            WHERE r.id = op.revision_id AND r.statut = 'ACTIVE'))
+       AND NOT ${subcontractOperationSql("op", "o")}
+       AND (op.status::text NOT IN ('DONE','CANCELLED') OR ($4::boolean AND ${EMPTY_CUT_CANDIDATE_SQL}))
+       AND (NOT $4::boolean OR EXISTS (
+           SELECT 1 FROM public.of_material_needs mn
+            WHERE mn.operation_id=op.id AND mn.of_id=o.id
+              AND mn.need_kind='MATIERE' AND mn.superseded_at IS NULL
+              AND mn.technical_version_id=o.piece_technique_version_id AND NOT ${PRE_CUT_MACHINING_SQL}))
+       ${fixedMachineId ? `AND EXISTS (SELECT 1 FROM public.planning_events slot
+          WHERE slot.of_operation_id=${planningOwner("op")} AND slot.archived_at IS NULL
+            AND slot.status<>'CANCELLED' AND slot.end_ts>slot.start_ts AND slot.machine_id=$5::uuid)` : ""}
+     ORDER BY op.phase, op.id`, values
   );
 
   const row = rows[0];
   if (!row) return null;
+  const order = { of_id: num(row.id), of_numero: row.numero as string };
+  if (rows.length > 1) return {
+    ...order, operation_id: null, phase: null,
+    choices: rows.map(item => ({
+      operation_id: item.operation_id as string, phase: num(item.phase),
+      designation: item.designation as string, status: item.status as string,
+    })),
+  };
   return {
-    of_id: num(row.id),
-    of_numero: row.numero as string,
+    ...order,
     operation_id: (row.operation_id as string | null) ?? null,
     phase: row.phase === null || row.phase === undefined ? null : num(row.phase),
   };

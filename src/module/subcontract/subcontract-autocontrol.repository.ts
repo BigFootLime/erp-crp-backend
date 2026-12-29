@@ -3,7 +3,7 @@ import { blockIssue, type IssuePhase, type IssueProposal } from "./subcontract-i
 import { returnedLotForMachiningTx } from "./subcontract-machining-lot.repository";
 import type { PoolClient } from "pg";
 import { HttpError } from "../../utils/httpError";
-import { SUBCONTRACT_ISSUE_SCOPE } from "./subcontract-issue-scope";
+import { pinnedCrpSubcontractSql, SUBCONTRACT_ISSUE_SCOPE } from "./subcontract-issue-scope";
 import { qualitySha256 } from "../qualite/domain/quality-policy";
 import { readSubcontractPredecessorsTx } from "../commande-fournisseur/repository/subcontract-purchase.repository";
 import {
@@ -145,7 +145,8 @@ export async function bindSubcontractIssueAutocontrol(
       JOIN public.commande_fournisseur_ligne cl ON cl.id=p.supplier_order_line_id
       WHERE i.id=$1::uuid AND i.event_type='ISSUE' AND p.of_operation_id=$7::uuid
         AND i.lot_id IS NOT DISTINCT FROM $8::uuid AND i.wip_predecessor_id IS NOT DISTINCT FROM $9::uuid
-        AND EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=cl.article_id)`,
+        AND (EXISTS(SELECT 1 FROM public.articles_traitement t WHERE t.article_id=cl.article_id)
+          OR ${pinnedCrpSubcontractSql("cl.id","p.of_operation_id")})`,
     [input.issueId, actor.user_id, input.ofId, SUBCONTRACT_ISSUE_SCOPE, qualitySha256(scope),
       JSON.stringify(scope), input.operationId, input.lotId, input.wipPredecessorId ?? null]);
   }

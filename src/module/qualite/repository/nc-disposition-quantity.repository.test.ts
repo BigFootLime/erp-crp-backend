@@ -71,6 +71,12 @@ describe("quantity-scoped quality decisions on stock", () => {
           return { rows: [{ article_id: "article" }] };
         if (sql.includes("FROM public.units"))
           return { rows: [{ id: "unit" }] };
+        // These lots are already in stock. No subcontractor damage request
+        // is pending for the NC or its receiving line.
+        if (sql.includes("m.reason_code='SUBCONTRACT_QUARANTINE'") && sql.includes("ml.lot_id=$1::uuid"))
+          return { rows: [] };
+        if (sql.includes("SUBCONTRACT_SETTLEMENT_REQUESTED") && sql.includes("reception_subcontract_origins"))
+          return { rows: [] };
         if (sql.includes("FROM public.emplacements"))
           return {
             rows: [

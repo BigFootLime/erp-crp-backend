@@ -84,7 +84,8 @@ beforeEach(() => {
   f.access.mockResolvedValue({ receive: true });
   f.expected.mockResolvedValue({ items: [orderLine] });
   f.line.mockResolvedValueOnce({ id: "first" }).mockResolvedValueOnce({ id: "second" });
-  f.lot.mockResolvedValueOnce({ lot_id: "A", lot_code: "MP-8001" }).mockResolvedValueOnce({ lot_id: "B", lot_code: "MP-8002" });
+  f.lot.mockResolvedValueOnce({ lot_id: "A", lot_code: "MP-8001", receipt_quality_required: false })
+    .mockResolvedValueOnce({ lot_id: "B", lot_code: "MP-8002", receipt_quality_required: false });
   f.post.mockResolvedValueOnce(movement(1)).mockResolvedValueOnce(movement(2));
 });
 
@@ -99,7 +100,15 @@ describe("material bar labels on the receipt response only", () => {
     expect(f.post).toHaveBeenCalledTimes(2);
   });
 
+  it.each([true, null, undefined])("rolls back before posting or printing if the direct admission changed to %s", async required => {
+    f.lot.mockReset().mockResolvedValueOnce({ lot_id: "A", lot_code: "MP-8001", receipt_quality_required: required });
+    await expect(invoke(validateGroupedReceipt, group)).rejects.toMatchObject({ code: "BAR_RECEIPT_POLICY_CHANGED" });
+    expect(f.post).not.toHaveBeenCalled();
+    expect(f.query).toHaveBeenCalledWith("ROLLBACK");
+  });
+
   it("never queues prints on a pending quality receipt", async () => {
+    f.lot.mockReset().mockResolvedValueOnce({ lot_id: "A", lot_code: "MP-8001", receipt_quality_required: true });
     f.expected.mockResolvedValueOnce({ items: [{ ...orderLine, qualityRequired: true }] });
     const result = await invoke(validateGroupedReceipt, { idempotencyKey, lines: [{ ...group.lines[0], packs: [], traceability }] });
     expect(result.idempotent_replay).toBe(false);

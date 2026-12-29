@@ -51,7 +51,7 @@ export async function readSubcontractOperatorReleaseContext(tx: Queryable, lineI
     "WHERE l.id=$1::uuid AND r.status IN ('OPEN','CLOSED') AND r.origin_type='SUPPLIER' AND r.confirmation_state IS DISTINCT FROM 'DRAFT' " +
     "AND lot.lot_status='QUARANTAINE' AND (lot.expiry_at IS NULL OR lot.expiry_at>now()) " +
     "AND l.processing_policy='PIECES_CONTROLE_EMBALLAGE' AND l.receipt_tool_id IS NULL AND l.stock_managed " +
-    "AND l.receipt_quality_required AND NOT l.processing_reconciliation_required AND l.stock_unit=a.unite AND l.stock_conversion_coef>0 " +
+    "AND l.receipt_quality_required AND NOT l.processing_reconciliation_required AND upper(trim(l.stock_unit))=upper(trim(a.unite)) AND l.stock_conversion_coef>0 " +
     "AND cl.type='SOUS_TRAITANCE' AND cl.statut_ligne='ACTIVE' " +
     "AND NOT EXISTS(SELECT 1 FROM public.quality_control q WHERE (q.lot_id=lot.id OR q.reception_ligne_id=l.id " +
     "OR (q.source_type='LOT' AND q.source_id=lot.id::text)) AND q.status::text<>'CANCELLED') " +

@@ -272,6 +272,33 @@ describe("GED antivirus quarantine", () => {
     ))).toEqual(CLEAN_TEXT);
   });
 
+  it.each([false,true])("ne laisse pas un doublon sain en attente ni ne touche à une session reprise par la GED (reprise %s)",async(changed)=>{
+    const file=await stagedFile(CLEAN_TEXT,"controle.txt");
+    setUploadScannerForTests({name:"clean-test",scan:async()=>({status:"clean",provider:"clamdscan"})});
+    repository.repoFindDocumentByBlobHash.mockResolvedValueOnce({document_id:DOCUMENT_DETAIL.id,code:"DQ-039901"});
+    repository.repoGetQuarantineSessionForUpdate.mockImplementationOnce(async()=>{
+      const saved=repository.repoCreateUploadSession.mock.calls[0][1];
+      return {...saved,created_by:{id:7},scan_status:changed?"infected":"pending",
+        status:"QUARANTINE",quarantine_status:"quarantined",scan_attempts:changed?1:0};
+    });
+    const error=await uploadDocument({id:7,role:"Administrateur"},
+      {class_key:CLASS_ROW.class_key,title:"Rapport test"},file).catch(err=>err);
+    expect(error).toMatchObject({status:409,code:"GED_FILE_DUPLICATE"});
+    expect.soft(error.message).not.toContain("DQ-039901");
+    expect.soft(error.details).toBeUndefined();
+    const id=repository.repoCreateUploadSession.mock.calls[0][1].id;
+    if(changed){
+      expect(repository.repoMarkQuarantineDeleted).not.toHaveBeenCalled();
+      expect(repository.repoClearQuarantineKey).not.toHaveBeenCalled();
+    }else{
+      expect(repository.repoMarkQuarantineDeleted).toHaveBeenCalledWith(expect.anything(),id,"GED_FILE_DUPLICATE");
+      expect(repository.repoClearQuarantineKey).toHaveBeenCalledWith(id);
+      expect(repository.repoLogAccess).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({event_type:"QUARANTINE_DELETED",actor_id:7}));
+    }
+    expect(repository.repoCreateDocumentWithVersion).not.toHaveBeenCalled();
+    expect(repository.repoUpsertBlob).not.toHaveBeenCalled();
+  });
+
   it("publishes only after a clean verdict and links the immutable scan session", async () => {
     const file = await stagedFile(CLEAN_TEXT, "controle.txt");
     setUploadScannerForTests({

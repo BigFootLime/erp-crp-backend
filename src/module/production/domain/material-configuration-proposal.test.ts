@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { materialRequirementForPieces } from "./of-material";
-import { firstMachiningOperationForPrecutStock, frozenCuttingOperations, isPrecutUnitRule, proposeMaterialConfiguration } from "./material-configuration-proposal";
+import { precutPreparationCandidate, firstMachiningOperationForPrecutStock, frozenCuttingOperations, isPrecutUnitRule, proposeMaterialConfiguration } from "./material-configuration-proposal";
 
 describe("material cutting proposal", () => {
+    it("ne propose un brut prêt à usiner que sur la première phase certaine, sans débit", () => {
+        const first = {id:"m",phase:10,type_operation:"FRAISAGE"};
+        const next = {id:"c",phase:20,type_operation:"CONTROLE"};
+        expect(precutPreparationCandidate([next,first])).toEqual({id:"m",phase:10});
+        for (const extra of [{...next,phase:5},{...next,phase:null},{...next,phase:10},{...next,type_operation:"DECOUPE"},{...next,type_operation:null}]) {
+            expect(precutPreparationCandidate([first,extra])).toBeNull();
+        }
+    });
   it("réserve les bruts prédécoupés sur le premier usinage de la gamme figée", () => {
     const first = { id: "fraiser", phase: 10, status: "TODO" };
     const last = { id: "reprendre", phase: 20, status: "TODO" };

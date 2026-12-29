@@ -136,6 +136,39 @@ describe("retours externes et effets sur la suite", () => {
         from,
       ).fullReadyAt,
     ).toBe("2026-09-22T14:00:00.000Z"));
+  it("respecte la base du délai puis la promesse explicite, même pendant une fermeture", () => {
+    const projection = (basis:"CALENDAR"|"WORKING", promisedDate:string|null=null) =>
+      externalCompletion([{...flow,departedAt:from, promisedDate, leadDays:5, leadBasis:basis}],100,from,[supplier],from).fullReadyAt;
+    expect(projection("CALENDAR")).toBe("2026-09-19T22:00:00.000Z");
+    expect(projection("WORKING")).toBe("2026-09-22T14:00:00.000Z");
+    expect(projection("WORKING","2026-09-16")).toBe("2026-09-16T22:00:00.000Z");
+    expect(projection("CALENDAR","2026-09-16")).toBe(projection("WORKING","2026-09-16"));
+  });
+  it("cale le délai sur le dernier envoi ou sur la disponibilité du solde encore à l’atelier", () => {
+    const next = "2026-09-24T06:00:00.000Z";
+    const split = {...flow, issued:40, custody:0, promisedDate:null, leadDays:3};
+    expect(externalCompletion([split],100,next,[supplier],from).fullReadyAt)
+      .toBe("2026-09-29T14:00:00.000Z");
+    expect(externalCompletion([{...split,promisedDate:"2026-09-23"}],100,next,[supplier],from).fullReadyAt).toBeNull();
+    const dispatched = {...flow, lastDepartedAt:next, promisedDate:null, leadDays:3};
+    expect(externalCompletion([dispatched],100,from,[supplier],from).fullReadyAt)
+      .toBe("2026-09-29T14:00:00.000Z");
+    expect(externalCompletion([split],100,from,[supplier],next).fullReadyAt)
+      .toBe("2026-09-29T14:00:00.000Z");
+  });
+  it("écarte une promesse qui expire à l’instant du départ et une quantité perdue", () => {
+    const due = promiseEnd("2026-09-23","Europe/Paris");
+    expect(externalCompletion([{...flow,departedAt:due}],100,due,[supplier],from).fullReadyAt).toBeNull();
+    const settled = {...flow,returned:99,released:99,lost:1,custody:0,status:"CLOSED"};
+    expect(externalCompletion([settled],100,from,[supplier],from).fullReadyAt).toBeNull();
+  });
+  it("retient le dernier instant parmi les retours saisis dans plusieurs fuseaux", () => {
+    const done = {...flow,returned:100,released:100,custody:0};
+    const last = "2026-09-18T18:00:00.000Z";
+    const first = "2026-09-18T19:00:00.000+02:00";
+    expect(externalCompletion([{...done,lastReturnAt:first},{...done,lastReturnAt:last}],200,from,[supplier],from).fullReadyAt)
+      .toBe(last);
+  });
   it("convertit une promesse à la fin du jour local, y compris aux changements d’heure", () => {
     expect(promiseEnd("2026-03-29", "Europe/Paris")).toBe(
       "2026-03-29T22:00:00.000Z",

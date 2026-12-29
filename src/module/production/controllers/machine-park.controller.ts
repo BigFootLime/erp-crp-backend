@@ -60,8 +60,8 @@ export const createMachineUnavailability = asyncHandler(async (req, res) => {
 });
 
 export const archiveMachineUnavailability = asyncHandler(async (req, res) => {
-  const { id, unavailabilityId } = machineUnavailabilityIdParamSchema.parse({ params: req.params }).params;
-  await svcArchiveMachineUnavailability({ machineId: id, unavailabilityId, audit: buildAuditContext(req) });
+  const { params: { id, unavailabilityId }, query } = machineUnavailabilityIdParamSchema.parse({ params: req.params, query: req.query });
+  await svcArchiveMachineUnavailability({ machineId: id, unavailabilityId, expected: query, audit: buildAuditContext(req) });
   res.status(204).send();
 });
 

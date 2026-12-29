@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {needsProgramming,programmingPreparationCurrent} from './operation-programming';
+import {needsProgramming,programmingPreparationCurrent,programmingSourceHash} from './operation-programming';
 import {sourceHash} from './preparation-rules';
 import {operationProgrammingSchema} from '../validators/production-workbench.validators';
 
@@ -17,6 +17,19 @@ describe('programming preparation by route operation',()=>{
     expect(programmingPreparationCurrent({...op,tp:5},'v1',saved)).toBe(false);
     expect(programmingPreparationCurrent(op,'v2',saved)).toBe(false);
   });
+  it('conserve la préparation après un changement administratif ou de coût seulement',()=>{
+    const source={...op,updated_at:"avant",updated_by:12,taux_horaire:44,numero_programme:"F15"}
+    const saved={version_id:"v1",operation_hash:programmingSourceHash(source),estimated_hours:2,prepared_at:"2026-11-03",prepared_by:1}
+    const modified={...source,updated_at:"après",updated_by:11,taux_horaire:45}
+    expect(programmingPreparationCurrent(modified,"v1",saved)).toBe(true)
+    const historical={...saved,operation_hash:sourceHash(source)}
+    expect(programmingPreparationCurrent(source,"v1",historical)).toBe(true)
+    expect(programmingPreparationCurrent(modified,"v1",historical)).toBe(false)
+    expect(programmingPreparationCurrent({...modified,numero_programme:"F16"},"v1",saved)).toBe(false)
+    expect(programmingPreparationCurrent({...modified,tp:5},"v1",saved)).toBe(false)
+    expect(programmingPreparationCurrent({...modified,machine_ids:["B"]},"v1",saved)).toBe(false)
+    expect(programmingPreparationCurrent(modified,"v2",saved)).toBe(false)
+  })
   it('rejects invalid estimates and cannot accept a CNC completion flag',()=>{
     const input={operation_id:'00000000-0000-4000-8000-000000000001',operation_hash:'a'.repeat(64),expected_updated_at:'x',estimated_hours:1};
     expect(operationProgrammingSchema.safeParse(input).success).toBe(true);

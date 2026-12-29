@@ -200,6 +200,10 @@ describe("/api/v1/outils", () => {
       if (statement.includes("to_regclass('public.outillage_tool_actual_purchase_prices')")) {
         return { rows: [{ table_name: "outillage_tool_actual_purchase_prices", idempotence_table_name: "outillage_tool_receipt_idempotence" }] }
       }
+      if (statement.includes("INSERT INTO outillage_tool_actual_purchase_prices")) {
+        expect(statement).toContain("ON CONFLICT (id_outil,fournisseur_id,purchase_source_ref) DO NOTHING RETURNING id")
+        return { rows: [{ id: "price-99" }], rowCount: 1 }
+      }
       if (statement.includes("SELECT request_hash,result FROM outillage_tool_receipt_idempotence")) return { rows: [] }
       if (statement.includes("FROM fournisseurs f JOIN fournisseur_domaine_lien")) return { rows: [{ ok: 1 }] }
       if (statement.includes("INSERT INTO gestion_outils_mouvement_stock")) {

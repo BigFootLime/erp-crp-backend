@@ -87,15 +87,9 @@ async function main() {
       const d=await draft('DEUX-PALETTES');const result=await receipts.confirmGroupedReceipt(d.id,{idempotencyKey:randomUUID(),lines:[await body(packLine,200,[{quantity:100,supplierLotCode:'MEME-LOT'},{quantity:100,supplierLotCode:'MEME-LOT'}])]},audit);
       lotIds=result.lines.map((l:any)=>l.lotId);assert.equal(new Set(lotIds).size,2);assert.equal(await stock(packId),200);
     });
-    await check('finish one pallet and replay leaves the other intact',async()=>{
-      const current=await supply.getConsumableSupply(packId),p=current.stock.find((p:any)=>p.lotId===lotIds[0]);assert.ok(p);assert.equal(p.available,100);
-      const b={idempotencyKey:randomUUID(),expectedVersion:current.version,lotId:p.lotId,scan:p.lotCode,expectedQuantity:100,reason:'QA1047 palette fictive terminée'};
-      const result=await supply.depleteConsumablePack(packId,b,audit);assert.deepEqual(await supply.depleteConsumablePack(packId,b,audit),result);assert.equal(await stock(packId),100);
-      const after=await supply.getConsumableSupply(packId);assert.equal(after.stock.find((p:any)=>p.lotId===lotIds[1]).total,100);
-    });
     await check('anticipated replenishment rounds 120 to 200 without stock exit',async()=>{
       const current=await supply.getConsumableSupply(packId);const result=await supply.replenishConsumable(packId,{idempotencyKey:randomUUID(),expectedVersion:current.version,supplierId:supplier.id,destinationId:destination.magasinId,stockQuantity:120,existingPurchasesReviewed:true,reason:'QA1047 réapprovisionnement anticipé fictif'},audit);
-      assert.equal(await stock(packId),100);const id=result.commands[0].id;evidence.orders.push(id);const row=(await pool.query('SELECT quantite FROM public.commande_fournisseur_ligne WHERE commande_id=$1::uuid',[id])).rows[0];assert.equal(Number(row.quantite),200);
+      assert.equal(await stock(packId),200);const id=result.commands[0].id;evidence.orders.push(id);const row=(await pool.query('SELECT quantite FROM public.commande_fournisseur_ligne WHERE commande_id=$1::uuid',[id])).rows[0];assert.equal(Number(row.quantite),200);
     });
     await check('quality-required receipt remains unavailable',async()=>{
       const d=await draft('CONTROLE');const result=await receipts.confirmGroupedReceipt(d.id,{idempotencyKey:randomUUID(),lines:[await body(qualityLine,100)]},audit);
@@ -175,6 +169,19 @@ async function main() {
     });
     await check('shared pallet availability creates no per-OF reservation or purchase',async()=>{
       for(const label of ['OF-PARTAGE-A','OF-PARTAGE-B']){const id=await of(label,packId,[1]),result=await prepare(id);assert.equal(result.commands.length,0);assert.equal(result.reservedIds.length,0);assert.equal(result.coverage.needs[0].available,true);}
+    });
+    await check('global depletion requires the whole balance, posts each container once and replays',async()=>{
+      const current=await supply.getConsumableSupply(packId),p=current.stock.find((p:any)=>p.lotId===lotIds[0]);
+      assert.ok(p?.lotCode);assert.equal(p.available,100);
+      const b={idempotencyKey:randomUUID(),expectedVersion:current.version,lotId:null,scan:p.lotCode,
+        expectedQuantity:200,reason:'QA1047 tous les contenants fictifs sont vides'};
+      await assert.rejects(supply.depleteConsumablePack(packId,{...b,expectedQuantity:100},audit),{code:'PACK_CHANGED'});
+      assert.equal(await stock(packId),200);
+      const result=await supply.depleteConsumablePack(packId,b,audit);
+      assert.equal(result.quantity,200);
+      assert.equal(new Set(result.movementIds).size,2);
+      assert.deepEqual(await supply.depleteConsumablePack(packId,b,audit),result);
+      assert.equal(await stock(packId),0);
     });
     await check('non-stock OF purchase receipt covers only assigned need, without stock',async()=>{
       const id=await of('OF-HORS-STOCK',noneId,[60]);const prepared=await prepare(id);assert.equal(prepared.commands.length,1);const command=prepared.commands[0].id;evidence.orders.push(command);

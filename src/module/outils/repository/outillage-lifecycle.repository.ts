@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { attachAllocationMovement } from "./tool-movement.repository";
 import type { PoolClient } from "pg";
 
 import db from "../../../config/database";
@@ -101,6 +102,8 @@ async function replayAllocation(
   idempotencyKey: string,
   hash: string
 ): Promise<AllocationRow | null> {
+  // Serialize retries before reading the event, not after changing the stock.
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["tool:allocation:" + userId + ":" + idempotencyKey]);
   const replay = await tx.query<{ request_hash: string; allocation_id: string }>(
     `SELECT request_hash, allocation_id::text AS allocation_id
        FROM public.outillage_lifecycle_events
@@ -206,12 +209,15 @@ export async function repoReserveTool(
       throw new HttpError(409, "TOOL_REQUIREMENT_EXCEEDED", "La quantité dépasse le besoin défini par les Méthodes");
     }
 
-    const stock = await tx.query<{ stock: number }>(
-      `SELECT COALESCE(quantite, 0)::int AS stock
-         FROM public.gestion_outils_stock WHERE id_outil = $1 FOR UPDATE`,
+    const stock = await tx.query<{ stock: number; inventory_required:boolean }>(
+      `SELECT trunc(s.quantite)::int AS stock, (s.last_inventory_at IS NULL AND cp.id_outil IS NOT NULL) AS inventory_required
+         FROM public.gestion_outils_stock s
+         LEFT JOIN public.gestion_outils_catalogue_provenance cp ON cp.id_outil=s.id_outil
+         WHERE s.id_outil=$1 FOR UPDATE OF s`,
       [body.id_outil]
     );
     if (!stock.rows[0]) throw new HttpError(409, "TOOL_STOCK_NOT_CONFIGURED", "Le stock de cet outil n'est pas configuré");
+    if (stock.rows[0].inventory_required) throw new HttpError(409,"INVENTORY_REQUIRED","Confirmez l’inventaire physique de l’outil avant de le réserver.");
     const pending = await tx.query<{ reserved: number }>(
       `SELECT COALESCE(sum(reserved_quantity - issued_quantity), 0)::int AS reserved
          FROM public.outillage_allocations
@@ -313,28 +319,34 @@ export async function repoTransitionAllocation(
     }
 
     if (eventType === "ISSUE") {
-      const stock = await tx.query<{ stock: number }>(
-        `SELECT COALESCE(quantite,0)::int AS stock FROM public.gestion_outils_stock
-          WHERE id_outil = $1 FOR UPDATE`, [current.id_outil]
+      const stock = await tx.query<{ stock:number; inventory_required:boolean }>(
+        `SELECT trunc(s.quantite)::int AS stock, (s.last_inventory_at IS NULL AND cp.id_outil IS NOT NULL) AS inventory_required
+           FROM public.gestion_outils_stock s
+           LEFT JOIN public.gestion_outils_catalogue_provenance cp ON cp.id_outil=s.id_outil
+           WHERE s.id_outil=$1 FOR UPDATE OF s`, [current.id_outil]
       );
+      if (stock.rows[0]?.inventory_required) throw new HttpError(409,"INVENTORY_REQUIRED","Confirmez l’inventaire physique de l’outil avant de le sortir.");
       if (!stock.rows[0] || Number(stock.rows[0].stock) < body.quantity) {
         throw new HttpError(409, "TOOL_PHYSICAL_STOCK_INSUFFICIENT", "Le stock physique ne permet plus cette sortie");
       }
-      await tx.query(`UPDATE public.gestion_outils_stock SET quantite = quantite - $2 WHERE id_outil = $1`, [current.id_outil, body.quantity]);
-      await tx.query(
+      await tx.query(`UPDATE public.gestion_outils_stock SET quantite = quantite - $2, date_maj=now() WHERE id_outil = $1`, [current.id_outil, body.quantity]);
+      const movement = await tx.query<{id_mouvement:string}>(
         `INSERT INTO public.gestion_outils_mouvement_stock
            (id_outil, quantite, type_mouvement, utilisateur, user_id, reason, source, note)
-         VALUES ($1,$2,'sortie',$3,$4,$5,'allocation',$6)`,
+         VALUES ($1,$2,'sortie',$3,$4,$5,'allocation',$6) RETURNING id_mouvement::text`,
         [current.id_outil, body.quantity, context.username, context.user_id, body.reason, body.notes]
       );
+      await attachAllocationMovement(tx,movement.rows[0].id_mouvement,allocationId,context.user_id);
     } else if (eventType === "RETURN") {
-      await tx.query(`UPDATE public.gestion_outils_stock SET quantite = quantite + $2 WHERE id_outil = $1`, [current.id_outil, body.quantity]);
-      await tx.query(
+      const restored = await tx.query(`UPDATE public.gestion_outils_stock SET quantite = quantite + $2, date_maj=now() WHERE id_outil = $1`, [current.id_outil, body.quantity]);
+      if (restored.rowCount !== 1) throw new HttpError(409,"TOOL_STOCK_NOT_CONFIGURED","Faites vérifier le stock de l’outil avant de confirmer ce retour.");
+      const movement = await tx.query<{id_mouvement:string}>(
         `INSERT INTO public.gestion_outils_mouvement_stock
            (id_outil, quantite, type_mouvement, utilisateur, user_id, reason, source, note)
-         VALUES ($1,$2,'entrée',$3,$4,$5,'allocation_return',$6)`,
+         VALUES ($1,$2,'entrée',$3,$4,$5,'allocation_return',$6) RETURNING id_mouvement::text`,
         [current.id_outil, body.quantity, context.username, context.user_id, body.reason, body.notes]
       );
+      await attachAllocationMovement(tx,movement.rows[0].id_mouvement,allocationId,context.user_id);
     }
 
     const updated = await tx.query<AllocationRow>(

@@ -17,6 +17,10 @@ export const machineUnavailabilityCauseSchema = z.enum([
 export const machineParkIdParamSchema = z.object({ params: z.object({ id: uuid }).strict() }).strict();
 export const machineUnavailabilityIdParamSchema = z.object({
   params: z.object({ id: uuid, unavailabilityId: uuid }).strict(),
+  query: z.union([
+    z.object({ start_ts: isoDateTime, end_ts: isoDateTime }).strict(),
+    z.object({}).strict().transform(() => undefined),
+  ]).optional(),
 }).strict();
 export const machineMaintenancePlanIdParamSchema = z.object({
   params: z.object({ id: uuid, planId: uuid }).strict(),

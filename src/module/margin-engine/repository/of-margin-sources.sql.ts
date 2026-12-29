@@ -1,3 +1,4 @@
+import { PLANNED_OPERATION_HOURS_SQL } from "../../production/domain/planned-operation-duration";
 import type { MarginBasis } from "../domain/margin-engine";
 
 // The current estimate owns only the active revision. Real time remains on the
@@ -10,9 +11,11 @@ const ACTIVE_OPERATION = `(
 ) AND op.status::text <> 'CANCELLED'`;
 
 export function ofMarginOperationSourcesSql(basis: Exclude<MarginBasis, "QUOTED">): string {
-  const hours = basis === "STANDARD" ? "op.temps_total_planned"
+  // temps_total_planned is a frozen single-unit subtotal. Compare the
+  // whole launched lot with actuals, which already include every piece.
+  const hours = basis === "STANDARD" ? PLANNED_OPERATION_HOURS_SQL
     : basis === "ACTUAL" ? "op.temps_total_real"
-      : `CASE WHEN ${ACTIVE_OPERATION} THEN GREATEST(op.temps_total_planned, op.temps_total_real) ELSE op.temps_total_real END`;
+      : `CASE WHEN ${ACTIVE_OPERATION} THEN GREATEST(${PLANNED_OPERATION_HOURS_SQL}, op.temps_total_real) ELSE op.temps_total_real END`;
   const predicate = basis === "STANDARD" ? ACTIVE_OPERATION
     : `(${ACTIVE_OPERATION}) OR op.temps_total_real > 0`;
   const source = basis === "STANDARD" ? "OF_OPERATION_STANDARD"
@@ -27,6 +30,7 @@ export function ofMarginOperationSourcesSql(basis: Exclude<MarginBasis, "QUOTED"
            'ESTIMATED'::text AS source_reliability,
            'EUR'::text AS currency
     FROM public.of_operations op
+    JOIN public.ordres_fabrication o ON o.id=op.of_id
     WHERE op.of_id = $1::bigint AND (${predicate})
     ORDER BY op.phase, op.id
   `;
@@ -34,8 +38,9 @@ export function ofMarginOperationSourcesSql(basis: Exclude<MarginBasis, "QUOTED"
 
 export const OF_MARGIN_MEASUREMENTS_SQL = `
   WITH active_operations AS (
-    SELECT op.id, op.phase, op.temps_total_planned
+    SELECT op.id, op.phase, ${PLANNED_OPERATION_HOURS_SQL} AS planned_hours
     FROM public.of_operations op
+    JOIN public.ordres_fabrication o ON o.id=op.of_id
     WHERE op.of_id = $1::bigint AND (${ACTIVE_OPERATION})
   ), final_operation AS (
     SELECT id FROM active_operations ORDER BY phase DESC, id DESC LIMIT 1
@@ -45,7 +50,7 @@ export const OF_MARGIN_MEASUREMENTS_SQL = `
     WHERE declaration.of_id = $1::bigint
   )
   SELECT
-    (SELECT sum(temps_total_planned) FROM active_operations)::text AS planned_hours,
+    (SELECT sum(planned_hours) FROM active_operations)::text AS planned_hours,
     (SELECT sum(op.temps_total_real) FROM public.of_operations op WHERE op.of_id = $1::bigint)::text AS actual_hours,
     (SELECT sum(qty_good) FROM final_declarations)::text AS good_quantity,
     (SELECT sum(qty_pending_control) FROM final_declarations)::text AS pending_control_quantity,

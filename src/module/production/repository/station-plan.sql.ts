@@ -10,7 +10,7 @@ export function frozenStationPlansSql(ofAlias: "b" | "c") {
           WITH ORDINALITY AS local_plan(document,position)
        WHERE document->>'role'='PLAN_CLIENT'
     )
-    SELECT dv.id::text AS id, d.title AS label, dv.original_name,
+    SELECT dv.id::text AS id, d.id::text AS document_id, dv.version_number, d.title AS label, dv.original_name,
            blob.mime_type, blob.size_bytes, blob.sha256,
            ${ofAlias}.piece_technique_version_id::text AS piece_technique_version_id,
            frozen.position, frozen.from_of
@@ -29,7 +29,9 @@ export function frozenStationPlansSql(ofAlias: "b" | "c") {
       JOIN public.ged_blobs blob ON blob.id = dv.blob_id AND blob.sha256 = frozen.document->>'sha256'
       JOIN public.ged_upload_sessions scan ON scan.id = dv.upload_session_id
        AND scan.scan_status = 'clean' AND scan.quarantine_status = 'released'
-     WHERE frozen.document->>'role' = 'PLAN_CLIENT'
+     WHERE (frozen.document->>'role' = 'PLAN_CLIENT'
+            OR (NOT frozen.from_of AND frozen.document->>'role' IN ('PLAN','TECHNICAL_DRAWING')))
+       AND d.class_key = 'PLAN_CLIENT' AND d.archived_at IS NULL
        AND ${ofAlias}.piece_technique_version_id IS NOT NULL
        AND ${ofAlias}.technical_snapshot_sha256 IS NOT NULL
        AND dv.status IN ('APPLICABLE', 'OBSOLETE')
@@ -38,7 +40,7 @@ export function frozenStationPlansSql(ofAlias: "b" | "c") {
            SELECT 1 FROM public.ged_document_links link
             WHERE link.document_id = d.id AND link.entity_type = 'PIECE_TECHNIQUE_VERSION'
               AND link.entity_id = ${ofAlias}.piece_technique_version_id::text
-              AND link.link_role = 'PLAN_CLIENT'
+              AND link.link_role IN ('PLAN_CLIENT','PLAN','TECHNICAL_DRAWING')
          ))
          OR (frozen.from_of AND ${approvedStationLinkSql(ofAlias)})
        )

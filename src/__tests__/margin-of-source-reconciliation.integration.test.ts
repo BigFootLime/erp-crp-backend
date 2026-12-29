@@ -34,18 +34,20 @@ describe("margin currency boundary", () => {
 const databaseUrl = process.env.CERP_MARGIN_RECIPE_DATABASE_URL;
 describe.skipIf(!databaseUrl)("OF margin SQL source semantics", () => {
   const pool = new Pool({ connectionString: databaseUrl, max: 1 });
-  const isolated = (sql: string) => sql.replace(/public\.(of_revisions|of_operations|production_quantity_declarations|of_material_consumptions|stock_movement_lines|stock_movements)\b/g, "pg_temp.$1");
+  const isolated = (sql: string) => sql.replace(/public\.(ordres_fabrication|of_revisions|of_operations|production_quantity_declarations|of_material_consumptions|stock_movement_lines|stock_movements)\b/g, "pg_temp.$1");
   beforeAll(async () => {
     await pool.query("BEGIN");
     await pool.query(`
+      CREATE TEMP TABLE ordres_fabrication(id bigint,quantite_lancee numeric);
+      INSERT INTO ordres_fabrication VALUES (42,1),(43,10);
       CREATE TEMP TABLE of_revisions(id uuid, of_id bigint, statut text);
       CREATE TEMP TABLE of_operations(id uuid, of_id bigint, revision_id uuid, phase int, designation text, status text,
-        temps_total_planned numeric, temps_total_real numeric, hourly_rate_applied numeric, updated_at timestamptz);
+        temps_total_planned numeric, temps_total_real numeric, hourly_rate_applied numeric, updated_at timestamptz, tp numeric DEFAULT 0, tf_unit numeric, qte numeric DEFAULT 1, coef numeric DEFAULT 1);
       CREATE TEMP TABLE production_quantity_declarations(of_id bigint, operation_id uuid, qty_good numeric, qty_pending_control numeric,
         qty_scrap numeric, qty_rework numeric, declared_at timestamptz);
       CREATE TEMP TABLE stock_movements(id uuid, status text, movement_type text, reversal_of_id uuid,
         source_document_type text DEFAULT 'OF', source_document_id text DEFAULT '42', reason_code text DEFAULT 'DEBIT_MATIERE', posted_at timestamptz DEFAULT now());
-      CREATE TEMP TABLE stock_movement_lines(id uuid, movement_id uuid, article_id uuid, lot_id uuid, unit_cost numeric, currency text);
+      CREATE TEMP TABLE stock_movement_lines(id uuid, movement_id uuid, article_id uuid, lot_id uuid, unit_cost numeric, currency text, qty numeric);
       CREATE TEMP TABLE of_material_consumptions(of_id bigint, stock_movement_id uuid, stock_movement_line_id uuid, article_id uuid,
         lot_id uuid, qty numeric, effective_at timestamptz, status text, compensates_id uuid, compensated_by_id uuid);
       INSERT INTO of_revisions VALUES
@@ -54,6 +56,8 @@ describe.skipIf(!databaseUrl)("OF margin SQL source semantics", () => {
         ('00000000-0000-4000-8000-000000000011',42,'00000000-0000-4000-8000-000000000001',10,'Turning','DONE',10,2,50,now()),
         ('00000000-0000-4000-8000-000000000012',42,'00000000-0000-4000-8000-000000000002',10,'Turning','TODO',4,0,50,now()),
         ('00000000-0000-4000-8000-000000000013',42,'00000000-0000-4000-8000-000000000002',20,'Unpriced','TODO',1,0,0,now());
+      UPDATE pg_temp.of_operations SET tf_unit=temps_total_planned;
+      INSERT INTO of_operations VALUES ('00000000-0000-4000-8000-000000000022',43,NULL,10,'Scie','DONE',.80,3,42.0125,now(),.5,.125,2,1.2);
       INSERT INTO stock_movements(id,status,movement_type,reversal_of_id) VALUES
         ('00000000-0000-4000-8000-000000000101','POSTED','OUT',NULL),
         ('00000000-0000-4000-8000-000000000102','POSTED','OUT',NULL),
@@ -62,7 +66,7 @@ describe.skipIf(!databaseUrl)("OF margin SQL source semantics", () => {
       INSERT INTO stock_movement_lines
       SELECT ('00000000-0000-4000-8000-' || lpad((201+i)::text,12,'0'))::uuid,
         ('00000000-0000-4000-8000-' || lpad((101+i)::text,12,'0'))::uuid,
-        '00000000-0000-4000-8000-000000000301'::uuid,'00000000-0000-4000-8000-000000000401'::uuid,2,'EUR'
+        '00000000-0000-4000-8000-000000000301'::uuid,'00000000-0000-4000-8000-000000000401'::uuid,2,'EUR',CASE WHEN i=1 THEN 20 ELSE 10 END
       FROM generate_series(0,3) i;
       INSERT INTO of_material_consumptions
       SELECT 42,movement_id,id,article_id,lot_id,CASE WHEN id::text LIKE '%202' THEN 20 ELSE 10 END,now(),
@@ -84,6 +88,15 @@ describe.skipIf(!databaseUrl)("OF margin SQL source semantics", () => {
       expect(result.rows).toContainEqual(expect.objectContaining({ source_type: "STOCK_CONSUMPTION_PROOF_MISSING", amount_ht: null }));
     } finally { await pool.query("ROLLBACK TO SAVEPOINT missing_proof"); }
   });
+  it("values the whole launched lot without multiplying setup, rounded minutes or actuals", async () => {
+    const values=async (basis:"STANDARD"|"ACTUAL"|"UPDATED")=>(await pool.query(isolated(ofMarginOperationSourcesSql(basis)),[43])).rows[0]
+    expect((await values("STANDARD")).amount_ht).toBe("147.043750")
+    expect((await values("ACTUAL")).amount_ht).toBe("126.037500")
+    expect((await values("UPDATED")).amount_ht).toBe("147.043750")
+    const measures=(await pool.query(isolated(OF_MARGIN_MEASUREMENTS_SQL),[43])).rows[0]
+    expect(Number(measures.planned_hours)).toBe(3.5)
+    expect(Number(measures.actual_hours)).toBe(3)
+  })
   it("uses active planned time but retains time already spent on an old revision", async () => {
     const standard = await pool.query(isolated(ofMarginOperationSourcesSql("STANDARD")), [42]);
     const actual = await pool.query(isolated(ofMarginOperationSourcesSql("ACTUAL")), [42]);

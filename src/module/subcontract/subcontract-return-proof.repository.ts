@@ -81,7 +81,7 @@ export async function readSubcontractReturnSources(tx: Queryable, lineId: string
     "WHERE ev.receipt_line_id=b.receipt_line_id AND ev.event_type=$3 AND ev.details->>'sourceIssueId'=issue.id::text " +
     "ORDER BY ev.created_at DESC,ev.id LIMIT 1) checked ON true " +
     "WHERE b.receipt_line_id=$1::uuid AND (evidence.proofs IS NOT NULL OR paper.idempotency_key IS NOT NULL " +
-    "OR EXISTS(SELECT 1 FROM public.articles_traitement tr WHERE tr.article_id=l.article_id)) " +
+    "OR scope.idempotency_key IS NOT NULL OR EXISTS(SELECT 1 FROM public.articles_traitement tr WHERE tr.article_id=l.article_id)) " +
     "ORDER BY issue.created_at,issue.id",
     [lineId, SUBCONTRACT_AUTOCONTROL_ISSUED, SUBCONTRACT_RETURN_VERIFIED, PAPER_SUBCONTRACT_ISSUE_COMMAND, SUBCONTRACT_ISSUE_SCOPE],
   );

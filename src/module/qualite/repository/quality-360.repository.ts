@@ -1,3 +1,6 @@
+import { assertBarScope, frozenBars, materialSamples, type BarSample } from "./quality-bar-samples";
+import { assertSupplierNcTransition } from "../../receptions/repository/subcontract-isolation.repository";
+import { assertLotNotIsolated } from "../../stock/repository/bar-release-guard";
 import { acquireIdempotency, saveReceipt } from "./quality-command-receipt.repository";
 import { reconcileOrdersForQualityEvidence } from "../../commande-client/repository/commande-quality-milestone.repository";
 import {reconcileReleasedConsolidationLot} from '../../production/repository/production-receipt-lot-reconciliation.repository';
@@ -931,6 +934,7 @@ async function buildExecutionSnapshot(
     fournisseur_id: body.fournisseur_id ?? undefined,
   });
 
+  const bars = await materialSamples(q, body);
   const snapshot = buildPlanSnapshot({
     plan: {
       id: applicability.plan.id,
@@ -950,7 +954,8 @@ async function buildExecutionSnapshot(
       version: body.piece_version_id ?? null,
     },
     population: body.population,
-    sampling_algorithm: "cerp.quality.sampling.v1",
+    bar_samples: bars,
+    sampling_algorithm: bars ? "cerp.quality.material-bars.v1" : "cerp.quality.sampling.v1",
     required_documents: [],
   });
 
@@ -1035,6 +1040,7 @@ export async function requiresFormalReceiptPlan(q: DbQueryer, context: Omit<Plan
 }
 
 export type ExecutionPreview = {
+  bar_samples?: BarSample[];
   plan: { id: string; code: string; version: number };
   snapshot_sha256: string;
   population: number;
@@ -1127,11 +1133,12 @@ export async function repoPreviewExecution(body: ExecutionPreviewBodyDTO,ofSnaps
   return {
     plan: { id: built.plan.id, code: built.plan.code, version: built.plan.version },
     snapshot_sha256: built.snapshot.sha256,
+    bar_samples: frozenBars(built.snapshot.payload),
     population: scopedBody.population,
     unite: scopedBody.unite,
     characteristics: built.characteristics.map((spec) => ({
       ...spec,
-      required_samples: requiredSampleCount(spec, scopedBody.population),
+      required_samples: requiredSampleCount(spec, frozenBars(built.snapshot.payload)?.length ?? scopedBody.population),
     })),
   };
 }
@@ -1158,6 +1165,7 @@ export async function repoOfOperationExecutionContext(ofId: number, operationId:
 }
 
 export type ExecutionDetail = {
+  bar_samples?: BarSample[];
   reception_ligne_id?: string | null;
   receipt_stock_movement_id?: string;
   of_id: number | null;
@@ -1357,6 +1365,7 @@ function buildExecutionDetail(row: ExecutionRow, measurements: ExecutionDetail["
     paper_capture: row.paper_capture ?? null,
     id: row.id,
     reference: row.reference,
+    bar_samples: integrity === "OK" ? frozenBars(row.plan_snapshot) : undefined,
     characteristics: integrity === "OK" ? characteristicsFromSnapshot(row.plan_snapshot) : [],
     status: row.status,
     verdict: row.verdict ?? legacyResultToVerdict(row.result),
@@ -1619,7 +1628,7 @@ export async function repoRecordAutocontrolCapture(params: {
 }
 
 async function executionComputation(q: DbQueryer, row: ExecutionRow, specs: readonly QualityCharacteristicSpec[]) {
-  if (!row.paper_capture) return computeExecutionVerdict({ characteristics: specs, samples: await loadSamples(q, row.id), population: toNumber(row.qty_population) });
+  if (!row.paper_capture) return computeExecutionVerdict({ characteristics: specs, samples: await loadSamples(q, row.id), population: frozenBars(row.plan_snapshot)?.length ?? toNumber(row.qty_population) });
   const doc = await readAutocontrolScan(q, row, row.paper_capture.document_id);
   const digest = await verifyAutocontrolScanFile(doc, false);
   if (digest !== row.paper_capture.document_sha256) throw new HttpError(409, "AUTOCONTROL_SCAN_CHANGED", "Le scan doit être vérifié à nouveau.");
@@ -2016,7 +2025,7 @@ export async function repoRecordMeasurements(params: {
           `La caractéristique ${measurement.characteristic_key} n'appartient pas au plan figé.`
         );
       }
-      const expected = requiredSampleCount(spec, toNumber(before.qty_population));
+      const expected = requiredSampleCount(spec, frozenBars(before.plan_snapshot)?.length ?? toNumber(before.qty_population));
       if (measurement.sample_no > Math.max(expected, 1)) {
         throw new HttpError(
           422,
@@ -2272,9 +2281,10 @@ async function recomputeExecutionLedger(
 
   const population = toNumber(row.qty_population);
   const samples = await loadSamples(tx, controlId);
-  const computation = computeExecutionVerdict({ characteristics: specs, samples, population });
+  const bars = frozenBars(row.plan_snapshot);
+  const computation = computeExecutionVerdict({ characteristics: specs, samples, population: bars?.length ?? population });
 
-  const { controlled, conforming } = computeExecutionQuantities(computation, population);
+  const { controlled, conforming } = computeExecutionQuantities(computation, population, bars);
 
   const ledger: QuantityLedger = { ...rowToLedger(row), controlled, conforming };
   if (population > 0) assertQuantityLedger(ledger);
@@ -2389,6 +2399,7 @@ async function releaseQuarantinedLotForFullDeliveryDecision(params: {
     );
   }
 
+  await assertLotNotIsolated(params.client, execution.lot_id);
   await params.client.query(
     `
       UPDATE public.lots
@@ -2512,6 +2523,8 @@ export async function repoDecideExecution(params: {
 
     const specs = characteristicsFromSnapshot(before.plan_snapshot);
     const computation = await executionComputation(client, before, specs);
+    if (params.body.decision === "FULL" || params.body.decision === "PARTIAL")
+      await assertBarScope(client, before.plan_snapshot, before.lot_id, toNumber(before.qty_population));
 
     const evidenceRes = await client.query<{ total: number }>(
       `
@@ -3332,9 +3345,11 @@ export async function repoTransitionNc(params: {
       updated_at: string;
       root_cause: string | null;
       capa_required: boolean;
+      lot_id: string | null;
+      reception_ligne_id: string | null;
     }>(
       `
-        SELECT id, status::text AS status, of_id::int AS of_id, updated_at, root_cause, capa_required
+        SELECT id, status::text AS status, of_id::int AS of_id, updated_at, root_cause, capa_required, lot_id::text, reception_ligne_id::text
         FROM public.non_conformity WHERE id = $1::uuid FOR UPDATE
       `,
       [params.id]
@@ -3347,6 +3362,7 @@ export async function repoTransitionNc(params: {
       currentUpdatedAt: nc.updated_at,
     });
     assertNcTransition(nc.status as QualityNcStatus, params.body.target_status as QualityNcStatus);
+    await assertSupplierNcTransition(client, nc, params.body.target_status);
 
     if (params.body.target_status === "CLOSED") {
       const checks = await client.query<{

@@ -5,6 +5,25 @@ import type { DossierDb } from './of-dossier.repository';
 type Lot = Pick<MaterialLot, 'id' | 'grade' | 'condition' | 'dimensions'> & { qualityControlId: string | null };
 type Point = { lot_id: string; characteristic: string; key: string; measured: number | null; observed: string | null; unit: string | null };
 
+/** Freeze the nominal cross-section at admission. A later catalogue change cannot
+ * change stock. Measurements prevail and distinct bars never add up to a length. */
+export function applyReceivedBarProfile(
+  lot: Pick<Lot, 'grade' | 'condition' | 'dimensions'>,
+  profile: Record<string, unknown>,
+  bars: ReadonlyArray<{ lengthMm: number; depreciatedMm?: number }>,
+) {
+  if (typeof profile.grade === 'string') lot.grade ??= profile.grade;
+  if (typeof profile.condition === 'string') lot.condition ??= profile.condition;
+  const dimensions = { ...lot.dimensions };
+  for (const key of ['diametre_mm', 'largeur_mm', 'epaisseur_mm'] as const) {
+    const value = profile[key];
+    if (!(key in dimensions) && typeof value === 'number' && Number.isFinite(value) && value > 0) dimensions[key] = value;
+  }
+  const longest = bars.reduce((max, bar) => Math.max(max, bar.lengthMm - (bar.depreciatedMm ?? 0)), 0);
+  if (longest > 0) dimensions.longueur_mm = Math.min(dimensions.longueur_mm ?? longest, longest);
+  lot.dimensions = dimensions;
+}
+
 /** Project the current receipt inspection onto its physical stock lots. Keep the
  * original measurements in Quality and explicit stock properties on the lot. */
 export async function applyReceiptMaterialObservationsTx(tx: DossierDb, lots: Lot[]) {

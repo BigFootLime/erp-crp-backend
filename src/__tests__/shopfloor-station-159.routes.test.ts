@@ -276,7 +276,7 @@ describe("#159 — identification", () => {
       { id: "cred-1", user_id: 7, active: true, revoked_at: null, locked_until: null },
     ]);
     on(/FROM public\.v_station_machine_occupancy/i, []);
-    on(/SELECT id FROM public\.production_devices WHERE id = \$1 FOR UPDATE/i, [{ id: DEVICE_ID }]);
+    on(/SELECT status,assignment_mode,machine_id,workshop_zone,operator_home,session_max_seconds\s+FROM public\.production_devices WHERE id = \$1 FOR UPDATE/i, [deviceRow({ operator_home:null })]);
     on(/FROM public\.operator_device_sessions s\s*\n\s*WHERE s\.device_id/i, []);
     on(/INSERT INTO public\.operator_device_sessions/i, [
       {
@@ -429,7 +429,8 @@ describe("#159 - client identity in the operator dossier", () => {
         poste: null,
         documents: [],
         dossier_documents: [],
-        instructions: [],
+        instructions: [{ phase: 20, designation: "Usinage", numero_programme: "O111",
+          programmes_complementaires: ["O222", "O333", { tarif: 95 }], cout_mo: 135 }],
         materials: [],
         characteristics: [],
         controls: [],
@@ -452,6 +453,8 @@ describe("#159 - client identity in the operator dossier", () => {
     const res = await station(request(app).get(`${BASE}/dossier/1/${OPERATION_ID}`));
 
     expect(res.status).toBe(200);
+    expect(res.body.instructions.gamme).toEqual([{phase:20, designation:"Usinage",
+      numero_programme:"O111", programmes_complementaires:["O222","O333"]}])
     expect(res.body.identity.client).toMatchObject({
       id: "33333333-3333-3333-3333-333333333333",
       code: "CLI-0042",

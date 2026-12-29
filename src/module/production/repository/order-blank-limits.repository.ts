@@ -1,3 +1,4 @@
+import { frozenPurchasesSql } from './frozen-purchases.sql';
 import type { PoolClient } from "pg"
 import {readOperationReadinessTx} from "./operation-readiness.repository"
 
@@ -31,8 +32,7 @@ export async function readOrderBlankLimits(tx:Db,orderId:number,lineId?:number) 
   FROM tree t JOIN public.ordres_fabrication o ON o.id=t.id
   LEFT JOIN public.production_loss_complements comp ON comp.complement_of_id=t.id AND comp.loss_snapshot->>'basis'='BLANKS'
   WHERE comp.complement_of_id IS NOT NULL OR EXISTS (SELECT 1 FROM public.of_material_needs n WHERE n.of_id=t.id AND n.need_kind='MATIERE' AND n.superseded_at IS NULL)
-    OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(o.technical_snapshot#>'{preparation_evidence,purchases}')='array'
-      THEN o.technical_snapshot#>'{preparation_evidence,purchases}' ELSE '[]'::jsonb END) p WHERE p->>'type_achat'='MATIERE')
+    OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(${frozenPurchasesSql("o")}, '[]'::jsonb)) p WHERE p->>'type_achat'='MATIERE')
   ORDER BY t.id`,[orderId,lineId??null])).rows
   const limits=new Map<number,Limit>()
   for(const entry of sources) {

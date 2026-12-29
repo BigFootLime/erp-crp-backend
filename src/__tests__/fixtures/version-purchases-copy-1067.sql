@@ -12,6 +12,7 @@ CREATE TABLE public.pieces_techniques_achats (
   fournisseur_id uuid, fournisseur_nom text, fournisseur_code text,
   quantite numeric NOT NULL DEFAULT 1, quantite_brut_mm numeric, longueur_mm numeric,
   forfait_ht numeric, minimum_facturation_ht numeric,
+  planned_blank_count integer, usable_blank_count integer,
   coefficient_chute numeric, quantite_pieces numeric, prix_par_quantite numeric,
   tarif numeric, prix numeric(16,6), unite_prix text, pu_achat numeric(16,6), tva_achat numeric,
   total_achat_ht numeric(12,2), total_achat_ttc numeric(12,2), type_achat text,

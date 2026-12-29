@@ -10,6 +10,7 @@ import {
   readSupplierConsultationsSVC,
   commandSupplierConsultationSVC,
 } from "../services/supplier-consultation.service";
+import { resolveAccessProfile } from "../../access-control/services/access-control.service";
 import { requestHasGrantedAccountModuleAccess } from "../../access-control/context/account-module-access.context";
 
 import { HttpError } from "../../../utils/httpError";
@@ -461,6 +462,15 @@ export const createCommandeFournisseur: RequestHandler = async (
   try {
     const { body } = createCommandeSchema.parse({ body: req.body });
     const audit = buildAuditContext(req);
+    if (body.tool_replenishment) {
+      const profile = await resolveAccessProfile(audit.user_id);
+      if (!profile || (!profile.is_superadmin && !profile.modules.some(m => m.module_key === "outillage" && m.allowed))) {
+        throw new HttpError(403, "TOOL_PURCHASE_FORBIDDEN", "L’accès au module Outillage est requis pour reprendre cette offre.");
+      }
+      if (!body.idempotency_key || idempotencyKeyFrom(req, body.idempotency_key) !== body.idempotency_key) {
+        throw new HttpError(422, "TOOL_REQUEST_KEY_MISMATCH", "Les confirmations ne correspondent pas. Reprenez la saisie.");
+      }
+    }
     const out = await createCommandeFournisseurSVC(
       {
         ...body,

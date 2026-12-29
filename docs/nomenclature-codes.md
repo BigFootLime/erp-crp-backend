@@ -37,8 +37,8 @@ Les formats sont declares dans `src/shared/codes/code-validator.ts`.
 - Affaire: `AFF-2026-0001`
 - OF: `OF-2026-000001`
 - Facture : le numéro légal existant `FT-…` est conservé. `FACT-…` est disponible pour une corrélation interne future, sans remplacer le numéro réglementaire.
-- Bon de livraison: `BL-00000001`
-- Reception fournisseur: `RF-00000001`
+- Nouveau bon de livraison `BL-26-000001` (historique `BL-00000001` ou `BL-26-15000`)
+- Nouvelle réception interne `RF-26-000001` (historique `RF-00000001`)
 - Qualite:
   - Contrôle: `CQ-2026-000001`
   - NC: `NC-2026-00001`
@@ -77,7 +77,8 @@ Points importants:
   dans `piece_technique_versions.code_metier`; la recherche pièce couvre aussi
   ce code de version. Les séparateurs présents dans la référence plan sont
   normalisés en tirets afin de conserver ses groupes lisibles.
-- BL/RF/NC/CAP reutilisent les generateurs/sequence existants en base (formats deja en prod).
+- Les BL et réceptions ont deux compteurs indépendants qui continuent en janvier. L’année affichée est celle de création à Paris. Les valeurs existantes, y compris les références des fournisseurs, restent intactes. Voir [numérotation de bascule](cutover-numbering-1710.md).
+- NC et CAP conservent leurs générateurs et séquences en base.
 
 ## Smoke
 

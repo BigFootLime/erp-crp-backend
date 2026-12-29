@@ -14,7 +14,7 @@ const isolated = process.env.CERP_E2E_ISOLATED === "1" && process.env.CERP_BAR_R
 
 describe.skipIf(!isolated)("Retour physique de barre", () => {
   afterAll(() => pool.end());
-  it("transfère sans OF, sans double crédit ni nouvelle identité de lot", async () => {
+  it.each([149, 150, 1200])("vérifie la limite et le transfert de %i mm sans double crédit ni nouvelle identité de lot", async length => {
     const article = randomUUID(), id = randomUUID(), code = "RET-" + article.slice(0, 8);
     const audit = { user_id: (await pool.query("SELECT id::int FROM public.users WHERE status='Active' LIMIT 1")).rows[0].id,
       ip:null, user_agent:null, device_type:null, os:null, browser:null, path:null, page_key:null, client_session_id:null };
@@ -24,27 +24,36 @@ describe.skipIf(!isolated)("Retour physique de barre", () => {
     await pool.query("INSERT INTO public.articles_matiere(article_id,family_code,barre_a_decouper) VALUES($1,'RO',true)",[article]);
     const seed = { article, code, audit, piece:null, version:null };
     const options = { withQuality:false, stockUnit:"mm", warehouseCode:"NEW-MP", technicalVersionId:null };
-    const stock = await seedWorkbenchStock(seed, 1200, "LIBERE", options);
+    const stock = await seedWorkbenchStock(seed, length, "LIBERE", options);
     const target = await seedWorkbenchStock({...seed, code:code+"-B"}, 0, "LIBERE", options);
     const destinationId = (await pool.query("SELECT id::int FROM public.emplacements WHERE location_id=$1",[target.location])).rows[0].id;
     const label = await withRealtimeOutboxTransaction(await pool.connect(), async tx => {
       const current = await readMaterialBarInventoryTx(tx, stock.batch);
       const key = randomUUID();
       await writeMaterialBarInventoryTx(tx,current,{expectedVersion:current.version,idempotencyKey:key,
-        reason:"Barre mesurée après coupe",bars:[{id,lengthMm:1200,allocations:[]}]},audit.user_id,key);
-      return (await tx.query("SELECT 'BAR-'||lpad(public_number::text,6,'0') AS code FROM public.stock_material_bars WHERE id=$1",[id])).rows[0].code;
+        reason:"Barre mesurée après coupe",bars:[{id,lengthMm:length,allocations:[]}]},audit.user_id,key);
+      return (await tx.query("SELECT receipt_bar_code AS code FROM public.stock_material_bars WHERE id=$1",[id])).rows[0].code;
     });
+    expect(label).toMatch(/^MP-[0-9]{4,}-1$/);
+    if (length < 150) {
+      await expect(findReturnBar(label)).rejects.toMatchObject({code: "BAR_NOT_AVAILABLE"});
+      const record = (await pool.query("SELECT row_version,stock_batch_id FROM public.stock_material_bars WHERE id=$1",[id])).rows[0];
+      await expect(postBarReturn({ code:label,barId:id,batchId:record.stock_batch_id,expectedVersion:record.row_version,
+        measuredMm:length,destinationId,idempotencyKey:randomUUID() },audit)).rejects.toMatchObject({code:"BAR_NOT_AVAILABLE"});
+      expect((await pool.query("SELECT qty_total::float8 AS total FROM public.stock_batches WHERE id=$1",[stock.batch])).rows[0].total).toBe(length);
+      return;
+    }
     const bar = await findReturnBar(label);
     const body = barReturnCommand.parse({code:label,barId:bar.barId,batchId:bar.batchId,expectedVersion:bar.expectedVersion,
-      measuredMm:1200,destinationId,idempotencyKey:randomUUID()});
+      measuredMm:length,destinationId,idempotencyKey:randomUUID()});
     await expect(postBarReturn({...body,measuredMm:1250},audit)).rejects.toMatchObject({status:409});
     await expect(postBarReturn({...body,destinationId:bar.sourceId},audit)).rejects.toMatchObject({status:422});
     const results = await Promise.all([postBarReturn(body,audit),postBarReturn(body,audit)]);
     expect(results.map(x=>x.replayed).sort()).toEqual([false,true]);
-    expect(await findReturnBar(label)).toMatchObject({barId:id,lengthMm:1200,sourceId:destinationId,lotCode:bar.lotCode});
+    expect(await findReturnBar(label)).toMatchObject({barId:id,lengthMm:length,sourceId:destinationId,lotCode:bar.lotCode});
     await expect(postBarReturn({...body,idempotencyKey:randomUUID()},audit)).rejects.toMatchObject({status:409});
     const tally = (await pool.query(`SELECT sum(qty_total)::float8 AS total,
       sum(qty_total) FILTER (WHERE id=$1)::float8 AS source FROM public.stock_batches WHERE lot_id=$2`,[stock.batch,stock.lot])).rows[0];
-    expect(tally).toEqual({total:1200,source:0});
+    expect(tally).toEqual({total:length,source:0});
   });
 });

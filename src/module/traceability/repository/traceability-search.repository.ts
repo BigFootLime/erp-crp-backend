@@ -14,6 +14,8 @@
 // l'extension existe, `lower()` sinon.
 
 import pool from "../../../config/database";
+import type { DocumentParents } from "../services/traceability-source-access";
+import { visibleDocumentByCode } from "./traceability-neighbors.repository";
 
 import {
   NODE_TYPE_FAMILY,
@@ -105,14 +107,38 @@ const BRANCHES: SearchBranch[] = [
              COALESCE(a.designation, a.code, l.lot_code) AS label,
              l.lot_status AS status,
              COALESCE(l.manufactured_at::text, l.received_at::text) AS date,
-             NULLIF(CONCAT_WS(' · ', a.code, NULLIF(l.supplier_lot_code, '')), '') AS context,
-             CASE WHEN ${m("l.lot_code")} = $2 THEN 0 ELSE 1 END AS rank
+             NULLIF(CONCAT_WS(' · ', a.code, NULLIF(l.supplier_lot_code, ''),
+               CASE WHEN lower(l.material_properties#>>'{traceability,certificate_reference}')=$2
+                 THEN 'Certificat ' || (l.material_properties#>>'{traceability,certificate_reference}') END,
+               CASE WHEN lower(l.material_properties#>>'{traceability,heat_number}')=$2
+                 THEN 'Coulée ' || (l.material_properties#>>'{traceability,heat_number}') END), '') AS context,
+             CASE WHEN ${m("l.lot_code")} = $2 OR lower(l.material_properties#>>'{traceability,certificate_reference}')=$2
+               OR lower(l.material_properties#>>'{traceability,heat_number}')=$2 THEN 0 ELSE 1 END AS rank
         FROM public.lots l
         LEFT JOIN public.articles a ON a.id = l.article_id
        WHERE ${m("l.lot_code")} LIKE $1
           OR ${m("COALESCE(l.supplier_lot_code, '')")} LIKE $1
+          OR lower(l.material_properties#>>'{traceability,certificate_reference}')=$2
+          OR lower(l.material_properties#>>'{traceability,heat_number}')=$2
        ORDER BY rank, l.created_at DESC
        LIMIT 25`,
+  },
+  {
+    type: "material_bar",
+    sql: () => `
+      SELECT 'material_bar' AS type, bar.id::text AS id,
+             bar.receipt_bar_code AS code,
+             COALESCE(a.designation,a.code) AS label,
+             CASE WHEN bar.retired_at IS NOT NULL OR bar.remaining_length_mm=0 THEN 'Soldée'
+                  WHEN bar.depreciated_length_mm>0 THEN 'Bloquée' ELSE l.lot_status::text END AS status,
+             bar.updated_at::text AS date,concat_ws(' · ',l.lot_code,a.code,bar.remaining_length_mm::float8::text||' mm') AS context,
+             0 AS rank
+        FROM public.stock_material_bars bar
+        JOIN public.stock_batches b ON b.id=bar.stock_batch_id
+        JOIN public.lots l ON l.id=b.lot_id JOIN public.articles a ON a.id=l.article_id
+       WHERE $1::text IS NOT NULL AND bar.receipt_bar_code=CASE WHEN $2 ~ '^[0-9]{4,}-[1-9][0-9]*$' THEN 'MP-'||$2 ELSE upper($2) END
+          OR (bar.public_number=substring(lower($2) from '^bar-([0-9]{6,18})$')::bigint AND EXISTS (SELECT 1 FROM public.identification_labels old_label WHERE old_label.entity_type='STOCK_MATERIAL_BAR' AND old_label.entity_id=bar.id::text AND old_label.human_code=upper($2)))
+       LIMIT 1`,
   },
   {
     type: "of",
@@ -165,7 +191,8 @@ const BRANCHES: SearchBranch[] = [
              bl.statut AS status,
              COALESCE(bl.date_livraison::text, bl.date_expedition::text, bl.date_creation::text) AS date,
              bl.tracking_number AS context,
-             CASE WHEN ${m("bl.numero")} = $2 THEN 0 ELSE 1 END AS rank
+             CASE WHEN ${m("bl.numero")} = $2 THEN 0
+                  WHEN ${m("bl.numero")} = 'bl-' || $2 THEN 1 ELSE 2 END AS rank
         FROM public.bon_livraison bl
         LEFT JOIN public.clients c ON c.client_id = bl.client_id
        WHERE ${m("bl.numero")} LIKE $1
@@ -180,7 +207,8 @@ const BRANCHES: SearchBranch[] = [
              COALESCE(f.raison_sociale, f.nom, r.reception_no) AS label,
              r.status AS status, r.reception_date::text AS date,
              r.supplier_reference AS context,
-             CASE WHEN ${m("r.reception_no")} = $2 THEN 0 ELSE 1 END AS rank
+             CASE WHEN ${m("r.reception_no")} = $2 THEN 0
+                  WHEN ${m("r.reception_no")} = 'rf-' || $2 THEN 1 ELSE 2 END AS rank
         FROM public.receptions_fournisseurs r
         LEFT JOIN public.fournisseurs f ON f.id = r.fournisseur_id
        WHERE ${m("r.reception_no")} LIKE $1
@@ -220,14 +248,14 @@ const BRANCHES: SearchBranch[] = [
   {
     type: "affaire",
     sql: (m) => `
-      SELECT 'affaire' AS type, af.id::text AS id, af.reference AS code,
-             COALESCE(c.company_name, af.reference) AS label,
+      SELECT 'affaire' AS type, af.id::text AS id, COALESCE(NULLIF(trim(af.reference),''),NULLIF(trim(af.numero),'')) AS code,
+             COALESCE(c.company_name, COALESCE(NULLIF(trim(af.reference),''),NULLIF(trim(af.numero),''))) AS label,
              af.statut AS status, af.date_ouverture::text AS date,
-             af.type_affaire AS context,
-             CASE WHEN ${m("af.reference")} = $2 THEN 0 ELSE 1 END AS rank
+             CONCAT_WS(' · ',af.type_affaire,NULLIF(af.numero,COALESCE(NULLIF(trim(af.reference),''),NULLIF(trim(af.numero),'')))) AS context,
+             CASE WHEN ${m("af.reference")} = $2 OR ${m("af.numero")} = $2 THEN 0 ELSE 1 END AS rank
         FROM public.affaire af
         LEFT JOIN public.clients c ON c.client_id = af.client_id
-       WHERE ${m("af.reference")} LIKE $1
+       WHERE ${m("af.reference")} LIKE $1 OR ${m("af.numero")} LIKE $1
        ORDER BY rank, af.date_ouverture DESC
        LIMIT 25`,
   },
@@ -303,6 +331,20 @@ const BRANCHES: SearchBranch[] = [
        LIMIT 25`,
   },
   {
+    type: "asbuilt_pack",
+    sql: (m) => `
+      SELECT 'asbuilt_pack' AS type, p.id::text AS id, d.document_name AS code,
+             ('Dossier de lot · V' || p.version::text) AS label, p.status::text AS status,
+             p.generated_at::text AS date, l.lot_code AS context,
+             CASE WHEN ${m("d.document_name")} = $2 THEN 0 ELSE 1 END AS rank
+        FROM public.asbuilt_pack_versions p
+        JOIN public.documents_clients d ON d.id=p.pdf_document_id
+        JOIN public.lots l ON l.id=p.lot_fg_id
+       WHERE p.status='GENERATED' AND ${m("d.document_name")} LIKE $1
+       ORDER BY rank, p.generated_at DESC, p.id
+       LIMIT 25`,
+  },
+  {
     type: "facture",
     sql: (m) => `
       SELECT 'facture' AS type, f.id::text AS id, f.legal_number AS code,
@@ -333,6 +375,7 @@ const BRANCHES: SearchBranch[] = [
 
 export type SearchParams = {
   includeInvoices?: boolean;
+  documentParents?: DocumentParents;
   term: string;
   caps: TraceabilityCapabilitySet;
   types: ReadonlySet<TraceabilityNodeType> | null;
@@ -356,12 +399,15 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
 
   const branches = BRANCHES.filter((b) => {
     if (!nodeTypeIsVisible(params.caps, b.type)) return false;
+    if (b.type === "material_bar" && !/^(?:(?:MP-)?\d{4,}-[1-9]\d*|BAR-\d{6,18})$/i.test(term)) return false;
+    if (b.type === "asbuilt_pack" && !params.caps.asbuilt_download) return false;
     if (b.type === "facture" && !params.includeInvoices) return false;
     if (params.types && !params.types.has(b.type)) return false;
     return true;
   });
 
-  if (!branches.length) return { hits: [], has_more: false, searched_types: [] };
+  const withDocuments = Boolean(params.documentParents?.size && nodeTypeIsVisible(params.caps,"document")
+    && (!params.types || params.types.has("document")));
 
   const normalized = term.toLowerCase();
   const like = `%${normalized.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
@@ -372,7 +418,7 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
 
   let rows: Row[] = [];
   try {
-    const res = await pool.query(sql, [like, normalized]);
+    const res = branches.length ? await pool.query(sql, [like, normalized]) : undefined;
     rows = (res?.rows ?? []) as Row[];
   } catch (err) {
     const code = (err as { code?: string } | null)?.code;
@@ -381,10 +427,18 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
   }
 
   const all: TraceabilitySearchHit[] = [];
+  if (withDocuments && params.documentParents) {
+    for (const found of await visibleDocumentByCode(term,params.documentParents)) {
+      const {node_id,type,type_label,family,id,code,label,status,date,route} = found;
+      all.push({node_id,type,type_label,family,id,code,label,status,date,route,context:null});
+    }
+  }
+  const exactLots = new Set<string>();
   for (const row of rows) {
     const type = str(row.type) as TraceabilityNodeType | null;
     const id = str(row.id);
     if (!type || !id) continue;
+    if (type==="lot" && Number(row.rank)===0) exactLots.add(id);
     const ref = { type, id };
     all.push({
       node_id: nodeKey(ref),
@@ -405,10 +459,20 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
   // final est fait ici et non en SQL : `UNION ALL` de sous-requêtes ordonnées
   // ne garantit pas d'ordre global, et un `ORDER BY` externe forcerait un tri
   // sur l'ensemble du résultat côté PostgreSQL.
+  // A short logistics reference matches both an RF and a BL, and can also
+  // occur inside OF-2026-… or LOT-2026-…. Surface both full codes for a
+  // human choice without treating the shared suffix as a unique scan.
+  const logistics = /^[0-9]{2}-[0-9]{5,19}$/.test(normalized);
+  const rank = (hit: (typeof all)[number]) => {
+    const code = hit.code.toLowerCase();
+    if (code === normalized || hit.type === "material_bar" || (hit.type === "lot" && exactLots.has(hit.id))) return 0;
+    if (logistics && ((hit.type === "bon_livraison" && code === "bl-" + normalized)
+      || (hit.type === "reception_fournisseur" && code === "rf-" + normalized))) return 1;
+    return 2;
+  };
   all.sort((a, b) => {
-    const exactA = a.code.toLowerCase() === normalized ? 0 : 1;
-    const exactB = b.code.toLowerCase() === normalized ? 0 : 1;
-    if (exactA !== exactB) return exactA - exactB;
+    const delta = rank(a) - rank(b);
+    if (delta !== 0) return delta;
     const startsA = a.code.toLowerCase().startsWith(normalized) ? 0 : 1;
     const startsB = b.code.toLowerCase().startsWith(normalized) ? 0 : 1;
     if (startsA !== startsB) return startsA - startsB;
@@ -419,6 +483,6 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
   return {
     hits: page,
     has_more: all.length > params.offset + params.limit,
-    searched_types: branches.map((b) => b.type),
+    searched_types: [...branches.map(b=>b.type),...(withDocuments?["document" as const]:[])],
   };
 }

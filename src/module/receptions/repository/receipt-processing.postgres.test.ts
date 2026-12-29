@@ -76,14 +76,24 @@ import {
 import { RECEIPT_MATERIAL_BARS_CONFIRMED } from "../domain/grouped-material-bars";
 
 // Full migrated schema, opt-in and restricted to the dedicated local rehearsal.
-const externalEnabled =
+const rehearsal = (() => {
+  if (process.env.CERP_RECEIPT_PG_TEST !== "1" || process.env.CERP_E2E_MANAGED_STACK !== "1" ||
+      process.env.CERP_E2E_ISOLATED !== "1" || process.env.CERP_E2E_EMAIL_SINK !== "1") return false;
+  const url = new URL(process.env.DATABASE_URL ?? "postgresql://localhost/unused");
+  return ["postgres:","postgresql:"].includes(url.protocol) && url.hostname === "127.0.0.1" &&
+    url.pathname === "/cerp_test" && url.username === "cerp_machining_owner" &&
+    Number(url.port) >= 49152 && url.port === process.env.CERP_E2E_DB_PORT && !url.search && !url.hash;
+})();
+const rehearseReturn = rehearsal && process.env.CERP_SUBCONTRACT_RETURN_PG_TEST === "1";
+const rehearseExternal = rehearsal && process.env.CERP_EXTERNAL_FLOW_PG_TEST === "1";
+const externalEnabled = rehearseExternal ||
   process.env.CERP_EXTERNAL_FLOW_PG_TEST === "1" &&
   process.env.DATABASE_URL ===
     "postgresql://postgres@127.0.0.1:62168/cerp_test";
 const operatorEnabled = process.env.CERP_RECEIPT_OPERATOR_PG_TEST === "1" &&
   ["postgresql://postgres@127.0.0.1:50325/cerp_test", "postgresql://postgres@127.0.0.1:50326/cerp_test"]
     .includes(process.env.DATABASE_URL ?? "");
-const returnControlEnabled = process.env.CERP_SUBCONTRACT_RETURN_PG_TEST === "1" &&
+const returnControlEnabled = rehearseReturn || process.env.CERP_SUBCONTRACT_RETURN_PG_TEST === "1" &&
   ["postgresql://postgres@127.0.0.1:50348/cerp_test", "postgresql://postgres@127.0.0.1:50349/cerp_test"]
     .includes(process.env.DATABASE_URL ?? "");
 const isolatedReceipt = process.env.CERP_RECEIPT_PG_TEST === "1" &&
@@ -413,6 +423,12 @@ const manualMovement = (f: Awaited<ReturnType<typeof fixture>>) => ({
 });
 suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
   beforeAll(async () => {
+    if (rehearsal && (rehearseReturn || rehearseExternal)) {
+      const fixture=await pool.query(`SELECT inet_server_port() AS port,current_user AS actor,current_database() AS database,
+        to_regclass('public.cerp_local_dev_seeded') IS NULL AS disposable,
+        EXISTS(SELECT 1 FROM public.users WHERE username='E2E_OPERATOR') AS seeded`);
+      expect(fixture.rows[0]).toEqual({port:Number(process.env.CERP_E2E_DB_PORT),actor:"cerp_machining_owner",database:"cerp_test",disposable:true,seeded:true});
+    }
     if (isolatedReceipt) {
       const row = (await pool.query("SELECT host(inet_server_addr()) AS host, inet_server_port() AS port, current_user AS actor")).rows[0];
       expect(row).toEqual({host: "127.0.0.1", port: Number(process.env.CERP_E2E_DB_PORT), actor: "cerp_e2e"});
@@ -985,15 +1001,15 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     const [c,d,e]=await Promise.all([receive(1,null,'C3'),receive(1,null,'C4'),receive(1,'XXXX02','C5')])
     expect(new Set([a.lot_code,c.lot_code,d.lot_code,e.lot_code]).size).toBe(4)
   })
-  it('receives grouped physical bars per supplier lot and replays without duplicate stock',async()=>{
+  it.each([true,false])('receives grouped physical bars per supplier lot and replays without duplicate stock (article default %s)',async(defaultQuality)=>{
     const f=await fixture(0,'CONSUMABLE'),orderId=randomUUID(),orderLineId=randomUUID();
     const supplierId=(await pool.query('SELECT fournisseur_id::text AS id FROM public.receptions_fournisseurs WHERE id=$1',[f.receipt])).rows[0].id;
-    await pool.query("UPDATE public.articles SET unite='mm',article_category='matiere',receipt_quality_required=false WHERE id=$1",[f.id]);
+    await pool.query("UPDATE public.articles SET unite='mm',article_category='matiere',receipt_quality_required=$2 WHERE id=$1",[f.id,defaultQuality]);
     await pool.query(`INSERT INTO public.articles_matiere(article_id,family_code,barre_a_decouper,longueur_barre_source_mm)
       SELECT $1,code,true,3000 FROM public.articles_matiere_families ORDER BY code LIMIT 1`,[f.id]);
     await pool.query(`INSERT INTO public.commande_fournisseur(id,code,fournisseur_id,statut) VALUES($1,$2,$3,'ENVOYEE')`,[orderId,`BCF-GROUPED-${orderId}`,supplierId]);
     await pool.query(`INSERT INTO public.commande_fournisseur_ligne(id,commande_id,type,designation,quantite,article_id,unite,unite_stock,coef_conversion,receipt_stock_managed,receipt_quality_required,receipt_processing_policy)
-      VALUES($1,$2,'MATIERE','Rond fixture 1250',4,$3,'barre','mm',3000,true,false,'STANDARD')`,[orderLineId,orderId,f.id]);
+      VALUES($1,$2,'MATIERE','Rond fixture 1250',4,$3,'barre','mm',3000,true,$4,'STANDARD')`,[orderLineId,orderId,f.id,defaultQuality]);
     const prepareRequest={idempotencyKey:randomUUID(),supplierId,reference:'BL-GROUPED-1250',date:'2026-10-13'};
     const draft=await prepareGroupedReceipt(prepareRequest,audit());
     expect(await prepareGroupedReceipt(prepareRequest,audit())).toEqual(draft);
@@ -1005,6 +1021,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     await pool.query(`INSERT INTO public.reception_fournisseur_documents(reception_id,document_type,original_name,stored_name,storage_path,mime_type,size_bytes,sha256,created_by)
       SELECT $1,document_type,$3,$3,$4,mime_type,size_bytes,sha256,created_by FROM public.reception_fournisseur_documents WHERE reception_id=$2`,[draft.id,f.receipt,documentName,documentPath]);
     const expected=(await readExpectedReceiptLinesTx(pool,{page:1,pageSize:100},[orderLineId])).items[0];
+    expect(expected.qualityRequired).toBe(false);
     expect(expected.materialBarProposal).toMatchObject({required:true,groups:[{lengthMm:3000,count:4}]});
     const choice={traceability:{no_certificate:true,no_heat_number:true},lineId:orderLineId,expectedVersion:expected.version,quantity:2,destination:{magasinId:warehouse,emplacementId:place},supplierLotCode:null,packs:[],overReceiptReason:null};
     await expect(confirmGroupedReceipt(draft.id,{idempotencyKey:randomUUID(),lines:[choice]},audit())).rejects.toMatchObject({code:'RECEIPT_CLIENT_UPDATE_REQUIRED'});
@@ -1025,6 +1042,12 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     expect(result.state).toBe('CONFIRMED');expect(result.lines).toHaveLength(2);
     const firstLotCode = `MP-${previous + 1n}`, secondLotCode = `MP-${previous + 2n}`;
     expect(result.lines.map(line => line.lotCode)).toEqual([firstLotCode, secondLotCode]);
+    expect(result.lines.map(line => line.state)).toEqual(["STOCKED","STOCKED"]);
+    for (const received of result.lines) {
+      expect((await pool.query("SELECT lot_status FROM public.lots WHERE id=$1",[received.lotId])).rows[0].lot_status).toBe("LIBERE");
+      expect((await pool.query("SELECT id FROM public.quality_control WHERE lot_id=$1",[received.lotId])).rowCount).toBe(0);
+      await assertOperationalLotQualityEligibility({client:pool,lotId:received.lotId!,qty:3000,purpose:"RESERVE",unit:"mm"});
+    }
     await expect(pool.query("UPDATE public.lots SET lot_code=$2 WHERE id=$1",
       [result.lines[0].lotId, "FIXTURE-RENAMED"])).rejects.toMatchObject({ constraint: "stock_lot_numbered_code_immutable" });
     expect(await confirmGroupedReceipt(draft.id,request,audit())).toEqual(result);
@@ -1089,7 +1112,7 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
     const inventory=await readMaterialBarInventoryTx(pool,batchId!);
     expect(inventory.status).toBe('CONFIRMED');expect(inventory.bars).toHaveLength(2);
     expect(new Set(inventory.bars.map(bar=>bar.code)).size).toBe(2);
-    expect(inventory.bars.every(bar=>/^BAR-\d{6,}$/.test(bar.code??''))).toBe(true);
+    expect(inventory.bars.every(bar=>/^MP-\d{4,}-[1-9]\d*$/.test(bar.code??''))).toBe(true);
     const selected=bars![1],key=randomUUID();
     const issued=await issueLabel({body:{entity_type:'STOCK_MATERIAL_BAR',entity_id:selected.id},actor,idempotencyKey:key});
     expect(issued.label.human_code).toBe(inventory.bars.find(bar=>bar.id===selected.id)!.code);
@@ -1187,11 +1210,16 @@ suite("Received pieces on the full PostgreSQL schema (#1069)", () => {
       .rejects.toMatchObject({ code: "SUBCONTRACT_RETURN_PROOF_REQUIRED" });
     await expect(recordReceiptReturnControl(f.receipt, f.line, input, actor)).rejects.toMatchObject({ code: "SUBCONTRACT_RETURN_VERDICT_INVALID" });
     await expect(recordReceiptReturnControl(f.receipt, f.line, { ...input, verdict: "NON_CONFORME", measurements: [] }, actor))
+      .rejects.toMatchObject({ code: "SUBCONTRACT_RETURN_DISPOSITION_REQUIRED" });
+    await expect(recordReceiptReturnControl(f.receipt, f.line, { ...input, verdict: "NON_CONFORME", measurements: [],comment:"Mesure à contrôler" }, actor))
+      .rejects.toMatchObject({ code:"SUBCONTRACT_RETURN_DOCUMENTS_REQUIRED",details:{documentCodes:["CERTIFICAT_TRAITEMENT"]} });
+    await attachTreatmentCertificate(f.receipt,f.line);
+    await expect(recordReceiptReturnControl(f.receipt, f.line, { ...input, verdict: "NON_CONFORME", measurements: [],comment:"Mesure à contrôler" }, actor))
       .rejects.toMatchObject({ code: "SUBCONTRACT_RETURN_NONCONFORMITY_EVIDENCE_REQUIRED" });
     const refusal = { ...input, verdict: "NON_CONFORME" as const, appearance: "NOK" as const, measurements: [], comment: "Aspect rayé au retour." };
     const recorded = await recordReceiptReturnControl(f.receipt, f.line, refusal, actor);
     expect(recorded).toMatchObject({ verdict: "NON_CONFORME", destination: "QUARANTINE", nonConformityId: expect.any(String) });
-    expect(await recordReceiptReturnControl(f.receipt, f.line, refusal, actor)).toEqual(recorded);
+    expect(await recordReceiptReturnControl(f.receipt, f.line, refusal, actor)).toEqual({...recorded,idempotent_replay:true});
     await expect(assertSubcontractReturnVerified(pool, f.line)).resolves.toBeUndefined();
     expect(await readReceiptReturnControl(f.receipt, f.line, true)).toMatchObject({ canRecord: false,
       sources: [{ lotCode: expect.any(String), recorded: { verdict: "NON_CONFORME", appearance: "NOK", nonConformityId: recorded.nonConformityId } }],

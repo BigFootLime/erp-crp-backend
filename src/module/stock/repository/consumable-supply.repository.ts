@@ -79,7 +79,12 @@ export async function depleteConsumablePack(articleId:string,body:ConsumableDepl
     if(current.article.consumption_mode!=='GLOBAL_PACK'||!packs.length)throw new HttpError(409,'CONSUMABLE_PACK_REQUIRED','Choisissez un consommable suivi globalement avec du stock physique.');
     const scanned=body.lotId?packs.find(p=>p.lotId===body.lotId):null;
     if(body.lotId&&!scanned)throw new HttpError(409,'CONSUMABLE_SCAN_MISMATCH','Le lot scanné ne correspond plus au stock de cet article.');
-    await assertConsumableScanTx(tx,body.scan,{articleId,lotId:body.lotId,legacyCodes:[articleId,current.article.code,current.article.reference,body.lotId,scanned?.lotCode]});
+    // The global form has no lot selector. Resolve only identifiers read from
+    // this article's locked stock. A terminal with a specific lot remains bound to it.
+    const scope=scanned?[scanned]:packs;
+    await assertConsumableScanTx(tx,body.scan,{articleId,lotId:body.lotId,
+      currentLotIds:scope.flatMap(p=>p.lotId?[p.lotId]:[]),
+      legacyCodes:[articleId,current.article.code,current.article.reference,...scope.flatMap(p=>[p.lotId,p.lotCode])]});
     const total=assertPackDepletion({total:quantity(packs.reduce((sum,p)=>sum+p.total,0)),reserved:quantity(packs.reduce((sum,p)=>sum+p.reserved,0)),expected:body.expectedQuantity});
     if(packs.some(p=>p.available<p.total))throw new HttpError(409,'CONSUMABLE_PACK_UNAVAILABLE','Une partie du stock global est réservée, bloquée ou dépréciée. Faites traiter sa situation avant de déclarer son épuisement.');
     const movementIds:string[]=[];

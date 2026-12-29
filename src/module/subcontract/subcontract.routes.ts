@@ -1,3 +1,4 @@
+import { assertSubcontractReturnReceipt } from "./subcontract-return-receipt";
 import {canReviewLocalOutput,reviewableLocalOutput} from "./subcontract-local-output.repository";
 import { assertReceiptProcessingClosed } from "../receptions/repository/receipt-processing-guard";
 import { readIssueProposalTx } from "./subcontract-issue-proposal.repository";
@@ -28,7 +29,7 @@ import {
 
 const router = Router();
 const activeOrderStates = ACTIVE_SUBCONTRACT_ORDER_STATES;
-const id = (v: unknown) => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v) ? v : null;
+const id = (v: unknown) => typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(v) ? v.toLowerCase() : null;
 const unit = (v: unknown) => String(v ?? "").trim().toUpperCase();
 const positiveOfId = (v: unknown) => typeof v === "string" && /^[1-9]\d*$/.test(v) && Number.isSafeInteger(Number(v)) ? Number(v) : null;
 function required(ok: unknown, message: string): asserts ok { if (!ok) throw new HttpError(422, "SUBCONTRACT_INPUT_INVALID", message); }
@@ -229,7 +230,18 @@ async function ledger(eventType: "ISSUE" | "RETURN", req: any, res: any, next: a
       const lots=await c.query<any>("SELECT lot_status FROM public.lots WHERE id=$1::uuid FOR UPDATE",[lot]); const expected=eventType==="ISSUE"?"LIBERE":"QUARANTAINE";
       if(lots.rows[0]?.lot_status!==expected) throw new HttpError(409,eventType==="ISSUE"?"SUBCONTRACT_QUALITY_BLOCK":"SUBCONTRACT_RETURN_NOT_QUARANTINED",eventType==="ISSUE"?"Le lot expédié doit être LIBERE.":"Le retour doit être en QUARANTAINE avant décision Qualité.");
     }
-    if(eventType==="RETURN") { const b=await c.query<any>("SELECT COALESCE(sum(qty) FILTER(WHERE event_type='ISSUE'),0)-COALESCE(sum(qty) FILTER(WHERE event_type='RETURN'),0) qty FROM public.subcontract_work_package_ledger WHERE package_id=$1::uuid",[packageId]); if(Number(b.rows[0].qty)+1e-9<amount) throw new HttpError(409,"SUBCONTRACT_OVER_RETURN","Retour supérieur au solde expédié."); }
+    if (eventType==="RETURN") {
+      const balance=await c.query<{covered:boolean}>(`SELECT
+        COALESCE(sum(qty) FILTER(WHERE event_type='ISSUE'),0) -
+        COALESCE(sum(qty) FILTER(WHERE event_type='RETURN'),0) >= $2::numeric AS covered
+        FROM public.subcontract_work_package_ledger WHERE package_id=$1::uuid`, [packageId,amount]);
+      if (!balance.rows[0].covered) throw new HttpError(409,"SUBCONTRACT_OVER_RETURN",
+        "Le retour dépasse le solde expédié. Vérifiez les retours du dossier.");
+      if (flowInstalled) {
+        required(lot,"Le lot de retour est obligatoire.");
+        await assertSubcontractReturnReceipt(c,{packageId,orderLineId:p.supplier_order_line_id,lotId:lot,quantity:amount,unit:eventUnit});
+      }
+    }
     const inserted=await c.query<any>(
       "INSERT INTO public.subcontract_work_package_ledger(package_id,event_type,lot_id,qty,unit,idempotency_key,created_by,wip_predecessor_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
       [packageId,eventType,lot,amount,eventUnit,key,req.user?.id??null,wipPredecessorId]);
@@ -246,6 +258,8 @@ async function ledger(eventType: "ISSUE" | "RETURN", req: any, res: any, next: a
     // On a concurrent or legacy mismatch the database backstop may still
     // refuse this hand-off. Surface only the known business conflicts.
     const error = e as { code?: string; message?: string };
+    if (eventType==="RETURN" && error?.code==="55P03")
+      throw new HttpError(409,"RECEIPT_PROCESSING_CHANGED","La réception est en cours de modification. Actualisez le dossier puis réessayez.");
     if (error?.code === "23514" && error.message &&
       /^SUBCONTRACT_WIP_(INVALID|SCOPE|OPENING_ORIGIN|PREDECESSOR|EXCEEDED)$/.test(error.message))
       throw new HttpError(409, error.message, "La phase ou les pièces disponibles ne permettent plus ce départ sans lot. Actualisez le dossier et vérifiez les origines.");

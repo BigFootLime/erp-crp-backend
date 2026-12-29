@@ -51,7 +51,7 @@ export async function prepareOperationResources(tx:Query, operations:readonly Re
       ? listManualPreparationPostes(operation.type_operation, setup.defaults, setup.postes)
       : [];
     return {operation_id:operation.id,phase:operation.phase??null,label,
-      ...(manualPostes.length || operation.type_operation === 'AUTRE' ? {manual_postes:manualPostes.map(row=>({id:row.id,label:row.label}))} : {}),
+      ...(manualPostes.length || operation.type_operation === 'AUTRE' || operation.type_operation === 'EMBALLAGE' ? {manual_postes:manualPostes.map(row=>({id:row.id,label:row.label}))} : {}),
       resource:eligible.length ? operation.machine_ids?.length ? eligible.map(machine=>machine.name).join(', ') : `${eligible.length} machine(s) compatible(s)` : null,source:'FAMILY',
       issue:posteId?'Le poste affecté est inactif, archivé ou incompatible avec cette opération.':eligible.length?null:rework?'Sélectionnez un poste pour la reprise manuelle.':manual?`Aucun poste de travail configuré pour ${WORKSTATION_LABELS[operation.type_operation as keyof typeof WORKSTATION_LABELS]}.`:'Aucune machine active qualifiée pour la famille de cette opération.'};
   });

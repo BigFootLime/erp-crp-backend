@@ -26,7 +26,7 @@ import type { PoolClient } from "pg";
 
 import pool from "../../../config/database";
 import {assertMaintenanceMachineUnblockedTx} from "./operator-maintenance-read.repository";
-import {PLANNED_OPERATION_DURATION_MINUTES_SQL} from '../domain/planned-operation-duration';
+import { PLANNED_OPERATION_HOURS_SQL } from '../domain/planned-operation-duration';
 import {assertMaterialOperationStartTx,usesOperationReadiness,lockMaterialExecutionTx,assertMaterialQuantityTx,syncMaterialOfQuantitiesTx} from "./operation-readiness.repository";
 import { readSymmetricOfMemberTx } from "./symmetric-of-split.repository";
 import {workshopQuantityTolerance} from '../domain/operation-readiness';
@@ -420,7 +420,7 @@ const EXECUTION_SELECT = `
     to_jsonb(op)->>'machining_series_leader_id' AS series_owner,
     op.designation                    AS operation_designation,
     op.status::text                   AS operation_status,
-    op.temps_total_planned::float8    AS operation_temps_planned,
+    ${PLANNED_OPERATION_HOURS_SQL}::float8 AS operation_temps_planned,
     op.temps_total_real::float8       AS operation_temps_real,
     p.affaire_id,
     a.reference                       AS affaire_reference,
@@ -554,7 +554,7 @@ function segmentClause(segment: string, values: unknown[]): string {
                 WHERE d.pointage_id = p.id AND d.qty_scrap > 0
               )`;
     case "overrun":
-      return `AND op.temps_total_planned > 0 AND op.temps_total_real > op.temps_total_planned`;
+      return `AND ${PLANNED_OPERATION_HOURS_SQL} > 0 AND op.temps_total_real > ${PLANNED_OPERATION_HOURS_SQL}`;
     default:
       return "";
   }
@@ -739,10 +739,9 @@ export async function repoExecutionCenter(params: {
   const res = await pool.query(
     `
       WITH scoped AS (
-        SELECT p.*, c.criticality, c.is_productive, op.temps_total_planned, op.temps_total_real
+        SELECT p.*, c.criticality, c.is_productive
         FROM public.production_pointages p
         LEFT JOIN public.production_activity_categories c ON c.code = p.activity_code
-        LEFT JOIN public.of_operations op ON op.id = p.operation_id
         WHERE p.start_ts >= $1::date
           AND p.start_ts < ($2::date + INTERVAL '1 day')
           AND ($3::int IS NULL OR p.operator_user_id = $3::int)
@@ -834,12 +833,16 @@ export async function repoExecutionIndicators(params: { date_from: string; date_
     `
       SELECT
         count(*)                                                     AS operations,
-        count(*) FILTER (WHERE op.temps_total_planned > 0)           AS with_planned,
-        COALESCE(SUM(op.temps_total_planned), 0)::float8             AS planned_hours,
+        count(*) FILTER (WHERE ${PLANNED_OPERATION_HOURS_SQL} > 0)           AS with_planned,
+        COALESCE(SUM(${PLANNED_OPERATION_HOURS_SQL}), 0)::float8             AS planned_hours,
         COALESCE(SUM(op.temps_total_real), 0)::float8                AS real_hours,
         count(*) FILTER (WHERE op.hourly_rate_applied > 0)           AS with_rate
       FROM public.of_operations op
-      WHERE op.updated_at >= $1::date AND op.updated_at < ($2::date + INTERVAL '1 day')
+      JOIN public.ordres_fabrication o ON o.id=op.of_id
+      WHERE (op.revision_id IS NULL OR EXISTS (
+        SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'
+      ))
+        AND op.updated_at >= $1::date AND op.updated_at < ($2::date + INTERVAL '1 day')
     `,
     [params.date_from, params.date_to]
   );
@@ -920,7 +923,7 @@ export async function repoOperatorBoard(params: {
         op.phase,
         op.designation,
         op.status::text                 AS status,
-        (${PLANNED_OPERATION_DURATION_MINUTES_SQL})/60.0 AS temps_total_planned,
+        ${PLANNED_OPERATION_HOURS_SQL}::float8 AS temps_total_planned,
         op.temps_total_real::float8     AS temps_total_real,
         GREATEST(0,o.quantite_lancee-COALESCE((SELECT q.good+q.scrap+q.pending+q.rework FROM public.production_operation_quantities q WHERE q.operation_id=op.id),0))::float8 AS remaining_quantity,
         o.id                            AS of_id,
@@ -2028,6 +2031,15 @@ async function buildFinishPreview(
   const operationTarget = authorization?.operation?.targetQuantity ?? Number(of.quantite_lancee);
   const remainingBefore = operationTarget - already.qty_good - already.qty_scrap-(guarded?already.qty_rework+already.qty_pending_control:0);
   const remainingAfter = remainingBefore - declared.qty_good - declared.qty_scrap-(guarded?declared.qty_rework+declared.qty_pending_control:0);
+
+  // Finishing with zero declared is correct only when the physical posts
+  // already account for the whole unit-blank operation. Pausing and partial
+  // material posts stay possible while the remaining blanks are reserved.
+  if (params.body.complete_operation && authorization?.operation.precutUnits && remainingAfter > 0) {
+    throw new HttpError(409, "PRECUT_MATERIAL_INCOMPLETE",
+      "Enregistrez les pièces conformes et les rebuts avec leurs bruts avant de terminer. Pour interrompre le travail, utilisez Pause.",
+      { remaining: remainingAfter });
+  }
 
   const warnings: string[] = [];
   if (params.body.complete_operation && authorization?.operation.blanks) {

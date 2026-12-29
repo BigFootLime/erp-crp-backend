@@ -221,12 +221,20 @@ export const outilUpdateSchema = outilUpsertBaseSchema.omit({
 export type CreateOutilInput = z.infer<typeof outilUpsertSchema>
 export type UpdateOutilInput = z.infer<typeof outilUpdateSchema>
 
+const toolMovementTarget = {
+  machine_id: z.string().uuid().nullish(),
+  affaire_id: z.preprocess(value => value === "" || value == null ? undefined :
+    typeof value === "string" && /^[0-9]+$/.test(value) ? Number(value) : value,
+    z.number().int().positive().safe().optional()),
+  idempotency_key: z.string().uuid().optional(),
+}
+
 export const sortieStockSchema = z.object({
   id: positiveInt,
   quantity: positiveQuantity,
   reason: optionalString,
   note: optionalString,
-  affaire_id: optionalPositiveInt,
+  ...toolMovementTarget,
 })
 
 export type SortieStockInput = z.infer<typeof sortieStockSchema>
@@ -236,15 +244,20 @@ export const retourStockSchema = z.object({
   quantity: positiveQuantity,
   reason: optionalString,
   note: optionalString,
-  affaire_id: optionalPositiveInt,
+  ...toolMovementTarget,
 })
 
 export type RetourStockInput = z.infer<typeof retourStockSchema>
 
 export const reapprovisionnementSchema = z.object({
   id_outil: positiveInt,
-  quantite: positiveQuantity,
-  prix_unitaire_ht: z.preprocess((value) => toFiniteNumber(value), z.number().finite().nonnegative()),
+  quantite: z.preprocess(toFiniteNumber,z.number().int().positive().max(2147483647)),
+  prix_unitaire_ht: z.preprocess(value=>{
+    if(typeof value !== "string") return toFiniteNumber(value)
+    const raw=value.trim()
+    return /^\d+(?:[.,]\d{1,4})?$/.test(raw)?Number(raw.replace(",",".")):null
+  }, z.number().finite().nonnegative().lt(1e14)
+    .refine(value=>Number(value.toFixed(4))===value,"Saisissez un prix avec quatre décimales au maximum.")),
   fournisseur_id: z.string().uuid(),
   purchased_at: z.string().date(),
   devise: z.string().trim().min(1).max(10),
@@ -268,7 +281,7 @@ export const scanMovementSchema = z.object({
   id_fournisseur: optionalPositiveInt,
   reason: optionalString,
   note: optionalString,
-  affaire_id: optionalPositiveInt,
+  ...toolMovementTarget,
 }).superRefine((value, ctx) => {
   const hasPrix = typeof value.prix === "number"
   const hasFournisseur = typeof value.id_fournisseur === "number"

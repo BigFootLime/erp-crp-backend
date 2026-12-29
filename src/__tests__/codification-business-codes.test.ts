@@ -4,6 +4,7 @@ import {
   generateArticleBusinessCode,
   generateAffaireCode,
   generateBlCode,
+  generateReceptionCode,
   activateCutoverBusinessNumberSequenceTx,
   generateFabricatedArticleBusinessCode,
   generateMachineCode,
@@ -194,12 +195,40 @@ describe("Codification métier centralisée", () => {
     const activeBl = {
       query: async (sql: string) => {
         if (sql.includes("to_regclass")) return { rows: [{ relation: "public.cutover_business_number_sequences" }] };
+        if (sql.includes("NOT active FOR SHARE")) return { rows: [] };
         if (sql.includes("cutover_business_number_sequences")) return { rows: [{ allocated_value: "15000" }] };
         throw new Error(`Unexpected query: ${sql}`);
       },
     };
     await expect(generateBlCode(activeBl as never, { date: new Date("2027-01-01T00:30:00.000Z") }))
-      .resolves.toBe("BL-27-15000");
+      .resolves.toBe("BL-27-015000");
+  });
+
+  it.each([null, "public.cutover_business_number_sequences"])("date les BL et réceptions en France sans changer de compteur (%s)", async (relation) => {
+    const ids = ["1", "2", "999999", "1000000", "9007199254740993"];
+    const tx = {
+      query: async (sql: string) => {
+        if (sql.includes("to_regclass")) return { rows: [{ relation }] };
+        if (sql.includes("cutover_business_number_sequences")) return { rows: [] };
+        if (sql.includes("nextval('public.bon_livraison_no_seq')") || sql.includes("nextval('public.reception_fournisseur_no_seq')")) {
+          return { rows: [{ n: ids.shift() }] };
+        }
+        throw new Error(sql);
+      },
+    };
+    const dec = { date: new Date("2026-12-31T22:59:59Z") };
+    const jan = { date: new Date("2026-12-31T23:00:00Z") };
+    await expect(generateBlCode(tx as never, dec)).resolves.toBe("BL-26-000001");
+    await expect(generateBlCode(tx as never, jan)).resolves.toBe("BL-27-000002");
+    await expect(generateReceptionCode(tx as never, jan)).resolves.toBe("RF-27-999999");
+    await expect(generateReceptionCode(tx as never, jan)).resolves.toBe("RF-27-1000000");
+    await expect(generateBlCode(tx as never, jan)).resolves.toBe("BL-27-9007199254740993");
+  });
+
+  it.each(["0", "-1", "1.5", "1e10", "", " 1", "001", "01234567890123456789"])("refuse une valeur ambiguë de séquence logistique %s", async (n) => {
+    const tx = { query: async () => ({ rows: [{ n }] }) };
+    await expect(generateBlCode(tx as never)).rejects.toThrow();
+    await expect(generateReceptionCode(tx as never)).rejects.toThrow();
   });
 
   it("refuse de réinitialiser un compteur de bascule déjà actif", async () => {
@@ -235,6 +264,10 @@ describe("Codification métier centralisée", () => {
     expect(isValidCode("of", "OF-2026-000007")).toBe(true);
     expect(isValidCode("commande", "CC-123")).toBe(true);
     expect(isValidCode("affaire", "AFF-LIV-26-24000")).toBe(true);
+    expect(isValidCode("bonLivraison", "BL-26-000001")).toBe(true);
+    expect(isValidCode("reception", "RF-26-000001")).toBe(true);
+    expect(isValidCode("reception", "RF-00000001")).toBe(true);
+    expect(isValidCode("reception", "RF-26-001")).toBe(false);
     expect(isValidCode("bonLivraison", "BL-26-15000")).toBe(true);
     expect(isValidCode("bonLivraison", "BL-00015000")).toBe(true);
   });
