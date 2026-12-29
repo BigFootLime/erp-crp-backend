@@ -1,6 +1,6 @@
 # Changelog
 
-## En préparation
+## 3.0.11 · 29 décembre 2026
 
 - Traçabilité retrouve les OF terminés par numéro court et signale les recherches partielles. Les entrées de stock restent consultables avec les anciennes références de mouvement UUID.
 - Le conditionnement tient compte des réservations existantes sans double déduction. Le lecteur contrôle le rang de chaque colis avant de proposer le lot.
