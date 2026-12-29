@@ -11,3 +11,19 @@ Le dossier de version porte un conditionnement GLOBAL, UNIT ou LOT avec quantit�
 Les champs de gamme deviennent « temps par pièce » et « temps de réglage ». Le stockage passe à six décimales d’heure pour préserver la minute saisie. Les coefficients et quantités de base historiques sont conservés ; une normalisation explicite reprend leur produit dans le temps par pièce. Les nouvelles opérations utilisent 1/1. Aucun ancien temps n’est recalculé en masse.
 
 Validation de livraison : compilation TypeScript des deux dépôts, compilation SQL 832 et migration isolée préflight/apply/verify, puis builds Linux et contrôles de démarrage/version. Les tests domaine ajoutés et la recette globale L0–L7 sont réservés à la fin à la demande de l’utilisateur.
+
+## Colis déjà affectés à une commande
+
+Le conditionnement vérifie le stock physique, les quantités déjà conditionnées
+et la décision qualité sous verrou. Une réservation valide déjà couverte
+n’est pas décomptée une seconde fois lors de la mise en colis. Une quarantaine
+reste bloquante. Les autres opérations de stock et de réservation conservent
+leurs règles.
+
+Une impression, une réimpression ou un téléchargement passe par
+`POST …/packaging/:id/print-intents` avec une clé d’idempotence et un motif.
+Le QR `CERP-PACK:<uuid du conditionnement>:<rang>` est identique sur le PDF
+et sur l’étiquette Brother. Le rang commence à 1 et doit exister dans les
+portions du conditionnement actif. Le lecteur valide les droits, le colis,
+la quantité et le lot en base. Un conditionnement annulé et un rang inexistant
+ne donnent pas de lien. Ni le scan ni la réimpression ne recréent la réception.

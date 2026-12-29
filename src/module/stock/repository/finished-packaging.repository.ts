@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import pool from '../../../config/database';
 import { HttpError } from '../../../utils/httpError';
 import { coverageFingerprint } from '../../production/domain/of-material';
-import { assertOperationalLotQualityEligibility } from '../../qualite/repository/quality-operational-gate.repository';
+import { lockFinishedPackagingQuality } from '../../qualite/repository/quality-operational-gate.repository';
 import { readHistoricalPackagingTx } from './stock-historical-packaging.repository';
 import { packagingPolicySchema, packagingPortions } from '../domain/finished-packaging';
 import type { PackagingCommand } from '../validators/finished-packaging.validators';
@@ -94,7 +94,7 @@ export async function createFinishedPackaging(lotId: string, body: PackagingComm
             return { id: previous.id, replayed: true };
         }
         // Same entitlement-before-stock lock order as production receipts and shipment.
-        await assertOperationalLotQualityEligibility({ client: tx, lotId, qty: body.quantity, purpose: 'RESERVE' });
+        const checkPackedQuantity = await lockFinishedPackagingQuality(tx, lotId);
         await tx.query('SELECT id FROM public.lots WHERE id=$1::uuid FOR UPDATE', [lotId]);
         await tx.query('SELECT id FROM public.stock_batches WHERE lot_id=$1::uuid ORDER BY id FOR UPDATE', [lotId]);
         const current = await readPackagingTx(tx, lotId);
@@ -102,6 +102,10 @@ export async function createFinishedPackaging(lotId: string, body: PackagingComm
             throw new HttpError(409, 'PACKAGING_PRODUCTION_SOURCE_REQUIRED', 'Le conditionnement exige un lot issu d’un OF au dossier figé.');
         if (body.quantity > current.remaining)
             throw new HttpError(409, 'PACKAGING_QUANTITY_CHANGED', 'La quantité physique restante à conditionner a changé. Relisez le lot.');
+        // Of the finished pieces still present, any above the remaining
+        // unpacked balance are already packaged. Do not count issued pieces twice.
+        const packedInStock = Math.min(current.source.received, current.lot.physical) - current.remaining;
+        checkPackedQuantity(packedInStock + body.quantity);
         if (current.policy && body.legacyPolicy)
             throw new HttpError(422, 'PACKAGING_FROZEN_POLICY', 'Le conditionnement défini dans l’OF figé doit être conservé.');
         const policy = current.policy ?? body.legacyPolicy;

@@ -7,7 +7,7 @@ import type { PackagingPolicy } from "../../stock/domain/finished-packaging"
 //
 // Ce fichier applique la politique `methodes-policy.ts` ; il ne la redéfinit
 // pas. Rappels structurants :
-//   - `phase` = numéro d'opération métier, renuméroté sur demande explicite ;
+//   - `phase` = position par pas de dix, attribuée dans la transaction ;
 //   - `ordre` = position d'affichage ;
 //   - les temps sont stockés en HEURES DÉCIMALES, saisis en minutes ;
 //   - `taux_horaire` est FIGÉ depuis le tarif du centre de frais, jamais saisi ;
@@ -30,7 +30,7 @@ import {
   assertMachineFamilyConsistent,
   assertMachineSelectable,
   assertOptimisticVersion,
-  assertPhaseAvailable,
+  assertExpectedPhase,
   assertCostCenterSelectable,
   assertFamilySelectable,
   assertProgramNumberRequirement,
@@ -41,12 +41,11 @@ import {
   hoursToMinutes,
   operationMinutes,
   minutesToHours,
-  nextPhaseNumber,
+  phaseForPosition,
   PHASE_MAX,
-  PHASE_STEP,
   normalizeProgramNumber,
   resolveOperationDesignation,
-  suggestInsertPhase,
+  planOperationInsertion,
   toIsoDate,
   type CostCenterRef,
   type MachineFamilyRef,
@@ -435,54 +434,31 @@ export async function repoListGammeOperations(gammeId: string): Promise<GammeOpe
 }
 
 export type NextPhaseResult = {
-  /** Phase proposée. `null` = aucun entier libre : renumérotation explicite requise. */
-  phase: number | null;
+  phase: number;
+  material_phase: number;
   mode: "APPEND" | "INSERT";
   phase_before: number | null;
   phase_after: number | null;
   message: string | null;
 };
 
-/**
- * Prochaine phase. Sans `afterOperationId` : `max(phase) + 10`. Avec : un
- * entier libre entre l'opération visée et la suivante — sans jamais décaler
- * les phases existantes.
- */
 export async function repoNextPhase(gammeId: string, afterOperationId: string | null): Promise<NextPhaseResult> {
   const gamme = await db.query(`SELECT 1 FROM public.gammes WHERE id = $1`, [gammeId]);
   if (gamme.rowCount === 0) throw new HttpError(404, "NOT_FOUND", "Gamme introuvable");
 
-  const res = await db.query<{ id: string; phase: number | null }>(
-    `SELECT id::text AS id, phase FROM public.pieces_techniques_operations
-      WHERE gamme_id = $1 ORDER BY phase NULLS LAST, ordre NULLS LAST, id`,
+  const { rows } = await db.query<Pick<OrderedOperation, "id" | "phase" | "type_operation">>(
+    `SELECT id::text AS id, phase, type_operation FROM public.pieces_techniques_operations
+      WHERE gamme_id = $1 ORDER BY ordre NULLS LAST, phase NULLS LAST, id`,
     [gammeId]
   );
-  const rows = res.rows;
-
-  if (!afterOperationId) {
-    return {
-      phase: nextPhaseNumber(rows.map((row) => row.phase)),
-      mode: "APPEND",
-      phase_before: rows.length > 0 ? rows[rows.length - 1].phase : null,
-      phase_after: null,
-      message: null,
-    };
-  }
-
-  const index = rows.findIndex((row) => row.id === afterOperationId);
-  if (index < 0) throw new HttpError(404, "NOT_FOUND", "Opération de référence introuvable dans cette gamme");
-  const before = rows[index]?.phase ?? null;
-  const after = rows[index + 1]?.phase ?? null;
-  const phase = suggestInsertPhase(before, after);
+  const { index, phase } = planOperationInsertion(rows, afterOperationId);
   return {
     phase,
-    mode: "INSERT",
-    phase_before: before,
-    phase_after: after,
-    message:
-      phase === null
-        ? `Aucun numéro libre entre ${before} et ${after} : choisissez un autre point d'insertion ou renumérotez explicitement les phases.`
-        : null,
+    material_phase: planOperationInsertion(rows, afterOperationId, "DECOUPE").phase,
+    mode: afterOperationId ? "INSERT" : "APPEND",
+    phase_before: rows[index - 1]?.phase ?? null,
+    phase_after: rows[index]?.phase ?? null,
+    message: null,
   };
 }
 
@@ -500,7 +476,7 @@ export type OperationWriteInput = {
   programmation_minutes?: number | null;
   amelioration_continue?: string | null;
   numero_operation?: number | null;
-  /** Insertion contrôlée : la phase est calculée APRÈS cette opération. */
+  renumber?: ReorderOperationsBodyDTO["renumber"];
   insert_after_operation_id?: string | null;
   designation?: string | null;
   designation_2?: string | null;
@@ -563,7 +539,7 @@ function resolveHours(
 }
 
 type ResolvedOperation = {
-  phase: number;
+  phase: number | null;
   designation: string;
   designation_auto: boolean;
   machine_family_code: string | null;
@@ -606,11 +582,11 @@ type ExistingOperation = {
 
 /**
  * Cœur de la règle : résout famille, machine, centre de frais, tarif, temps,
- * désignation et phase, dans cet ordre, en refusant toute incohérence.
+ * puis désignation avec la phase calculée dans la transaction.
  */
 async function resolveOperation(
   tx: Pick<PoolClient, "query">,
-  gammeId: string,
+  phase: number | null,
   input: OperationWriteInput,
   existing: ExistingOperation | null
 ): Promise<ResolvedOperation> {
@@ -741,37 +717,6 @@ async function resolveOperation(
   const tauxSource: "CENTRE_FRAIS" | "ABSENT" | "OPERATION" = override != null ? 'OPERATION' : rate ? 'CENTRE_FRAIS' : 'ABSENT';
   const taux = override ?? rate?.taux_horaire ?? 0;
 
-  // --- Phase ---------------------------------------------------------------
-  const phasesRes = await tx.query<{ id: string; phase: number | null }>(
-    `SELECT id::text AS id, phase FROM public.pieces_techniques_operations
-      WHERE gamme_id = $1 ORDER BY phase NULLS LAST, ordre NULLS LAST, id`,
-    [gammeId]
-  );
-  const otherPhases = phasesRes.rows.filter((row) => row.id !== existing?.id).map((row) => row.phase);
-
-  let phase: number;
-  if (input.numero_operation !== null && input.numero_operation !== undefined) {
-    phase = input.numero_operation;
-  } else if (existing) {
-    phase = existing.phase ?? nextPhaseNumber(otherPhases);
-  } else if (input.insert_after_operation_id) {
-    const rows = phasesRes.rows;
-    const index = rows.findIndex((row) => row.id === input.insert_after_operation_id);
-    if (index < 0) throw new HttpError(404, "NOT_FOUND", "Opération de référence introuvable dans cette gamme");
-    const suggested = suggestInsertPhase(rows[index]?.phase ?? null, rows[index + 1]?.phase ?? null);
-    if (suggested === null) {
-      throw new HttpError(
-        409,
-        "PHASE_NO_ROOM",
-        `Aucun numéro libre entre ${rows[index]?.phase} et ${rows[index + 1]?.phase} : choisissez un autre point d'insertion ou renumérotez explicitement.`
-      );
-    }
-    phase = suggested;
-  } else {
-    phase = nextPhaseNumber(otherPhases);
-  }
-  assertPhaseAvailable(otherPhases, phase);
-
   // --- Désignation ---------------------------------------------------------
   const saisie = input.designation !== undefined ? input.designation : (existing?.designation_auto ? null : existing?.designation ?? null);
   const designation = resolveOperationDesignation({
@@ -841,24 +786,15 @@ export async function repoCreateGammeOperation(
     const gamme = await loadGammeContext(client, gammeId, true);
     assertGammeEditable(gamme.statut);
 
-    const resolved = await resolveOperation(client, gammeId, input, null);
+    const rows = await lockOperationOrder(client, gammeId);
+    if (input.renumber) checkPhaseSnapshot(rows, input.renumber);
+    const { index, phase } = planOperationInsertion(rows, input.insert_after_operation_id ?? null, input.type_operation);
+    assertExpectedPhase(input.numero_operation, phase);
+    const resolved = await resolveOperation(client, phase, input, null);
 
-    const insertion = input.insert_after_operation_id
-      ? await client.query<{ id: string }>(
-          `SELECT id::text AS id FROM public.pieces_techniques_operations
-            WHERE gamme_id = $1 ORDER BY ordre NULLS LAST, phase NULLS LAST, id`,
-          [gammeId],
-        )
-      : null;
-    const position = insertion?.rows.findIndex(row => row.id === input.insert_after_operation_id) ?? -1;
-    if (insertion && position < 0) {
-      throw new HttpError(422, "OPERATION_NOT_FOUND", "L’opération choisie pour l’insertion n’appartient plus à cette gamme.");
-    }
-
-    const ordreRes = await client.query<{ next_ordre: number }>(
-      `SELECT COALESCE(MAX(ordre), 0) + 10 AS next_ordre FROM public.pieces_techniques_operations WHERE gamme_id = $1`,
-      [gammeId]
-    );
+    // Laisser libre la position de la nouvelle ligne avant son INSERT. Une erreur
+    // de rattachement ou de validation annule également les décalages et l’audit.
+    const phaseChanges = await writeOperationOrder(client, gammeId, rows.map(row => row.id), rows, audit, true, index);
 
     const res = await client.query<{ id: string }>(
       `INSERT INTO public.pieces_techniques_operations
@@ -874,7 +810,7 @@ export async function repoCreateGammeOperation(
       [
         gamme.piece_technique_id,
         gammeId,
-        ordreRes.rows[0]?.next_ordre ?? 10,
+        phase,
         resolved.phase,
         resolved.designation,
         input.designation_2 ?? null,
@@ -914,22 +850,12 @@ export async function repoCreateGammeOperation(
     await saveDraftPrograms(client, createdId, resolved.numero_programme, input.type_operation ?? null,
       input.programmes_complementaires, audit.user_id);
     await saveDraftControlOptions(client, createdId, input.type_operation ?? null, input.control_options, audit.user_id);
-    if (insertion) {
-      const order = insertion.rows.map(row => row.id);
-      order.splice(position + 1, 0, createdId);
-      await client.query(
-        `UPDATE public.pieces_techniques_operations o
-            SET ordre = (positions.pos * $3)::integer, updated_at = now(), updated_by = $4
-           FROM unnest($1::uuid[]) WITH ORDINALITY AS positions(id, pos)
-          WHERE o.id = positions.id AND o.gamme_id = $2 AND o.ordre IS DISTINCT FROM (positions.pos * $3)::integer`,
-        [order, gammeId, PHASE_STEP, audit.user_id],
-      );
-    }
     const purchase = await attachSubcontractTx(client, gamme, createdId, input.type_operation, input.subcontract_purchase, audit);
     await insertAudit(client, audit, "gammes.operations.create", "gamme_operation", createdId, {
       purchase,
       gamme_id: gammeId,
       phase: resolved.phase,
+      phase_changes: phaseChanges,
       machine_family_code: resolved.machine_family_code,
       numero_programme: resolved.numero_programme,
       origine_temps: input.origine_temps,
@@ -982,6 +908,7 @@ export async function repoUpdateGammeOperation(
       label: "l'opération",
     });
 
+    assertExpectedPhase(input.numero_operation, current.phase == null ? null : Number(current.phase));
     if (input.programmation_minutes !== undefined &&
       Object.keys(input).every(key => key === "programmation_minutes" || key === "expected_updated_at")) {
       await client.query(`UPDATE public.pieces_techniques_operations
@@ -1024,7 +951,7 @@ export async function repoUpdateGammeOperation(
     if (input.type_operation !== undefined && input.type_operation !== existing.type_operation) {
       await requireUnlinkedOperation(client, operationId);
     }
-    const resolved = await resolveOperation(client, gammeId, input, existing);
+    const resolved = await resolveOperation(client, existing.phase, input, existing);
 
     await client.query(
       `UPDATE public.pieces_techniques_operations SET
@@ -1114,11 +1041,11 @@ export async function repoUpdateGammeOperation(
   return reloadOperation(operationId);
 }
 
-type OrderedOperation = { id: string; phase: number | null; updated_at: string }
+type OrderedOperation = { id: string; ordre: number | null; phase: number | null; type_operation: string | null; updated_at: string }
 
 async function lockOperationOrder(client: PoolClient, gammeId: string) {
   const existing = await client.query<OrderedOperation>(
-    `SELECT id::text AS id, phase, updated_at::text AS updated_at
+    `SELECT id::text AS id, ordre, phase, type_operation, updated_at::text AS updated_at
        FROM public.pieces_techniques_operations WHERE gamme_id = $1 ORDER BY ordre NULLS LAST, phase NULLS LAST, id FOR UPDATE`,
     [gammeId]
   );
@@ -1136,16 +1063,17 @@ function checkPhaseSnapshot(rows: OrderedOperation[], renumber: NonNullable<Reor
   }
 }
 
-async function writeOperationOrder(client: PoolClient, gammeId: string, order: string[], rows: OrderedOperation[], audit: AuditContext, renumber: boolean) {
+async function writeOperationOrder(
+  client: PoolClient, gammeId: string, order: string[], rows: OrderedOperation[],
+  audit: AuditContext, renumber: boolean, insertionIndex?: number,
+) {
+  const phaseAt = (index: number) => phaseForPosition(index + 1 + (insertionIndex !== undefined && index >= insertionIndex ? 1 : 0));
+  const byId = new Map(rows.map(row => [row.id, row]));
   let phaseChanges: Array<{ id: string; before: number | null; phase: number }> = [];
   if (renumber) {
-    if (order.length * PHASE_STEP > PHASE_MAX) {
-      throw new HttpError(422, "PHASE_RANGE_EXHAUSTED", "Cette gamme a trop de phases pour être renumérotée de dix en dix.");
-    }
-    const byId = new Map(rows.map(row => [row.id, row]));
     phaseChanges = order.flatMap((id, index) => {
       const before = byId.get(id)!.phase;
-      const phase = (index + 1) * PHASE_STEP;
+      const phase = phaseAt(index);
       return before === phase ? [] : [{ id, before, phase }];
     });
     if (phaseChanges.length) {
@@ -1169,7 +1097,9 @@ async function writeOperationOrder(client: PoolClient, gammeId: string, order: s
   }
 
   for (let index = 0; index < order.length; index += 1) {
-    const phase = (index + 1) * PHASE_STEP;
+    const phase = phaseAt(index);
+    const row = byId.get(order[index])!;
+    if (row.ordre === phase && (!renumber || row.phase === phase)) continue;
     await client.query(
       `UPDATE public.pieces_techniques_operations
           SET ordre = $1, phase = CASE WHEN $5 THEN $1 ELSE phase END, updated_at = now(), updated_by = $4

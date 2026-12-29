@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   evaluatePreparation,
+  materialDecisionMode,
   isPreparationReady,
   preparationWarnings,
   programmingDecisionDefined,
@@ -277,6 +278,18 @@ describe("Source-backed production preparation", () => {
     expect(treatment).toMatchObject({ status:"MISSING", required:true, detail:expect.stringContaining("phase de sous-traitance") });
     expect(evaluatePreparation({ ...f, decisions:{programming:{mode:"TASK"}} }).find(i=>i.key==="programming")?.status).toBe("MISSING");
   });
+  it("only offers a manual material exemption when the chosen rules allow one", () => {
+    const f = complete();
+    f.purchases = [];
+    expect(materialDecisionMode(f)).toBe("REQUIRED");
+    expect(materialDecisionMode(f, 1)).toBe("CHOICE");
+    expect(materialDecisionMode({...f, index_rework: true})).toBe("AUTOMATIC");
+    expect(materialDecisionMode({...f, symmetric_finishing: {common_number:"OF-157",route_current:true}})).toBe("AUTOMATIC");
+    f.manufacturing_mode = "ASSEMBLY";
+    expect(materialDecisionMode(f)).toBe("CHOICE");
+    f.purchases = complete().purchases;
+    expect(materialDecisionMode(f)).toBe("REQUIRED");
+  });
   it("accepts no direct material only for a justified assembly without material purchases", () => {
     const f = complete();
     f.purchases=[];
@@ -309,6 +322,9 @@ describe("Source-backed production preparation", () => {
     expect(isPreparationReady(evaluatePreparation({ ...f, client_plan_count: 0 }))).toBe(false);
 
     expect(isPreparationReady(evaluatePreparation(f, 3))).toBe(false);
+    expect(materialDecisionMode(f)).toBe("SUPPLIER");
+    expect(materialDecisionMode(f, 2)).toBe("REQUIRED");
+    expect(materialDecisionMode({...f, decisions:{material:{mode:"REQUIRED"}}})).toBe("SUPPLIER");
     const [blank] = f.purchases;
     for (const candidate of [
       { ...blank, supplier_material: false },

@@ -86,10 +86,10 @@ describe.skipIf(!isolated)("Sous-traitance sur la base de recette isolée", () =
     const source=(await repoCreateGammeRevision(f.gamme,{},f.audit,randomUUID())).gamme
     const milling=(await repoListGammeOperations(source.id)).find(o=>o.phase===10)!
     await repoUpdateGammeOperation(source.id,milling.id,{expected_updated_at:milling.updated_at!,numero_programme:"O211"},f.audit)
-    await repoCreateGammeOperation(source.id,{numero_operation:30,designation:"Contrôle",type_operation:"CONTROLE",temps_unitaire_minutes:2},f.audit)
+    await repoCreateGammeOperation(source.id,{designation:"Contrôle",type_operation:"CONTROLE",temps_unitaire_minutes:2},f.audit)
     const purchase={kind:"NEW" as const,article_id:article,quantity:2,unit_price:16.875}
     const initial=await repoCreateGammeOperation(source.id,{
-      numero_operation:20, designation:"Usinage externe",type_operation:"SOUS_TRAITANCE",
+      insert_after_operation_id:milling.id, designation:"Usinage externe",type_operation:"SOUS_TRAITANCE",
       temps_unitaire_minutes:0, subcontract_purchase:purchase
     },f.audit)
     const line=(await pool.query("SELECT id::text FROM public.pieces_techniques_achats WHERE gamme_operation_id=$1",[initial.id])).rows[0].id
@@ -225,7 +225,7 @@ describe.skipIf(!isolated)("Sous-traitance sur la base de recette isolée", () =
   it("enregistre une séquence de programmes et refuse les doublons avant toute écriture définitive",async()=>{
     const f=await seedProductionWorkbenchFixture()
     const {gamme}=await repoCreateGammeRevision(f.gamme,{},f.audit,randomUUID())
-    const body={numero_operation:30,type_operation:"TOURNAGE" as const,machine_family_code:"T",
+    const body={type_operation:"TOURNAGE" as const,machine_family_code:"T",
       designation:"Tournage séquentiel",temps_unitaire_minutes:2,numero_programme:"O21",programme_ponctuel:"X90"}
     await expect(repoCreateGammeOperation(gamme.id,{...body,programmes_complementaires:["O12","o21 "]},f.audit))
       .rejects.toMatchObject({code:"PROGRAM_NUMBER_DUPLICATE"})
@@ -234,7 +234,8 @@ describe.skipIf(!isolated)("Sous-traitance sur la base de recette isolée", () =
     expect(op).toMatchObject(expected)
     const updated=await repoUpdateGammeOperation(gamme.id,op.id,{expected_updated_at:op.updated_at!,designation:"Opération ajustée"},f.audit)
     expect(updated).toMatchObject(expected)
-    const read=(await repoListGammeOperations(gamme.id)).filter(o=>o.phase===30)
+    expect(op.phase).toBe(20)
+    const read=(await repoListGammeOperations(gamme.id)).filter(o=>o.phase===op.phase)
     expect(read).toHaveLength(1)
     expect(read[0]).toMatchObject(expected)
     await expect(repoUpdateGammeOperation(gamme.id,op.id,{expected_updated_at:updated.updated_at!,numero_programme:"O18"},f.audit))
@@ -305,7 +306,9 @@ describe.skipIf(!isolated)("Sous-traitance sur la base de recette isolée", () =
         insert_after_operation_id:invalid.id, designation:"Ébavurage externe",
         type_operation:"SOUS_TRAITANCE", temps_unitaire_minutes:0,
       }, f.audit);
-      expect(inserted.phase).toBe(15);
+      expect(inserted.phase).toBe(20);
+      expect((await pool.query("SELECT gamme_operation_id::text,phase FROM public.pieces_techniques_achats WHERE id=$1", [linked!.id])).rows[0])
+        .toMatchObject({gamme_operation_id:second.id,phase:30});
       expect((await repoListGammeOperations(gamme.id)).map(row => row.id))
         .toEqual([invalid.id,inserted.id,second.id,first.id]);
       // The order shown at confirmation is authoritative for renumbering.
@@ -314,7 +317,7 @@ describe.skipIf(!isolated)("Sous-traitance sur la base de recette isolée", () =
         gamme.id, id, snapshot.find(row=>row.id === id)!.updated_at, f.audit, {expected_operations:expected});
       await expect(checkedDelete(first.id, versions)).rejects.toMatchObject({code:"CONCURRENT_MODIFICATION"});
       await expect(checkedDelete(second.id)).rejects.toMatchObject({code:"OPERATION_HAS_PURCHASE"});
-      expect((await repoListGammeOperations(gamme.id)).map(op => op.phase)).toEqual([10,15,20,30]);
+      expect((await repoListGammeOperations(gamme.id)).map(op => op.phase)).toEqual([10,20,30,40]);
       await checkedDelete(first.id);
       expect((await repoListGammeOperations(gamme.id)).map(op => [op.id,op.phase]))
         .toEqual([[invalid.id,10],[inserted.id,20],[second.id,30]]);
