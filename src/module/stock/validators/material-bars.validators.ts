@@ -1,6 +1,18 @@
 import { z } from 'zod';
 
 export const barReturnLookup = z.object({ code: z.string().trim().min(1).max(120) }).strict();
+const queryId = z.string().regex(/^[1-9]\d{0,14}$/).transform(Number);
+const barReturnSnapshot = barReturnLookup.extend({
+  barId: z.string().guid(), batchId: z.string().guid(), expectedVersion: queryId,
+});
+export const barReturnPdfQuery = barReturnSnapshot.extend({ labelId: z.string().guid() });
+export const barReturnPlaceQuery = barReturnSnapshot.extend({
+  locationCode: z.string().trim().min(1).max(120), locationId: queryId.optional(),
+});
+export type BarReturnSnapshot = z.infer<typeof barReturnSnapshot>;
+export type BarReturnPdfQuery = z.infer<typeof barReturnPdfQuery>;
+export type BarReturnPlaceQuery = z.infer<typeof barReturnPlaceQuery>;
+
 export const barReturnCommand = barReturnLookup.extend({
   barId: z.string().guid(),
   expectedVersion: z.number().int().positive(),

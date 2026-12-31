@@ -421,7 +421,7 @@ function queueSignals(queues: readonly QueueSnapshot[], now: Date, logsUrl: stri
           : "operational";
     return {
       id: `queue_${queue.id}`,
-      label: `File — ${QUEUE_LABELS[queue.id]}`,
+      label: `File ${QUEUE_LABELS[queue.id]}`,
       category: "jobs",
       state,
       required: false,
@@ -459,7 +459,7 @@ function runtimeJobSignals(
       : "down";
     return {
       id: `job_${id}`,
-      label: `Job — ${id}`,
+      label: `Tâche ${id}`,
       category: "jobs",
       state,
       required: id === "advanced_reminders",
@@ -570,7 +570,7 @@ function integrationSignals(
   return [
     {
       id: "integration_webhooks",
-      label: "API partenaires — webhooks",
+      label: "Webhooks des API partenaires",
       category: "integrations",
       state: webhook.ready ? "operational" : "unavailable",
       required: false,
@@ -592,7 +592,7 @@ function integrationSignals(
     },
     {
       id: "integration_electronic_invoicing",
-      label: "Facturation électronique — PA",
+      label: "Plateforme de facturation électronique",
       category: "integrations",
       state: electronicInvoice?.ready ? "operational" : "unavailable",
       required: false,

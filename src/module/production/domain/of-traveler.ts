@@ -7,7 +7,7 @@ const row = (v: unknown): Row =>
 const list = (v: unknown): Row[] => (Array.isArray(v) ? v.map(row) : []);
 const text = (v: unknown) => (v == null ? null : String(v).trim() || null);
 const joined = (...v: unknown[]) =>
-  v.map(text).filter(Boolean).join(" — ") || null;
+  v.map(text).filter(Boolean).join(" · ") || null;
 
 const documentRoles = new Map([
   ["PLAN_CLIENT", "Plan client"], ["PLAN_FABRICATION", "Plan de fabrication"],
@@ -83,7 +83,7 @@ export function buildOfTraveler(source: unknown) {
           : "Aucun dossier technique figé. Vérifiez la préparation et l’indice applicable avant de lancer la fabrication.",
       },
       {
-        title: "Opérations et quantités nettes — corrections incluses",
+        title: "Opérations et quantités nettes corrigées",
         table: {
           columns: [
             { key: "phase", label: "Phase" },
@@ -108,7 +108,7 @@ export function buildOfTraveler(source: unknown) {
         },
       },
       {
-        title: "Visas enregistrés — signatures non révoquées",
+        title: "Visas actifs",
         table: {
           columns: [
             { key: "phase", label: "Phase" },
@@ -182,10 +182,10 @@ export function buildOfTraveler(source: unknown) {
           })),
         },
         notes:
-          "Les bruts sont déclarés par débit. Une quantité possible avant tournage n’est pas une quantité réelle. La répartition par lot ci-dessous provient des saisies observées ; les valeurs historiques absentes ne sont pas calculées au prorata des longueurs.",
+          "Les débits indiquent les bruts possibles avant tournage. La répartition par lot reprend les saisies réelles. Une quantité manquante reste inconnue.",
       },
       {
-        title: "Sorties matière par lot — découpe et solde des barres",
+        title: "Sorties matière et restes de barres par lot",
         table: {
           columns: [
             { key: "debit", label: "Débit" },
@@ -208,7 +208,7 @@ export function buildOfTraveler(source: unknown) {
         },
       },
       {
-        title: "Bruts obtenus par lot matière — preuves observées",
+        title: "Bruts obtenus par lot de matière",
         table: {
           columns: [
             { key: "debit", label: "Débit" },
@@ -263,13 +263,13 @@ export function buildOfTraveler(source: unknown) {
             qty: r.quantity,
             unit: r.unit,
             dimensions: Object.entries(row(r.dimensions))
-              .map(([k, v]) => `${k}: ${text(v) ?? "—"}`)
+              .map(([k, v]) => `${k}: ${text(v) ?? "-"}`)
               .join(", "),
           })),
         },
       },
       {
-        title: "Déclarations de production — historique des corrections",
+        title: "Corrections des déclarations de production",
         table: {
           columns: [
             { key: "phase", label: "Phase" },

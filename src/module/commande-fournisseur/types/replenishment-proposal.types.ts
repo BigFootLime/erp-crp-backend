@@ -16,6 +16,17 @@ export type ReplenishmentSupplierCandidate = {
   last_order_date: string | null
   preferred: boolean
   blockers: string[]
+  preview?: {
+    revision: string
+    required_purchase_qty: number
+    proposed_purchase_qty: number
+    proposed_stock_qty: number
+    stock_units_per_purchase_unit: number
+    reorder_stock_qty: number | null
+    surplus_stock_qty: number
+    estimated_total: number | null
+    warnings: string[]
+  } | null
 }
 
 export type ReplenishmentProposal = {

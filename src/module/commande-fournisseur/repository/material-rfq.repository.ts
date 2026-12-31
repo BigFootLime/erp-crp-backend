@@ -1,3 +1,4 @@
+import { computeLigneTotaux } from "../domain/commande-fournisseur-totaux";
 import type { PoolClient } from "pg";
 import pool from "../../../config/database";
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
@@ -33,7 +34,7 @@ type SupplierRow = {
   attachments: { id: string; name: string; createdAt: string }[];
 };
 type StoredOffer = { tierId: string; price: number; delay: number; supplierReference: string; deliveryDate: string };
-type OfferRow = StoredOffer & { rfqId: string; supplierId: string };
+type OfferRow = StoredOffer & { rfqId: string; supplierId: string; draftPrice: number; quantity: number };
 // Both projections use the supplier's first response date, even after a partial update.
 const deliveryDateSql = `to_char((s.responded_at AT TIME ZONE 'Europe/Paris')::date + o.delay_days,'YYYY-MM-DD')`;
 const headerColumns = `id::text,title,currency,status,awarded_supplier_id::text AS "awardedSupplierId",
@@ -100,8 +101,10 @@ async function readDetailsTx(tx: Db, headers: Header[]) {
        ) attachment ON true WHERE s.rfq_id=ANY($1::uuid[]) ORDER BY s.supplier_name,s.supplier_id`, [ids]);
   const offers = await tx.query<OfferRow>(
       `SELECT o.rfq_id::text AS "rfqId",o.supplier_id::text AS "supplierId",o.tier_id::text AS "tierId",o.price::float8,
+        o.price::numeric(16,4)::float8 AS "draftPrice",t.quantity::float8,
         o.delay_days AS delay,o.supplier_reference AS "supplierReference",${deliveryDateSql} AS "deliveryDate"
        FROM public.material_rfq_offers o JOIN public.material_rfq_suppliers s USING (rfq_id,supplier_id)
+       JOIN public.material_rfq_tiers t ON t.id=o.tier_id AND t.rfq_id=o.rfq_id
        WHERE o.rfq_id=ANY($1::uuid[]) ORDER BY o.tier_id`, [ids]);
   return headers.map(header => ({
     ...header,
@@ -114,7 +117,13 @@ async function readDetailsTx(tx: Db, headers: Header[]) {
     suppliers: suppliers.rows.filter(row => row.rfqId === header.id).map(({ rfqId: _rfqId, started, supplierEmail, primaryEmail, ...supplier }) => ({
       ...supplier, email: started ? supplier.email : resolveRfqSupplierEmail(supplierEmail, primaryEmail),
       offers: offers.rows.filter(offer => offer.rfqId === header.id && offer.supplierId === supplier.id)
-        .map(({ tierId, price, delay, supplierReference, deliveryDate }) => ({ tierId, price, delay, supplierReference, deliveryDate })),
+        .map(({ tierId, price, delay, supplierReference, deliveryDate, draftPrice, quantity }) => ({
+          tierId, price, delay, supplierReference, deliveryDate, draftPrice,
+          // The offer keeps 6 decimals. The order stores unit prices at scale 4.
+          merchandiseHT: computeLigneTotaux({
+            quantite: quantity, prix_unitaire_ht: draftPrice, remise_pct: 0, tva_pct: 20, frais_ht: 0,
+          }).net_ht,
+        })),
     })),
   }));
 }
@@ -225,7 +234,8 @@ export async function saveMaterialRfqOffers(id: string, supplierId: string, offe
         (Date.parse(offer.deliveryDate) - Date.parse(responseDate)) / 86_400_000;
       if (delay === undefined || !Number.isInteger(delay) || delay < 0 || delay > 3650) {
         throw new HttpError(422, "MATERIAL_RFQ_DELIVERY_DATE_INVALID",
-          "La date de livraison doit se situer entre la première réponse du fournisseur et 3 650 jours après celle-ci.");
+          "La date de livraison doit se situer entre la première réponse du fournisseur et 3 650 jours après celle-ci.",
+          { tierId: offer.tierId, field: "deliveryDate" });
       }
       return { ...offer, delay };
     });
@@ -316,6 +326,16 @@ export async function awardMaterialRfq(id: string, input: MaterialRfqAward, audi
     if (rows.length !== input.tierIds.length || rows.length !== allLines.length ||
         new Set(rows.map(row => row.id)).size !== allLines.length) {
       throw new HttpError(422, "MATERIAL_RFQ_AWARD_INCOMPLETE", "Choisissez un palier chiffré par ce fournisseur pour chaque ligne.");
+    }
+    if (input.expectedOffers) {
+      const expected = new Map(input.expectedOffers.map(item => [item.tierId, item]));
+      if (expected.size !== input.expectedOffers.length || expected.size !== rows.length || rows.some(row => {
+        const previous = expected.get(row.tierId);
+        return !previous || previous.price !== row.price || previous.deliveryDate !== row.deliveryDate;
+      })) {
+        throw new HttpError(409, "MATERIAL_RFQ_TERMS_CHANGED",
+          "Les conditions ont changé. Relisez la réponse avant de confirmer l’attribution.");
+      }
     }
     const needIds = rows.map(row => row.needId);
     await lockMaterialPurchaseNeedOfsTx(tx, needIds);

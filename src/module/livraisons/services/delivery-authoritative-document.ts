@@ -231,7 +231,7 @@ export async function buildDeliveryCreationSnapshotInput(tx: Queryable, input: {
   return {
     entityType: "bon-livraison", entityId: input.deliveryId, documentKind: "DELIVERY_NOTE_CREATION_SNAPSHOT", documentVersion: 1,
     renderVersion: "internal-creation-snapshot-v1+style-20261019", idempotencyKey: `delivery:${input.deliveryId}:creation:v1`,
-    title: `Instantané de création — bon de livraison ${snapshot.numero}`,
+    title: `Création du bon de livraison ${snapshot.numero}`,
     originalName: authoritativePdfFilename(["bon-livraison", snapshot.numero, "creation"]), sourceRevision: snapshot.updated_at,
     sourceSnapshot: buildInternalCreationSnapshot({
       entityLabel: "Bon de livraison", reference: snapshot.numero,
@@ -251,7 +251,7 @@ export async function buildShippedDeliveryArtifactInput(tx: Queryable, input: { 
   const artifact: AuthoritativePdfCreationInput = {
     entityType: "bon-livraison", entityId: input.deliveryId, documentKind: "DELIVERY_NOTE_SHIPPED", documentVersion: 1,
     renderVersion: snapshot.is_intercompany_dropship ? "delivery-note-shipped-v4" : "delivery-note-shipped-v5", idempotencyKey: `delivery:${input.deliveryId}:shipped:v1`,
-    title: `Bon de livraison expédié — ${snapshot.numero}`,
+    title: `Bon de livraison expédié · ${snapshot.numero}`,
     originalName: authoritativePdfFilename(["bon-livraison", snapshot.numero, "expedie"]), sourceRevision: input.sourceRevision,
     sourceSnapshot: { type: "DELIVERY_NOTE_SHIPPED_SNAPSHOT", ...snapshot }, actorUserId: input.actorUserId,
   };

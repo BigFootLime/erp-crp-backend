@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { projectWorkOperation } from "./project-work-contract";
 import { COMPANY_CONTEXT_HTTP_HEADERS } from "../module/entreprises/contract/company-context-contract-v1";
 import { ASSIGNABLE_USER_ROLES, PRIMARY_USER_ROLES } from "../module/auth/domain/roles";
 import { deliveryAffairsOperation, deliveryAffairsSchemas } from "./delivery-affairs-contract";
@@ -293,7 +294,56 @@ function generatedOperation(route: GeneratedRouteContract): OpenApiOperation {
     }
   }
   if (idempotent) parameters.push({ $ref: "#/components/parameters/IdempotencyKey" });
+  if (key === "get /stock/analytics/alerts") {
+    parameters.push({
+      name: "kind", in: "query", required: true,
+      schema: { type: "string", enum: ["OUT_OF_STOCK", "BELOW_MINIMUM", "HELD_LOT"] },
+      description: "Une ligne par article et emplacement sous le minimum, ou une ligne par lot à contrôler. Les compteurs de /stock/analytics emploient le même périmètre.",
+    }, {
+      name: "magasin_id", in: "query", required: false, schema: { type: "string", format: "uuid" },
+    }, {
+      name: "page", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 1000000, default: 1 },
+    }, {
+      name: "pageSize", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 100, default: 20 },
+    });
+  }
+  if (key === "get /stock/reservations") {
+    parameters.push({
+      name: "at_risk", in: "query", required: false, schema: { type: "boolean", default: false },
+      description: "Réservations actives avec un solde et une échéance sous sept jours ou un stock physique insuffisant. Chaque ligne précise qty_remaining, unit_code et risk_reason (EXPIRED, EXPIRING, STOCK ou null).",
+    }, {
+      name: "magasin_id", in: "query", required: false, schema: { type: "string", format: "uuid" },
+      description: "Magasin de l’emplacement de la réservation.",
+    });
+  }
+  if (key === "get /stock/movements") {
+    for (const name of ["from", "to"]) {
+      parameters.push({
+        name, in: "query", required: false, schema: { type: "string" },
+        description: "Jour inclus à Paris ou instant ISO avec fuseau. Chaque ligne précise unit_code lorsque l’unité de stock est connue.",
+      });
+    }
+  }
+  if (key === "get /stock/analytics") {
+    parameters.push({
+      name: "with_units", in: "query", required: false, schema: { type: "boolean", default: false },
+      description: "Ajoute units.groups par unité physique de position. Chaque groupe donne unit_id, unit_code, la position actuelle ou null, net_by_date et les huit premiers articles. incomplete_positions et incomplete_movements signalent les données non attribuables.",
+    }, {
+      name: "magasin_id", in: "query", required: false, schema: { type: "string", format: "uuid" },
+      description: "Magasin des positions et des flux.",
+    });
+    for (const name of ["from", "to"]) {
+      parameters.push({
+        name, in: "query", required: false, schema: { type: "string" },
+        description: "Flux uniquement. Jour inclus à Paris avec with_units, ou instant ISO avec fuseau.",
+      });
+    }
+  }
   if (key === "get /commandes") {
+    parameters.push({
+      name: "with_delivery_progress", in: "query", required: false, schema: { type: "boolean", default: false },
+      description: "Ajoute delivery_progress à chaque commande de la page. remaining contient le reste par unité après expéditions, quantity est un décimal en texte. next_due_date est la prochaine date promise ouverte, ou null. Une ventilation incomplète donne delivery_progress à null.",
+    });
     parameters.push({
       name: "statuts", in: "query", schema: { type: "string", maxLength: 512 },
       description: "Liste de statuts de workflow séparés par des virgules. Appliquée au total et aux lignes avant pagination, en plus du filtre statut si présent. La réponse confirme la liste par applied_statuts.",
@@ -368,6 +418,120 @@ function generatedOperation(route: GeneratedRouteContract): OpenApiOperation {
       },
     };
   }
+  if (key === "post /replenishment-proposals/{id}/validate") {
+    operation.summary = "Confirmer la proposition de réapprovisionnement";
+    operation.description = "Renvoyer la révision du calcul avec le tarif choisi. En cas de conflit 409 REPLENISHMENT_PREVIEW_CHANGED, relire la proposition.";
+    operation.requestBody = { required: true, content: { "application/json": { schema: {
+      type: "object", required: ["catalogue_id", "expected_version", "idempotency_key"], additionalProperties: false,
+      properties: {
+        catalogue_id: { type: "string", format: "uuid" },
+        expected_version: { type: "integer", minimum: 1 },
+        expected_calculation: { type: "string", pattern: "^[0-9a-f]{64}$", description: "Révision de l’aperçu validé." },
+        idempotency_key: { type: "string", minLength: 8, maxLength: 200 },
+      },
+    } } } };
+  }
+  if (key === "post /commandes-fournisseurs/material-purchasing/rfqs/{id}/award") {
+    const uuid = { type: "string", format: "uuid" };
+    operation.summary = "Attribuer les paliers au fournisseur";
+    operation.description = "expectedOffers reprend exactement les paliers sélectionnés, leurs prix et leurs dates. Le conflit 409 MATERIAL_RFQ_TERMS_CHANGED impose de relire l’offre.";
+    operation.requestBody = { required: true, content: { "application/json": { schema: {
+      type: "object", required: ["supplierId", "tierIds"], additionalProperties: false,
+      properties: {
+        supplierId: uuid,
+        tierIds: { type: "array", minItems: 1, maxItems: 100, uniqueItems: true, items: uuid },
+        expectedOffers: { type: "array", minItems: 1, maxItems: 100, items: {
+          type: "object", additionalProperties: false, required: ["tierId", "price", "deliveryDate"],
+          properties: { tierId: uuid, price: { type: "number", minimum: 0, maximum: 999_999_999 },
+            deliveryDate: { type: "string", format: "date" } },
+        } },
+      },
+    } } } };
+  }
+  if (key === "post /time-clock/kilometers") {
+    operation.summary = "Enregistrer un trajet personnel";
+    operation.description = "Fournir request_id pour reprendre le même envoi. Le serveur rattache le trajet au salarié connecté. À contenu et état identiques, la réponse reprend le trajet existant. Un conflit de reprise renvoie 409. L’envoi pour validation exige un véhicule actif.";
+    operation["x-cerp-idempotency"] = "optional-body-key";
+    const reference = { type: "integer", minimum: 1, nullable: true };
+    const location = { type: "string", maxLength: 300, nullable: true };
+    const odometer = { type: "number", minimum: 0, maximum: 9999999, nullable: true, description: "Une décimale au maximum avec request_id." };
+    operation.requestBody = { required: true, content: { "application/json": { schema: {
+      type: "object", additionalProperties: false, required: ["date"],
+      properties: {
+        request_id: { type: "string", format: "uuid", description: "UUID v4 unique par nouvelle déclaration." },
+        date: { type: "string", format: "date" },
+        type: { type: "string", enum: ["MISSION", "CLIENT", "FOURNISSEUR", "LIVRAISON", "AUTRE"], default: "MISSION" },
+        vehicle_id: { type: "string", format: "uuid", nullable: true, description: "Obligatoire si submit vaut true." },
+        start_location: location, end_location: location, start_odometer: odometer, end_odometer: odometer,
+        distance_km: { type: "number", minimum: 0, maximum: 100000, default: 0, description: "L’écart de compteurs prime si les deux sont saisis." },
+        affaire_id: reference, client_id: reference, fournisseur_id: reference,
+        submit: { type: "boolean", default: false },
+      },
+    } } } };
+  }
+  if (key === "patch /time-clock/kilometers/{id}/submit") {
+    operation.summary = "Envoyer son brouillon au responsable";
+    operation.description = "Le véhicule peut être complété à l’envoi. Un choix absent renvoie 422. Un remplacement ou une nouvelle soumission renvoie 409.";
+    operation.requestBody = { required: false, content: { "application/json": { schema: {
+      type: "object", additionalProperties: false, properties: {
+        vehicle_id: { type: "string", format: "uuid", description: "Véhicule actif à ajouter au brouillon ou confirmation du véhicule déjà choisi." },
+      },
+    } } } };
+  }
+  if (key === "get /time-clock/kilometers/team") {
+    operation.summary = "Consulter les trajets de son périmètre";
+    operation.description = "Les 500 derniers trajets indiquent le matricule et is_own. Le responsable ne peut ni accepter ni refuser ses propres trajets.";
+    parameters.push({ name: "status", in: "query", required: false, schema: { type: "string", enum: ["DRAFT", "SUBMITTED", "VALIDATED", "REJECTED"] } });
+  }
+  if (key === "post /admin/reference-data/imports" || key === "post /admin/reference-data/changes") {
+    operation.summary = "Soumettre une proposition de référentiel";
+    operation.description = "Renvoyer le snapshot_sha256 de la comparaison dans expected_snapshot_sha256. Une source modifiée donne 409 REFERENCE_SNAPSHOT_STALE. Le même auteur peut reprendre sa demande à contenu identique avec la même clé. La décision et l’application restent distinctes.";
+    operation["x-cerp-idempotency"] = "required-body-key";
+    operation.requestBody = { required: true, content: { "application/json": { schema: {
+      type: "object", additionalProperties: false,
+      required: ["idempotency_key", "effective_from", "source", "reason", "reliability", "changes"],
+      properties: {
+        idempotency_key: { type: "string", minLength: 8, maxLength: 120, pattern: "^[A-Za-z0-9._:-]+$" },
+        expected_snapshot_sha256: { type: "string", pattern: "^[a-f0-9]{64}$" },
+        expected_sources: { type: "array", minItems: 1, maxItems: 200, items: {
+          type: "object", required: ["record_label"], additionalProperties: false,
+          properties: { record_label: { type: "string", minLength: 1, maxLength: 4000 },
+            record_unit: { type: "string", maxLength: 100, nullable: true } },
+        } },
+        effective_from: { type: "string", format: "date" },
+        effective_to: { type: "string", nullable: true, format: "date" },
+        reason: { type: "string", minLength: 5, maxLength: 2000 },
+        source: { type: "string", minLength: 3, maxLength: 500 },
+        reliability: { type: "string", enum: ["DECLARED", "VERIFIED"] },
+        changes: { type: "array", minItems: 1, maxItems: 200, items: {
+          type: "object", required: ["dataset_code", "record_key", "value"], additionalProperties: false,
+          properties: {
+            dataset_code: { type: "string", enum: ["HOURLY_RATES", "PRODUCTION_CALENDARS", "MATERIAL_COSTS", "UNIT_CONVERSIONS", "SUPPLIER_LEAD_TIMES", "STOCK_VALUATION"] },
+            record_key: { type: "string" }, value: { type: "object", additionalProperties: true },
+          },
+        } },
+      },
+    } } } };
+  }
+  if (key === "post /receptions/{id}/documents" || key === "post /terminals/reception/{id}/documents") {
+    operation.summary = "Déposer les justificatifs d’une réception";
+    operation.description = "Avec uploadKey, envoyer un fichier par requête. Seul le même utilisateur peut reprendre le même dépôt. Une reprise renvoie la référence active déjà enregistrée. Un fichier retiré ou une demande différente donne un conflit 409. Sans cette clé, le dépôt multiple historique reste disponible.";
+    operation["x-cerp-idempotency"] = "optional-body-key";
+    operation.requestBody = { required: true, content: { "multipart/form-data": { schema: {
+      type: "object", required: ["document_type", "documents[]"], properties: {
+        document_type: { type: "string", enum: ["BON_LIVRAISON", "CERTIFICAT_MATIERE", "AUTRE"] },
+        uploadKey: { type: "string", format: "uuid" },
+        "documents[]": {type:"array", minItems:1, items:{type:"string", format:"binary"}},
+        label: {type:"string", minLength:1, maxLength:200},
+        commentaire: {type:"string", minLength:1, maxLength:5000},
+        reception_line_id: {type:"string",format:"uuid"},
+      },
+    } } } };
+  }
+  if (key === "get /stock/articles/{id}/reconfiguration-impact") {
+    operation.summary = "Relire les conséquences d’un remplacement avant confirmation";
+    operation.description = "Exige la lecture du stock et l’écriture des articles. Renvoie la version de la source, son état, le droit d’archivage, le nombre de pièces concernées, de brouillons à créer et d’indices modifiables. Les références historiques entrent uniquement dans le contrôle de changement d’unité. Lecture sans réservation ni nouveau code. La commande vérifie de nouveau la source et les droits.";
+  }
   if (key === "post /stock/articles/{id}/reconfigure") {
     operation.summary = "Reconfigurer un article et choisir l'application aux pièces techniques";
     operation.description = "Commande atomique et idempotente : REPLACE_ALL remplace les liens modifiables et prépare des brouillons pour les versions applicables ; ARCHIVE_OLD archive la source en préservant ses références ; KEEP_BOTH conserve les deux articles. Coûts masqués selon les droits. Droits d'archivage et de gestion fournisseur vérifiés selon le contenu. Les contrats article et finish réutilisent respectivement createArticleSchema et stockArticleFinishConfirmBodySchema. Aucune réécriture des versions obsolètes, OF, documents ou stocks existants.";
@@ -402,6 +566,7 @@ function generatedOperation(route: GeneratedRouteContract): OpenApiOperation {
       } } },
     },
   }
+  if (route.path.startsWith("/project-office/")) return projectWorkOperation(key, operation);
   const mesOperation = mesOperatorOperation(key,operation);
   if (mesOperation !== operation) return mesOperation;
   if (route.path.startsWith("/auth/tablet-pin/qr/")) return tabletQrOperation(route.path, operation);

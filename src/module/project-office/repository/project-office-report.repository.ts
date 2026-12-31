@@ -547,7 +547,9 @@ export async function repoPatchErrorRecord(
   if (patch.fixed_at !== undefined) push("fixed_at = ?::timestamptz", patch.fixed_at);
   if (!sets.length) return repoGetErrorById(id, tx);
   const res = await tx.query(
-    `UPDATE public.project_error_records SET ${sets.join(", ")} WHERE id = $1::uuid RETURNING ${ERROR_COLS}`,
+    `UPDATE public.project_error_records SET ${sets.join(", ")} WHERE id = $1::uuid
+       ${patch.expected_status === "OPEN" ? "AND status = 'OPEN'::public.po_error_status" : ""}
+       RETURNING ${ERROR_COLS}`,
     params
   );
   return res.rows[0] ? mapError(res.rows[0]) : null;

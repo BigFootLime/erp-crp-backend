@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../module/temps-deplacements/repository/temps-deplacements-km.repository", () => ({
   repoCreateKmEntry: vi.fn(),
+  repoCheckVehicle: vi.fn(async () => true),
   repoGetKmEntryById: vi.fn(),
   repoSubmitKmEntry: vi.fn(),
   repoDecideKmEntry: vi.fn(),
@@ -49,6 +50,11 @@ describe("T6 — validateur & distance", () => {
     expect(() => createKmSchema.parse({ date: "2026-03-02", employee_id: "x" })).toThrow();
     expect(() => createKmSchema.parse({ date: "2026-03-02", start_odometer: 100, end_odometer: 50 })).toThrow();
   });
+  it("conserve un brouillon sans véhicule mais empêche un envoi non valorisable", () => {
+    expect(createKmSchema.safeParse({ date:"2026-03-02", submit:false }).success).toBe(true);
+    expect(createKmSchema.safeParse({ date:"2026-03-02", submit:true }).success).toBe(false);
+    expect(createKmSchema.safeParse({ date:"2026-02-31" }).success).toBe(false);
+  });
   it("computeDistanceKm : l'odomètre prime, sinon la distance, jamais négatif", () => {
     expect(computeDistanceKm({ start_odometer: 1000, end_odometer: 1042, distance_km: 0 })).toBe(42);
     expect(computeDistanceKm({ start_odometer: null, end_odometer: null, distance_km: 15.5 })).toBe(15.5);
@@ -60,7 +66,7 @@ describe("T6 — createMyKmEntry (anti-IDOR : employé dérivé de req.user)", (
   it("emploie l'employé du token, pas du corps ; audit", async () => {
     t2m.resolveEmployeeFromUser.mockResolvedValue(emp());
     km.repoCreateKmEntry.mockImplementation(async (_c, i) => ({ id: "k1", ...i, created_at: "t", validated_by: null, validated_at: null }));
-    const r = await svc.createMyKmEntry({ id: 1, role: "Employee" }, { date: "2026-03-02", type: "MISSION", vehicle_id: null, start_location: null, end_location: null, start_odometer: null, end_odometer: null, distance_km: 12, affaire_id: null, client_id: null, fournisseur_id: null, submit: true }, AUDIT);
+    const r = await svc.createMyKmEntry({ id: 1, role: "Employee" }, { date: "2026-03-02", type: "MISSION", vehicle_id: "42000000-0000-4000-8000-000000000027", start_location: null, end_location: null, start_odometer: null, end_odometer: null, distance_km: 12, affaire_id: null, client_id: null, fournisseur_id: null, submit: true }, AUDIT);
     expect(km.repoCreateKmEntry.mock.calls[0][1].employee_id).toBe("E");
     expect(r.status).toBe("SUBMITTED");
     expect(baseRepo.insertAuditLog).toHaveBeenCalled();
@@ -74,7 +80,7 @@ describe("T6 — soumission & validation (ownership + périmètre + transitions)
     await expect(svc.submitMyKmEntry({ id: 1, role: "Employee" }, "k1", AUDIT)).rejects.toMatchObject({ status: 403 });
   });
   it("soumission DRAFT→SUBMITTED ; déjà soumise → 409", async () => {
-    km.repoGetKmEntryById.mockResolvedValue({ id: "k1", employee_id: "E", status: "DRAFT" } as never);
+    km.repoGetKmEntryById.mockResolvedValue({ id: "k1", employee_id: "E", status: "DRAFT", vehicle_id: "existing" } as never);
     t2m.resolveEmployeeFromUser.mockResolvedValue(emp());
     km.repoSubmitKmEntry.mockResolvedValueOnce({ id: "k1", status: "SUBMITTED" } as never);
     expect((await svc.submitMyKmEntry({ id: 1, role: "Employee" }, "k1", AUDIT)).status).toBe("SUBMITTED");
@@ -100,7 +106,7 @@ describe("T6 — soumission & validation (ownership + périmètre + transitions)
       .rejects.toMatchObject({ status: 409, code: "HR_KM_RATE_MISSING" });
   });
   it("valider une déclaration non soumise → 409", async () => {
-    km.repoGetKmEntryById.mockResolvedValue({ id: "k1", employee_id: "E", status: "DRAFT" } as never);
+    km.repoGetKmEntryById.mockResolvedValue({ id: "k1", employee_id: "E", status: "DRAFT", vehicle_id: "existing" } as never);
     km.repoDecideKmEntry.mockResolvedValue(null);
     await expect(svc.decideKmEntry({ id: 5, role: "Responsable RH", hrSensitiveRead: true, hrSensitiveWrite: true }, "k1", "VALIDATED", AUDIT)).rejects.toMatchObject({ status: 409, code: "HR_KM_NOT_SUBMITTED" });
   });

@@ -416,7 +416,7 @@ export const MARGIN_UNAVAILABLE = {
   available: false,
   reason_code: "CROSS_OBJECT_MARGIN_AGGREGATION_NOT_VALIDATED",
   message:
-    "Marge client indisponible — l'allocation exhaustive des objets de marge, retours, avoirs et frais indirects n'est pas encore réconciliée.",
+    "Marge client indisponible. Le rapprochement des coûts, retours, avoirs et frais indirects reste incomplet.",
   missing_inputs: [
     "allocation_objet_vers_client",
     "allocation_frais_indirects",

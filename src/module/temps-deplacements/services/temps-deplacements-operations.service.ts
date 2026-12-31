@@ -1,3 +1,4 @@
+import { lockKilometerPeriod } from "../repository/kilometer-period-lock";
 import { HttpError } from "../../../utils/httpError";
 import { assertPeriodOpen, isHrPrivileged, type HrActor as Actor } from "../domain/temps-deplacements-policy";
 import {
@@ -98,13 +99,14 @@ export async function decideAbsence(
 export async function createPeriodClosure(actor: Actor, input: CreatePeriodClosureBody, audit: AuditContext) {
   assertPrivileged(actor);
   const normalized = { ...input, employee_id: input.employee_id ?? null };
-  const preflight = await repoGetClosurePreflight(normalized);
-  const blockerCount = Object.values(preflight).reduce((sum, value) => sum + value, 0);
-  if (blockerCount > 0) {
-    throw new HttpError(409, "HR_PERIOD_PREFLIGHT_FAILED", `Clôture refusée : ${blockerCount} élément(s) restent à traiter.`, preflight);
-  }
   try {
     return await withTransaction(async (tx) => {
+      await lockKilometerPeriod(tx, "closure");
+      const preflight = await repoGetClosurePreflight(normalized, tx);
+      const blockerCount = Object.values(preflight).reduce((sum, value) => sum + value, 0);
+      if (blockerCount > 0) {
+        throw new HttpError(409, "HR_PERIOD_PREFLIGHT_FAILED", `Clôture impossible. ${blockerCount} ${blockerCount > 1 ? "éléments restent" : "élément reste"} à traiter.`, preflight);
+      }
       const closure = await repoCreatePeriodClosure(tx, { ...normalized, closed_by: actor.id });
       await insertAuditLog(tx, audit, {
         action: "temps-deplacements.period.close", entity_type: "hr_period_closures", entity_id: closure.id,

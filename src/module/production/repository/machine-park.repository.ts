@@ -252,7 +252,7 @@ export async function createMachineUnavailabilityTx(
       params.body.cause === "PREVENTIVE_MAINTENANCE" || params.body.cause === "BREAKDOWN" ? "MAINTENANCE" : "CUSTOM",
       params.body.cause === "BREAKDOWN" ? "CRITICAL" : "NORMAL",
       params.machineId,
-      `Indisponibilité machine — ${MACHINE_CAUSES[params.body.cause]}`,
+      `Machine indisponible · ${MACHINE_CAUSES[params.body.cause]}`,
       params.body.comment ?? null,
       params.body.start_ts,
       params.body.end_ts,

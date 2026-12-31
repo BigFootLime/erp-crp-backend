@@ -42,7 +42,8 @@ describe("Génération evidence-based — règle anti-blabla", () => {
     expect(markdown).toContain("Suite vitest verte");
     expect(markdown).toContain("migration corrigée");
     expect(markdown).toContain("Capture avant correction");
-    expect(markdown).toContain("Brouillon généré automatiquement à partir de 1 preuve(s), 1 entrée(s) de journal, 1 erreur(s), 1 capture(s)");
+    expect(markdown).toContain("Brouillon automatique");
+    expect(markdown).toContain("Preuves 1 · Entrées de journal 1 · Erreurs 1 · Captures 1");
     expect(markdown).toContain("à relire, compléter et valider");
   });
 });

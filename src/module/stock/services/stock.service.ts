@@ -43,6 +43,7 @@ import type {
   CompensateMovementBodyDTO,
   PostMovementBodyDTO,
   ListAnalyticsQueryDTO,
+  ListStockAlertsQueryDTO,
   ListInventorySessionsQueryDTO,
   ListArticlesQueryDTO,
   SimilarArticlesQueryDTO,
@@ -102,6 +103,7 @@ import {
   repoPreviewMovementCompensation,
   repoGetInventorySession,
   repoGetStockAnalytics,
+  repoListStockAlerts,
   repoGetArticle,
   repoListArticleCategories,
   repoListStockUnits,
@@ -512,6 +514,10 @@ export async function listConsolidatedInventorySVC(filters: ListConsolidatedInve
 
 export async function createHistoricalImportSVC(body: HistoricalImportBodyDTO, audit: AuditContext, idempotencyKey: string) {
   return repoCreateHistoricalImport(body, audit, idempotencyKey);
+}
+
+export async function listStockAlertsSVC(filters: ListStockAlertsQueryDTO) {
+  return repoListStockAlerts(filters);
 }
 
 export async function getStockAnalyticsSVC(filters: ListAnalyticsQueryDTO): Promise<StockAnalytics> {

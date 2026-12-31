@@ -84,6 +84,8 @@ export type ReferenceChangeInput = {
 export type ReferenceComparisonItem = {
   dataset_code: WritableReferenceDatasetCode;
   record_key: string;
+  record_label?: string;
+  record_unit?: string | null;
   before: Record<string, unknown> | null;
   after: Record<string, unknown>;
   changed_fields: string[];

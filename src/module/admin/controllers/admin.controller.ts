@@ -231,6 +231,7 @@ export const upsertErpSettingAdmin: RequestHandler = asyncHandler(async (req, re
     key: dto.params.key,
     magasinId: dto.body.value_json.magasin_id,
     emplacementId: dto.body.value_json.emplacement_id,
+    ...(dto.body.expected_updated_at !== undefined ? { expectedUpdatedAt: dto.body.expected_updated_at } : {}),
     actorUserId: req.user.id,
   }));
 });

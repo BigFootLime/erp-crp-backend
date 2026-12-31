@@ -36,16 +36,16 @@ export async function renderClientProfilePdf({ archive }: { archive: Authoritati
     documentType: "Fiche client",
     name: currentDesign ? source.reference : source.entity_label,
     code: source.reference,
-    subtitle: `Version GED v${archive.documentVersion} — données figées le ${createdAt.toLocaleDateString("fr-FR")}`,
+    subtitle: `Version GED v${archive.documentVersion} · Données figées le ${createdAt.toLocaleDateString("fr-FR")}`,
     status,
     monogramName: source.entity_label,
     entityImage,
     generatedAt: createdAt.toLocaleDateString("fr-FR"),
     flag: blocked ? "CLIENT BLOQUÉ" : undefined,
-    footerNote: `Fiche client GED — v${archive.documentVersion}`,
+    footerNote: `Fiche client GED v${archive.documentVersion}`,
     legalIdentity: issuerIdentityLine(source.issuer) ?? "Croix Rousse Precision",
     legalMentions: issuerLegalMentions(source.issuer),
-    title: `Fiche client ${source.reference} — ${source.entity_label}`,
+    title: `Fiche client ${source.reference} · ${source.entity_label}`,
     subject: "Fiche client consolidée, versionnée et archivée dans la GED",
     creationDate: createdAt,
   }, (ctx) => {
@@ -62,7 +62,7 @@ export async function renderClientProfilePdf({ archive }: { archive: Authoritati
       if (section.table) {
         const columns = section.table.columns.map((column) => ({ key: column.key, label: column.label, flex: 1 }));
         const rows: CerpLineRow[] = section.table.rows.map((row) => ({
-          cells: Object.fromEntries(section.table!.columns.map((column) => [column.key, row[column.key] ?? "—"])),
+          cells: Object.fromEntries(section.table!.columns.map((column) => [column.key, row[column.key] ?? "-"])),
         }));
         ctx.linesTable({ columns, rows, emptyLabel: "Aucune donnée." });
       }

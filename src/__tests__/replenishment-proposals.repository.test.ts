@@ -21,7 +21,7 @@ vi.mock("../module/audit-logs/repository/audit-logs.repository", () => ({
   repoInsertAuditLog: mocks.insertAudit,
 }))
 
-import { repoValidateReplenishmentProposal } from "../module/commande-fournisseur/repository/replenishment-proposal.repository"
+import { repoListReplenishmentProposals, repoValidateReplenishmentProposal } from "../module/commande-fournisseur/repository/replenishment-proposal.repository"
 import { authoritativePdfQueueDbMock } from "./helpers/authoritative-pdf-queue-db-mock"
 
 const PROPOSAL_ID = "11111111-1111-4111-8111-111111111111"
@@ -47,6 +47,7 @@ const audit = {
 }
 
 let activeCoverageConflict = false
+let supplierStockUnit = "u"
 
 function dispatch(sqlRaw: unknown, values?: unknown[]) {
   const sql = String(sqlRaw)
@@ -127,8 +128,8 @@ function dispatch(sqlRaw: unknown, values?: unknown[]) {
         supplier_id: SUPPLIER_ID,
         supplier_code: "FOU-001",
         supplier_name: "Fournisseur test",
-        purchase_unit: "u",
-        stock_unit: "u",
+        purchase_unit: supplierStockUnit,
+        stock_unit: supplierStockUnit,
         stock_units_per_purchase_unit: null,
         moq: 1,
         purchase_lot_size: 1,
@@ -163,6 +164,7 @@ function dispatch(sqlRaw: unknown, values?: unknown[]) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  supplierStockUnit = "u"
   activeCoverageConflict = false
   mocks.poolConnect.mockResolvedValue({ query: mocks.clientQuery, release: mocks.clientRelease })
   mocks.generateCode.mockResolvedValue("BCF-2026-0002")
@@ -177,6 +179,55 @@ describe("repoValidateReplenishmentProposal — remplacement après annulation",
     expected_version: 1,
     idempotency_key: "replenishment-replacement-1",
   }
+
+  it("refuse un catalogue en kg pour un besoin en pièces même si le catalogue achète et range en kg",async()=>{
+    supplierStockUnit = "kg"
+    await expect(repoValidateReplenishmentProposal(PROPOSAL_ID,body,audit)).rejects.toMatchObject({
+      status:422,code:"UNIT_CONVERSION_REQUIRED"
+    })
+    expect(mocks.generateCode).not.toHaveBeenCalled()
+  })
+
+  it("accepte les écritures équivalentes de l’unité pièce",async()=>{
+    supplierStockUnit = "PCE"
+    await expect(repoValidateReplenishmentProposal(PROPOSAL_ID,body,audit)).resolves.toMatchObject({converted:true})
+  })
+
+  it("refuse avant numérotation un changement de conditionnement ou de tarif après lecture", async () => {
+    await expect(repoValidateReplenishmentProposal(PROPOSAL_ID, {
+      ...body, expected_calculation: "0".repeat(64),
+    }, audit)).rejects.toMatchObject({ status:409, code:"REPLENISHMENT_PREVIEW_CHANGED" })
+    expect(mocks.clientQuery).toHaveBeenCalledWith("ROLLBACK")
+    expect(mocks.generateCode).not.toHaveBeenCalled()
+  })
+
+  it("donne un aperçu par fournisseur, sans requête par tarif ni conversion inventée", async () => {
+    mocks.poolQuery.mockImplementation((sql: string) => {
+      if (sql.includes("FROM public.replenishment_proposals p")) return { rows: [{
+        id: PROPOSAL_ID, article_id: ARTICLE_ID, magasin_id: MAGASIN_ID, status: "PROPOSEE",
+        stock_unit: "kg", net_requirement_qty: 5, version: 1,
+      }] }
+      if (sql.includes("WITH stock_rows AS")) return { rows: [{
+        article_id: ARTICLE_ID, magasin_id: MAGASIN_ID, stock_unit: "kg",
+        min_qty:10, safety_stock_qty:2, target_stock_qty:12, qty_available:5, qty_open_orders:2,
+      }] }
+      if (sql.includes("FROM public.fournisseur_catalogue")) {
+        const c = { catalogue_id: CATALOGUE_ID, supplier_id: SUPPLIER_ID, stock_unit: "kg", purchase_unit: "barre",
+          moq: 3, purchase_lot_size: 2, stock_units_per_purchase_unit: 2.5, catalogue_price: 18.5, currency: "EUR" }
+        return { rows: [c, { ...c, catalogue_price:19 }, { ...c, stock_units_per_purchase_unit:null },
+          { ...c, moq:1, stock_units_per_purchase_unit:5, purchase_lot_size:1, catalogue_price:24.50 }] }
+      }
+      throw new Error("Lecture inattendue")
+    })
+    const [order] = await repoListReplenishmentProposals({limit:1})
+    const [first, second, missing, different] = order.candidates.map(c => c.preview)
+    expect(first).toMatchObject({required_purchase_qty:2,proposed_purchase_qty:4,proposed_stock_qty:10,surplus_stock_qty:5,estimated_total:74})
+    expect(second?.revision).not.toEqual(first?.revision)
+    expect(second?.estimated_total).toBe(76)
+    expect(missing).toBeNull()
+    expect(different).toMatchObject({required_purchase_qty:1,proposed_purchase_qty:1,proposed_stock_qty:5,surplus_stock_qty:0,estimated_total:24.5})
+    expect(mocks.poolQuery).toHaveBeenCalledTimes(3)
+  })
 
   it("traduit le conflit 23505 d'une couverture encore active en conflit métier", async () => {
     activeCoverageConflict = true

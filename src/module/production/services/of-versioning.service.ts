@@ -721,7 +721,7 @@ export async function transitionPlanning(
       notified = await notifyVersioningTopic(
         tx,
         NOTIFICATION_TOPICS.OF_PLANNING_SUBMITTED,
-        `${header.numero} — planning v${version.version_rank} soumis à validation.`,
+        `${header.numero} · Planning v${version.version_rank} soumis à validation.`,
         { ofId, eventId: versionId }
       );
     }
@@ -805,7 +805,7 @@ export async function transitionPlanning(
             notified = await notifyVersioningTopic(
               tx,
               NOTIFICATION_TOPICS.AR_RECALAGE,
-              `${header.numero} — ${dossiers.length} AR client à recaler après validation du planning.`,
+              `${header.numero} · ${dossiers.length} AR client à recaler après validation du planning.`,
               { ofId, eventId: versionId }
             );
           }
@@ -910,7 +910,7 @@ export async function createArDossier(
     const notified = await notifyVersioningTopic(
       tx,
       NOTIFICATION_TOPICS.AR_RECALAGE,
-      `${header.numero} — AR client à recaler (${input.motif}).`,
+      `${header.numero} · AR client à recaler (${input.motif}).`,
       { ofId, eventId: id }
     );
 

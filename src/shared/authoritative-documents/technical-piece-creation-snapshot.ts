@@ -37,7 +37,7 @@ export function buildTechnicalPieceCreationSnapshotInput(
     documentVersion: 1,
     renderVersion: "internal-creation-snapshot-v1+style-20261019",
     idempotencyKey: `piece-technique:${input.id}:creation:v1`,
-    title: `Instantané de création — pièce technique ${input.code}`,
+    title: `Création de la pièce technique ${input.code}`,
     originalName: authoritativePdfFilename(["piece-technique", input.code, "creation"]),
     sourceRevision: input.sourceRevision,
     sourceSnapshot: buildInternalCreationSnapshot({

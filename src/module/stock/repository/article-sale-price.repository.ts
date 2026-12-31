@@ -109,6 +109,7 @@ export async function applyOrderLineSalePriceTx(
     article_id: string;
     proposed_price: number;
     decision?: OrderSalePriceDecision | null;
+    expected_reference_price?: number;
     source: SalePriceSource;
     source_entity_type: string;
     source_entity_id: string;
@@ -120,6 +121,20 @@ export async function applyOrderLineSalePriceTx(
   const proposed = Number(input.proposed_price);
   if (!Number.isFinite(proposed) || proposed < 0) {
     throw new HttpError(400, "INVALID_SALE_PRICE", "Le prix de vente de la ligne est invalide.");
+  }
+
+  // A reviewed order must never recreate a cleared price or replace a new one
+  // with a decision made against the previous reference. Check under the row lock.
+  if (input.expected_reference_price !== undefined && (
+    current.sale_price_reference === null ||
+    (input.decision === "OVERWRITE" && !pricesEqual(current.sale_price_reference, input.expected_reference_price))
+  )) {
+    throw new HttpError(
+      409,
+      "ARTICLE_SALE_PRICE_CHANGED",
+      "Le prix de référence a changé. Relisez le prix avant de confirmer.",
+      { line_index: input.line_index, article_id: input.article_id, current_reference_price: current.sale_price_reference }
+    );
   }
 
   // A zero on a newly opened line is a UI default, not evidence that the

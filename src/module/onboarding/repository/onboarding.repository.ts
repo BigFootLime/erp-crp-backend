@@ -52,7 +52,7 @@ export const readSetupFacts=async (userId:number) => {
      AND EXISTS(SELECT 1 FROM public.hr_work_schedules h WHERE h.employee_id=e.id AND h.active AND h.expected_start<h.expected_end)) AS hours_ready,
   EXISTS(SELECT 1 FROM public.erp_settings s JOIN public.emplacements e ON e.id::text=s.value_json->>'emplacement_id'
     JOIN public.magasins m ON m.id=e.magasin_id WHERE s.key='stock.default_shipping_location' AND m.id::text=s.value_json->>'magasin_id'
-     AND e.is_active AND m.is_active AND NOT e.is_scrap) AS stock_ready,
+     AND e.is_active AND m.is_active AND NOT e.is_scrap AND e.allow_outbound AND e.location_id IS NOT NULL) AS stock_ready,
   EXISTS(SELECT 1 FROM public.erp_settings s JOIN public.factureur f ON f.biller_id::text=s.value_text WHERE s.key='company.primary_biller_id'
     AND length(btrim(f.biller_name))>1 AND length(btrim(f.street))>0 AND length(btrim(f.city))>0
     AND length(btrim(f.postal_code))>0 AND length(btrim(f.country))>0 AND length(btrim(f.email))>0) AS company_ready`,[userId]);

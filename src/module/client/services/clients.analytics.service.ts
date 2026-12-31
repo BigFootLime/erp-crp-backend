@@ -68,7 +68,7 @@ export async function getClientsAnalytics(p: Params) {
 
     // -- Répartition par pays
     const seriesCountrySql = `
-      SELECT COALESCE(NULLIF(TRIM(COALESCE(bill.country, deliv.country)), ''), '—') AS country,
+      SELECT COALESCE(NULLIF(TRIM(COALESCE(bill.country, deliv.country)), ''), '-') AS country,
              COUNT(*)::int AS count
       FROM clients c
       LEFT JOIN adresse_facturation bill ON bill.bill_address_id = c.bill_address_id

@@ -173,7 +173,7 @@ export async function createImportTarget(params: {
       }
 
       const provenance = [
-        `Migration CLIPPER — stock d’ouverture au ${data.cutoff_date}.`,
+        `Reprise CLIPPER · Stock d’ouverture au ${data.cutoff_date}.`,
         "Solde reconstitué : entrées + retours − sorties ; mouvements annulés ignorés.",
         `Article source : ${data.article_legacy_code}.`,
         data.notes,
@@ -193,7 +193,7 @@ export async function createImportTarget(params: {
           dst_magasin_id: reference.magasin_id,
           dst_emplacement_id: reference.emplacement_id,
           direction: "IN",
-          note: `Stock d’ouverture CLIPPER — ${data.cutoff_date}`,
+          note: `Stock d’ouverture CLIPPER du ${data.cutoff_date}`,
         }],
       };
       const draft = await createStockMovementSVC(movementBody, params.audit);

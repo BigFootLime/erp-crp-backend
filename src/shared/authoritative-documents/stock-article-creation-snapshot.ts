@@ -30,7 +30,7 @@ export function buildStockArticleCreationSnapshotInput(
     documentVersion: 1,
     renderVersion: "internal-creation-snapshot-v1+style-20261019",
     idempotencyKey: `stock-article:${input.id}:creation:v1`,
-    title: `Instantané de création — article ${input.code}`,
+    title: `Création de l’article ${input.code}`,
     originalName: authoritativePdfFilename(["article", input.code, "creation"]),
     sourceRevision: input.sourceRevision,
     sourceSnapshot: buildInternalCreationSnapshot({

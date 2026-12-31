@@ -19,6 +19,7 @@ vi.mock("../module/project-office/repository/project-office-work.repository", ()
   repoGetWorkPackageById: vi.fn(),
   repoListWorkPackages: vi.fn(),
   repoListAllWorkPackages: vi.fn(),
+  repoLockWorkGraph: vi.fn(),
   repoNextWorkPackageCode: vi.fn(),
   repoCreateWorkPackage: vi.fn(),
   repoPatchWorkPackage: vi.fn(),
@@ -213,14 +214,15 @@ describe("Work packages", () => {
   it("refuse un parent descendant qui créerait un cycle hiérarchique", async () => {
     base.repoGetProjectAccess.mockResolvedValue(ownerAccess);
     work.repoGetWorkPackageById
-      .mockResolvedValueOnce({ id: WP1, project_id: P, parent_id: null, start_date: null, due_date: null } as never)
-      .mockResolvedValueOnce({ id: WP2, project_id: P, parent_id: WP1 } as never);
+      .mockResolvedValueOnce({ id: WP1, project_id: P, parent_id: null, start_date: null, due_date: null } as never);
     work.repoListAllWorkPackages.mockResolvedValue([
       { id: WP1, project_id: P, parent_id: null } as never,
       { id: WP2, project_id: P, parent_id: WP1 } as never,
     ]);
     await expect(workSvc.patchWorkPackage(OWNER, WP1, { parent_id: WP2 }, AUDIT))
       .rejects.toMatchObject({ status: 409, code: "PO_WP_PARENT_CYCLE" });
+    expect(work.repoLockWorkGraph).toHaveBeenCalledWith(expect.anything(), P);
+    expect(work.repoPatchWorkPackage).not.toHaveBeenCalled();
   });
   it("retourne les données Gantt du projet autorisé", async () => {
     base.repoGetProjectAccess.mockResolvedValue(ownerAccess);

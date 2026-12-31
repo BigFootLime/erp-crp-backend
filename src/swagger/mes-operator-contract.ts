@@ -19,6 +19,19 @@ const barErrors = {
 };
 
 export function mesOperatorOperation(key:string, operation: Schema) {
+  if (key === "post /production/station/scan") {
+    const flag = {type:"boolean"};
+    const choice = object({operation_id:uuid,phase:{type:"integer"},designation:text,status:text,
+      work_center:{...text,nullable:true},on_this_machine:flag,available_quantity:{type:"number",minimum:0,nullable:true},
+      quantity_unit:{...text,enum:["blank","piece"]},can_start:{...flag,nullable:true}});
+    return {...operation,summary:"Retrouver un OF et ses phases sur la tablette",
+      description:"Session de poste active. Sur tablette fixe, seules les phases planifiées sur sa machine sont proposées. Le scan ne démarre aucun pointage. La quantité est nulle au sens SQL si aucune mesure fiable n’est disponible.",
+      requestBody:{required:true,content:json(object({code:{...text,minLength:1,maxLength:200},choose_phase:flag,material_only:flag},["code"]))},
+      responses:{...authErrors,"404":{description:"OF non reconnu sur ce poste."},"409":{description:"Phase à préciser, indisponible ou modifiée."},
+        "200":response("Phase reconnue ou choix de phase.",object({of_id:positiveId,of_numero:text,
+          operation_id:{...uuid,nullable:true},phase:{type:"integer",nullable:true},choices:{type:"array",items:choice}},
+          ["of_id","of_numero","operation_id","phase"]))}};
+  }
   if (key === "get /production/postes/operation-types") {
     const poste={...object({id:uuid,code,label:text}),nullable:true};
     const routes={type:"array",items:object({type:code,label:text,poste})};
@@ -195,9 +208,10 @@ export function mesOperatorOperation(key:string, operation: Schema) {
     const confirmation = object({reportId:uuid, replayed:{type:"boolean"}});
     return {
       ...operation, summary:"Transmettre un signalement interne",
-      description:"Compte actif de l’entreprise courante. Diffusion aux superadministrateurs actifs et habilités. Le client relit le message et conserve reportId pour une relance identique. Un plan nécessite ofId. Les liens, adresses et données de connexion sont filtrés.",
+      description:"Compte actif de l’entreprise courante. Diffusion aux superadministrateurs actifs et habilités. Le client relit le message et conserve reportId pour une relance identique. Un plan nécessite ofId. Seule une erreur peut joindre requestId, la référence UUID v4 de la requête concernée. Les liens, adresses et données de connexion sont filtrés.",
       requestBody:{ required:true,content:json(object({
         reportId:uuid, kind:{...text,enum:["ERROR","MISSING_PLAN"]},
+        requestId:{...uuid,pattern:"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",minLength:36,maxLength:36},
         module:{...text,minLength:1,maxLength:64}, screen:{...text,minLength:1,maxLength:96}, tab:{...text,minLength:1,maxLength:80},
         message:{...text,minLength:1,maxLength:700}, ofId:{...positiveId,maximum:2147483647},
         ofNumber:{...text,minLength:1,maxLength:70}, phase:{type:"integer",minimum:0,maximum:999999},
@@ -209,6 +223,37 @@ export function mesOperatorOperation(key:string, operation: Schema) {
         "503":{description:"Aucun administrateur disponible."} },
     };
   }
+  const packagePath = "/stock/lots/{id}/packaging/{packagingId}";
+  if (key === "post " + packagePath + "/print-intents" || key === "post " + packagePath + "/brother-receipt") {
+    const receipt = key.endsWith("/brother-receipt");
+    const count = {type:"integer",minimum:0,maximum:1000};
+    const request = receipt ? object({idempotencyKey:uuid, acknowledged:count}) : object({
+      idempotencyKey:uuid,reason:{...text,minLength:10,maxLength:1000},
+      brother:object({model:{...text,enum:["BROTHER","QL-800","QL-580N","QL-810W","QL-820NWB"]},firstPackage:{...positiveId,maximum:1000}}),
+    },["idempotencyKey","reason"]);
+    const responseFields = {packagingId:uuid, replayed:{type:"boolean"}};
+    return {
+      ...operation, summary: receipt ? "Signaler le résultat d’un envoi Brother" : "Consigner une demande d’étiquettes",
+      description:"Lecture Stock. Gestion des étiquettes de lot requise pour la Brother. Le résultat indique le nombre d’envois acceptés par le poste Windows. Le papier reste à vérifier.",
+      requestBody:{required:true,content:json(request)},
+      responses:{...authErrors,
+        ...(receipt ? {"200":response("Résultat enregistré.",object({...responseFields,acknowledged:count}))}
+          : {"201":response("Demande enregistrée.",object(responseFields))}),
+        "404":{description:"Conditionnement ou demande introuvable pour ce compte."},
+        "409":{description:"Même clé avec une autre demande ou un autre résultat."},
+        "422":{description:"Nombre de colis incohérent."}},
+    };
+  }
+  if (key === "get /stock/lots/{id}/packaging") return {
+    ...operation, summary:"Consulter le conditionnement et le dernier envoi Brother",
+    description:"Lecture Stock. Chaque élément de records comporte lastBrother, nul en l’absence de demande Brother identifiée. Le compteur acknowledged est nul tant que le poste Windows n’a pas remonté de résultat.",
+    responses:{...authErrors,"404":{description:"Lot inconnu."},"200":response("Dossier du lot.",{
+      type:"object",properties:{records:{type:"array",items:{type:"object",properties:{
+        id:uuid, lastBrother:{...object({requestedAt:{...text,format:"date-time"},recordedAt:{...text,format:"date-time",nullable:true},
+          model:text,firstPackage:positiveId,labelCount:positiveId,acknowledged:{type:"integer",minimum:0,nullable:true}}),nullable:true},
+      }}}},
+    })},
+  };
   const access = "Droits Stock de lecture, création et validation de mouvement dans l’entreprise courante. ";
   const isolationPath = "/stock/lots/{id}/bar-isolation";
   if (key === "get " + isolationPath) {
@@ -249,6 +294,21 @@ export function mesOperatorOperation(key:string, operation: Schema) {
         "409":{description:"Relire le lot, la réservation et la barre."},"422":{description:"Emplacement incompatible."}}};
   }
   const ids = {code, barId:uuid, batchId:uuid, expectedVersion:positiveId};
+  if (key === "get /stock/material-bars/return/label.pdf") return {
+    ...operation, summary:"Télécharger l’étiquette de la barre rangée",
+    description:access+"Droit de gestion des étiquettes matière requis. Conserve le QR actif et journalise la génération du PDF 50 × 30 mm.",
+    parameters:Object.entries({...ids,labelId:uuid}).map(([name,schema])=>({name,schema,in:"query",required:true})),
+    responses:{...barErrors,"200":{description:"Une étiquette avec le code et la longueur actuels.",
+      content:{"application/pdf":{schema:{type:"string",format:"binary"}}}},
+      "410":{description:"Étiquette inactive."},"422":{description:"Format insuffisant pour les références."}},
+  };
+  if (key === "get /stock/material-bars/return/destination") return {
+    ...operation, summary:"Vérifier le casier de retour d’une barre",
+    description:access+"Recherche exacte parmi les destinations compatibles. Le QR peut préciser l’identifiant du casier. Aucun mouvement.",
+    parameters:Object.entries({...ids,locationCode:code,locationId:positiveId}).map(([name,schema])=>({name,schema,in:"query",required:name!=="locationId"})),
+    responses:{...barErrors,"200":response("Casier unique disponible.",object({id:positiveId,code,magasinId:uuid,magasinCode:text})),
+      "422":{description:"Emplacement incompatible."}},
+  };
   if (key === "get /stock/material-bars/return") return {
     ...operation, summary:"Contrôler la barre à ranger",description:access+"Le code court 8015-12 correspond à MP-8015-12. La réponse indique si le retour doit attribuer un nouveau numéro.",
     parameters:[...((operation.parameters as Schema[] | undefined) ?? []).filter(p=>p.name!=="code"),

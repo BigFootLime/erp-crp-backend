@@ -1256,6 +1256,44 @@ export async function repoCreateLotForLine(
   return transactionClient?execute(transactionClient):withRealtimeOutboxTransaction(await db.connect(),execute)
 }
 
+async function activeReceptionDocument(
+  tx: PoolClient, receptionId: string, documentId: string, audit: AuditContext, treatmentsOnly: boolean,
+) {
+  const res = await tx.query<DocumentRow>(
+    `
+      SELECT
+        id::text AS id,
+        reception_id::text AS reception_id,
+        reception_line_id::text AS reception_line_id,
+        document_type,
+        commentaire,
+        original_name,
+        stored_name,
+        storage_path,
+        mime_type,
+        size_bytes::text AS size_bytes,
+        sha256,
+        label,
+        uploaded_by,
+        removed_at::text AS removed_at,
+        removed_by,
+        created_at::text AS created_at,
+        updated_at::text AS updated_at,
+        created_by,
+        updated_by
+      FROM public.reception_fournisseur_documents doc
+      WHERE id = $1::uuid
+        AND reception_id = $2::uuid
+        AND removed_at IS NULL
+        ${treatmentsOnly ? `AND ${treatmentReceiptDocumentSql("doc", "$3")}` : ""}
+      LIMIT 1
+    `,
+    treatmentsOnly ? [documentId,receptionId,audit.user_id] : [documentId,receptionId]
+  )
+  const row = res.rows[0] ?? null
+  return row
+}
+
 export async function repoAttachDocuments(
   receptionId: string,
   body: AttachDocumentsBodyDTO,
@@ -1328,9 +1366,38 @@ export async function repoAttachDocuments(
       if (!line.rows[0]?.ok) throw new HttpError(400, "INVALID_LINE", "Ligne de reception introuvable")
     }
 
-    if (!documents.length) {
-      return []
+    // A key identifies one local file in one draft. Check all scope and access
+    // rules above before even reading a previous receipt. Upload scanning and
+    // durable-file promotion stay in the standard secure upload transaction.
+    let fingerprint: string | null = null
+    if (body.uploadKey) {
+      const file = documents[0]
+      if (!file || documents.length !== 1) {
+        throw new HttpError(422, "RECEIPT_DOCUMENT_FILE_REQUIRED", "Déposez un seul justificatif par référence d’envoi.")
+      }
+      const digest = file.uploadSecurity?.sha256 ?? await sha256File(file.path)
+      fingerprint = crypto.createHash("sha256").update(JSON.stringify([
+        "RECEIPT_DOCUMENT", receptionId, body.reception_line_id ?? null, body.document_type, body.label ?? null,
+        body.commentaire ?? null, file.originalname, file.size, file.mimetype, digest,
+      ])).digest("hex")
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [body.uploadKey])
+      const previous = (await tx.query<{
+        actor_id: number; command_type: string; request_hash: string; id: string | null
+      }>(`SELECT actor_id, command_type, request_hash, response->>'documentId' AS id
+         FROM public.consumable_commands WHERE idempotency_key=$1::uuid`, [body.uploadKey])).rows[0]
+      if (previous) {
+        if (previous.command_type !== "RECEIPT_DOCUMENT" || previous.actor_id !== audit.user_id ||
+            previous.request_hash !== fingerprint || !previous.id) {
+          throw new HttpError(409, "IDEMPOTENCY_KEY_REUSED", "Ce dépôt correspond à un autre fichier ou à un autre opérateur. Relisez le pointage avant de continuer.")
+        }
+        const row = await activeReceptionDocument(tx, receptionId, previous.id, audit, treatmentsOnly)
+        if (!row || row.sha256 !== digest || row.uploaded_by !== audit.user_id) {
+          throw new HttpError(409, "RECEIPT_DOCUMENT_REMOVED", "Ce justificatif n’est plus disponible. Vérifiez le dossier avant un nouveau dépôt.")
+        }
+        return [mapDocumentRow(row)]
+      }
     }
+    if (!documents.length) return []
 
     await fs.mkdir(docsDirAbs, { recursive: true })
     const inserted: ReceptionFournisseurDocument[] = []
@@ -1409,6 +1476,11 @@ export async function repoAttachDocuments(
       inserted.push(mapDocumentRow(row))
     }
 
+    if (body.uploadKey && fingerprint && inserted[0]) {
+      await tx.query(`INSERT INTO public.consumable_commands(idempotency_key, actor_id, command_type, request_hash, response)
+        VALUES ($1::uuid,$2,'RECEIPT_DOCUMENT',$3,jsonb_build_object('documentId',$4::uuid))`,
+      [body.uploadKey, audit.user_id, fingerprint, inserted[0].id])
+    }
     await insertAuditLog(tx, audit, {
       action: "receptions.documents.attach",
       entity_type: "RECEPTION_FOURNISSEUR",
@@ -1497,38 +1569,7 @@ export async function repoGetDocumentForDownload(
     const exists = await ensureReceptionExists(tx, receptionId)
     if (!exists) return null
 
-    const res = await tx.query<DocumentRow>(
-      `
-        SELECT
-          id::text AS id,
-          reception_id::text AS reception_id,
-          reception_line_id::text AS reception_line_id,
-          document_type,
-          commentaire,
-          original_name,
-          stored_name,
-          storage_path,
-          mime_type,
-          size_bytes::text AS size_bytes,
-          sha256,
-          label,
-          uploaded_by,
-          removed_at::text AS removed_at,
-          removed_by,
-          created_at::text AS created_at,
-          updated_at::text AS updated_at,
-          created_by,
-          updated_by
-        FROM public.reception_fournisseur_documents doc
-        WHERE id = $1::uuid
-          AND reception_id = $2::uuid
-          AND removed_at IS NULL
-          ${treatmentsOnly ? `AND ${treatmentReceiptDocumentSql("doc", "$3")}` : ""}
-        LIMIT 1
-      `,
-      treatmentsOnly ? [documentId,receptionId,audit.user_id] : [documentId,receptionId]
-    )
-    const row = res.rows[0] ?? null
+    const row = await activeReceptionDocument(tx, receptionId, documentId, audit, treatmentsOnly)
     if (!row) return null
 
     await insertAuditLog(tx, audit, {

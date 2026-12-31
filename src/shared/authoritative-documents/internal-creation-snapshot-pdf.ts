@@ -91,10 +91,10 @@ export async function renderInternalCreationSnapshotPdf({ archive }: { archive: 
     subtitle: `Création archivée le ${createdAt.toLocaleDateString("fr-FR")}`,
     status: "BROUILLON", monogramName: source.entity_label, entityImage, generatedAt: createdAt.toLocaleDateString("fr-FR"),
     flag: "INTERNE / BROUILLON", watermark: "INTERNE / BROUILLON",
-    footerNote: "Instantané interne GED — non opposable",
+    footerNote: "Copie interne GED non opposable",
     legalIdentity: issuerIdentityLine(source.issuer) ?? "Croix Rousse Precision",
     legalMentions: issuerLegalMentions(source.issuer),
-    title: `${source.entity_label} — ${source.reference}`, subject: "INTERNE / BROUILLON — instantané de création non opposable", creationDate: createdAt,
+    title: `${source.entity_label} · ${source.reference}`, subject: "BROUILLON INTERNE (copie de création non opposable)", creationDate: createdAt,
   }, (ctx) => {
     ctx.legalStrip([...source.summary]);
     for (const section of source.sections) {
@@ -104,7 +104,7 @@ export async function renderInternalCreationSnapshotPdf({ archive }: { archive: 
       }
       if (section.table) {
         const columns = section.table.columns.map((column) => ({ key: column.key, label: column.label, flex: 1 }));
-        const rows: CerpLineRow[] = section.table.rows.map((row) => ({ cells: Object.fromEntries(section.table!.columns.map((column) => [column.key, row[column.key] ?? "—"])) }));
+        const rows: CerpLineRow[] = section.table.rows.map((row) => ({ cells: Object.fromEntries(section.table!.columns.map((column) => [column.key, row[column.key] ?? "-"])) }));
         ctx.linesTable({ columns, rows, emptyLabel: "Aucune donnée." });
       }
       if (section.notes) ctx.notes(section.notes);

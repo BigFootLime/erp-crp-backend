@@ -139,7 +139,7 @@ export const MODULE_CATALOG: readonly ModuleCatalogEntry[] = [
   },
   {
     module_key: "methodes-centres-frais",
-    label: "Méthodes — Centres de frais",
+    label: "Centres de frais",
     description: "Centres de frais, tarifs versionnés et référentiel associé.",
     category: "Production",
     api_prefixes: ["/methodes/centres-frais", "/centre-frais"],
@@ -149,7 +149,7 @@ export const MODULE_CATALOG: readonly ModuleCatalogEntry[] = [
   },
   {
     module_key: "methodes-parc-machines",
-    label: "Méthodes — Parc machine",
+    label: "Parc machine",
     description: "Qualification du parc machine et familles de machines.",
     category: "Production",
     api_prefixes: ["/methodes/machines", "/methodes/familles-machine"],

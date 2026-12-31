@@ -57,7 +57,12 @@ function orderSaveContract(operation: Schema, patch: boolean): Schema {
       required: true,
       content: { "multipart/form-data": { schema: object({
         data: { type: "string", description: "Commande complète sérialisée en JSON. Les options de sauvegarde sont des champs de ce JSON.",
-          "x-cerp-save-options": fields },
+          "x-cerp-save-options": fields,
+          "x-cerp-line-options": {
+            reference_price_decision: { type: "string", enum: ["KEEP", "SET", "OVERWRITE"] },
+            expected_reference_price: { type: "number", minimum: 0,
+              description: "Prix de référence lu pour cette ligne. Si le prix a disparu ou changé avant son remplacement, 409 ARTICLE_SALE_PRICE_CHANGED." },
+          } },
         "documents[]": { type: "array", items: { type: "string", format: "binary" } },
       }, ["data"]) } },
     },

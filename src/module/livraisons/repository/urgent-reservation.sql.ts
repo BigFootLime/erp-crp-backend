@@ -57,16 +57,26 @@ export const WITHDRAWN_URGENT_RESERVATION_SQL = `EXISTS (
 export function physicalDeliveryReservation(deliveryLaneOnly: boolean) {
   return `(
   r.bon_livraison_ligne_id IS NULL AND r.qty_prepared = 0
-  AND (r.expires_at IS NULL OR r.expires_at > now())
+  AND ${reservedStockOnHand(deliveryLaneOnly ? "delivery" : "partial")}
+)`
+}
+
+// A reservation already on a BL still covers the order until actually consumed.
+// Ordinary storage can hold an order even before it moves to the delivery lane.
+export function reservedStockOnHand(scope: "delivery" | "partial" | "coverage") {
+  const laneCondition = scope === "delivery" ? "lane.lane='DELIVERY'"
+    : scope === "partial" ? "lane.lane IN ('DELIVERY','FREE')" : "(lane.location_id IS NULL OR lane.lane IN ('DELIVERY','FREE'))"
+  return `(
+  (r.expires_at IS NULL OR r.expires_at > now())
   AND EXISTS (
-    SELECT 1 FROM public.stock_lane_locations lane
-    JOIN public.emplacements slot ON slot.location_id=lane.location_id
+    SELECT 1 FROM public.emplacements slot
+    ${scope === "coverage" ? "LEFT JOIN" : "JOIN"} public.stock_lane_locations lane ON lane.location_id=slot.location_id
     JOIN public.magasins store ON store.id=slot.magasin_id
-    JOIN public.stock_levels level ON level.location_id=lane.location_id AND level.id=r.stock_level_id
+    JOIN public.stock_levels level ON level.location_id=slot.location_id AND level.id=r.stock_level_id
     JOIN public.stock_batches batch ON batch.stock_level_id=level.id AND batch.id=r.stock_batch_id
     JOIN public.lots lot ON lot.id=batch.lot_id AND lot.article_id=level.article_id
-    WHERE lane.location_id=r.location_id
-      AND ${deliveryLaneOnly ? "lane.lane='DELIVERY'" : "lane.lane IN ('DELIVERY','FREE')"}
+    WHERE slot.location_id=r.location_id
+      AND ${laneCondition}
       AND slot.is_active AND store.is_active AND slot.allow_outbound AND NOT slot.is_scrap
       AND slot.location_type='STORAGE' AND level.article_id=r.article_id AND batch.lot_id=r.lot_id
       AND lot.lot_status='LIBERE'

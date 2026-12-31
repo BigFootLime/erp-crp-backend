@@ -52,7 +52,7 @@ import type {
   ReportRow,
   ReportSectionRow,
 } from "../types/project-office.types";
-import { requireProjectAccess } from "./project-office-access.service";
+import { canWrite, requireProjectAccess } from "./project-office-access.service";
 import { buildReportDocx, type DocxReportInput, type DocxSectionInput } from "./project-office-docx.service";
 
 // ------------------------------------------------------------------ Suggestions preuves → sections
@@ -319,7 +319,7 @@ export function buildDeterministicDraft(
       if (w.branch_name) refs.push(`branche \`${w.branch_name}\``);
       if (w.commit_sha) refs.push(`commit \`${w.commit_sha.slice(0, 10)}\``);
       if (w.pr_url) refs.push(`PR ${w.pr_url}`);
-      l.push(`- ${w.created_at.slice(0, 10)} — **${w.title}**${w.description ? ` : ${w.description}` : ""}${refs.length ? ` (${refs.join(", ")})` : ""}`);
+      l.push(`- ${w.created_at.slice(0, 10)} · **${w.title}**${w.description ? ` : ${w.description}` : ""}${refs.length ? ` (${refs.join(", ")})` : ""}`);
     }
     l.push("");
   }
@@ -327,9 +327,9 @@ export function buildDeterministicDraft(
     l.push(`### Erreurs rencontrées et corrections`, "");
     for (const e of m.errors) {
       if (e.status === "FIXED" && e.fix_summary) {
-        l.push(`- **${e.title}** (sévérité ${e.severity}) — détectée le ${e.created_at.slice(0, 10)}${e.error_message ? ` : ${e.error_message}` : ""}. Correction (${e.fixed_at ? e.fixed_at.slice(0, 10) : "date n/d"}) : ${e.fix_summary}.`);
+        l.push(`- **${e.title}** (sévérité ${e.severity}) · Détectée le ${e.created_at.slice(0, 10)}${e.error_message ? ` : ${e.error_message}` : ""}. Correction (${e.fixed_at ? e.fixed_at.slice(0, 10) : "date n/d"}) : ${e.fix_summary}.`);
       } else {
-        l.push(`- **${e.title}** (sévérité ${e.severity}, ${e.status}) — ${e.error_message ?? "détail à documenter"}.`);
+        l.push(`- **${e.title}** (sévérité ${e.severity}, ${e.status}) · ${e.error_message ?? "détail à documenter"}.`);
       }
     }
     l.push("");
@@ -337,18 +337,19 @@ export function buildDeterministicDraft(
   if (m.evidence.length) {
     l.push(`### Preuves`, "");
     for (const ev of m.evidence) {
-      l.push(`- [${ev.type}] **${ev.title}**${ev.description ? ` — ${ev.description}` : ""}${ev.url ? ` — ${ev.url}` : ""}`);
+      l.push(`- [${ev.type}] **${ev.title}**${ev.description ? ` · ${ev.description}` : ""}${ev.url ? ` · ${ev.url}` : ""}`);
     }
     l.push("");
   }
   if (m.assets.length) {
     l.push(`### Captures associées`, "");
-    for (const a of m.assets) l.push(`- ${a.title}${a.description ? ` — ${a.description}` : ""} *(intégrée à l'export)*`);
+    for (const a of m.assets) l.push(`- ${a.title}${a.description ? ` · ${a.description}` : ""} *(intégrée à l'export)*`);
     l.push("");
   }
   l.push("---");
   l.push(
-    `_Brouillon généré automatiquement à partir de ${m.evidence.length} preuve(s), ${m.workLogs.length} entrée(s) de journal, ${m.errors.length} erreur(s), ${m.assets.length} capture(s). Chaque élément ci-dessus provient d'un enregistrement réel du module — à relire, compléter et valider._`
+    `_Brouillon automatique à relire, compléter et valider._`,
+    `Preuves ${m.evidence.length} · Entrées de journal ${m.workLogs.length} · Erreurs ${m.errors.length} · Captures ${m.assets.length}`
   );
   return { markdown: l.join("\n"), hasMaterial: true };
 }
@@ -403,7 +404,7 @@ export async function generateEntryDraft(
     const children = sections.filter((s) => s.parent_id === sectionId);
     const lines = children.map((c) => {
       const e = entryBySection.get(c.id);
-      return `- **${c.section_number} ${c.title}** — ${e ? e.status.replace(/_/g, " ") : "VIDE"}`;
+      return `- **${c.section_number} ${c.title}** · ${e ? e.status.replace(/_/g, " ") : "VIDE"}`;
     });
     const markdown = children.length
       ? `${section.description ?? ""}\n\n### État des sous-parties\n\n${lines.join("\n")}\n\n---\n_Chapitre de synthèse généré automatiquement : le contenu détaillé vit dans les sous-parties._`
@@ -454,7 +455,7 @@ async function persistDraft(
     await repoInsertGenerationRun(tx, {
       report_id: report.id, section_id: section.id, triggered_by: actor.id, mode,
       input_context_json: counts ?? {},
-      output_summary: hasMaterial ? `Brouillon généré (${markdown.length} caractères)` : "Matière insuffisante — À compléter",
+      output_summary: hasMaterial ? `Brouillon généré (${markdown.length} caractères)` : "À compléter (preuves manquantes)",
     });
     await insertAuditLog(tx, audit, {
       action: "project-office.report.entry.generate", entity_type: "project_report_entries", entity_id: updated.id,
@@ -503,7 +504,7 @@ export async function createReportVersion(
       const version = await repoCreateReportVersion(tx, {
         report_id: reportId,
         version: input.version,
-        title: input.title ?? `${report.title} — v${input.version}`,
+        title: input.title ?? `${report.title} · v${input.version}`,
         snapshot_json: {
           progress: detail.progress,
           sections: flattenPlan(detail.plan).map((s) => ({
@@ -755,18 +756,22 @@ export async function patchErrorRecord(actor: Actor, errorId: string, patch: Rec
   }
   return withTransaction(async (tx) => {
     const rec = await repoPatchErrorRecord(tx, errorId, effective);
+    if (!rec && patch.expected_status === "OPEN") {
+      throw new HttpError(409, "PO_ERROR_STATE_CHANGED", "Cette erreur a déjà été traitée. Relisez la décision enregistrée.");
+    }
     if (!rec) throw new HttpError(404, "PO_ERROR_NOT_FOUND", "Erreur introuvable.");
     await insertAuditLog(tx, audit, {
       action: "project-office.error.update", entity_type: "project_error_records", entity_id: errorId,
-      details: { project_id: before.project_id, fields: Object.keys(patch) },
+      details: { project_id: before.project_id, fields: Object.keys(patch).filter(key => key !== "expected_status") },
     });
     return rec;
   });
 }
 
-export async function listErrorRecords(actor: Actor, projectId: string) {
-  await requireProjectAccess(actor, projectId, "read");
-  return repoListErrorRecords(projectId);
+export async function listErrorRecords(actor: Actor, projectId: string, withPermissions = false) {
+  const access = await requireProjectAccess(actor, projectId, "read");
+  const items = await repoListErrorRecords(projectId);
+  return withPermissions ? { items, can_write: canWrite(access) } : items;
 }
 
 // ------------------------------------------------------------------ Captures (assets)

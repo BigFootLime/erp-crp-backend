@@ -53,7 +53,7 @@ const MOVEMENT_STATUS_LABELS: Record<string, string> = {
 
 function labelOf(dictionary: Record<string, string>, code: string | null | undefined): string {
   const raw = clean(code)
-  if (!raw) return "—"
+  if (!raw) return "-"
   return dictionary[raw.toUpperCase()] ?? raw
 }
 
@@ -91,10 +91,10 @@ export async function svcRenderPackCofcPdf(args: {
     return {
       cells: {
         designation: line.designation,
-        code_piece: clean(line.code_piece) ?? "—",
+        code_piece: clean(line.code_piece) ?? "-",
         quantite: String(line.quantite ?? 0),
-        unite: clean(line.unite) ?? "—",
-        lots: lots.length ? lots.join(", ") : "—",
+        unite: clean(line.unite) ?? "-",
+        lots: lots.length ? lots.join(", ") : "-",
       },
       metaColumn: "designation",
       meta: deliveryOrderLabel(line.document_order, bl),

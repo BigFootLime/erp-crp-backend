@@ -245,7 +245,7 @@ function summaryBlock(
     { label: "Montant TVA", w: taxWidth * 0.39, align: "right" as const },
   ];
   const taxRows = taxes.map(tax => {
-    const cells = [rate(tax.ratePercent) ?? "—", money(tax.baseExTax, currency), money(tax.taxAmount, currency)];
+    const cells = [rate(tax.ratePercent) ?? "-", money(tax.baseExTax, currency), money(tax.taxAmount, currency)];
     const height = ctx.moduleTint ? Math.max(14, ...cells.map((cell, index) =>
       ctx.doc.font(index === 0 ? "Helvetica-Bold" : "Helvetica").fontSize(9)
         .heightOfString(toPdfSafeText(cell), { width: cols[index].w - 6 }) + 4
@@ -374,9 +374,9 @@ function documentLines(input: FinanceDocumentInput): CerpLineRow[] {
       meta: meta || null,
       cells: {
         designation: line.designation,
-        quantite: clean(line.quantity) ? quantity(line.quantity) : "—",
+        quantite: clean(line.quantity) ? quantity(line.quantity) : "-",
         pu: unitPrice(line.unitPriceExTax, input.currency),
-        tva: rate(line.taxRatePercent) ?? "—",
+        tva: rate(line.taxRatePercent) ?? "-",
         ht: money(line.totalExTax, input.currency),
       },
     };
@@ -467,7 +467,7 @@ export async function renderFinanceDocument(input: FinanceDocumentInput): Promis
       if (isAvoir && clean(input.reason)) {
         ctx.notesSection(
           "Motif",
-          creditReasonLabels[clean(input.reasonCode)?.toUpperCase()??""] ? `${creditReasonLabels[clean(input.reasonCode)!.toUpperCase()]} — ${input.reason}` : (input.reason as string)
+          creditReasonLabels[clean(input.reasonCode)?.toUpperCase()??""] ? `${creditReasonLabels[clean(input.reasonCode)!.toUpperCase()]} · ${input.reason}` : (input.reason as string)
         );
       }
 
@@ -541,7 +541,7 @@ export async function renderFinanceDocument(input: FinanceDocumentInput): Promis
             metaColumn: "date",
             cells: {
               date: formatDateFR(due.dueDate),
-              label: clean(due.label) ?? "—",
+              label: clean(due.label) ?? "-",
               montant: money(due.amount, input.currency),
             },
           })),

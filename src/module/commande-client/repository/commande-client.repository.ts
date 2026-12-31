@@ -1673,10 +1673,10 @@ export async function advanceCustomerOrderV2AfterLaunch(params: {
         stockOnly
           ? "Commande entièrement réservée sans OF, AR prêt à envoyer avant livraison"
           : params.has_technical_warnings
-          ? "Commande validée commercialement — préparation technique à compléter"
+          ? "Commande validée. Complétez la préparation technique."
           : params.waiting_contract_supply
-            ? "Commande validée commercialement — couverture par contrat interne en attente"
-            : "Commande validée commercialement — OF prêts à planifier",
+            ? "Commande validée. Couverture par contrat interne en attente."
+            : "Commande validée. OF prêts à planifier.",
       ]
     );
   }
@@ -1896,6 +1896,7 @@ async function insertCommandeLignes(
       article_id: resolved.article_id,
       proposed_price: l.prix_unitaire_ht,
       decision: l.reference_price_decision ?? null,
+          expected_reference_price: l.expected_reference_price,
       source: quoteLineId !== null ? "QUOTE" : "CUSTOMER_ORDER",
       source_entity_type: quoteLineId !== null ? "DEVIS_LIGNE" : "COMMANDE",
       source_entity_id: quoteLineId !== null ? String(quoteLineId) : commandeId,
@@ -2577,7 +2578,7 @@ async function queueCommandeCreationPdf(
     ? "ATTENTE_FOURNISSEUR" : internal ? "ATTENTE_OF" : "ATTENTE_STOCK";
   const types = new Map([["INTERNE", "Interne"], ["FERME", "Ferme"], ["CADRE", "Cadre"]]);
   const snapshot = buildInternalCreationSnapshot({
-    entityLabel: internal ? "Commande interne — instantané de création" : "Commande client — instantané de création",
+    entityLabel: internal ? "Commande interne à la création" : "Commande client à la création",
     reference: header.numero,
     summary: [
       { label: "Commande", value: header.numero }, { label: "Statut initial", value: COMMANDE_WORKFLOW_STATUS_LABELS[initialStatus] },
@@ -3787,8 +3788,8 @@ export async function repoGenerateAffairesFromOrderTx(
           commande_id: commandeId,
           affaire_id: affaireId,
           role: "LIVRAISON",
-          commentaire: group.part === "STOCK" ? "Livraison partielle — quantité réservée en stock"
-            : group.part === "PRODUCTION" ? "Livraison partielle — reliquat à fabriquer"
+          commentaire: group.part === "STOCK" ? "Livraison partielle sur stock réservé"
+            : group.part === "PRODUCTION" ? "Livraison partielle avec solde à fabriquer"
             : strategy === "TOGETHER" ? "Livraison groupée"
             : details.due_date ? "Livraison prévue le " + details.due_date.split("-").reverse().join("/")
             : "Livraison sans date",
@@ -4240,7 +4241,7 @@ async function queueAffaireCreationPdf(
     documentVersion: 1,
     renderVersion: "internal-creation-snapshot-v1+style-20261019",
     idempotencyKey: `affaire:${affaire.id}:creation:v1`,
-    title: `Instantané de création — affaire ${affaire.reference}`,
+    title: `Création de l’affaire ${affaire.reference}`,
     originalName: authoritativePdfFilename(["affaire", affaire.reference, "creation"]),
     sourceRevision: affaire.updated_at,
     sourceSnapshot: buildInternalCreationSnapshot({
@@ -5679,7 +5680,7 @@ export async function applyNativeRemainderTx(db: PoolClient, input: { commande_i
   const makeAffaire = async (kind: "STOCK" | "PRODUCTION", lines: NativeRemainderLine[]) => {
     if (!lines.length) return null;
     const affaireId = await createAffaire(db, { commande_id: commandeId, client_id: header.client_id, devis_id: header.devis_id ? toInt(header.devis_id, "commande.devis_id") : null, delivery_readiness_state: kind === "PRODUCTION" ? "WAITING_STOCK" : "PARTIALLY_AVAILABLE" });
-    await insertCommandeToAffaireMapping(db, { commande_id: commandeId, affaire_id: affaireId, role: "LIVRAISON", commentaire: kind === "STOCK" ? "Complément de reprise — stock OLD/NEW" : "Complément de reprise — fabrication" });
+    await insertCommandeToAffaireMapping(db, { commande_id: commandeId, affaire_id: affaireId, role: "LIVRAISON", commentaire: kind === "STOCK" ? "Reprise sur stock OLD/NEW" : "Reprise en fabrication" });
     await queueAffaireCreationPdf(db, { affaireId, actorUserId: input.user_id });
     await upsertCommandeAllocations(db, { commande_id: commandeId, livraison_affaire_id: affaireId, allocation_mode: kind === "STOCK" ? "CUTOVER_REMAINDER_STOCK" : "CUTOVER_REMAINDER_PRODUCTION", reserve_stock: false, reserved_qty_by_line: null, lines: lines.map((line) => ({ commande_ligne_id: line.commande_ligne_id, code_piece: refByLine.get(line.commande_ligne_id)?.code_piece ?? null, article_ref_id: line.article_id, article_legacy_id: null, qty_ordered: kind === "STOCK" ? line.old_qty + line.new_qty : line.production_qty, qty_on_hand: 0, qty_from_stock: kind === "STOCK" ? line.old_qty + line.new_qty : 0, qty_to_produce: kind === "PRODUCTION" ? line.production_qty : 0 })) });
     for (const line of lines) {

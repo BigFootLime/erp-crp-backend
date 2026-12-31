@@ -857,7 +857,7 @@ export async function createIncompleteDraftOrdreFabrication(tx: Queryable, param
       batchId,
       String(ofId),
       params.qty_to_produce,
-      `Commande ${params.commande_numero} — dossier technique à compléter avant planification`,
+      `Commande ${params.commande_numero} · Complétez le dossier technique avant de planifier`,
       JSON.stringify({
         source: "CUSTOMER_ORDER",
         selected_draft_version_id: params.selected_version_id ?? null,

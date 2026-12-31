@@ -11,7 +11,7 @@ type Queryer = Pick<import("pg").PoolClient, "query">;
 
 export class DraftInfrastructureMissing extends Error {
   constructor() {
-    super("#227: public.piece_technique_create_drafts absente — patch non appliqué");
+    super("#227 : relation public.piece_technique_create_drafts absente. Appliquez le correctif.");
     this.name = "DraftInfrastructureMissing";
   }
 }

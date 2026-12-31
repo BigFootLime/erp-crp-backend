@@ -103,7 +103,7 @@ function evidenceTable(evidence: DocxSectionInput["evidence"]): Table {
         children: [
           new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: e.type, font: FONT })] })] }),
           new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: e.title, font: FONT })] })] }),
-          new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: e.url ?? "—", font: FONT, size: 18 })] })] }),
+          new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: e.url ?? "-", font: FONT, size: 18 })] })] }),
         ],
       })
   );
@@ -169,7 +169,7 @@ function sectionBlocks(s: DocxSectionInput): (Paragraph | Table)[] {
     blocks.push(
       new Paragraph({
         alignment: AlignmentType.CENTER,
-        children: [new TextRun({ text: `Figure — ${a.title}${a.description ? ` : ${a.description}` : ""}`, italics: true, size: 18, font: FONT })],
+        children: [new TextRun({ text: `Figure · ${a.title}${a.description ? ` : ${a.description}` : ""}`, italics: true, size: 18, font: FONT })],
         spacing: { after: 160 },
       })
     );
@@ -219,7 +219,7 @@ export async function buildReportDocx(input: DocxReportInput): Promise<Buffer> {
     ...(input.confidential
       ? [new Paragraph({
           alignment: AlignmentType.CENTER,
-          children: [new TextRun({ text: "CONFIDENTIEL — diffusion restreinte", bold: true, color: "B91C1C", size: 24, font: FONT })],
+          children: [new TextRun({ text: "CONFIDENTIEL (diffusion restreinte)", bold: true, color: "B91C1C", size: 24, font: FONT })],
         })]
       : []),
     new Paragraph({ children: [new PageBreak()] }),
@@ -239,7 +239,7 @@ export async function buildReportDocx(input: DocxReportInput): Promise<Buffer> {
   const annex: (Paragraph | Table)[] = [];
   if (input.versions_history.length) {
     annex.push(new Paragraph({ children: [new PageBreak()] }));
-    annex.push(new Paragraph({ heading: HeadingLevel.HEADING_1, children: [new TextRun({ text: "Annexe — Historique des versions", font: FONT })] }));
+    annex.push(new Paragraph({ heading: HeadingLevel.HEADING_1, children: [new TextRun({ text: "Historique des versions en annexe", font: FONT })] }));
     annex.push(
       new Table({
         width: { size: 100, type: WidthType.PERCENTAGE },
@@ -283,7 +283,7 @@ export async function buildReportDocx(input: DocxReportInput): Promise<Buffer> {
               new Paragraph({
                 alignment: AlignmentType.CENTER,
                 children: [
-                  new TextRun({ text: input.confidential ? "Confidentiel — " : "", size: 16, color: "999999", font: FONT }),
+                  new TextRun({ text: input.confidential ? "Confidentiel · " : "", size: 16, color: "999999", font: FONT }),
                   new TextRun({ children: [PageNumber.CURRENT], size: 16, color: "999999", font: FONT }),
                 ],
               }),

@@ -23,7 +23,7 @@ describe("commande AR email content", () => {
       custom_message: "Merci de vérifier <ce délai> & de nous répondre.",
     });
 
-    expect(email.subject).toBe("Accusé de réception de votre commande PO-CLIENT-9 — AR-00000001-v2");
+    expect(email.subject).toBe("Accusé de réception de votre commande PO-CLIENT-9 · AR-00000001-v2");
     expect(email.text).toContain("Bonjour Mme Élodie Dœ,");
     expect(email.text).toContain("commande PO-CLIENT-9.");
     expect(email.text).not.toContain("CMD-2026-42");

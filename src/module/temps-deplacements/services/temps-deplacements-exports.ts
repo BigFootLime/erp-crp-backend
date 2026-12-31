@@ -67,9 +67,9 @@ export function sha256Hex(data: string | Buffer): string {
 // Les exports comptables restent en heures décimales. Le PDF sert à la lecture.
 export function buildPayrollPdf(meta: { periodStart: string; periodEnd: string }, rows: PayrollWeekRow[]): Promise<Buffer> {
  const created=new Date();
- return renderCerpDocument({module:"systeme",documentType:"Récapitulatif temps — paie",name:meta.periodStart+" au "+meta.periodEnd,
+ return renderCerpDocument({module:"systeme",documentType:"Temps pour la paie",name:meta.periodStart+" au "+meta.periodEnd,
    code:null,status:"Récapitulatif",generatedAt:created.toLocaleDateString("fr-FR",{timeZone:"Europe/Paris"}),
-   title:"Récapitulatif temps — paie",subject:"Temps et heures supplémentaires de la période",creationDate:created},ctx=>{
+   title:"Temps pour la paie",subject:"Temps et heures supplémentaires de la période",creationDate:created},ctx=>{
    const duration = (minutes: number) => ctx.moduleTint
      ? (minutes < 0 ? "−" : "") + formatWorkshopDuration(Math.abs(minutes) / 60)
      : minutesToDecimalHours(minutes);

@@ -1,4 +1,5 @@
 import db from "../../../config/database";
+import { RESERVATION_POSITION_SQL, RESERVATION_ALERT_SQL, RESERVED_REMAINING_SQL } from "./reservation-alert.sql";
 import type { PoolClient } from "pg";
 import { assertLegacyMaterialWrite } from "./of-material-write-guard";
 import { assertMaterialReservationOriginTx } from '../../production/repository/of-material-policy.repository';
@@ -110,6 +111,9 @@ const RESERVATION_SELECT = `
     lot.lot_code,
     reservation.stock_batch_id::text AS stock_batch_id,
     reservation.qty_reserved::float8 AS qty_reserved,
+    ${RESERVED_REMAINING_SQL}::float8 AS qty_remaining,
+    reservation_unit.code::text AS unit_code,
+    ${RESERVATION_ALERT_SQL} AS risk_reason,
     reservation.source_type,
     reservation.source_id,
     reservation.status,
@@ -125,6 +129,8 @@ const RESERVATION_SELECT = `
   FROM public.stock_reservations reservation
   JOIN public.articles article ON article.id = reservation.article_id
   LEFT JOIN public.emplacements emplacement ON emplacement.location_id = reservation.location_id
+  ${RESERVATION_POSITION_SQL}
+  LEFT JOIN public.units reservation_unit ON reservation_unit.id = reservation_level.unit_id
   LEFT JOIN public.magasins magasin ON magasin.id = emplacement.magasin_id
   LEFT JOIN public.lots lot ON lot.id = reservation.lot_id
 `;
@@ -146,6 +152,7 @@ export async function repoListStockReservations(
   if (filters.magasin_id) where.push(`emplacement.magasin_id = ${push(filters.magasin_id)}::uuid`);
   if (filters.emplacement_id) where.push(`emplacement.id = ${push(filters.emplacement_id)}::bigint`);
   if (filters.lot_id) where.push(`reservation.lot_id = ${push(filters.lot_id)}::uuid`);
+  if (filters.at_risk) where.push(`reservation.status = 'ACTIVE' AND (${RESERVATION_ALERT_SQL}) IS NOT NULL`);
   if (filters.status) where.push(`reservation.status = ${push(filters.status)}`);
   if (filters.source_type) where.push(`reservation.source_type = ${push(filters.source_type)}`);
   if (filters.q) {
@@ -169,6 +176,7 @@ export async function repoListStockReservations(
       JOIN public.articles article ON article.id = reservation.article_id
       LEFT JOIN public.emplacements emplacement ON emplacement.location_id = reservation.location_id
       LEFT JOIN public.lots lot ON lot.id = reservation.lot_id
+      ${filters.at_risk ? RESERVATION_POSITION_SQL : ""}
       ${whereSql}
     `,
     values

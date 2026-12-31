@@ -48,7 +48,7 @@ export function renderWorkshopSupportPaper(payload: OfDocumentPayload, kind: Wor
       ] },
     ], { compact: true });
     if (improvement) {
-      renderWorkshopWritingArea(ctx, "Amélioration continue — prochaine fabrication", 85);
+      renderWorkshopWritingArea(ctx, "Améliorations pour la prochaine fabrication", 85);
       renderWorkshopTable(ctx, { columns: [
         { key: "date", label: "Date", flex: 1 }, { key: "visa", label: "VISA", flex: 1 },
         { key: "operation", label: "Opération / programme", flex: 3 },
@@ -64,7 +64,7 @@ export function renderWorkshopSupportPaper(payload: OfDocumentPayload, kind: Wor
           { label: "Retour de production", value: "Fiche d’amélioration continue à consulter avant fabrication" },
         ] }], { compact: true });
       }
-      renderWorkshopTable(ctx, { title: "Préparation — commentaires et visas", minimumRowHeight: 24, bodySize: 8.5, padding: 4, columns: [
+      renderWorkshopTable(ctx, { title: "Commentaires et visas de préparation", minimumRowHeight: 24, bodySize: 8.5, padding: 4, columns: [
         { key: "team", label: "Service", flex: 1.2 }, { key: "check", label: "Vérification", flex: 3.1 },
         { key: "comment", label: "Commentaires", flex: 2.1 }, { key: "visa", label: "VISA", flex: .7 },
       ], rows: preparation.map(([team, check]) => ({ cells: { team, check, comment: "", visa: "" } })) });

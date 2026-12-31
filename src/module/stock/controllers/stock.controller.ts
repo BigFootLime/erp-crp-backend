@@ -2,7 +2,7 @@ import { recordHistory } from "../../../shared/provenance/record-history";
 import { canDeletePieceTechnique } from "../../pieces-techniques/pieces-techniques.permissions";
 import type { Request, RequestHandler, Response } from "express";
 import { articleReconfigurationSchema } from "../validators/article-reconfiguration.validators";
-import { reconfigureArticle } from "../services/article-reconfiguration.service";
+import { articleReconfigurationImpact, reconfigureArticle } from "../services/article-reconfiguration.service";
 import { requestHasGrantedAccountModuleAccess } from "../../access-control/context/account-module-access.context";
 
 import { previewArticleCode } from "../../../shared/codes/code-generator.service";
@@ -32,6 +32,7 @@ import {
   emplacementIdParamSchema,
   idParamSchema,
   listAnalyticsQuerySchema,
+  listStockAlertsQuerySchema,
   listInventorySessionsQuerySchema,
   listArticlesQuerySchema,
   listAvailableArticleLotsQuerySchema,
@@ -109,6 +110,7 @@ import {
   createStockArticleFamilySVC,
   getStockInventorySessionSVC,
   getStockAnalyticsSVC,
+  listStockAlertsSVC,
   listStockInventorySessionLinesSVC,
   listStockInventorySessionsSVC,
   upsertStockInventorySessionLineSVC,
@@ -177,7 +179,7 @@ import {
   listConsolidatedInventorySVC,
 } from "../services/stock.service";
 import { roleHasStockCapability } from "../domain/stock-rbac";
-import { canViewArticleCosts } from "../stock-article.permissions";
+import { canArchiveStockArticles, canViewArticleCosts } from "../stock-article.permissions";
 import { removeTemporaryArticleDocuments, validateArticleDocuments } from "../services/article-document-validation";
 import { UploadDestinationCleanupError } from "../../../shared/uploads/secure-upload";
 
@@ -648,6 +650,16 @@ export const createStockArticleFamily: RequestHandler = async (req, res, next) =
   }
 };
 
+export const listStockAlerts: RequestHandler = async (req, res, next) => {
+  try {
+    const filters = listStockAlertsQuerySchema.parse(req.query);
+    res.set("Cache-Control", "no-store");
+    res.json(await listStockAlertsSVC(filters));
+  } catch (err) {
+    next(err);
+  }
+};
+
 export const getStockAnalytics: RequestHandler = async (req, res, next) => {
   try {
     const filters: ListAnalyticsQueryDTO = listAnalyticsQuerySchema.parse(req.query);
@@ -717,6 +729,16 @@ export const createStockArticle: RequestHandler = async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+};
+
+export const getArticleReconfigurationImpact: RequestHandler = async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse({ params: req.params }).params;
+    const out = await articleReconfigurationImpact(id,
+      requestHasGrantedAccountModuleAccess(req) || canArchiveStockArticles(req.user));
+    if (!out) throw new HttpError(404, "NOT_FOUND", "Article introuvable.");
+    res.set("Cache-Control", "private, no-store").json(out);
+  } catch (error) { next(error); }
 };
 
 export const reconfigureStockArticle: RequestHandler = async (req, res, next) => {
@@ -858,10 +880,12 @@ export const listStockMagasins: RequestHandler = async (req, res, next) => {
   }
 };
 
-export const getStockMagasinsKpis: RequestHandler = async (_req, res, next) => {
+export const getStockMagasinsKpis: RequestHandler = async (req, res, next) => {
   try {
     const out = await getStockMagasinsKpisSVC();
-    res.json(out);
+    const can_manage = requestHasGrantedAccountModuleAccess(req) || roleHasStockCapability(req.user?.role, "referential_manage");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ ...out, can_manage });
   } catch (err) {
     next(err);
   }

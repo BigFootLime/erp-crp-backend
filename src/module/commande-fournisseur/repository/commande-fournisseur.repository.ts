@@ -575,6 +575,8 @@ async function fetchLignes(tx: DbQueryer, commandeId: string): Promise<CommandeF
             (SELECT updated_at::text FROM public.fournisseur_catalogue WHERE id=l.catalogue_id) AS catalogue_updated_at,
             work.billing_mode AS subcontract_billing_mode,work.qty_planned::float8 AS subcontract_physical_quantity,
             COALESCE(rc.qty_recue, 0)::text AS qty_recue_t,
+            GREATEST(0,COALESCE(CASE WHEN work.billing_mode='FLAT_FEE' THEN work.qty_planned END,l.quantite)
+                       - l.qty_annulee - COALESCE(rc.qty_recue,0))::text AS qty_restante_t,
             COALESCE(rc.qty_nc, 0)::text AS qty_nc_t
        FROM public.commande_fournisseur_ligne l
        LEFT JOIN public.articles a ON a.id = l.article_id
@@ -665,8 +667,8 @@ async function fetchLignes(tx: DbQueryer, commandeId: string): Promise<CommandeF
         subcontract_billing_mode: r.subcontract_billing_mode,
         subcontract_physical_quantity: Number(r.subcontract_physical_quantity),
       } : {}),
-      qty_restante: Math.max(0, roundMoney((r.subcontract_billing_mode === "FLAT_FEE"
-        ? Number(r.subcontract_physical_quantity) : quantite) - qtyAnnulee - qtyRecue)),
+      // Même calcul décimal que le quai. Un reliquat de 0,001 m reste à réceptionner.
+      qty_restante: num(r.qty_restante_t),
       statut_ligne: r.statut_ligne,
       motif_annulation: r.motif_annulation,
       besoins: besoinsByLigne.get(r.id) ?? [],
@@ -1798,7 +1800,7 @@ export async function repoGenerateDocumentVersion(
          (commande_id, version, titre, payload, sha256, motif_revision, generated_by)
        VALUES ($1::uuid, $2, $3, $4::jsonb, $5, $6, $7)
        RETURNING id, version, titre, sha256, motif_revision, generated_by, created_at::text, sent_at::text`,
-      [id, version, `Bon de commande ${detail.code} — v${version}`, canonical, sha, motifRevision ?? null, audit.user_id]
+      [id, version, `Bon de commande ${detail.code} · v${version}`, canonical, sha, motifRevision ?? null, audit.user_id]
     );
     const archived=await queueFrozenSupplierDocumentTx(client,id,{id:inserted.rows[0].id,version,payload},audit.user_id);
     await insertAuditLog(client, audit, {

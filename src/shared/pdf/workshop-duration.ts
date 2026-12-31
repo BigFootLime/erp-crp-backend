@@ -1,8 +1,8 @@
 /** Storage remains decimal hours; workshop documents use minutes and hours/minutes. */
-export function formatWorkshopDuration(hours: unknown): string {
-  if (hours === null || hours === undefined || hours === "") return "—";
+export function formatWorkshopDuration(hours: unknown, empty = "—"): string {
+  if (hours === null || hours === undefined || hours === "") return empty;
   const value = Number(hours);
-  if (!Number.isFinite(value) || value < 0) return "—";
+  if (!Number.isFinite(value) || value < 0) return empty;
   const rawMinutes = value * 60;
   if (rawMinutes > 0 && rawMinutes < 0.001) return "< 0,001 min";
   const minutes = Math.round(rawMinutes * 1000) / 1000;

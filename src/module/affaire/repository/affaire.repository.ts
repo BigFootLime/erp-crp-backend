@@ -1343,7 +1343,7 @@ export async function repoCreateAffaire(input: CreateAffaireBodyDTO, audit?: Aud
       documentVersion: 1,
       renderVersion: "internal-creation-snapshot-v1+style-20261019",
       idempotencyKey: `affaire:${affaireId}:creation:v1`,
-      title: `Instantané de création — affaire ${reference}`,
+      title: `Création de l’affaire ${reference}`,
       originalName: authoritativePdfFilename(["affaire", reference, "creation"]),
       sourceRevision: updatedAt,
       sourceSnapshot: buildInternalCreationSnapshot({

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import db from "../config/database";
 import {
   repoApplyReferenceChangeSet,
+  repoPreviewReferenceChanges,
   repoCreateReferenceChangeSet,
   repoDecideReferenceChangeSet,
 } from "../module/reference-data/repository/reference-data.repository";
@@ -107,6 +108,75 @@ suite("SOL-33 isolated repository workflow", () => {
     await expect(repoApplyReferenceChangeSet(
       proposed.change_set.id, `sol33-stale-apply-${Date.now()}`, audit(approverId, "Directeur")
     )).rejects.toMatchObject({ status: 409, code: "REFERENCE_SNAPSHOT_STALE" });
+  });
+
+  it("binds the proposal to the comparison shown to the operator and replays its original receipt", async () => {
+    const input = {
+      effective_from: effectiveFrom, effective_to: null,
+      reason: "Tarif proposé après lecture", source: "Recette locale SOL-33", reliability: "VERIFIED" as const,
+      changes: [{ dataset_code: "STOCK_VALUATION" as const, record_key: "stock.valuation_method" as const,
+        value: { method: "FIFO" as const } }],
+    };
+    const actor = audit(proposerId, "Administrateur Systeme et Reseau");
+    const viewed = await repoPreviewReferenceChanges(input);
+    const submission = {
+      ...input, expected_snapshot_sha256: viewed.snapshot_sha256, idempotency_key: `sol33-viewed-${Date.now()}`,
+    };
+    const receipts = await Promise.all([
+      repoCreateReferenceChangeSet(submission, actor), repoCreateReferenceChangeSet(submission, actor),
+    ]);
+    const first = receipts[0];
+    expect(receipts[1].change_set.id).toBe(first.change_set.id);
+    expect(receipts.filter(receipt => receipt.replayed)).toHaveLength(1);
+    await expect(repoCreateReferenceChangeSet({ ...submission, reason: "Autre motif" }, actor))
+      .rejects.toMatchObject({ status: 409, code: "IDEMPOTENCY_KEY_REUSED" });
+    const before = await db.query("SELECT value_text FROM public.erp_settings WHERE key='stock.valuation_method'");
+    const method = before.rows[0].value_text === "FIFO" ? "WEIGHTED_AVERAGE" : "FIFO";
+    const stale = { ...submission, idempotency_key: submission.idempotency_key + "-stale" };
+    try {
+      await db.query("UPDATE public.erp_settings SET value_text=$1 WHERE key='stock.valuation_method'", [method]);
+      const replay = await repoCreateReferenceChangeSet(submission, actor);
+      expect(replay.replayed).toBe(true);
+      expect(replay.change_set.id).toBe(first.change_set.id);
+      await expect(repoCreateReferenceChangeSet(stale, actor))
+        .rejects.toMatchObject({ status: 409, code: "REFERENCE_SNAPSHOT_STALE" });
+      const written = await db.query("SELECT id FROM public.reference_data_change_sets WHERE idempotency_key=$1", [stale.idempotency_key]);
+      expect(written.rowCount).toBe(0);
+    } finally {
+      await db.query("UPDATE public.erp_settings SET value_text=$1 WHERE key='stock.valuation_method'", [before.rows[0].value_text]);
+    }
+  });
+
+  it("keeps the purchasing unit beside the reviewed price when submitting and applying", async () => {
+    const row = (await db.query("SELECT id, unite FROM public.fournisseur_catalogue WHERE actif AND unite IS NOT NULL LIMIT 1")).rows[0];
+    const input = {
+      effective_from: effectiveFrom, effective_to: null, reason: "Tarif du fournisseur",
+      source: "Catalogue local", reliability: "VERIFIED" as const,
+      changes: [{ dataset_code: "MATERIAL_COSTS" as const, record_key: row.id as string,
+        value: { unit_price: 0.0345, currency: "EUR" } }],
+    };
+    const viewed = await repoPreviewReferenceChanges(input);
+    const { record_label, record_unit } = viewed.comparison[0];
+    expect(record_unit).toBe(row.unite);
+    expect(record_label).toBeTruthy();
+    expect(record_label).not.toBe(row.id);
+    const proposal = { ...input, expected_snapshot_sha256: viewed.snapshot_sha256,
+      expected_sources: [{ record_label: record_label!, record_unit }], idempotency_key: `sol33-material-${Date.now()}` };
+    const actor = audit(proposerId, "Administrateur Systeme et Reseau");
+    const approved = audit(approverId, "Directeur");
+    const pending = await repoCreateReferenceChangeSet(proposal, actor);
+    await repoDecideReferenceChangeSet(pending.change_set.id, {
+      idempotency_key: `sol33-material-decision-${Date.now()}`, decision: "APPROVE", reason: "Tarif comparé",
+    }, approved);
+    try {
+      await db.query("UPDATE public.fournisseur_catalogue SET unite=$1 WHERE id=$2", [row.unite === "kg" ? "u" : "kg", row.id]);
+      await expect(repoCreateReferenceChangeSet({ ...proposal,idempotency_key:proposal.idempotency_key + "-changed" }, actor))
+        .rejects.toMatchObject({ status:409,code:"REFERENCE_SNAPSHOT_STALE" });
+      await expect(repoApplyReferenceChangeSet(pending.change_set.id,`sol33-material-apply-${Date.now()}`,approved))
+        .rejects.toMatchObject({ status:409,code:"REFERENCE_SNAPSHOT_STALE" });
+    } finally {
+      await db.query("UPDATE public.fournisseur_catalogue SET unite=$1 WHERE id=$2", [row.unite,row.id]);
+    }
   });
 
   it("rejects an unknown canonical unit before creating an approval request", async () => {

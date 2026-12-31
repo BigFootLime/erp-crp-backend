@@ -4,7 +4,7 @@ import { z } from "zod";
 import { REFERENCE_DATASET_CODES } from "../types/reference-data.types";
 
 const uuid = z.string().guid();
-const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date attendue au format AAAA-MM-JJ");
+const isoDate = z.string().date("Date attendue au format AAAA-MM-JJ");
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Heure attendue au format HH:mm");
 const currency = z.string().trim().length(3).transform((value) => value.toUpperCase());
 const idempotencyKey = z.string().trim().min(8).max(120).regex(/^[A-Za-z0-9._:-]+$/);
@@ -92,7 +92,14 @@ export const referencePreviewSchema = z.object(changeSetFields).strict().refine(
   path: ["effective_to"], message: "La date de fin doit suivre la date d'effet.",
 });
 
-export const createReferenceChangeSetSchema = z.object({ idempotency_key: idempotencyKey, ...changeSetFields })
+export const createReferenceChangeSetSchema = z.object({
+  idempotency_key: idempotencyKey,
+  expected_snapshot_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  expected_sources: z.array(z.object({
+    record_label: z.string().min(1).max(4000), record_unit: z.string().max(100).nullable().optional(),
+  }).strict()).min(1).max(200).optional(),
+  ...changeSetFields,
+})
   .strict().refine(periodIsValid, { path: ["effective_to"], message: "La date de fin doit suivre la date d'effet." });
 
 export const referenceDecisionSchema = z.object({

@@ -161,12 +161,37 @@ function creationBinding(source: string) {
   return { ast, binding };
 }
 
+// Compare the entire transaction with the original fixture, including the unchanged
+// statement digests. Only these exact, individually checked copy edits are allowed.
+function withHistoricalLabels(source: string, labels: [string, string][]) {
+  for (const [current, original] of labels) {
+    if (source.split(current).length !== 2) throw new Error("Missing or repeated order label " + current);
+    source = source.replace(current, () => original);
+  }
+  return source;
+}
+
 describe("commande creation mechanical seam proof", () => {
   const repositoryPath = path.join(process.cwd(), "src/module/commande-client/repository/commande-client.repository.ts");
   const ownerPath = path.join(process.cwd(), "src/module/commande-client/repository/commande-creation-transaction.repository.ts");
   const base = readHistoricalRepositoryFixture("commandeClientBeforeCreation");
-  const facade = readFileSync(repositoryPath, "utf8").replace(/\r\n/g, "\n");
-  const owner = readFileSync(ownerPath, "utf8").replace(/\r\n/g, "\n");
+  const facade = withHistoricalLabels(readFileSync(repositoryPath, "utf8").replace(/\r\n/g, "\n"), [
+    ["\"Commande validée. Complétez la préparation technique.\"", "\"Commande validée commercialement — préparation technique à compléter\""],
+    ["\"Commande validée. Couverture par contrat interne en attente.\"", "\"Commande validée commercialement — couverture par contrat interne en attente\""],
+    ["\"Commande validée. OF prêts à planifier.\"", "\"Commande validée commercialement — OF prêts à planifier\""],
+    ["\"Commande interne à la création\"", "\"Commande interne — instantané de création\""],
+    ["\"Commande client à la création\"", "\"Commande client — instantané de création\""],
+    ["\"Livraison partielle sur stock réservé\"", "\"Livraison partielle — quantité réservée en stock\""],
+    ["\"Livraison partielle avec solde à fabriquer\"", "\"Livraison partielle — reliquat à fabriquer\""],
+    ["`Création de l’affaire ${", "`Instantané de création — affaire ${"],
+    ["\"Reprise sur stock OLD/NEW\"", "\"Complément de reprise — stock OLD/NEW\""],
+    ["\"Reprise en fabrication\"", "\"Complément de reprise — fabrication\""],
+  ]);
+  const owner = withHistoricalLabels(readFileSync(ownerPath, "utf8").replace(/\r\n/g, "\n"), [
+    ["\"Commande créée. Preuve d’expédition fournisseur attendue.\"", "\"Commande créée — attente preuve d'expédition fournisseur\""],
+    ["\"Commande créée. Vérifiez le stock avant le lancement.\"", "\"Commande créée — contrôle stock et lancement à préparer\""],
+    ["\"Commande créée. Vérifiez le dossier technique de l’OF.\"", "\"Commande créée — contrôles techniques à effectuer dans le dossier OF.\""],
+  ]);
 
   it("preserves both transactions with the reviewed pricing, eligibility and returned line ids", () => {
     const shippingEvent="...(input.shipping_fee_ht != null ? {shipping_fee_ht:input.shipping_fee_ht,shipping_fee_tax_rate_percent:input.shipping_fee_tax_rate_percent} : {})";

@@ -87,7 +87,7 @@ export type Envelope = {
 };
 
 export const REPORTING_DISCLAIMER =
-  "Indicateurs de pilotage commercial — ne remplacent pas les états comptables validés.";
+  "Ces indicateurs ne remplacent pas les états comptables validés.";
 
 export type ResolvedRequest = {
   ctx: ReportingContext;
@@ -755,7 +755,7 @@ export async function buildExport(
 
   const section = await loadExportSection(request, query.section, permissions);
   const header: string[] = [
-    csvLine(["# Rapport", `Reporting commercial 360 — ${query.section}`]),
+    csvLine(["# Rapport", `Suivi commercial · ${query.section}`]),
     csvLine(["# Version du catalogue", section.envelope.catalog_version]),
     csvLine(["# Période", `${section.envelope.period.from} → ${section.envelope.period.to}`]),
     csvLine(["# Date d'arrêté", section.envelope.as_of]),

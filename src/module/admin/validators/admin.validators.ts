@@ -188,10 +188,11 @@ export type ResetPasswordByAdminDTO = z.infer<typeof resetPasswordByAdminSchema>
 
 const stockLocationId = z
   .union([
-    z.string().trim().regex(/^\d+$/, "Identifiant de stock invalide"),
+    z.string().trim().max(16).regex(/^\d+$/, "Identifiant de stock invalide"),
     z.number().int().positive("Identifiant de stock invalide"),
   ])
-  .transform((value) => String(value));
+  .refine(value => Number.isSafeInteger(Number(value)) && Number(value) > 0, "Identifiant de stock invalide")
+  .transform(value => String(Number(value)));
 
 export const adminErpSettingKeySchema = z.object({
   params: z.object({ key: z.literal("stock.default_shipping_location") }).strict(),
@@ -202,11 +203,12 @@ export const adminUpsertErpSettingSchema = adminErpSettingKeySchema.extend({
     .object({
       value_json: z
         .object({
-          magasin_id: stockLocationId,
+          magasin_id: z.union([z.string().trim().uuid().toLowerCase(), stockLocationId]),
           emplacement_id: stockLocationId,
         })
         .strict(),
       value_text: z.null().optional().default(null),
+      expected_updated_at: z.string().min(1).max(64).nullable().optional(),
     })
     .strict(),
 });

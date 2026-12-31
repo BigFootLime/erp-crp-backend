@@ -194,8 +194,8 @@ async function ledger(eventType: "ISSUE" | "RETURN", req: any, res: any, next: a
   const input=(eventType === "ISSUE" ? subcontractIssueSchema : subcontractLedgerSchema).safeParse(req.body);
   const packageId=id(req.params.id), key=String(req.header("Idempotency-Key") ?? "").trim();
   if(!input.success||!packageId||key.length<8||key.length>128) throw new HttpError(422,"SUBCONTRACT_INPUT_INVALID",eventType === "ISSUE"
-    ? "Vérifiez la quantité entière de pièces, l’unité, la provenance et la clé d’envoi (8–128 caractères)."
-    : "Lot, quantité, unité et Idempotency-Key (8–128 caractères) sont obligatoires.");
+    ? "Vérifiez le nombre entier de pièces, l’unité, la provenance et la clé d’envoi (8 à 128 caractères)."
+    : "Indiquez le lot, la quantité, l’unité et la clé Idempotency-Key (8 à 128 caractères).");
   const { lot_id: requestedLot, unit: eventUnit, qty: amount, paper_attestations: paperAttestations }=input.data;
   if (eventType === "RETURN" && paperAttestations) throw new HttpError(422, "SUBCONTRACT_PAPER_SCOPE", "Joignez la fiche d’usinage au départ en traitement.");
   const c=await pool.connect(); try { await c.query("BEGIN");

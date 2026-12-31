@@ -473,7 +473,7 @@ function buildCompensatingMovementBody(
       reason_code: "COMPENSATION",
       notes:
         body.notes ??
-        `${body.reason} — compensation de ${detail.movement.movement_no ?? detail.movement.id}`,
+        `${body.reason} · Compensation de ${detail.movement.movement_no ?? detail.movement.id}`,
       idempotency_key: null,
       lines: reverseLines,
     },

@@ -38,7 +38,16 @@ export const OF_DOCUMENT_SCHEMA = "of-document/1" as const;
  */
 export const OF_DOCUMENT_TEMPLATE_VERSION = "of-ordre-fabrication/1.3" as const;
 /** Opt-in while the modern commercial/material read models are being corrected. */
-export const OF_WORKSHOP_TEMPLATE_VERSION = "of-ordre-fabrication/1.9" as const;
+export const OF_WORKSHOP_TEMPLATE_VERSION = "of-ordre-fabrication/1.10" as const;
+
+/** Keep published PDFs byte-identical on reprint, including historical empty values. */
+export function hasWorkshopColor(version: string): boolean {
+  return version === OF_WORKSHOP_TEMPLATE_VERSION || version === "of-ordre-fabrication/1.9";
+}
+
+export function hasWorkshopCutting(version: string): boolean {
+  return hasWorkshopColor(version) || version === "of-ordre-fabrication/1.8";
+}
 
 // ---------------------------------------------------------------------------
 // Formatage
@@ -502,7 +511,7 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
   const familles = input.familles;
   const avertissements: OfDocumentWarning[] = [];
   const templateVersion = input.templateVersion ?? OF_DOCUMENT_TEMPLATE_VERSION;
-  const workshop = templateVersion === OF_WORKSHOP_TEMPLATE_VERSION || templateVersion === "of-ordre-fabrication/1.8" || templateVersion === "of-ordre-fabrication/1.7" || templateVersion === "of-ordre-fabrication/1.6" || templateVersion === "of-ordre-fabrication/1.5" || templateVersion === "of-ordre-fabrication/1.4";
+  const workshop = hasWorkshopCutting(templateVersion) || templateVersion === "of-ordre-fabrication/1.7" || templateVersion === "of-ordre-fabrication/1.6" || templateVersion === "of-ordre-fabrication/1.5" || templateVersion === "of-ordre-fabrication/1.4";
 
   const phases = operations.map<OfDocumentPhase>((operation) => {
     const { fabricationHours: fabrication, finalHours: final } = documentOperationLoad(operation, workshop ? input.quantiteLancee : undefined);
@@ -552,7 +561,7 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
       tempsUnitaireLabel: workshop
         ? `${formatWorkshopDuration(operation.tempsUnitaire)} / pièce`
         : formatDuration(operation.tempsUnitaire),
-      preparationLabel: templateVersion === OF_WORKSHOP_TEMPLATE_VERSION
+      preparationLabel: hasWorkshopColor(templateVersion)
         ? formatWorkshopDuration(operation.preparation)
         : formatDuration(operation.preparation),
       fabricationLabel: formatDuration(fabrication),
@@ -659,7 +668,7 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
     templateVersion,
     // The charter is versioned with the issued payload. Archives prior to the workshop
     // edition retain their historical font metrics and byte-identical rendering.
-    ...(templateVersion === OF_WORKSHOP_TEMPLATE_VERSION
+    ...(hasWorkshopColor(templateVersion)
       ? { documentCharter: "module-v2" as const }
       : templateVersion === "of-ordre-fabrication/1.8" ? { documentCharter: "module-v1" as const } : {}),
     snapshotId: input.snapshotId,
@@ -671,7 +680,7 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
     commandeNumero: input.commandeNumero,
     clientCode: input.clientCode,
     clientNom: input.clientNom,
-    ...(input.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION ? { clientPlanningColor: planningClientPastel(input.clientPlanningColor) } : {}),
+    ...(hasWorkshopColor(templateVersion) ? { clientPlanningColor: planningClientPastel(input.clientPlanningColor) } : {}),
     affaires: [...input.affaires].sort((a, b) => a.affaireId - b.affaireId),
     cadenceLivraison: [...input.cadenceLivraison].sort((a, b) => a.date.localeCompare(b.date)),
     quantites,
@@ -680,7 +689,7 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
     ...(workshop && input.commercialScope ? { commercialScope: input.commercialScope } : {}),
     ...(workshop && input.commandes ? { commandes: structuredClone(input.commandes) } : {}),
     ...(workshop && input.sourceOrders ? { sourceOrders: structuredClone(input.sourceOrders) } : {}),
-    ...(input.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION || input.templateVersion === "of-ordre-fabrication/1.8" || input.templateVersion === "of-ordre-fabrication/1.7" || input.templateVersion === "of-ordre-fabrication/1.6" ? { internalDueDate: input.internalDueDate ?? null } : {}),
+    ...(hasWorkshopCutting(templateVersion) || input.templateVersion === "of-ordre-fabrication/1.7" || input.templateVersion === "of-ordre-fabrication/1.6" ? { internalDueDate: input.internalDueDate ?? null } : {}),
     cadenceProduction: [...input.cadenceProduction].sort((a, b) => a.date.localeCompare(b.date)),
     derniereFabrication: input.derniereFabrication,
 
@@ -693,14 +702,15 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
     matiere: input.matiere,
     decoupe: { ...input.decoupe, longueurTotaleMm, methodeCalcul },
     sequenceMachines,
-    sequenceMachinesLabel: formatMachineSequence(sequenceMachines),
+    sequenceMachinesLabel: !sequenceMachines.length && templateVersion === OF_WORKSHOP_TEMPLATE_VERSION
+      ? "Sans machine" : formatMachineSequence(sequenceMachines),
 
     phases,
     totaux: {
       preparationH,
       fabricationH,
       finalH,
-      preparationLabel: templateVersion === OF_WORKSHOP_TEMPLATE_VERSION
+      preparationLabel: hasWorkshopColor(templateVersion)
         ? formatWorkshopDuration(preparationH)
         : formatDuration(preparationH),
       fabricationLabel: formatDuration(fabricationH),

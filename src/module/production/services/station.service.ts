@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { roleHasGedCapability } from "../../ged/domain/ged-policy";
+import { describeStationChoices } from "../repository/station-phase-choices.repository";
 import { stationMayReadOfFiles, stationOfFiles, stationMachineFilePath } from "../domain/station-of-documents";
 import { resolveIdentification } from "../../identification/identification.service";
 import { readOfDeliveryAffairs } from "../repository/of-document-commercial.repository";
@@ -876,7 +877,9 @@ export async function svcScan(params: {
     );
   }
   if (resolved.choices?.length) {
-    if (params.body.choose_phase) return resolved;
+    if (params.body.choose_phase) return {
+      ...resolved, choices: await describeStationChoices(resolved.of_id, resolved.choices, params.station.machine_id, fixed),
+    };
     throw new HttpError(409, "STATION_SCAN_PHASE_REQUIRED",
       `Plusieurs phases pour ${resolved.of_numero}. Scannez le numéro suivi de / et du numéro de phase.`);
   }

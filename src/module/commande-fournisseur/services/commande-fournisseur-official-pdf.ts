@@ -141,9 +141,9 @@ export async function renderSupplierPurchaseOrderOfficialPdf(input: { archive: A
     if (details && separate) specifications.push({position:line.position, details})
     return {
     cells: {
-      pos: String(line.position), reference: line.reference ?? "—", designation: line.designation,
-      quantity: quantity(line.quantity), unit: line.unit ?? "—", price: line.unit_price_ht != null ? unitPrice(line.unit_price_ht, source.currency) : "—",
-      vat: line.vat_pct ? percent(line.vat_pct) : "—", total: line.net_ht ? money(line.net_ht, source.currency) : "—",
+      pos: String(line.position), reference: line.reference ?? "-", designation: line.designation,
+      quantity: quantity(line.quantity), unit: line.unit ?? "-", price: line.unit_price_ht != null ? unitPrice(line.unit_price_ht, source.currency) : "-",
+      vat: line.vat_pct ? percent(line.vat_pct) : "-", total: line.net_ht ? money(line.net_ht, source.currency) : "-",
     },
     meta: separate ? `Voir les précisions de la ligne ${line.position}` : details,
     metaColumn: "designation",
@@ -156,9 +156,9 @@ export async function renderSupplierPurchaseOrderOfficialPdf(input: { archive: A
     status: source.status, monogramName: supplierName, generatedAt: formatDateFR(archivedAt.toISOString()),
     flag: draft ? "INTERNE / BROUILLON" : null,
     watermark: draft ? "INTERNE / BROUILLON" : null,
-    footerNote: draft ? "Instantané interne GED — non opposable" : "Original GED",
+    footerNote: draft ? "Copie interne GED non opposable" : "Original GED",
     legalIdentity: issuerIdentityLine(source.issuer), legalMentions: issuerLegalMentions(source.issuer),
-    title: `Bon de commande fournisseur ${source.code}`, subject: draft ? "Instantané interne CERP — brouillon" : "Bon de commande fournisseur CERP",
+    title: `Bon de commande fournisseur ${source.code}`, subject: draft ? "Brouillon interne CERP" : "Bon de commande fournisseur CERP",
     creationDate: archivedAt,
   }, (ctx) => {
     ctx.legalStrip([

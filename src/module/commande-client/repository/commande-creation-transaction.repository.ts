@@ -250,7 +250,7 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
           INSERT INTO commande_historique (commande_id, user_id, ancien_statut, nouveau_statut, commentaire)
           VALUES ($1, $2, $3, $4, $5)
         `,
-        [commandeIdInt, null, null, initialWorkflowStatus, input.fulfilment_mode === "SUPPLIER_DROPSHIP" ? "Commande créée — attente preuve d'expédition fournisseur" : "Commande créée — contrôle stock et lancement à préparer"]
+        [commandeIdInt, null, null, initialWorkflowStatus, input.fulfilment_mode === "SUPPLIER_DROPSHIP" ? "Commande créée. Preuve d’expédition fournisseur attendue." : "Commande créée. Vérifiez le stock avant le lancement."]
       );
 
       await insertCommandeEvent(client, {
@@ -277,7 +277,7 @@ export function createCommandeCreationRepository<ContractCall, DocumentMove>(dep
         role: "technique",
         kind: "commande.workflow.created",
         title: `Commande ${numeroForInsert}: ${orderType === "INTERNE" ? "Lancement à préparer" : "Contrôle du stock"}`,
-        message: "Commande créée — contrôles techniques à effectuer dans le dossier OF.",
+        message: "Commande créée. Vérifiez le dossier technique de l’OF.",
         severity: "info",
         checkpoint_code: orderType === "INTERNE" ? "of_generation" : "stock_check",
         dedupe_key: `commande:${commandeIdInt}:checkpoint:launch-preparation:created`,

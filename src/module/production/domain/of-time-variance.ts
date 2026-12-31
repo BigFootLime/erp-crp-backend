@@ -276,9 +276,9 @@ export function describeProposal(
   const phase = `phase ${proposal.phase}${family}`;
 
   if (proposal.outcome === "REVUE") {
-    return `${proposal.ofNumero} ${proposal.revisionCode} — ${phase} : temps de référence absent, revue obligatoire.`;
+    return `${proposal.ofNumero} ${proposal.revisionCode} · ${phase} : temps de référence absent, revue obligatoire.`;
   }
-  return `${proposal.ofNumero} ${proposal.revisionCode} — ${phase} : dérive de ${formatPct(
+  return `${proposal.ofNumero} ${proposal.revisionCode} · ${phase} : dérive de ${formatPct(
     proposal.variationPct ?? 0
   )}, replanification proposée.`;
 }

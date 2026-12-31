@@ -50,7 +50,7 @@ catalogFor("WIP").fields.push(text("affairLegacyKey", "Clé source de la command
 for (const key of ["OPENING_RECEIVABLE", "OPENING_PAYABLE", "LEGACY_DELIVERY", "LEGACY_RECEIPT"] as const) catalogFor(key).fields.push(text("partnerLegacyKey", "Clé source du client / fournisseur", false, "Rapprochement CERP"));
 for (const key of ["OPENING_RECEIVABLE", "OPENING_PAYABLE"] as const) catalogFor(key).fields.push(target("partnerTargetId", "Client / fournisseur CERP confirmé", key === "OPENING_RECEIVABLE" ? "CUSTOMER" : "SUPPLIER"));
 catalogFor("CUSTOMER").fields.push(
-  { key: "deliverySameAsBilling", label: "Adresse de livraison identique à l'adresse de facturation — vérifié", type: "boolean", required: false, group: "Adresses" },
+  { key: "deliverySameAsBilling", label: "Adresses de facturation et de livraison identiques et vérifiées", type: "boolean", required: false, group: "Adresses" },
   text("deliveryAddress", "Adresse de livraison confirmée", false, "Adresses"),
   text("deliveryPostalCode", "Code postal de livraison", false, "Adresses"),
   text("deliveryCity", "Ville de livraison", false, "Adresses"),

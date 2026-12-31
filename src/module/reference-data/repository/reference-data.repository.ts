@@ -144,11 +144,14 @@ async function latestGovernanceVersion(queryer: Queryer, datasetCode: string, re
   return result.rows[0]?.version ?? null;
 }
 
-async function snapshotChange(queryer: Queryer, change: ReferenceChange): Promise<Record<string, unknown> | null> {
+type ReferenceSource = Pick<ReferenceComparisonItem, "record_label" | "record_unit">
+type Snapshot = ReferenceSource & Pick<ReferenceComparisonItem, "before">
+
+async function snapshotChange(queryer: Queryer, change: ReferenceChange): Promise<Snapshot> {
   switch (change.dataset_code) {
     case "HOURLY_RATES": {
       const result = await queryer.query(
-        `SELECT cf.id::text AS record_key, cf.code, rate.taux_horaire::float8 AS amount, rate.devise AS currency
+        `SELECT cf.code, cf.designation, rate.taux_horaire::float8 AS amount, rate.devise AS currency
            FROM public.centres_frais cf
            LEFT JOIN LATERAL (
              SELECT taux_horaire, devise FROM public.production_cost_center_rates
@@ -161,7 +164,10 @@ async function snapshotChange(queryer: Queryer, change: ReferenceChange): Promis
       );
       const row = result.rows[0];
       if (!row) throw new HttpError(404, "COST_CENTER_NOT_FOUND", "Centre de frais introuvable.");
-      return { amount: numberOrNull(row.amount), currency: textOrNull(row.currency) };
+      return {
+        record_label: [row.code, row.designation].filter(Boolean).join(" · ") || change.record_key,
+        before: { amount: numberOrNull(row.amount), currency: textOrNull(row.currency) },
+      };
     }
     case "PRODUCTION_CALENDARS": {
       const result = await queryer.query(
@@ -172,45 +178,49 @@ async function snapshotChange(queryer: Queryer, change: ReferenceChange): Promis
         [change.record_key]
       );
       const row = result.rows[0];
-      return row ? {
-        code: String(row.code), label: String(row.label), timezone: String(row.timezone),
-        working_days: Array.isArray(row.working_days) ? row.working_days.map(Number).sort() : [],
-        day_start: String(row.day_start), day_end: String(row.day_end), active: Boolean(row.active),
-      } : null;
-    }
-    case "MATERIAL_COSTS": {
-      const result = await queryer.query(
-        `SELECT prix_unitaire::float8 AS unit_price, COALESCE(devise,'EUR') AS currency
-           FROM public.fournisseur_catalogue WHERE id=$1::uuid`, [change.record_key]
-      );
-      if (!result.rows[0]) throw new HttpError(404, "SUPPLIER_CATALOGUE_NOT_FOUND", "Ligne de catalogue fournisseur introuvable.");
-      return { unit_price: numberOrNull(result.rows[0].unit_price), currency: String(result.rows[0].currency) };
-    }
-    case "UNIT_CONVERSIONS": {
-      const result = await queryer.query(
-        `SELECT unite AS purchase_unit, unite_stock AS stock_unit, coef_conversion::float8 AS factor
-           FROM public.fournisseur_catalogue WHERE id=$1::uuid`, [change.record_key]
-      );
-      if (!result.rows[0]) throw new HttpError(404, "SUPPLIER_CATALOGUE_NOT_FOUND", "Ligne de catalogue fournisseur introuvable.");
       return {
-        purchase_unit: textOrNull(result.rows[0].purchase_unit),
-        stock_unit: textOrNull(result.rows[0].stock_unit),
-        factor: numberOrNull(result.rows[0].factor),
+        record_label: row ? [row.code, row.label].join(" · ") : [change.value.code, change.value.label].join(" · "),
+        before: row ? {
+          code: String(row.code), label: String(row.label), timezone: String(row.timezone),
+          working_days: Array.isArray(row.working_days) ? row.working_days.map(Number).sort() : [],
+          day_start: String(row.day_start), day_end: String(row.day_end), active: Boolean(row.active),
+        } : null,
       };
     }
+    case "MATERIAL_COSTS":
+    case "UNIT_CONVERSIONS":
     case "SUPPLIER_LEAD_TIMES": {
       const result = await queryer.query(
-        `SELECT delai_jours AS lead_time_days FROM public.fournisseur_catalogue WHERE id=$1::uuid`, [change.record_key]
+        `SELECT concat_ws(' · ', COALESCE(f.code, f.code_fournisseur), fc.designation) AS label,
+                fc.prix_unitaire::float8 AS unit_price, COALESCE(fc.devise,'EUR') AS currency,
+                fc.unite AS purchase_unit, fc.unite_stock AS stock_unit, fc.coef_conversion::float8 AS factor,
+                fc.delai_jours AS lead_time_days
+         FROM public.fournisseur_catalogue fc LEFT JOIN public.fournisseurs f ON f.id=fc.fournisseur_id
+         WHERE fc.id=$1::uuid`, [change.record_key]
       );
-      if (!result.rows[0]) throw new HttpError(404, "SUPPLIER_CATALOGUE_NOT_FOUND", "Ligne de catalogue fournisseur introuvable.");
-      return { lead_time_days: numberOrNull(result.rows[0].lead_time_days) };
+      const row = result.rows[0];
+      if (!row) throw new HttpError(404, "SUPPLIER_CATALOGUE_NOT_FOUND", "Ligne de catalogue fournisseur introuvable.");
+      const record_label = textOrNull(row.label) || change.record_key;
+      if (change.dataset_code === "MATERIAL_COSTS") {
+        return { record_label, record_unit: textOrNull(row.purchase_unit),
+          before: { unit_price: numberOrNull(row.unit_price), currency: String(row.currency) } };
+      }
+      if (change.dataset_code === "SUPPLIER_LEAD_TIMES") {
+        return { record_label, before: { lead_time_days: numberOrNull(row.lead_time_days) } };
+      }
+      return { record_label, before: {
+        purchase_unit: textOrNull(row.purchase_unit),
+        stock_unit: textOrNull(row.stock_unit),
+        factor: numberOrNull(row.factor),
+      } };
     }
     case "STOCK_VALUATION": {
       const result = await queryer.query(
         `SELECT COALESCE(value_text, value_json->>'method') AS method
            FROM public.erp_settings WHERE key='stock.valuation_method'`
       );
-      return result.rows[0] ? { method: textOrNull(result.rows[0].method) } : null;
+      return { record_label: "Valorisation du stock",
+        before: result.rows[0] ? { method: textOrNull(result.rows[0].method) } : null };
     }
   }
 }
@@ -225,9 +235,9 @@ function afterFor(change: ReferenceChange): Record<string, unknown> {
 async function buildComparison(queryer: Queryer, changes: ReferenceChange[]): Promise<ReferenceComparisonItem[]> {
   const comparisons: ReferenceComparisonItem[] = [];
   for (const change of changes) {
-    const before = await snapshotChange(queryer, change);
+    const snapshot = await snapshotChange(queryer, change);
     const after = afterFor(change);
-    const fields = changedFields(before, after);
+    const fields = changedFields(snapshot.before, after);
     const warnings: string[] = [];
     if (fields.length === 0) warnings.push("AUCUNE_DIFFERENCE");
     if (change.dataset_code === "STOCK_VALUATION") warnings.push("IMPACT_VALORISATION_ET_MARGES_FUTURES");
@@ -235,7 +245,7 @@ async function buildComparison(queryer: Queryer, changes: ReferenceChange[]): Pr
     comparisons.push({
       dataset_code: change.dataset_code,
       record_key: change.record_key,
-      before,
+      ...snapshot,
       after,
       changed_fields: fields,
       affected_modules: affectedModulesFor(change.dataset_code),
@@ -243,6 +253,16 @@ async function buildComparison(queryer: Queryer, changes: ReferenceChange[]): Pr
     });
   }
   return comparisons;
+}
+
+// Older proposals have only the value snapshot. New ones also keep the exact
+// label and price unit shown on screen, without changing historical hashes.
+function assertReviewedSources(expected: ReferenceSource[] | undefined, current: ReferenceComparisonItem[]) {
+  if (!expected || expected.every(item => item.record_label === undefined)) return;
+  if (expected.length !== current.length || expected.some((item, index) =>
+    item.record_label !== current[index].record_label || (item.record_unit ?? null) !== (current[index].record_unit ?? null))) {
+    throw new HttpError(409, "REFERENCE_SNAPSHOT_STALE", "Le libellé ou l’unité a changé. Vérifiez la nouvelle comparaison.");
+  }
 }
 
 async function validateReferenceDependencies(
@@ -286,10 +306,10 @@ async function validateReferenceDependencies(
   }
 }
 
-export async function repoPreviewReferenceChanges(input: ReferencePreviewInput): Promise<ReferencePreviewDTO> {
+export async function repoPreviewReferenceChanges(input: ReferencePreviewInput, queryer: Queryer = db): Promise<ReferencePreviewDTO> {
   assertReferenceEffectiveDateAllowed(input.effective_from, today());
-  await validateReferenceDependencies(db, input);
-  const comparison = await buildComparison(db, input.changes);
+  await validateReferenceDependencies(queryer, input);
+  const comparison = await buildComparison(queryer, input.changes);
   const affected = [...new Set(comparison.flatMap((item) => item.affected_modules))].sort();
   return {
     effective_from: input.effective_from,
@@ -307,33 +327,52 @@ export async function repoCreateReferenceChangeSet(
   input: CreateReferenceChangeSetInput,
   audit: ReferenceDataAuditContext
 ): Promise<{ change_set: ReferenceChangeSetDTO; replayed: boolean }> {
-  const preview = await repoPreviewReferenceChanges(input);
+  const requestHash = referencePayloadHash(input);
   const client = await db.connect();
   try {
     await client.query("BEGIN");
     await ensureInstalled(client);
-    const replay = await client.query(
-      `SELECT ${CHANGE_SET_SELECT}, request_sha256 FROM public.reference_data_change_sets
-        WHERE proposed_by=$1 AND idempotency_key=$2 FOR UPDATE`, [audit.user_id, input.idempotency_key]
-    );
-    if (replay.rows[0]) {
-      if (String(replay.rows[0].request_sha256) !== preview.request_sha256) {
+    // A retry retrieves the recorded decision even if the source has changed since submission.
+    const previousSubmission = async () => {
+      const replay = await client.query(
+        `SELECT ${CHANGE_SET_SELECT}, request_sha256 FROM public.reference_data_change_sets
+         WHERE proposed_by=$1 AND idempotency_key=$2`, [audit.user_id, input.idempotency_key]
+      );
+      const row = replay.rows[0];
+      if (!row) return null;
+      if (String(row.request_sha256) !== requestHash) {
         throw new HttpError(409, "IDEMPOTENCY_KEY_REUSED", "Cette clé d'idempotence a déjà été utilisée avec un autre contenu.");
       }
+      return mapChangeSet(row);
+    };
+    const previous = await previousSubmission();
+    if (previous) {
       await client.query("COMMIT");
-      return { change_set: mapChangeSet(replay.rows[0]), replayed: true };
+      return { change_set: previous, replayed: true };
     }
+    const preview = await repoPreviewReferenceChanges(input, client);
+    if (input.expected_snapshot_sha256 !== undefined) {
+      assertReferenceSnapshotFresh(input.expected_snapshot_sha256, preview.snapshot_sha256);
+    }
+    assertReviewedSources(input.expected_sources, preview.comparison);
     const inserted = await client.query(
       `INSERT INTO public.reference_data_change_sets
         (status,effective_from,effective_to,reason,source,reliability,changes,comparison,affected_modules,
          expected_snapshot_sha256,request_sha256,idempotency_key,proposed_by)
        VALUES ('PENDING_APPROVAL',$1::date,$2::date,$3,$4,$5,$6::jsonb,$7::jsonb,$8::text[],$9,$10,$11,$12)
+       ON CONFLICT (proposed_by, idempotency_key) DO NOTHING
        RETURNING ${CHANGE_SET_SELECT}`,
       [input.effective_from, input.effective_to ?? null, input.reason, input.source, input.reliability,
         JSON.stringify(input.changes), JSON.stringify(preview.comparison), preview.affected_modules,
         preview.snapshot_sha256, preview.request_sha256, input.idempotency_key, audit.user_id]
     );
     const row = inserted.rows[0];
+    if (!row) {
+      const concurrent = await previousSubmission();
+      if (!concurrent) throw new HttpError(409, "REFERENCE_SUBMISSION_CHANGED", "Vérifiez la liste des propositions avant de réessayer.");
+      await client.query("COMMIT");
+      return { change_set: concurrent, replayed: true };
+    }
     await client.query(
       `INSERT INTO public.reference_data_decisions
         (change_set_id,decision,reason,actor_user_id,idempotency_key,request_sha256)
@@ -581,6 +620,7 @@ export async function repoApplyReferenceChangeSet(
     const comparison = await buildComparison(client, changes);
     const snapshotHash = referencePayloadHash(comparison.map(({ dataset_code, record_key, before }) => ({ dataset_code, record_key, before })));
     assertReferenceSnapshotFresh(String(row.expected_snapshot_sha256), snapshotHash);
+    assertReviewedSources(row.comparison as ReferenceComparisonItem[], comparison);
     const input: ReferenceChangeInput = {
       idempotency_key: String(row.idempotency_key ?? "proposal"),
       effective_from: effectiveFrom,
@@ -651,7 +691,7 @@ export async function repoListReferenceRecords(datasetCode: ReferenceDatasetCode
   let sql: string;
   switch (datasetCode) {
     case "HOURLY_RATES":
-      sql = `SELECT r.cf_id::text AS record_key, cf.code || ' — ' || cf.designation AS label,
+      sql = `SELECT r.cf_id::text AS record_key, cf.code || ' · ' || cf.designation AS label,
         jsonb_build_object('amount',r.taux_horaire::float8,'currency',r.devise) AS value,
         r.date_effet::text AS effective_from,r.date_fin::text AS effective_to,r.source,
         r.created_at::text AS freshness_at,'DECLARED' AS reliability,
@@ -660,18 +700,18 @@ export async function repoListReferenceRecords(datasetCode: ReferenceDatasetCode
         ORDER BY r.date_effet DESC LIMIT $1`;
       break;
     case "PRODUCTION_CALENDARS":
-      sql = `SELECT c.id::text AS record_key,c.code || ' — ' || c.label AS label,
+      sql = `SELECT c.id::text AS record_key,c.code || ' · ' || c.label AS label,
         jsonb_build_object('code',c.code,'label',c.label,'timezone',c.timezone,'working_days',c.working_days,
           'day_start',to_char(c.day_start,'HH24:MI'),'day_end',to_char(c.day_end,'HH24:MI'),'active',c.active) AS value,
         c.created_at::date::text AS effective_from,NULL::text AS effective_to,
-        'public.programmation_calendars — saisie auditée' AS source,c.updated_at::text AS freshness_at,
+        'public.programmation_calendars · saisie auditée' AS source,c.updated_at::text AS freshness_at,
         'DECLARED' AS reliability,gv.version
         FROM public.programmation_calendars c
         LEFT JOIN LATERAL (SELECT version FROM public.reference_data_versions v WHERE v.dataset_code='PRODUCTION_CALENDARS' AND v.record_key IN (c.id::text,c.code) ORDER BY version DESC LIMIT 1) gv ON true
         ORDER BY c.active DESC,c.code LIMIT $1`;
       break;
     case "MATERIAL_COSTS":
-      sql = `SELECT fc.id::text AS record_key,COALESCE(f.code,f.code_fournisseur,'?') || ' — ' || fc.designation AS label,
+      sql = `SELECT fc.id::text AS record_key,COALESCE(f.code,f.code_fournisseur,'?') || ' · ' || fc.designation AS label,
         jsonb_build_object('unit_price',fc.prix_unitaire::float8,'currency',COALESCE(fc.devise,'EUR'),'purchase_unit',fc.unite) AS value,
         fc.valid_from::text AS effective_from,fc.valid_to::text AS effective_to,
         'public.fournisseur_catalogue' AS source,fc.updated_at::text AS freshness_at,
@@ -681,7 +721,7 @@ export async function repoListReferenceRecords(datasetCode: ReferenceDatasetCode
         WHERE fc.actif ORDER BY fc.updated_at DESC LIMIT $1`;
       break;
     case "UNIT_CONVERSIONS":
-      sql = `SELECT fc.id::text AS record_key,COALESCE(f.code,f.code_fournisseur,'?') || ' — ' || fc.designation AS label,
+      sql = `SELECT fc.id::text AS record_key,COALESCE(f.code,f.code_fournisseur,'?') || ' · ' || fc.designation AS label,
         jsonb_build_object('purchase_unit',fc.unite,'stock_unit',fc.unite_stock,'factor',fc.coef_conversion::float8) AS value,
         fc.valid_from::text AS effective_from,fc.valid_to::text AS effective_to,'public.units + public.fournisseur_catalogue' AS source,
         fc.updated_at::text AS freshness_at,CASE WHEN fc.unite IS NULL OR fc.unite_stock IS NULL OR fc.coef_conversion IS NULL THEN 'UNAVAILABLE' ELSE 'VERIFIED' END AS reliability,gv.version
@@ -690,7 +730,7 @@ export async function repoListReferenceRecords(datasetCode: ReferenceDatasetCode
         WHERE fc.actif ORDER BY fc.updated_at DESC LIMIT $1`;
       break;
     case "SUPPLIER_LEAD_TIMES":
-      sql = `SELECT fc.id::text AS record_key,COALESCE(f.code,f.code_fournisseur,'?') || ' — ' || fc.designation AS label,
+      sql = `SELECT fc.id::text AS record_key,COALESCE(f.code,f.code_fournisseur,'?') || ' · ' || fc.designation AS label,
         jsonb_build_object('lead_time_days',fc.delai_jours) AS value,fc.valid_from::text AS effective_from,fc.valid_to::text AS effective_to,
         'public.fournisseur_catalogue' AS source,fc.updated_at::text AS freshness_at,
         CASE WHEN fc.delai_jours IS NULL THEN 'UNAVAILABLE' ELSE 'DECLARED' END AS reliability,gv.version

@@ -22,7 +22,7 @@ describe("Fiche suiveuse et plans figés", () => {
       { ...plan, original_name: "C:\\dossier\\P01-A-plan.pdf" },
     ]);
     expect(printed(sheet)).toEqual([{
-      role: "Plan client", ref: "P01 — indice A", title: "P01-A-plan.pdf", proof: "abababababab",
+      role: "Plan client", ref: "P01 · indice A", title: "P01-A-plan.pdf", proof: "abababababab",
     }]);
     expect(sheet).toMatchObject({ ged_references: [plan] });
     expect(JSON.stringify(sheet.sections)).not.toContain(plan.id);
@@ -32,13 +32,13 @@ describe("Fiche suiveuse et plans figés", () => {
 
   it.each(["id", "version_id", "role", "sha256"])("ne reprend pas le fichier d’une autre preuve (%s)", key => {
     const sheet = traveler([{ ...plan, [key]: "autre", original_name: "autre.pdf" }]);
-    expect(printed(sheet)[0]).toMatchObject({ ref: "P01 — indice A", title: null });
+    expect(printed(sheet)[0]).toMatchObject({ ref: "P01 · indice A", title: null });
     expect(JSON.stringify(sheet)).not.toContain("autre.pdf");
   });
 
   it("conserve un document historique sans inventer de nom ou d’empreinte", () => {
     const sheet = traveler(null, { role: "PLAN_CLIENT", id: plan.id });
-    expect(printed(sheet)[0]).toEqual({ role: "Plan client", ref: "P01 — indice A", title: null, proof: null });
+    expect(printed(sheet)[0]).toEqual({ role: "Plan client", ref: "P01 · indice A", title: null, proof: null });
     expect(sheet).toMatchObject({ ged_references: [{ id: plan.id, role: "PLAN_CLIENT", version_id: null, sha256: null }] });
     expect(buildOfTraveler({ of: { numero: "OF-02" } })).not.toHaveProperty("ged_references");
   });

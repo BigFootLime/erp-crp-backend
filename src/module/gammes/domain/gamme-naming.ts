@@ -46,7 +46,7 @@ export function buildGammeName(input: GammeNamingInput): string {
   const rank = typeof input.rank === "number" && Number.isFinite(input.rank) ? Math.trunc(input.rank) : 1;
 
   const head = subject ? `Gamme ${subject}` : "Gamme";
-  const withIndice = indice ? `${head} — indice ${indice}` : head;
+  const withIndice = indice ? `${head} · Indice ${indice}` : head;
   const named = rank > 1 ? `${withIndice} (${rank})` : withIndice;
 
   return named.length > MAX_LENGTH ? `${named.slice(0, MAX_LENGTH - 1)}…` : named;

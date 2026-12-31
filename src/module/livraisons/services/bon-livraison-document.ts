@@ -130,7 +130,7 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
   const detailed = input.shippingDetails === true && !input.branding && deliveryShipped(bl)
   const quantity = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 6 })
   const formatQty = (value: string | null | undefined) =>
-    value?.trim() && Number.isFinite(Number(value)) ? quantity.format(Number(value)) : "—"
+    value?.trim() && Number.isFinite(Number(value)) ? quantity.format(Number(value)) : "-"
   const shipped = input.legacyShipmentLabels ? Boolean(clean(bl.date_expedition)) : deliveryShipped(bl)
   const shipmentDate = shipped || input.legacyShipmentLabels ? bl.date_expedition : null
   const issuer = input.issuer ?? {}
@@ -167,10 +167,10 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
         ordre: String(line.ordre ?? ""),
         ordered: formatQty(shipment?.ordered), remaining: formatQty(shipment?.remaining),
         designation: line.designation,
-        code_piece: clean(line.code_piece) ?? "—",
+        code_piece: clean(line.code_piece) ?? "-",
         quantite: String(line.quantite ?? 0),
-        unite: clean(line.unite) ?? "—",
-        delai: clean(line.delai_client) ? formatDateFR(line.delai_client) : "—",
+        unite: clean(line.unite) ?? "-",
+        delai: clean(line.delai_client) ? formatDateFR(line.delai_client) : "-",
       },
       metaColumn: "designation",
       meta: [detailed && orderLabel ? orderLabel.replace("Votre référence ", "Votre commande ") : orderLabel, ...planLines, lots.length ? `${lotLabel} : ${lots.join(", ")}` : null].filter(Boolean).join("\n") || null,
@@ -272,7 +272,7 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
         // the physical quantities per unit on the page that will be signed.
         const totals = new Map<string, number>()
         for (const line of input.lignes) {
-          const sourceUnit = clean(line.unite) ?? "—"
+          const sourceUnit = clean(line.unite) ?? "-"
           const unit = input.legacyShipmentLabels ? sourceUnit.toUpperCase() : sourceUnit
           totals.set(unit, (totals.get(unit) ?? 0) + Number(line.quantite ?? 0))
         }
@@ -282,7 +282,7 @@ export async function renderBonLivraisonDocument(input: BonLivraisonDocumentInpu
         ctx.legalStrip([
           { label: "Destinataire", value: clientName },
           { label: "Bon de livraison", value: bl.numero },
-          { label: shipped ? "Total livré" : "Total à expédier", value: quantities || "—" },
+          { label: shipped ? "Total livré" : "Total à expédier", value: quantities || "-" },
         ])
       }
       ctx.signatureBox("Réception", ["Nom et qualité", "Date", "Signature"], { fit: keepReceipt })

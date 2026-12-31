@@ -4,6 +4,10 @@ import { preparationCartQuerySchema } from "./livraisons.validators"
 
 describe("preparationCartQuerySchema", () => {
   it("n’ajoute les unités qu’aux paniers qui les demandent", () => {
+    expect(preparationCartQuerySchema.parse({}).include_balance).toBeUndefined()
+    expect(preparationCartQuerySchema.parse({include_balance:"true"}).include_balance).toBe(true)
+    expect(preparationCartQuerySchema.parse({include_balance:"false"}).include_balance).toBe(false)
+    expect(preparationCartQuerySchema.safeParse({include_balance:"invalid"}).success).toBe(false)
     expect(preparationCartQuerySchema.parse({}).include_units).toBeUndefined()
     expect(preparationCartQuerySchema.parse({include_units:"true"}).include_units).toBe(true)
     expect(preparationCartQuerySchema.parse({include_units:"false"}).include_units).toBe(false)

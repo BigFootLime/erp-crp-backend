@@ -39,18 +39,18 @@ export async function renderCurrentTechnicalDocumentPdf({
       documentType: name,
       name: source.entity_label,
       code: source.reference,
-       subtitle: `Édition GED v${archive.documentVersion} — données figées le ${created.toLocaleString("fr-FR", { timeZone: "Europe/Paris" })}`,
+       subtitle: `Édition GED v${archive.documentVersion} · Données figées le ${created.toLocaleString("fr-FR", { timeZone: "Europe/Paris" })}`,
       status,
       monogramName: source.entity_label,
        generatedAt: created.toLocaleDateString("fr-FR", { timeZone: "Europe/Paris" }),
       flag: draft ? "BROUILLON" : obsolete ? "VERSION OBSOLÈTE" : undefined,
       watermark: draft ? "BROUILLON" : obsolete ? "OBSOLÈTE" : undefined,
-      footerNote: `${name} — édition v${archive.documentVersion}`,
+      footerNote: `${name} · Édition v${archive.documentVersion}`,
       legalIdentity:
         issuerIdentityLine(source.issuer) ?? "Croix Rousse Precision",
       legalMentions: issuerLegalMentions(source.issuer),
       title: `${name} ${source.reference}`,
-      subject: `Document technique interne archivé — ${source.entity_label}`,
+      subject: `Document technique interne archivé · ${source.entity_label}`,
       creationDate: created,
     },
     (ctx) => {
@@ -69,7 +69,7 @@ export async function renderCurrentTechnicalDocumentPdf({
           }));
           const rows: CerpLineRow[] = section.table.rows.map((r) => ({
             cells: Object.fromEntries(
-              section.table!.columns.map((c) => [c.key, r[c.key] ?? "—"]),
+              section.table!.columns.map((c) => [c.key, r[c.key] ?? "-"]),
             ),
           }));
           ctx.linesTable({

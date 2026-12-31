@@ -228,7 +228,7 @@ export function buildCommandeArRecipientSuggestions(data: CommandeArGenerationDa
     push({
       key,
       email,
-      label: `${name || "Contact"}${contact.role ? ` (${contact.role})` : ""} — ${email}`,
+      label: `${name || "Contact"}${contact.role ? ` (${contact.role})` : ""} · ${email}`,
       source: "CONTACT",
       contact_id: contact.contact_id,
       contact_name: name || null,
@@ -241,7 +241,7 @@ export function buildCommandeArRecipientSuggestions(data: CommandeArGenerationDa
     push({
       key: recipientKey("CLIENT", clientEmail, null),
       email: clientEmail,
-      label: `${data.header.client_company_name ?? data.header.client_id ?? "Client"} — ${clientEmail}`,
+      label: `${data.header.client_company_name ?? data.header.client_id ?? "Client"} · ${clientEmail}`,
       source: "CLIENT",
       contact_id: null,
       contact_name: null,

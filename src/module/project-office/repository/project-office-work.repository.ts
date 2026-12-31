@@ -50,6 +50,7 @@ export async function repoListWorkPackages(
   opts: {
     project_id: string;
     q?: string;
+    focus?: "open" | "late";
     status?: string;
     type?: string;
     assignee_id?: number;
@@ -62,6 +63,9 @@ export async function repoListWorkPackages(
   const conds = ["w.project_id = $1::uuid"];
   const params: unknown[] = [opts.project_id];
   if (opts.q) { params.push(`%${opts.q}%`); conds.push(`(w.title ILIKE $${params.length} OR w.code ILIKE $${params.length})`); }
+  // Les mêmes bornes que repoGetProjectStats, y compris pour une tâche sans échéance.
+  if (opts.focus) conds.push("w.status NOT IN ('DONE','CANCELLED')");
+  if (opts.focus === "late") conds.push("w.due_date < CURRENT_DATE");
   if (opts.status) { params.push(opts.status); conds.push(`w.status = $${params.length}::public.po_wp_status`); }
   if (opts.type) { params.push(opts.type); conds.push(`w.type = $${params.length}::public.po_wp_type`); }
   if (opts.assignee_id) { params.push(opts.assignee_id); conds.push(`w.assignee_id = $${params.length}`); }
@@ -73,7 +77,7 @@ export async function repoListWorkPackages(
     `SELECT ${WP_COLS} FROM public.project_work_packages w
       LEFT JOIN public.users u ON u.id = w.assignee_id
       WHERE ${where}
-      ORDER BY w.created_at
+      ORDER BY w.created_at, w.id
       LIMIT $${params.length - 1} OFFSET $${params.length}`,
     params
   );
@@ -92,16 +96,25 @@ export async function repoListAllWorkPackages(projectId: string, q: DbQueryer = 
   return res.rows.map(mapWp);
 }
 
-export async function repoNextWorkPackageCode(tx: DbQueryer, projectId: string): Promise<string> {
-  // Verrouille la ligne projet pour sérialiser la numérotation (WP-001, WP-002, ...).
+// Toutes les mutations pouvant former un cycle sérialisent la vérification par projet.
+export async function repoLockWorkGraph(tx: DbQueryer, projectId: string): Promise<void> {
   await tx.query(`SELECT 1 FROM public.project_projects WHERE id = $1::uuid FOR UPDATE`, [projectId]);
+}
+
+export async function repoNextWorkPackageCode(tx: DbQueryer, projectId: string): Promise<string> {
+  await repoLockWorkGraph(tx, projectId);
+  // Conserver les séquences existantes. Une référence importée de plusieurs dizaines
+  // de chiffres ne doit ni faire déborder un entier ni définir le prochain numéro.
   const res = await tx.query(
-    `SELECT COALESCE(MAX(NULLIF(regexp_replace(code, '\\D', '', 'g'), '')::int), 0) + 1 AS n
-       FROM public.project_work_packages WHERE project_id = $1::uuid`,
+    `WITH numbers AS (
+       SELECT code, NULLIF(regexp_replace(code, '[^0-9]', '', 'g'), '') AS digits
+       FROM public.project_work_packages WHERE project_id = $1::uuid
+     )
+     SELECT (COALESCE(MAX(digits::numeric) FILTER (WHERE length(digits) BETWEEN 1 AND 10
+       OR (code ~ '^WP-[0-9]+$' AND length(digits) BETWEEN 11 AND 60)), 0) + 1)::text AS n FROM numbers`,
     [projectId]
   );
-  const n = Number(res.rows[0]?.n ?? 1);
-  return `WP-${String(n).padStart(3, "0")}`;
+  return `WP-${String(res.rows[0]?.n ?? "1").padStart(3, "0")}`;
 }
 
 export async function repoCreateWorkPackage(
@@ -125,9 +138,9 @@ export async function repoCreateWorkPackage(
   const res = await tx.query(
     `INSERT INTO public.project_work_packages
        (project_id, parent_id, code, title, description, type, status, priority,
-        assignee_id, reporter_id, start_date, due_date, estimated_hours)
+        assignee_id, reporter_id, start_date, due_date, estimated_hours, progress_percent)
      VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::public.po_wp_type, $7::public.po_wp_status,
-             $8::public.po_priority, $9, $10, $11::date, $12::date, $13)
+             $8::public.po_priority, $9, $10, $11::date, $12::date, $13, CASE WHEN $7::public.po_wp_status = 'DONE' THEN 100 ELSE 0 END)
      RETURNING id::text`,
     [
       input.project_id, input.parent_id, input.code, input.title, input.description,
@@ -143,10 +156,11 @@ export async function repoCreateWorkPackage(
 export async function repoPatchWorkPackage(
   tx: DbQueryer,
   id: string,
-  patch: Record<string, unknown>
+  patch: Record<string, unknown>,
+  expectedUpdatedAt: string
 ): Promise<WorkPackageRow | null> {
-  const sets: string[] = ["updated_at = now()"];
-  const params: unknown[] = [id];
+  const sets: string[] = ["updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')"];
+  const params: unknown[] = [id, expectedUpdatedAt];
   const push = (frag: string, v: unknown) => { params.push(v); sets.push(frag.replace("?", `$${params.length}`)); };
   if (patch.parent_id !== undefined) push("parent_id = ?::uuid", patch.parent_id);
   if (patch.title !== undefined) push("title = ?", patch.title);
@@ -161,7 +175,7 @@ export async function repoPatchWorkPackage(
   if (patch.estimated_hours !== undefined) push("estimated_hours = ?", patch.estimated_hours);
   if (patch.spent_hours !== undefined) push("spent_hours = ?", patch.spent_hours);
   const res = await tx.query(
-    `UPDATE public.project_work_packages SET ${sets.join(", ")} WHERE id = $1::uuid RETURNING id::text`,
+    `UPDATE public.project_work_packages SET ${sets.join(", ")} WHERE id = $1::uuid AND updated_at::text = $2::text RETURNING id::text`,
     params
   );
   if (!res.rows[0]) return null;

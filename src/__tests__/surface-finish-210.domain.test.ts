@@ -589,11 +589,11 @@ describe("#210 désignation générée", () => {
 
   it("respecte le modèle PS/{nom diminutif}-{plan}-{indice} — {finition}", () => {
     expect(buildGeneratedDesignation({ ...ctx, teinte_ral: null, couleur: null, epaisseur_nominale_um: null, epaisseur_min_um: null }))
-      .toBe("PS/CAP-100 — Anodisation noire");
+      .toBe("PS/CAP-100 · Anodisation noire");
   });
 
   it("ajoute les qualificatifs discriminants disponibles", () => {
-    expect(buildGeneratedDesignation(ctx)).toBe("PS/CAP-100 — Anodisation noire RAL 9005 20 µm");
+    expect(buildGeneratedDesignation(ctx)).toBe("PS/CAP-100 · Anodisation noire RAL 9005 20 µm");
   });
 
   it("retombe sur l'épaisseur minimale quand la nominale manque", () => {
@@ -624,7 +624,7 @@ describe("#210 désignation générée", () => {
       expect(value).not.toMatch(/null|undefined|NaN/i);
       expect(value).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i);
       expect(value.trim()).toBe(value);
-      expect(value).not.toMatch(/—\s*$/);
+      expect(value).not.toMatch(/[—·]\s*$/);
     }
   });
 
@@ -720,7 +720,7 @@ describe("#210 commentaire généré", () => {
 
   it("aplatit les retours à la ligne et les caractères de contrôle d'une valeur", () => {
     expect(sanitizeTemplateValue("ligne1\nligne2")).toBe("ligne1 · ligne2");
-    expect(sanitizeTemplateValue("a bc")).toBe("a b c");
+    expect(sanitizeTemplateValue("a\u0000b\u001fc")).toBe("a b c");
     expect(sanitizeTemplateValue(null)).toBe("");
     expect(sanitizeTemplateValue(["a", "", "b"])).toBe("a, b");
   });
