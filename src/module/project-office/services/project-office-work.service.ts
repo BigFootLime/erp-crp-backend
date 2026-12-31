@@ -20,6 +20,7 @@ import {
   repoListMilestones,
   repoListProjectDependencies,
   repoListWorkPackages,
+  repoLockWorkGraph,
   repoNextWorkPackageCode,
   repoPatchMilestone,
   repoPatchWorkPackage,
@@ -27,19 +28,23 @@ import {
 import { repoCreateEvidence } from "../repository/project-office-registers.repository";
 import type { Actor, WorkPackageRow } from "../types/project-office.types";
 import type { CreateWorkPackageDTO, PatchWorkPackageDTO } from "../validators/project-office.validators";
-import { requireProjectAccess } from "./project-office-access.service";
+import { canWrite, requireProjectAccess } from "./project-office-access.service";
 
-// Résout une tâche + l'accès projet de l'acteur (anti-IDOR : 404 si tâche d'un projet invisible).
-export async function requireWorkPackage(actor: Actor, wpId: string, need: "read" | "write" = "read"): Promise<WorkPackageRow> {
+async function workPackageAccess(actor: Actor, wpId: string, need: "read" | "write") {
   const wp = await repoGetWorkPackageById(wpId);
   if (!wp) throw new HttpError(404, "PO_WP_NOT_FOUND", "Tâche introuvable.");
-  await requireProjectAccess(actor, wp.project_id, need);
+  const access = await requireProjectAccess(actor, wp.project_id, need);
+  return { wp, access };
+}
+
+export async function requireWorkPackage(actor: Actor, wpId: string, need: "read" | "write" = "read"): Promise<WorkPackageRow> {
+  const { wp } = await workPackageAccess(actor, wpId, need);
   return wp;
 }
 
 export async function listWorkPackages(actor: Actor, opts: Parameters<typeof repoListWorkPackages>[0]) {
-  await requireProjectAccess(actor, opts.project_id, "read");
-  return repoListWorkPackages(opts);
+  const access = await requireProjectAccess(actor, opts.project_id, "read");
+  return { ...await repoListWorkPackages(opts), can_write: canWrite(access) };
 }
 
 export async function createWorkPackage(actor: Actor, input: CreateWorkPackageDTO, audit: AuditContext): Promise<WorkPackageRow> {
@@ -77,7 +82,7 @@ export async function createWorkPackage(actor: Actor, input: CreateWorkPackageDT
         });
         await insertProjectActivity(tx, {
           project_id: wp.project_id, entity_type: "work_package", entity_id: wp.id, action: "create",
-          actor_id: actor.id, after_json: { code: wp.code, title: wp.title, status: wp.status },
+          actor_id: actor.id, after_json: { code: wp.code, title: wp.title, status: wp.status, progress_percent: wp.progress_percent },
         });
         await insertAuditLog(tx, audit, {
           action: "project-office.work-package.create", entity_type: "project_work_packages", entity_id: wp.id,
@@ -97,41 +102,37 @@ export async function createWorkPackage(actor: Actor, input: CreateWorkPackageDT
 
 export async function patchWorkPackage(actor: Actor, wpId: string, patch: PatchWorkPackageDTO, audit: AuditContext): Promise<WorkPackageRow> {
   const before = await requireWorkPackage(actor, wpId, "write");
-  if (patch.parent_id) {
-    if (patch.parent_id === wpId) throw new HttpError(400, "PO_WP_SELF_PARENT", "Une tâche ne peut pas être son propre parent.");
-    const parent = await repoGetWorkPackageById(patch.parent_id);
-    if (!parent || parent.project_id !== before.project_id) {
-      throw new HttpError(400, "PO_WP_BAD_PARENT", "Tâche parente invalide pour ce projet.");
-    }
-    const byId = new Map((await repoListAllWorkPackages(before.project_id)).map((wp) => [wp.id, wp]));
-    const visited = new Set<string>();
-    let cursor: string | null = patch.parent_id;
-    while (cursor) {
-      if (cursor === wpId) {
-        throw new HttpError(409, "PO_WP_PARENT_CYCLE", "Cette hiérarchie de tâches créerait un cycle.");
-      }
-      if (visited.has(cursor)) break;
-      visited.add(cursor);
-      cursor = byId.get(cursor)?.parent_id ?? null;
-    }
-  }
+  const { expected_updated_at, ...values } = patch;
+  const changedError = () => new HttpError(409, "PO_WP_CHANGED", "La tâche a changé. Relisez la version actuelle avant de modifier.");
+  if (expected_updated_at !== undefined && expected_updated_at !== before.updated_at) throw changedError();
+  if (values.parent_id === before.id) throw new HttpError(400, "PO_WP_SELF_PARENT", "Une tâche ne peut pas être son propre parent.");
   const nextStart = patch.start_date !== undefined ? patch.start_date : before.start_date;
   const nextDue = patch.due_date !== undefined ? patch.due_date : before.due_date;
   if (nextStart && nextDue && nextDue < nextStart) {
     throw new HttpError(400, "PO_WP_BAD_DATES", "L'échéance précède le début.");
   }
   // DONE ⇒ avancement 100 % (cohérence Kanban/Gantt).
-  const effective: Record<string, unknown> = { ...patch };
+  const effective: Record<string, unknown> = { ...values };
   if (patch.status === "DONE" && patch.progress_percent === undefined) effective.progress_percent = 100;
   return withTransaction(async (tx) => {
-    const wp = await repoPatchWorkPackage(tx, wpId, effective);
-    if (!wp) throw new HttpError(404, "PO_WP_NOT_FOUND", "Tâche introuvable.");
-    const changed = Object.keys(patch);
+    if (values.parent_id) {
+      await repoLockWorkGraph(tx, before.project_id);
+      const byId = new Map((await repoListAllWorkPackages(before.project_id, tx)).map(w => [w.id, w.parent_id]));
+      const visited = new Set([before.id]);
+      for (let cursor: string | null = values.parent_id; cursor !== null; cursor = byId.get(cursor) ?? null) {
+        if (!byId.has(cursor)) throw new HttpError(400, "PO_WP_BAD_PARENT", "Tâche parente invalide pour ce projet.");
+        if (visited.has(cursor)) throw new HttpError(409, "PO_WP_PARENT_CYCLE", "Cette hiérarchie créerait une boucle. Choisissez un autre parent.");
+        visited.add(cursor);
+      }
+    }
+    const wp = await repoPatchWorkPackage(tx, before.id, effective, before.updated_at);
+    if (!wp) throw changedError();
+    const changed = Object.keys(effective) as (keyof WorkPackageRow)[];
     await insertProjectActivity(tx, {
       project_id: wp.project_id, entity_type: "work_package", entity_id: wp.id, action: "update",
       actor_id: actor.id,
-      before_json: Object.fromEntries(changed.map((k) => [k, (before as unknown as Record<string, unknown>)[k] ?? null])),
-      after_json: Object.fromEntries(changed.map((k) => [k, (patch as Record<string, unknown>)[k]])),
+      before_json: Object.fromEntries(changed.map((k) => [k, before[k] ?? null])),
+      after_json: Object.fromEntries(changed.map((k) => [k, wp[k] ?? null])),
     });
     await insertAuditLog(tx, audit, {
       action: "project-office.work-package.update", entity_type: "project_work_packages", entity_id: wp.id,
@@ -142,7 +143,7 @@ export async function patchWorkPackage(actor: Actor, wpId: string, patch: PatchW
 }
 
 export async function getWorkPackageDetail(actor: Actor, wpId: string) {
-  const wp = await requireWorkPackage(actor, wpId, "read");
+  const { wp, access } = await workPackageAccess(actor, wpId, "read");
   const [comments, activity, dependencies] = await Promise.all([
     repoListComments(wpId),
     repoListActivity({ entity_type: "work_package", entity_id: wpId, limit: 50 }),
@@ -150,7 +151,7 @@ export async function getWorkPackageDetail(actor: Actor, wpId: string) {
       deps.filter((d) => d.source_work_package_id === wpId || d.target_work_package_id === wpId)
     ),
   ]);
-  return { work_package: wp, comments, activity, dependencies };
+  return { work_package: wp, comments, activity, dependencies, can_write: canWrite(access) };
 }
 
 export async function addComment(actor: Actor, wpId: string, body: string, audit: AuditContext) {
@@ -176,20 +177,21 @@ export async function addDependency(
   audit: AuditContext
 ) {
   const source = await requireWorkPackage(actor, sourceWpId, "write");
-  if (input.target_work_package_id === sourceWpId) {
+  if (input.target_work_package_id.toLowerCase() === source.id.toLowerCase()) {
     throw new HttpError(400, "PO_DEP_SELF", "Une tâche ne peut pas dépendre d'elle-même.");
   }
   const target = await repoGetWorkPackageById(input.target_work_package_id);
   if (!target || target.project_id !== source.project_id) {
     throw new HttpError(400, "PO_DEP_CROSS_PROJECT", "La dépendance doit rester dans le même projet.");
   }
-  if (["BLOCKS", "REQUIRES"].includes(input.dependency_type)) {
-    // Cycle : refuse si le graphe contient déjà un chemin target →…→ source.
-    const cycle = await repoDependencyPathExists(input.target_work_package_id, sourceWpId);
-    if (cycle) throw new HttpError(409, "PO_DEP_CYCLE", "Cette dépendance créerait un cycle.");
-  }
   try {
     return await withTransaction(async (tx) => {
+      if (["BLOCKS", "REQUIRES"].includes(input.dependency_type)) {
+        await repoLockWorkGraph(tx, source.project_id);
+        if (await repoDependencyPathExists(target.id, source.id, tx)) {
+          throw new HttpError(409, "PO_DEP_CYCLE", "Cette dépendance créerait une boucle. Choisissez une autre tâche.");
+        }
+      }
       const dep = await repoCreateDependency(tx, {
         source_work_package_id: sourceWpId,
         target_work_package_id: input.target_work_package_id,
@@ -237,19 +239,19 @@ export async function addEvidenceToWorkPackage(
 
 // -------------------------------------------------------------- Vues planning
 export async function getGanttData(actor: Actor, projectId: string) {
-  await requireProjectAccess(actor, projectId, "read");
+  const access = await requireProjectAccess(actor, projectId, "read");
   const [workPackages, milestones, dependencies] = await Promise.all([
     repoListAllWorkPackages(projectId),
     repoListMilestones(projectId),
     repoListProjectDependencies(projectId),
   ]);
-  return { work_packages: workPackages, milestones, dependencies };
+  return { work_packages: workPackages, milestones, dependencies, can_write: canWrite(access) };
 }
 
 export async function getKanbanData(actor: Actor, projectId: string) {
-  await requireProjectAccess(actor, projectId, "read");
+  const access = await requireProjectAccess(actor, projectId, "read");
   const workPackages = await repoListAllWorkPackages(projectId);
-  return { work_packages: workPackages };
+  return { work_packages: workPackages, can_write: canWrite(access) };
 }
 
 export async function listMilestones(actor: Actor, projectId: string) {

@@ -713,6 +713,7 @@ export type CreateMagasinBodyDTO = z.infer<typeof createMagasinSchema>["body"];
 export const updateMagasinSchema = z.object({
   body: z
     .object({
+      expected_updated_at: z.string().min(1).max(64).optional(),
       code: z.string().trim().min(1).max(40).optional(),
       name: z.string().trim().min(1).max(200).optional(),
       is_active: z.boolean().optional(),
@@ -1051,11 +1052,33 @@ export const listConsolidatedInventoryQuerySchema = z.object({
 }).strict();
 export type ListConsolidatedInventoryQueryDTO = z.infer<typeof listConsolidatedInventoryQuerySchema>;
 
-export const listAnalyticsQuerySchema = z.object({
-  from: z.string().trim().optional(),
-  to: z.string().trim().optional(),
+const stockAnalyticsBoundary = z.string().trim().pipe(z.union([
+  z.string().date(),
+  z.string().datetime({ offset: true }),
+]));
+
+function validStockRange({ from, to }: { from?: string; to?: string }): boolean {
+  if (!from || !to) return true;
+  if (from.length > 10 && to.length > 10) return Date.parse(from) <= Date.parse(to);
+  const localDay = (value: string) => value.length === 10 ? value :
+    new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Paris" }).format(new Date(value));
+  return localDay(from) <= localDay(to);
+}
+
+export const listStockAlertsQuerySchema = z.object({
+  kind: z.enum(["OUT_OF_STOCK", "BELOW_MINIMUM", "HELD_LOT"]),
   magasin_id: uuid.optional(),
-});
+  page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+}).strict();
+export type ListStockAlertsQueryDTO = z.infer<typeof listStockAlertsQuerySchema>;
+
+export const listAnalyticsQuerySchema = z.object({
+  from: stockAnalyticsBoundary.optional(),
+  to: stockAnalyticsBoundary.optional(),
+  magasin_id: uuid.optional(),
+  with_units: z.preprocess(value => parseBoolean(value) ?? value, z.boolean().optional()),
+}).refine(validStockRange, { path: ["to"], message: "La fin de période précède le début." });
 
 export type ListAnalyticsQueryDTO = z.infer<typeof listAnalyticsQuerySchema>;
 
@@ -1065,13 +1088,13 @@ export const listMovementsQuerySchema = z.object({
   status: stockMovementStatusSchema.optional(),
   article_id: uuid.optional(),
   piece_technique_version_id: uuid.optional(),
-  from: z.string().trim().optional(),
-  to: z.string().trim().optional(),
+  from: stockAnalyticsBoundary.optional(),
+  to: stockAnalyticsBoundary.optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
   pageSize: z.coerce.number().int().min(1).max(200).optional().default(50),
   sortBy: z.enum(["updated_at", "created_at", "effective_at", "posted_at", "movement_no", "id"]).optional().default("effective_at"),
   sortDir: sortDirSchema.optional().default("desc"),
-});
+}).refine(validStockRange, { path: ["to"], message: "La fin de période précède le début." });
 
 export type ListMovementsQueryDTO = z.infer<typeof listMovementsQuerySchema>;
 

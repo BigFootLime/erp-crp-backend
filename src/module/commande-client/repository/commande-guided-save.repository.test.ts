@@ -6,14 +6,14 @@ import { createCommandeBodySchema } from "../validators/commande-client.validato
 import { recordContractCall, type ContractCallContext } from "./commande-contract-call.repository";
 import { repoCreateCommande, repoUpdateCommande } from "./commande-client.repository";
 
-const db = vi.hoisted(() => ({ query: vi.fn(), reconcile: vi.fn(), release: vi.fn() }));
+const db = vi.hoisted(() => ({ query: vi.fn(), reconcile: vi.fn(), release: vi.fn(), price: vi.fn() }));
 vi.mock("../../../config/database", () => ({
   default: { connect: async () => ({ query: db.query, release: db.release }), query: db.reconcile },
 }));
 vi.mock("../../audit-logs/repository/audit-logs.repository", () => ({ repoInsertAuditLog: vi.fn() }));
 vi.mock("../../../shared/realtime/realtime-outbox.service", () => ({ enqueueEntityChanged: vi.fn() }));
 vi.mock("../../stock/repository/article-sale-price.repository", () => ({
-  applyOrderLineSalePriceTx: async () => ({ reference_price: 10, reference_source: null, decision: "KEEP", history_id: null }),
+  applyOrderLineSalePriceTx: db.price,
 }));
 // Keep the real multipart transaction, line writers, pricing validation, contract and receipt paths.
 // Substitute only unrelated services which generate codes, documents and notifications.
@@ -83,11 +83,22 @@ function database(options: { returned?: string[]; replay?: string; omitBinding?:
 beforeEach(() => {
   db.query.mockReset();
   db.release.mockReset();
+  db.price.mockReset().mockResolvedValue({ reference_price: 10, reference_source: null, decision: "KEEP", history_id: null });
   db.reconcile.mockReset();
   database();
 });
 
 describe("R75-003 • Reçu des lignes saisies", () => {
+  it("transmet le prix relu au contrôle sous verrou, sans le propager aux autres lignes", async () => {
+    const reviewed = { ...line, reference_price_decision: "OVERWRITE", expected_reference_price: 27.1234 };
+    await repoCreateCommande(order({ lignes: [reviewed, input.lignes[1]] }), [], 7);
+    expect(db.price.mock.calls[0]?.[1]).toMatchObject({ decision: "OVERWRITE", expected_reference_price: 27.1234 });
+    expect(db.price.mock.calls[1]?.[1].expected_reference_price).toBeUndefined();
+    for (const value of [-1, "0.001", null, Infinity]) {
+      expect(() => order({ lignes: [{ ...reviewed, expected_reference_price: value }] })).toThrow();
+    }
+  });
+
   it("restitue au POST les deux RETURNING en ordre de saisie malgré un article commun", async () => {
     await expect(repoCreateCommande(order({ return_line_ids: true }), [], 7)).resolves.toEqual({ id: 20, ligne_ids: [73, 57] });
     expect(writes().map(([, args]) => args[27])).toEqual([null, null]);

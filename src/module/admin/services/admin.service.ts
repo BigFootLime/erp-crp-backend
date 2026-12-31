@@ -246,6 +246,7 @@ export function upsertDefaultShippingLocation(input: {
   key: adminRepo.AdminErpSetting["key"];
   magasinId: string;
   emplacementId: string;
+  expectedUpdatedAt?: string | null;
   actorUserId: number;
 }) {
   return adminRepo.repoUpsertDefaultShippingLocation(input);

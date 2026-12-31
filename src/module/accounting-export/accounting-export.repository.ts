@@ -15,7 +15,7 @@ import {
   type AccountingSourceDocument,
   type AccountingSourceType,
 } from "./accounting-export.domain";
-import { accountingMappingConfigSchema, type CancelAccountingBatchDTO, type CreateAccountingMappingDTO, type CreateAccountingPreviewDTO, type ExpectedBatchVersionDTO, type ReexportAccountingBatchDTO } from "./accounting-export.validators";
+import { accountingMappingConfigSchema, configForNewMapping, type CancelAccountingBatchDTO, type CreateAccountingMappingDTO, type CreateAccountingPreviewDTO, type ExpectedBatchVersionDTO, type ReexportAccountingBatchDTO } from "./accounting-export.validators";
 import { financeRequestHash, normalizeIdempotencyKey } from "../facturation/domain/finance-policy";
 import { insertGlobalFinanceAudit, newCorrelationId, type FinanceActorContext } from "../facturation/repository/workflow.repository.shared";
 
@@ -383,17 +383,20 @@ export async function repoCreateAccountingMapping(params: { input: CreateAccount
     const receipt = await acquireReceipt({ client, actor: params.actor, idempotencyKeyRaw: params.idempotencyKey, commandType: "ACCOUNTING_MAPPING_CREATE", payload: params.input });
     if (receipt.replay) { await client.query("COMMIT"); return { ...(receipt.replay as unknown as MappingRow), idempotent_replay: true }; }
     if (params.input.activate) {
+      // FOR UPDATE alone does not lock a period with no active mapping yet.
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended('accounting-export:activate-mapping', 0))");
       const overlap = await client.query(`SELECT id FROM public.accounting_export_mapping_versions WHERE status='ACTIVE' AND effective_from<=COALESCE($1::date,'infinity'::date) AND COALESCE(effective_to,'infinity'::date)>=$2::date FOR UPDATE`, [params.input.effective_to ?? null, params.input.effective_from]);
-      if (overlap.rows[0]) throw new HttpError(409, "ACCOUNTING_MAPPING_PERIOD_OVERLAP", "Un mapping actif couvre déjà cette période.");
+      if (overlap.rows[0]) throw new HttpError(409, "ACCOUNTING_MAPPING_PERIOD_OVERLAP", "Une version active couvre déjà tout ou partie de cette période.");
     }
     const id = crypto.randomUUID();
-    const configSha = financeRequestHash("ACCOUNTING_MAPPING_CONFIG", params.input.config);
+    const config = configForNewMapping(params.input.config);
+    const configSha = financeRequestHash("ACCOUNTING_MAPPING_CONFIG", config);
     const inserted = await client.query<MappingRow>(
       `INSERT INTO public.accounting_export_mapping_versions
         (id,version_code,adapter_code,status,effective_from,effective_to,config,config_sha256,created_by,activated_at,activated_by)
        VALUES ($1::uuid,$2,$3,$4,$5::date,$6::date,$7::jsonb,$8,$9::integer,CASE WHEN $10::boolean THEN now() END,CASE WHEN $10::boolean THEN $9::integer END)
        RETURNING id::text,version_code,adapter_code,status,effective_from::text,effective_to::text,config,config_sha256,created_at::text,activated_at::text`,
-      [id,params.input.version_code,params.input.adapter_code,params.input.activate ? "ACTIVE" : "DRAFT",params.input.effective_from,params.input.effective_to ?? null,JSON.stringify(params.input.config),configSha,params.actor.userId,params.input.activate]
+      [id,params.input.version_code,params.input.adapter_code,params.input.activate ? "ACTIVE" : "DRAFT",params.input.effective_from,params.input.effective_to ?? null,JSON.stringify(config),configSha,params.actor.userId,params.input.activate]
     );
     const result = { ...mappingFromRow(inserted.rows[0]!), idempotent_replay: false };
     await insertGlobalFinanceAudit({ client, actor: params.actor, action: "accounting_export.mapping_created", entityType: "accounting_export_mapping", entityId: id, details: { version_code: params.input.version_code, adapter_code: params.input.adapter_code, status: result.status, effective_from: result.effective_from, effective_to: result.effective_to, config_sha256: configSha } });

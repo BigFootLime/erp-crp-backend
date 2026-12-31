@@ -12,7 +12,7 @@ const list = (value: unknown): Row[] =>
 const value = (input: unknown): string | null =>
   input == null ? null : String(input).trim() || null;
 const joined = (...parts: unknown[]) =>
-  parts.map(value).filter(Boolean).join(" — ") || null;
+  parts.map(value).filter(Boolean).join(" · ") || null;
 
 /** Whitelisted technical data only: supplier prices and hourly rates are excluded. */
 export function buildTechnicalSheet(source: unknown) {
@@ -27,12 +27,12 @@ export function buildTechnicalSheet(source: unknown) {
     documents = list(data.documents);
   const instructions = operations
     .filter((op) => value(op.consignes))
-    .map((op) => `PHASE ${value(op.phase) ?? "—"}\n${value(op.consignes)}`)
+    .map((op) => `PHASE ${value(op.phase) ?? "-"}\n${value(op.consignes)}`)
     .join("\n\n");
   const instructionSections = Array.from(
     { length: Math.ceil(instructions.length / 18000) },
     (_, index) => ({
-      title: `Consignes de fabrication${index ? ` — suite ${index + 1}` : ""}`,
+      title: `Consignes de fabrication${index ? ` · Suite ${index + 1}` : ""}`,
       notes: instructions.slice(index * 18000, (index + 1) * 18000),
     }),
   );
@@ -168,8 +168,8 @@ export function buildTechnicalSheet(source: unknown) {
             centre: op.centre,
             machine: joined(op.machine, op.family),
             programme: op.programme,
-            tr: formatWorkshopDuration(op.reglage_h),
-            tp: formatWorkshopDuration(op.piece_h),
+            tr: formatWorkshopDuration(op.reglage_h, "-"),
+            tp: formatWorkshopDuration(op.piece_h, "-"),
             base: op.base_qty,
           })),
         },

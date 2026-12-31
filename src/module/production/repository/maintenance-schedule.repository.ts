@@ -173,13 +173,13 @@ export async function repoPublishMaintenanceSchedule(proposal: MaintenanceSchedu
                 const user = refs.users.find(u => u.id === slot.responsible_user_id);
                 const plan = refs.plans.find(p => p.id === slot.maintenance_plan_id);
                 const snapshot = { ...slot, timezone: 'Europe/Paris', provider: provider ?? null, intervenant: user ?? null, plan: plan ?? null };
-                const who = slot.execution_mode === 'EXTERNAL' ? `Prestataire : ${provider!.nom}` : user ? `Interne : ${user.name || user.username}` : 'Interne — fraiseur / tourneur à affecter';
+                const who = slot.execution_mode === 'EXTERNAL' ? `Prestataire : ${provider!.nom}` : user ? `Interne : ${user.name || user.username}` : 'Fraiseur ou tourneur interne à affecter';
                 const comment = [slot.title, who, slot.notes].filter(Boolean).join('\n');
                 const unavailabilityId = await createMachineUnavailabilityTx(tx, { machineId: slot.machine_id, audit, body: { cause: 'PREVENTIVE_MAINTENANCE', source: 'maintenance_schedule', start_ts: slot.start_ts, end_ts: slot.end_ts, maintenance_plan_id: slot.maintenance_plan_id, comment } });
                 const eventId = (await tx.query<{
                     planning_event_id: string;
                 }>('SELECT planning_event_id::text FROM public.production_machine_unavailability WHERE id=$1::uuid', [unavailabilityId])).rows[0].planning_event_id;
-                await tx.query('UPDATE public.planning_events SET title=$2,description=$3,updated_by=$4 WHERE id=$1::uuid', [eventId, `${slot.kind === 'LEVEL_1_WEEKLY' ? 'Niveau 1' : 'Niveau 2'} — ${slot.title}`, comment, audit.user_id]);
+                await tx.query('UPDATE public.planning_events SET title=$2,description=$3,updated_by=$4 WHERE id=$1::uuid', [eventId, `${slot.kind === 'LEVEL_1_WEEKLY' ? 'Niveau 1' : 'Niveau 2'} · ${slot.title}`, comment, audit.user_id]);
                 await tx.query(`INSERT INTO public.production_maintenance_schedule_occurrences(schedule_id,schedule_version,unavailability_id,machine_id,start_ts,end_ts,provider_id,responsible_user_id,snapshot,created_by)
     VALUES($1::uuid,$2,$3::uuid,$4::uuid,$5::timestamptz,$6::timestamptz,$7::uuid,$8,$9::jsonb,$10)`, [slot.schedule_id, slot.schedule_version, unavailabilityId, slot.machine_id, slot.start_ts, slot.end_ts, slot.provider_id, slot.responsible_user_id, JSON.stringify(snapshot), audit.user_id]);
                 await tx.query(`INSERT INTO public.production_machine_maintenance_events(machine_id,maintenance_plan_id,event_type,due_at,planning_event_id,unavailability_id,notes,created_by)

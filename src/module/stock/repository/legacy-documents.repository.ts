@@ -10,7 +10,11 @@ export async function readLegacyDocuments(lotId: string) {
     }>('SELECT COALESCE(origin_stock_scope,source_scope,stock_scope,\'NEW\') AS scope,lot_code AS label FROM public.lots WHERE id=$1::uuid', [lotId])).rows[0];
     if (!lot)
         throw new HttpError(404, 'LOT_NOT_FOUND', 'Lot introuvable.');
-    const documents = (await pool.query(`SELECT id::text,type,label,location,reason,created_at::text AS "createdAt",created_by FROM public.old_stock_document_references WHERE lot_id=$1::uuid ORDER BY created_at,id`, [lotId])).rows;
+    const documents = (await pool.query(`SELECT r.id::text, r.type, r.label, r.location, r.reason, r.created_at::text AS "createdAt",
+        r.created_by, u.username AS creator_name
+        FROM public.old_stock_document_references r
+        LEFT JOIN public.users u ON u.id=r.created_by
+        WHERE r.lot_id=$1::uuid ORDER BY r.created_at,r.id`, [lotId])).rows;
     return { lotId, ...lot, documents };
 }
 export async function appendLegacyDocument(lotId: string, command: LegacyDocumentCommand, actor: number) {

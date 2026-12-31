@@ -128,8 +128,8 @@ export async function repoFindSimilarArticles(query: SimilarArticlesQueryDTO): P
     if (row.same_category) reasons.push("Même catégorie");
     if (row.same_family) reasons.push("Même famille");
     // Un article archivé ou désactivé se réactive ; il ne se recrée pas.
-    if (row.archived_at) reasons.push("Archivé — à réactiver plutôt qu'à recréer");
-    else if (!row.is_active) reasons.push("Inactif — à réactiver plutôt qu'à recréer");
+    if (row.archived_at) reasons.push("Article archivé. Réactivez sa fiche.");
+    else if (!row.is_active) reasons.push("Article inactif. Réactivez sa fiche.");
 
     return {
       id: row.id,

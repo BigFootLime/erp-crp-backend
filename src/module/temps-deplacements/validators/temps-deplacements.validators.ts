@@ -170,11 +170,13 @@ export const HR_KM_TYPES = ["MISSION", "CLIENT", "FOURNISSEUR", "LIVRAISON", "AU
 export const HR_KM_STATUSES = ["DRAFT", "SUBMITTED", "VALIDATED", "REJECTED"] as const;
 
 // ANTI-IDOR : aucun employee_id (l'employé vient de req.user).
+export const submitKmSchema = z.object({ vehicle_id: z.string().guid().toLowerCase().optional() }).strict();
 export const createKmSchema = z
   .object({
-    date: dateOnly,
+    request_id: z.uuidv4().toLowerCase().optional(),
+    date: z.string().date("Date de trajet incorrecte."),
     type: z.enum(HR_KM_TYPES).default("MISSION"),
-    vehicle_id: z.string().guid().nullable().default(null),
+    vehicle_id: z.string().guid().toLowerCase().nullable().default(null),
     start_location: z.string().trim().max(300).nullable().default(null),
     end_location: z.string().trim().max(300).nullable().default(null),
     start_odometer: z.number().min(0).max(9_999_999).nullable().default(null),
@@ -186,6 +188,12 @@ export const createKmSchema = z
     submit: z.boolean().default(false),
   })
   .strict()
+  .refine(v => !v.submit || !!v.vehicle_id, {
+    path: ["vehicle_id"], message: "Choisissez un véhicule pour envoyer le trajet ou gardez-le en brouillon.",
+  })
+  .refine(v => !v.request_id || [v.start_odometer, v.end_odometer].every(n => n == null || Number(n.toFixed(1)) === n), {
+    path: ["end_odometer"], message: "Utilisez une décimale au maximum pour les compteurs.",
+  })
   .refine((v) => v.start_odometer == null || v.end_odometer == null || v.end_odometer >= v.start_odometer, {
     message: "Odomètre d'arrivée < départ.",
     path: ["end_odometer"],

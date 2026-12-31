@@ -163,8 +163,8 @@ export function buildCommandeArEmailContent(params: {
   const text = lines.join("\n");
   return {
     subject: customerReference
-      ? `${documentLabel} de votre commande ${customerReference} — ${params.reference}`
-      : `${documentLabel} de votre commande — ${params.reference}`,
+      ? `${documentLabel} de votre commande ${customerReference} · ${params.reference}`
+      : `${documentLabel} de votre commande · ${params.reference}`,
     text,
     html: renderCommandeArEmailHtml(text),
   };
@@ -262,9 +262,9 @@ export async function buildCommandeArPdfBuffer(params: {
   const rows: CerpLineRow[] = params.lines.map((line) => ({
     cells: {
       designation: line.designation,
-      code_piece: line.code_piece ?? "—",
+      code_piece: line.code_piece ?? "-",
       quantite: String(line.quantite),
-      unite: line.unite ?? "—",
+      unite: line.unite ?? "-",
       prix_unitaire_ht: formatCurrencyEUR(line.prix_unitaire_ht),
       taux_tva: `${line.taux_tva ?? 0} %`,
       total_ttc: formatCurrencyEUR(line.total_ttc),
@@ -290,8 +290,8 @@ export async function buildCommandeArPdfBuffer(params: {
       monogramName: clientName,
       generatedAt: formatDateFR(generatedAt.toISOString()),
       title: `Accusé de réception ${reference}`,
-      subject: draft ? "Instantané interne CERP — brouillon" : "Accusé de réception de commande CERP",
-      footerNote: draft ? "Instantané interne GED — non opposable" : null,
+      subject: draft ? "Brouillon interne CERP" : "Accusé de réception de commande CERP",
+      footerNote: draft ? "Copie interne GED non opposable" : null,
       legalIdentity: issuerIdentityLine(issuer),
       legalMentions: issuerLegalMentions(issuer),
       creationDate: generatedAt,

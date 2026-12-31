@@ -1,5 +1,20 @@
 # Database Patches
 
+## Conditionnement et accusés Brother · 31 décembre 2026
+
+Le fichier [20261230_packaging_brother_receipts.sql](../db/patches/20261230_packaging_brother_receipts.sql) s’applique avant le démarrage de la nouvelle API. Les deux tables nouvelles sont vides à la création. Il n’y a ni reprise d’historique ni modification des intentions d’impression existantes. Une ancienne intention ne prouve aucun envoi à une imprimante.
+
+- `packaging_brother_requests` conserve le modèle autorisé, le premier colis et le nombre d’étiquettes associés à une seule intention de conditionnement. La clé primaire interdit un second envoi déclaré sur la même intention. L’index `packaging_brother_last` sert la lecture du dernier envoi par conditionnement.
+- `packaging_brother_receipts` accepte au plus un accusé par demande. Le compteur rend compte du retour de la passerelle. Une absence d’accusé laisse l’issue inconnue. Vérifier la file et le papier avant de demander une réimpression.
+- Le rôle `cerp_app` reçoit uniquement la lecture et l’insertion. Les deux déclencheurs refusent la réécriture. Les clés étrangères utilisent `ON DELETE RESTRICT`.
+
+### Application et reprise
+
+1. Vérifier la cible, la sauvegarde restaurable, le rôle applicatif, les tables `finished_packaging_print_intents` et `finished_lot_packaging` et la fonction `prevent_material_debit_rewrite()`. Lancer le contrôle préalable du gestionnaire de patchs. Arrêter en cas de divergence.
+2. Appliquer le patch transactionnel via le circuit habituel. La création des clés étrangères peut attendre les transactions sur les tables référencées. Le délai de verrouillage est de 3 secondes et le délai par instruction de 12 secondes. Les index portent sur les tables neuves. En cas de conflit, vérifier l’annulation de la transaction avant de réessayer pendant un créneau disponible.
+3. Vérifier les sommes de contrôle, le statut du patch, l’index, les privilèges et les déclencheurs. Un deuxième passage du gestionnaire doit retrouver le patch déjà appliqué. Le SQL lui-même ne doit pas être rejoué manuellement. Tester le PDF indépendamment du chemin Brother puis la relecture d’un accusé en environnement isolé.
+4. Si l’application doit revenir à la version précédente, remettre les versions Web et API compatibles en conservant les deux tables, l’index, les contraintes et leur historique. Les anciens lecteurs ignorent ces données supplémentaires. Éviter toute nouvelle émission automatique après un retour incertain.
+
 ## MES et préparation technique · 3.0.10
 
 Les dix fichiers suivants s’appliquent après `20261228_legacy_assembly_component_requirements.sql`, livré en 3.0.9. Utiliser le lanceur et le registre de chaque base. Les contrôles `support/*.preflight.sql` et `support/*.verify.sql` accompagnent chaque migration. Ne jamais modifier les empreintes des scripts appliqués.

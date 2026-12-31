@@ -34,9 +34,9 @@ describe("Consignes de finition et sens des limites", () => {
 
   it("conserve la précision et ne répète pas les mêmes qualificatifs", () => {
     const params = { ...base, epaisseur_nominale_um: 12.375, couleur: "NOIRE" };
-    expect(buildGeneratedDesignation(params)).toBe("PS/OA-PL-120-A — Anodisation noire 12,375 µm");
+    expect(buildGeneratedDesignation(params)).toBe("PS/OA-PL-120-A · Anodisation noire 12,375 µm");
     expect(buildGeneratedDesignation({ ...params, finition_courte: "Anodisation noire 12,375 µm" }))
-      .toBe("PS/OA-PL-120-A — Anodisation noire 12,375 µm");
+      .toBe("PS/OA-PL-120-A · Anodisation noire 12,375 µm");
     expect(buildGeneratedDesignation({ ...params, finition_courte: "Anodisation noire 112,375 µm" }))
       .toContain("112,375 µm 12,375 µm");
   });

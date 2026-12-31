@@ -654,7 +654,8 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
   const programmingItem = items.find(item => item.key === 'programming');
   if (programmingItem && programmingOperations.length) {
     const prepared = programmingOperations.filter(op => op.status !== 'TODO');
-    programmingItem.detail = `${prepared.length}/${programmingOperations.length} opérations préparées · ${prepared.reduce((sum,op)=>sum+(op.estimated_hours??0),0)} h prévues. La réalisation du programme CN reste à confirmer avant usinage.`;
+    const hours = prepared.reduce((sum, op) => sum + (op.estimated_hours ?? 0), 0);
+    programmingItem.detail = `${prepared.length}/${programmingOperations.length} opérations préparées · ${hours} h prévues. Confirmez le programme CN avant usinage.`;
     // Estimates belong to the OF and do not replace legacy mandatory program evidence.
     if (!programmingItem.required && programmingItem.status !== 'BLOCKED') {
       programmingItem.scope = 'OF';

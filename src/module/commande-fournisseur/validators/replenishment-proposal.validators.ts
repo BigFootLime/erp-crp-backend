@@ -24,6 +24,7 @@ export const validateReplenishmentProposalSchema = z.object({
   body: z.object({
     catalogue_id: uuid,
     expected_version: z.number().int().positive(),
+    expected_calculation: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     idempotency_key: z.string().trim().min(8).max(200),
   }).strict(),
 })

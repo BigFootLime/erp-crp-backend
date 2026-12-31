@@ -260,7 +260,7 @@ export async function repoGetReceiptStockReference(params: { ofId: number; movem
     of_references: linked.quality_status === "QUARANTAINE" && linked.of_number ? [linked.of_number] : row.of_references,
     mp_references: row.mp_references,
     tr_references: linked.treatment_code
-      ? Array.from(new Set([linked.treatment_code, ...row.tr_references.filter(code=>code.trim() && code!=="—")]))
+      ? Array.from(new Set([linked.treatment_code, ...row.tr_references.filter(code => code.trim() && !/^[-—]$/.test(code.trim()))]))
       : row.tr_references,
   };
 }

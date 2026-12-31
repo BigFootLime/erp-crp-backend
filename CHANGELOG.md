@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.14 · 31 décembre 2026
+
+- Les listes de commandes, les réservations et les alertes stock peuvent fournir les soldes et les unités utiles à la consultation mobile. Les positions incompatibles et les données incomplètes restent identifiables.
+- Le retour d’une barre permet de rechercher un casier et de générer un PDF contrôlé de l’étiquette. Les demandes d’impression Brother du conditionnement et les accusés de la passerelle Windows sont enregistrés séparément. Appliquer le patch `20261230_packaging_brother_receipts.sql` avant la nouvelle API.
+- Les contrôles de concurrence couvrent les prix de commande, l’attribution d’une offre matière, les propositions de réapprovisionnement, la gestion des emplacements, les référentiels et les éditions de tâches. Une valeur périmée impose une nouvelle lecture.
+- Les déclarations kilométriques avec identifiant de reprise évitent une double création. Le véhicule peut être complété lors de l’envoi au responsable. La clôture d’une période et les décisions sur les trajets sont coordonnées en transaction.
+- La liste des tâches accepte les filtres des compteurs. Les lectures de projet indiquent le droit de modification. Les changements de parent et les dépendances bloquantes sont vérifiés dans la transaction.
+- Les nouvelles éditions d’OF utilisent le modèle 1.10. La réédition des anciens modèles garde leur présentation d’origine. Un signalement d’erreur peut conserver la référence de requête dans un champ dédié.
+
 ## 3.0.11 · 29 décembre 2026
 
 - Traçabilité retrouve les OF terminés par numéro court et signale les recherches partielles. Les entrées de stock restent consultables avec les anciennes références de mouvement UUID.

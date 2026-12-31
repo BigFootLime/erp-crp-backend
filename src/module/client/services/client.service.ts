@@ -197,7 +197,7 @@ export async function listClients(q = "", limit = 25): Promise<ClientRow[]> {
         ARRAY_AGG(DISTINCT
           CASE
             WHEN mr.payment_code IS NOT NULL THEN
-              mr.payment_code || CASE WHEN mr.type IS NOT NULL THEN ' — ' || mr.type ELSE '' END
+              mr.payment_code || CASE WHEN mr.type IS NOT NULL THEN ' · ' || mr.type ELSE '' END
             ELSE NULL
           END
         ),
@@ -304,7 +304,7 @@ export async function listClientContacts(
   return rows.map((r) => ({
     ...r,
     phone_personal: options.includePersonalPhone ? r.phone_personal : null,
-    label: `${r.first_name} ${r.last_name} — ${r.email}`,
+    label: `${r.first_name} ${r.last_name} · ${r.email}`,
   }));
 }
 

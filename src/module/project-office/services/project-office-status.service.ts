@@ -56,7 +56,7 @@ type StatusReport = Awaited<ReturnType<typeof buildStatusReport>>;
 
 export function statusReportToMarkdown(r: StatusReport): string {
   const l: string[] = [];
-  l.push(`# Rapport de statut — ${r.project.name} (${r.project.code})`);
+  l.push(`# Rapport de statut · ${r.project.name} (${r.project.code})`);
   l.push("");
   l.push(`Généré le ${r.generated_at.slice(0, 16).replace("T", " ")} · Statut projet : ${r.project.status} · Santé : ${r.health}`);
   l.push("");
@@ -75,28 +75,28 @@ export function statusReportToMarkdown(r: StatusReport): string {
   if (r.late_work_packages.length) {
     l.push(`## Tâches en retard`);
     l.push("");
-    for (const w of r.late_work_packages) l.push(`- **${w.code}** ${w.title} — échéance ${w.due_date}, statut ${WP_STATUS_LABELS[w.status] ?? w.status}`);
+    for (const w of r.late_work_packages) l.push(`- **${w.code}** ${w.title} · Échéance ${w.due_date}, statut ${WP_STATUS_LABELS[w.status] ?? w.status}`);
     l.push("");
   }
   l.push(`## Jalons`);
   l.push("");
   if (!r.milestones.length) l.push(`_Aucun jalon._`);
-  for (const m of r.milestones) l.push(`- ${m.name} — ${m.due_date ?? "sans date"} (${m.status})`);
+  for (const m of r.milestones) l.push(`- ${m.name} · ${m.due_date ?? "sans date"} (${m.status})`);
   l.push("");
   l.push(`## Risques ouverts`);
   l.push("");
   if (!r.risks_open.length) l.push(`_Aucun risque ouvert._`);
-  for (const k of r.risks_open) l.push(`- **${k.title}** — sévérité ${k.severity} (P${k.probability}×I${k.impact})${k.mitigation ? ` — mitigation : ${k.mitigation}` : ""}`);
+  for (const k of r.risks_open) l.push(`- **${k.title}** · Sévérité ${k.severity} (P${k.probability}×I${k.impact})${k.mitigation ? ` · Mesure prévue : ${k.mitigation}` : ""}`);
   l.push("");
   l.push(`## Actions correctives ouvertes`);
   l.push("");
   if (!r.actions_open.length) l.push(`_Aucune action ouverte._`);
-  for (const a of r.actions_open) l.push(`- **${a.title}** (${a.source_type}) — ${a.status}${a.due_date ? `, échéance ${a.due_date}` : ""}`);
+  for (const a of r.actions_open) l.push(`- **${a.title}** (${a.source_type}) · ${a.status}${a.due_date ? `, échéance ${a.due_date}` : ""}`);
   l.push("");
   l.push(`## Activité récente`);
   l.push("");
   for (const act of r.recent_activity.slice(0, 10)) {
-    l.push(`- ${act.created_at.slice(0, 16).replace("T", " ")} — ${act.actor_username ?? `user#${act.actor_id}`} · ${act.entity_type}/${act.action}`);
+    l.push(`- ${act.created_at.slice(0, 16).replace("T", " ")} · ${act.actor_username ?? `user#${act.actor_id}`} · ${act.entity_type}/${act.action}`);
   }
   l.push("");
   return l.join("\n");
@@ -197,10 +197,10 @@ export function statusReportToPdf(r: StatusReport): Promise<Buffer> {
       for (const line of lines) doc.text(`• ${line}`);
       doc.moveDown();
     };
-    section("Tâches en retard", r.late_work_packages.map((w) => `${w.code} ${w.title} — échéance ${w.due_date}`), "Aucune.");
-    section("Jalons", r.milestones.map((m) => `${m.name} — ${m.due_date ?? "sans date"} (${m.status})`), "Aucun jalon.");
-    section("Risques ouverts", r.risks_open.map((k) => `${k.title} — sévérité ${k.severity} (P${k.probability}×I${k.impact})`), "Aucun.");
-    section("Actions ouvertes", r.actions_open.map((a) => `${a.title} (${a.source_type}) — ${a.status}`), "Aucune.");
+    section("Tâches en retard", r.late_work_packages.map((w) => `${w.code} ${w.title} · Échéance ${w.due_date}`), "Aucune.");
+    section("Jalons", r.milestones.map((m) => `${m.name} · ${m.due_date ?? "sans date"} (${m.status})`), "Aucun jalon.");
+    section("Risques ouverts", r.risks_open.map((k) => `${k.title} · Sévérité ${k.severity} (P${k.probability}×I${k.impact})`), "Aucun.");
+    section("Actions ouvertes", r.actions_open.map((a) => `${a.title} (${a.source_type}) · ${a.status}`), "Aucune.");
 
   });
 }

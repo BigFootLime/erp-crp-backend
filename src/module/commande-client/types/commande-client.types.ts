@@ -2,6 +2,7 @@ import type { TechnicalDraftDTO } from "../../devis/types/technical-draft.types"
 
 export type ClientLite = {
   client_id: string;
+  client_code?: string | null;
   company_name: string;
   email: string | null;
   phone: string | null;
@@ -73,6 +74,10 @@ export type CommandeListItem = Pick<
   arc_date_envoi?: string | null;
   dates_besoin?: string[];
   dates_livraison?: string[];
+  delivery_progress?: {
+    next_due_date: string | null;
+    remaining: { unit: string; quantity: string }[];
+  } | null;
   client?: ClientLite | null;
 };
 
@@ -217,6 +222,7 @@ export type CommandeLigneInput = {
   unite?: string | null;
   prix_unitaire_ht: number;
   reference_price_decision?: "KEEP" | "SET" | "OVERWRITE";
+  expected_reference_price?: number;
   reference_price_quote_line_id?: number | null;
   remise_ligne?: number | null;
   taux_tva?: number | null;

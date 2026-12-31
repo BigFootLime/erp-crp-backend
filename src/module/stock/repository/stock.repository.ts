@@ -121,6 +121,7 @@ export {
   repoReactivateArticle,
 } from "./stock-article-lifecycle.repository";
 export type { CreatedArticleSummary } from "./stock-article-lifecycle.repository";
+export { repoListStockAlerts } from "./stock-alerts.repository";
 export { repoListConsolidatedInventory, repoListBalances, repoGetStockAnalytics, repoListMovements } from "./stock-reporting.repository";
 
 type MovementRow = StockMovementDetail["movement"];

@@ -24,7 +24,8 @@ export const PO_WORK_LOG_ACTIONS = ["BRANCH_CREATED", "CODE_CHANGE", "BUG_FOUND"
 export const PO_ERROR_SEVERITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"] as const;
 export const PO_ERROR_STATUSES = ["OPEN", "FIXED", "WONT_FIX", "DUPLICATE"] as const;
 
-const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date attendue au format YYYY-MM-DD");
+const isoDate = z.string().date("Date invalide. Vérifiez le jour, le mois et l’année.")
+  .refine(day => !day.startsWith("0000-"), "L’année doit être positive.");
 const trimmed = (max: number) => z.string().trim().min(1).max(max);
 // URLs de preuves/liens : http(s) uniquement (pas de javascript:, file:, etc.).
 const httpUrl = z.string().trim().url().max(2048).refine((u) => /^https?:\/\//i.test(u), "URL http(s) requise");
@@ -58,6 +59,8 @@ export const paginationQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });
+
+export const evidenceListQuerySchema = paginationQuerySchema.extend({ work_package_id: z.string().guid().optional() });
 
 export const evidenceFilesQuerySchema = paginationQuerySchema.extend({
   category: z.enum(["DOCUMENT", "VSM"]).optional(),
@@ -127,6 +130,7 @@ export const createWorkPackageSchema = z.object({
 export type CreateWorkPackageDTO = z.infer<typeof createWorkPackageSchema>;
 
 export const patchWorkPackageSchema = z.object({
+  expected_updated_at: z.string().trim().min(1).max(64).optional(),
   parent_id: z.string().guid().nullish(),
   title: trimmed(300).optional(),
   description: z.string().trim().max(20_000).nullish(),
@@ -139,10 +143,11 @@ export const patchWorkPackageSchema = z.object({
   progress_percent: z.number().int().min(0).max(100).optional(),
   estimated_hours: z.number().min(0).max(100_000).nullish(),
   spent_hours: z.number().min(0).max(100_000).nullish(),
-}).strict();
+}).strict().refine(value => Object.keys(value).some(key => key !== "expected_updated_at"), "Indiquez une modification.");
 export type PatchWorkPackageDTO = z.infer<typeof patchWorkPackageSchema>;
 
 export const listWorkPackagesQuerySchema = paginationQuerySchema.extend({
+  focus: z.enum(["open", "late"]).optional(),
   project_id: z.string().guid(),
   q: z.string().trim().max(200).optional(),
   status: z.enum(PO_WP_STATUSES).optional(),
@@ -316,6 +321,10 @@ export const listWorkLogsQuerySchema = paginationQuerySchema.extend({
   action_type: z.enum(PO_WORK_LOG_ACTIONS).optional(),
 }).strict();
 
+export const listErrorRecordsQuerySchema = z.object({
+  with_permissions: z.literal("1").optional(),
+}).strict();
+
 export const createErrorRecordSchema = z.object({
   work_package_id: z.string().guid().nullish(),
   title: trimmed(300),
@@ -326,6 +335,7 @@ export const createErrorRecordSchema = z.object({
 }).strict();
 
 export const patchErrorRecordSchema = z.object({
+  expected_status: z.literal("OPEN").optional(),
   title: trimmed(300).optional(),
   error_message: z.string().trim().max(20_000).nullish(),
   context: z.string().trim().max(20_000).nullish(),

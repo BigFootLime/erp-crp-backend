@@ -91,7 +91,7 @@ export function drawEditorialDocumentHeader(
 }
 
 function runningHeadText(header: CerpDocumentHeader): string {
-  return header.code && header.code.trim() !== header.name.trim() ? `${header.name} — ${header.code}` : header.name
+  return header.code && header.code.trim() !== header.name.trim() ? [header.name, header.code].join(header.legacyTypography ? " — " : " · ") : header.name
 }
 
 /** Longer references enlarge the repeat header reserve rather than overlap the first operation. */

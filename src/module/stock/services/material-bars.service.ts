@@ -3,4 +3,5 @@ export { readMaterialBarInventory, confirmMaterialBarInventory } from '../reposi
 export { readBarIsolation } from '../repository/bar-isolation-read.repository';
 export { postBarHold } from '../repository/bar-hold.repository';
 export { postBarIsolation } from '../repository/bar-isolation.repository';
-export { findReturnBar, postBarReturn } from '../repository/material-bar-return.repository';
+export { returnedBarPdf } from './returned-bar-pdf.service';
+export { findReturnBar, findReturnLocation, postBarReturn } from '../repository/material-bar-return.repository';

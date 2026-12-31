@@ -105,7 +105,12 @@ describe("SOL-33 numerical and dependency validation", () => {
       record_key: "00000000-0000-4000-8000-000000000001",
       value: { lead_time_days: 10 },
     };
-    expect(createReferenceChangeSetSchema.safeParse({ ...base, idempotency_key: "sol33-test-1", changes: [same, same] }).success).toBe(false);
+    const input = { ...base, idempotency_key: "sol33-test-1", changes: [same] };
+    expect(createReferenceChangeSetSchema.safeParse(input).success).toBe(true);
+    expect(createReferenceChangeSetSchema.safeParse({ ...input, expected_snapshot_sha256: "a".repeat(64) }).success).toBe(true);
+    expect(createReferenceChangeSetSchema.safeParse({ ...input, expected_snapshot_sha256: "invalid" }).success).toBe(false);
+    expect(createReferenceChangeSetSchema.safeParse({ ...input, effective_from: "2027-02-29" }).success).toBe(false);
+    expect(createReferenceChangeSetSchema.safeParse({ ...input, changes: [same, same] }).success).toBe(false);
     expect(referencePreviewSchema.safeParse({ ...base, changes: [{
       dataset_code: "PRODUCTION_CALENDARS", record_key: "CAL-TEST",
       value: { code: "CAL-TEST", label: "Atelier", timezone: "Europe/Paris", working_days: [1, 1], day_start: "17:00", day_end: "08:00", active: true },

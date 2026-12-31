@@ -146,22 +146,25 @@ export async function repoGetClosurePreflight(
   const dayScope = `($1::uuid IS NULL OR d.employee_id=$1::uuid)`;
   const weekScope = `($1::uuid IS NULL OR w.employee_id=$1::uuid)`;
   const eventScope = `($1::uuid IS NULL OR e.employee_id=$1::uuid)`;
-  const [days, weeks, anomalies, adjustments, km, absences] = await Promise.all([
-    q.query(`SELECT COUNT(*)::int AS count FROM public.hr_timesheet_days WHERE ${scope} AND date BETWEEN $2::date AND $3::date AND validation_status NOT IN ('VALIDATED','EXPORTED')`, params),
-    q.query(`SELECT COUNT(*)::int AS count FROM public.hr_timesheet_weeks WHERE ${scope} AND week_start <= $3::date AND week_end >= $2::date AND validation_status NOT IN ('VALIDATED','EXPORTED')`, params),
-    q.query(`SELECT COUNT(*)::int AS count FROM public.hr_time_anomalies WHERE ${scope} AND date BETWEEN $2::date AND $3::date AND resolved_at IS NULL`, params),
-    q.query(`SELECT COUNT(*)::int AS count FROM public.hr_time_adjustments a WHERE a.status='REQUESTED' AND EXISTS (
+  // One snapshot for all six blockers on the transaction connection.
+  const { rows } = await q.query(`SELECT
+    (SELECT COUNT(*)::int FROM public.hr_timesheet_days WHERE ${scope} AND date BETWEEN $2::date AND $3::date AND validation_status NOT IN ('VALIDATED','EXPORTED')) AS unvalidated_days,
+    (SELECT COUNT(*)::int FROM public.hr_timesheet_weeks WHERE ${scope} AND week_start <= $3::date AND week_end >= $2::date AND validation_status NOT IN ('VALIDATED','EXPORTED')) AS unvalidated_weeks,
+    (SELECT COUNT(*)::int FROM public.hr_time_anomalies WHERE ${scope} AND date BETWEEN $2::date AND $3::date AND resolved_at IS NULL) AS unresolved_anomalies,
+    (SELECT COUNT(*)::int FROM public.hr_time_adjustments a WHERE a.status='REQUESTED' AND EXISTS (
       SELECT 1 FROM public.hr_timesheet_days d WHERE a.target_type='DAY' AND d.id=a.target_id AND ${dayScope} AND d.date BETWEEN $2::date AND $3::date
       UNION ALL SELECT 1 FROM public.hr_timesheet_weeks w WHERE a.target_type='WEEK' AND w.id=a.target_id AND ${weekScope} AND w.week_start <= $3::date AND w.week_end >= $2::date
       UNION ALL SELECT 1 FROM public.hr_time_events e WHERE a.target_type='EVENT' AND e.id=a.target_id AND ${eventScope} AND (e.event_time AT TIME ZONE 'Europe/Paris')::date BETWEEN $2::date AND $3::date
-    )`, params),
-    q.query(`SELECT COUNT(*)::int AS count FROM public.hr_kilometer_entries WHERE ${scope} AND date BETWEEN $2::date AND $3::date AND status IN ('DRAFT','SUBMITTED')`, params),
-    q.query(`SELECT COUNT(*)::int AS count FROM public.hr_absence_records WHERE ${scope} AND absence_date BETWEEN $2::date AND $3::date AND status='REQUESTED'`, params),
-  ]);
+    )) AS pending_adjustments,
+    (SELECT COUNT(*)::int FROM public.hr_kilometer_entries WHERE ${scope} AND date BETWEEN $2::date AND $3::date AND status IN ('DRAFT','SUBMITTED')) AS pending_kilometers,
+    (SELECT COUNT(*)::int FROM public.hr_absence_records WHERE ${scope} AND absence_date BETWEEN $2::date AND $3::date AND status='REQUESTED') AS pending_absences`, params);
   return {
-    unvalidated_days: Number(days.rows[0]?.count ?? 0), unvalidated_weeks: Number(weeks.rows[0]?.count ?? 0),
-    unresolved_anomalies: Number(anomalies.rows[0]?.count ?? 0), pending_adjustments: Number(adjustments.rows[0]?.count ?? 0),
-    pending_kilometers: Number(km.rows[0]?.count ?? 0), pending_absences: Number(absences.rows[0]?.count ?? 0),
+    unvalidated_days: Number(rows[0].unvalidated_days),
+    unvalidated_weeks: Number(rows[0].unvalidated_weeks),
+    unresolved_anomalies: Number(rows[0].unresolved_anomalies),
+    pending_adjustments: Number(rows[0].pending_adjustments),
+    pending_kilometers: Number(rows[0].pending_kilometers),
+    pending_absences: Number(rows[0].pending_absences),
   };
 }
 

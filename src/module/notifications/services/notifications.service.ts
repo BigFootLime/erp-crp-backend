@@ -232,7 +232,11 @@ export async function svcSendErrorReport(report: ErrorReport, audit: AccessAudit
     const title = (plan ? "Plan demandé" : "Erreur signalée") + " · " + report.module;
     const where = [report.screen, report.tab, report.ofNumber, report.phase == null ? null : "Phase " + report.phase].filter(Boolean).join(" · ");
     const name = cleanReportText(reporter.username);
-    const message = [where, report.message, [name && !name.includes("[") ? name : "Compte " + author, report.build].filter(Boolean).join(" · ")].join("\n");
+    const message = [
+      where, report.message,
+      ...(report.requestId ? ["Référence CERP " + report.requestId] : []),
+      [name && !name.includes("[") ? name : "Compte " + author, report.build].filter(Boolean).join(" · "),
+    ].join("\n");
     const result = await repoCreateAppNotifications({
       tx, user_ids:admins, kind:REPORT_KIND, title, message, severity:"warning", dedupe_key:key,
       entity_type:"ERP_REPORTER", entity_id:author,

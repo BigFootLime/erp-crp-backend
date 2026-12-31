@@ -3,7 +3,7 @@ import pool from "../../../config/database";
 import { withRealtimeOutboxTransaction } from "../../../shared/realtime/realtime-outbox-transaction";
 import { HttpError } from "../../../utils/httpError";
 import { MATERIAL_BAR_REUSABLE_MIN_MM } from "../domain/material-bars";
-import type { BarReturnCommand } from "../validators/material-bars.validators";
+import type { BarReturnCommand, BarReturnPlaceQuery, BarReturnSnapshot } from "../validators/material-bars.validators";
 import { identifyCutRemainderTx } from "./material-bar-remainder.repository";
 import { lockMaterialBarReceiptLotTx } from "./material-bar-receipt.repository";
 import { lockMaterialBarInventoryTx, readMaterialBarInventoryTx } from "./material-bar-inventory.repository";
@@ -55,6 +55,33 @@ async function lookup(tx: Pick<PoolClient, "query">, code: string) {
   if (rows[0].lengthMm < MATERIAL_BAR_REUSABLE_MIN_MM) throw new HttpError(409, "BAR_NOT_AVAILABLE",
     `Retour impossible en dessous de ${MATERIAL_BAR_REUSABLE_MIN_MM} mm. Vérifiez le solde de la barre et le traitement des chutes avec le magasin.`);
   return rows[0];
+}
+
+export async function readReturnSnapshot(input: BarReturnSnapshot, tx: Pick<PoolClient, "query"> = pool) {
+  const bar = await lookup(tx, input.code);
+  if (bar.barId !== input.barId || bar.batchId !== input.batchId || bar.expectedVersion !== input.expectedVersion)
+    throw new HttpError(409, "BAR_CHANGED", "La barre a changé. Relisez son emplacement et sa longueur.");
+  return bar;
+}
+
+/** One compatible destination or no selection. A QR additionally pins its location identifier. */
+export async function findReturnLocation(input: BarReturnPlaceQuery) {
+  const bar = await readReturnSnapshot(input);
+  const { rows } = await pool.query<{ id:number; code:string; magasinId:string; magasinCode:string }>(
+    `SELECT e.id::int AS id, e.code, m.id::text AS "magasinId", m.code AS "magasinCode"
+       FROM public.emplacements e JOIN public.magasins m ON m.id=e.magasin_id
+      WHERE (upper(e.code)=upper($1) OR ($2::bigint IS NULL AND 'LOC-'||upper(e.code)=upper($1)))
+        AND ($2::bigint IS NULL OR e.id=$2::bigint)
+        AND e.location_type='STORAGE' AND NOT e.is_scrap AND e.is_active AND e.allow_inbound
+        AND m.is_active AND m.stock_scope=$3
+      LIMIT 2`, [input.locationCode, input.locationId ?? null, bar.scope]);
+  if (rows.length > 1)
+    throw new HttpError(409, "BAR_LOCATION_AMBIGUOUS", "Plusieurs magasins ont ce code. Scannez le QR du casier ou choisissez le magasin.");
+  const match = rows[0];
+  if (!match) throw new HttpError(422, "BAR_LOCATION_UNAVAILABLE", "Casier inconnu ou indisponible pour cette barre. Choisissez un emplacement de stockage actif.");
+  if (match.id === bar.sourceId)
+    throw new HttpError(422, "BAR_LOCATION_UNCHANGED", "La barre est déjà à cet emplacement. Choisissez un autre casier.");
+  return match;
 }
 
 export async function findReturnBar(code: string) {

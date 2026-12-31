@@ -56,10 +56,10 @@ export function assertSelectableSupplierOffer(snapshot:ConsultationSnapshot,resp
   return comparison;
 }
 export function supplierConsultationRequest(snapshot:ConsultationSnapshot,supplierName:string,notes:string){
-  return [`Objet : Consultation matière — ${snapshot.code}`,`Bonjour ${supplierName},`,
+  return [`Consultation matière · ${snapshot.code}`,`Bonjour ${supplierName},`,
     'Merci de nous transmettre votre offre avec prix, quantité, unité, date de livraison, durée de validité et conformité aux exigences ci-dessous.',
     ...snapshot.lines.flatMap((l,i)=>[
-      `${i+1}. ${l.article_code?`${l.article_code} — `:''}${l.designation} : ${l.quantity} ${l.unit}${l.need_date?`, nécessaire le ${l.need_date}`:''}`,
+      `${i+1}. ${l.article_code?`${l.article_code} · `:''}${l.designation} : ${l.quantity} ${l.unit}${l.need_date?`, nécessaire le ${l.need_date}`:''}`,
       ...l.requirements.map(r=>`Exigence${r.obligatoire?' obligatoire':''} : ${r.valeur||r.type}`),
       ...l.documents.map(d=>`Document attendu : ${d}`),
       ...(snapshot.technical_sources??[]).filter(s=>s.line_id===l.id).flatMap(s=>[

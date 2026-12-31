@@ -145,7 +145,7 @@ async function insertAudit(
  */
 export class DocumentPolicyInfrastructureMissing extends Error {
   constructor(public readonly relation: string) {
-    super(`#227: relation ${relation} absente — patch 20260729_piece_technique_document_policy_227.sql non appliqué`);
+    super(`#227: relation ${relation} absente. Appliquez 20260729_piece_technique_document_policy_227.sql.`);
     this.name = "DocumentPolicyInfrastructureMissing";
   }
 }

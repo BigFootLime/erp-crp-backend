@@ -286,7 +286,7 @@ export function portalDocumentState(row: repo.PortalDocumentRow, now = Date.now(
 
 function sourceMeta(freshnessAt: string | null) {
   return {
-    source: "CERP PostgreSQL — projection portail dédiée",
+    source: "CERP PostgreSQL · Données du portail",
     freshness_at: freshnessAt,
     reliability: "SYSTEM_OF_RECORD" as const,
   };

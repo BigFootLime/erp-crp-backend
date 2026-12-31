@@ -225,6 +225,23 @@ export async function printLabel(params: { labelId: string; body: PrintIdentific
   return printResponse(label, stored.body, stored.event_type, stored.idempotent_replay);
 }
 
+export async function assertPackagePrinterAccess(actor: IdentificationActor) {
+  assertActor(actor);
+  await assertCanManage(actor, "STOCK_LOT");
+}
+
+/** PDF exports are audited separately. They do not consume a print or reprint event. */
+export async function authorizeBarPdf(actor: IdentificationActor, labelId: string, barId: string) {
+  assertActor(actor);
+  await assertCanManage(actor, "STOCK_MATERIAL_BAR");
+  const label = await repoFindLabelById(labelId);
+  if (!label || label.entity_type !== "STOCK_MATERIAL_BAR" || label.entity_id !== barId)
+    throw new HttpError(404, "IDENTIFICATION_LABEL_NOT_FOUND", "Vérifiez l’étiquette de la barre.");
+  if (label.status !== "ACTIVE")
+    throw new HttpError(410, "IDENTIFICATION_LABEL_INVALIDATED", "Étiquette remplacée. Relisez la barre dans le stock.");
+  return presentLabel(label);
+}
+
 export async function invalidateLabel(params: { labelId: string; reason: string; actor: IdentificationActor; idempotencyKey?: string }) {
   assertActor(params.actor);
   const initial = await repoFindLabelById(params.labelId);

@@ -451,7 +451,7 @@ export async function buildClientProfileSnapshot(tx: DbQueryer, clientId: string
   const sourceRevision = `${clientSourceRevision}:${entityImageVersionId ?? "no-image"}`;
 
   const paymentLabel = paymentModes.rows
-    .map((mode: Record<string, unknown>) => [text(mode.code), text(mode.type)].filter(Boolean).join(" — "))
+    .map((mode: Record<string, unknown>) => [text(mode.code), text(mode.type)].filter(Boolean).join(" · "))
     .filter(Boolean)
     .join(", ") || null;
   const credit = text(row.encours_max);
@@ -1211,7 +1211,7 @@ export async function repoCreateClientContact(
     });
 
     await db.query("COMMIT");
-    return { ...row, label: `${row.first_name} ${row.last_name} — ${row.email}` };
+    return { ...row, label: `${row.first_name} ${row.last_name} · ${row.email}` };
   } catch (err) {
     await db.query("ROLLBACK");
     const { code, constraint } = getPgErrorInfo(err);
@@ -1253,7 +1253,7 @@ async function findClientContactIdempotentReplay(
   );
   const row = replay.rows[0] as Omit<ClientContactRow, "label"> | undefined;
   return row
-    ? { ...row, label: `${row.first_name} ${row.last_name} — ${row.email}` }
+    ? { ...row, label: `${row.first_name} ${row.last_name} · ${row.email}` }
     : null;
 }
 

@@ -42,6 +42,15 @@ export function canWriteStockArticles(user: { role?: string | null; primary_role
     || effectiveRoleHasAny(user.role, ARTICLE_WRITE_ROLES);
 }
 
+/** Same roles as the ARCHIVE_OLD branch of the reconfiguration command. */
+export function canArchiveStockArticles(user: Parameters<typeof canWriteStockArticles>[0]): boolean {
+  if (!user) return false;
+  const primary = user.primary_role ?? user.role;
+  return hasGrantedAccountModuleAccess()
+    || hasAnyAssignedRole(primary, normalizeAssignedRoles(primary, user.roles), ARTICLE_ARCHIVE_ROLES)
+    || effectiveRoleHasAny(user.role, ARTICLE_ARCHIVE_ROLES);
+}
+
 export const ARTICLE_COST_ROLES = [
   "Directeur",
   "Administrateur Systeme et Reseau",

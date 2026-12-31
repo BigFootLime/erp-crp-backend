@@ -640,7 +640,7 @@ async function buildOverview(query: StockIntelligenceOverviewQueryDTO, includeCo
       abc: {
         classification: includeCosts ? abcValue?.classification ?? null : null,
         cumulative_pct: includeCosts ? abcValue?.cumulative_pct ?? null : null,
-        definition: `Valeur enregistrée des sorties sur ${policy.abc_lookback_days} jours, triée décroissante; A jusqu'à ${policy.abc_a_cumulative_pct} %, B jusqu'à ${policy.abc_b_cumulative_pct} %, C au-delà. Valorisation CUMP non disponible.`,
+        definition: `Sorties sur ${policy.abc_lookback_days} jours, par valeur décroissante. A jusqu’à ${policy.abc_a_cumulative_pct} % cumulés, B jusqu’à ${policy.abc_b_cumulative_pct} %, C au-delà. CUMP indisponible.`,
         unit: "classe",
         period: { from: subtractDays(asOf, policy.abc_lookback_days), to: asOf, as_of: asOf },
         source: ["stock_movements", "stock_movement_lines"],

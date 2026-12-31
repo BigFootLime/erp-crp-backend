@@ -39,14 +39,14 @@ function buildPasswordResetEmail(params: {
   const safeUsername = escapeHtml(params.username);
   const safeUrl = escapeHtml(params.resetUrl);
 
-  const subject = "Réinitialisation de mot de passe — CERP";
+  const subject = "Réinitialisez votre mot de passe CERP";
 
   const text =
     `Bonjour ${params.username},\n\n` +
     `Une demande de réinitialisation de mot de passe a été effectuée pour votre compte CERP.\n\n` +
     `Lien (valide ${params.expiresMinutes} minutes) :\n${params.resetUrl}\n\n` +
     `Si vous n'êtes pas à l'origine de cette demande, vous pouvez ignorer cet email.\n\n` +
-    `— CERP`;
+    `CERP`;
 
   // ✅ No logo here
   const html = `

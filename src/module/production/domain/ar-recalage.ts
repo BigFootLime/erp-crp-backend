@@ -242,7 +242,7 @@ export function describeArRecalage(dossier: ArRecalageDossier): string {
     dossier.previousDate && dossier.newDate
       ? ` : ${formatDateFr(dossier.previousDate)} -> ${formatDateFr(dossier.newDate)}`
       : "";
-  return `AR à recaler — ${client}${commande}${affaire}${dates} (${AR_RECALAGE_MOTIF_LABELS[dossier.motif]}).`;
+  return `AR à recaler · ${client}${commande}${affaire}${dates} (${AR_RECALAGE_MOTIF_LABELS[dossier.motif]}).`;
 }
 
 function formatDateFr(iso: string): string {

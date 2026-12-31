@@ -254,6 +254,8 @@ export function monogramFromName(name: string | null | undefined): string {
 }
 
 export type CerpDocumentHeader = {
+  /** Replay the exact separators of a previously issued template when recovering its PDF. */
+  legacyTypography?: boolean
   deliveryHeading?: boolean
   /** Explicit renderer opt-in; never restyles an already-issued historical PDF. */
   appearance?: "clients-v3" | PdfCharter | "legacy-v1"
@@ -405,7 +407,7 @@ export class CerpDocumentContext {
     return Math.max(this.fieldOffset, this.doc.heightOfString(toPdfSafeText(label.toUpperCase()), { width, characterSpacing: 0.75 }) + 4)
   }
 
-  constructor(doc: PDFKit.PDFDocument, startY: number, reserve: number = MARGIN_BOTTOM, designVersion: CerpDocumentDesign = "classic-v1", private readonly pageTop = MARGIN_TOP, readonly colors: DocumentColors = CERP_DOC_COLORS, readonly moduleTint: string | null = null) {
+  constructor(doc: PDFKit.PDFDocument, startY: number, reserve: number = MARGIN_BOTTOM, designVersion: CerpDocumentDesign = "classic-v1", private readonly pageTop = MARGIN_TOP, readonly colors: DocumentColors = CERP_DOC_COLORS, readonly moduleTint: string | null = null, private readonly emptyLabel = "-") {
     this.doc = doc
     this.cursor = startY
     this.reserve = reserve
@@ -744,7 +746,7 @@ export class CerpDocumentContext {
         const bold = column.key === metaColumn
         const width = widthOf(column)
         this.doc.font(documentFont(this.doc, bold)).fontSize(this.design.body)
-        const lines = wrapTextLines(this.doc, toPdfSafeText(row.cells[column.key] || "—"), width)
+        const lines = wrapTextLines(this.doc, toPdfSafeText(row.cells[column.key] || this.emptyLabel), width)
           .map(text => ({ text, bold, meta: false }))
         if (row.meta && bold) {
           this.doc.font(documentFont(this.doc)).fontSize(this.design.tableMeta)
@@ -816,7 +818,7 @@ export class CerpDocumentContext {
           .font(documentFont(this.doc, isMeta))
           .fontSize(this.design.body)
           .fillColor(row.cells[column.key]?.trim() ? this.colors.ink : this.colors.steel)
-        this.doc.text(toPdfSafeText(row.cells[column.key] ?? "—"), xOf(index), top, {
+        this.doc.text(toPdfSafeText(row.cells[column.key] ?? this.emptyLabel), xOf(index), top, {
           width: widthOf(column),
           align: column.align ?? "left",
         })
@@ -1094,7 +1096,7 @@ function drawRunningHead(doc: PDFKit.PDFDocument, header: CerpDocumentHeader): v
     drawEditorialRunningHead(doc, header, { marginX: MARGIN_X, marginTop: MARGIN_TOP, width: CONTENT_WIDTH, colors }, toPdfSafeText)
     return
   }
-  const headline = header.code ? `${header.name} — ${header.code}` : header.name
+  const headline = header.code ? [header.name, header.code].join(header.legacyTypography ? " — " : " · ") : header.name
 
   doc.font(documentFont(doc, true)).fontSize(7).fillColor(CERP_DOC_COLORS.brand)
   doc.text(toPdfSafeText(header.documentType.toUpperCase()), MARGIN_X, 13, { lineBreak: false, characterSpacing: 1.5 })
@@ -1283,7 +1285,7 @@ export async function renderCerpDocument(
     : drawIdentity(doc, header, drawMasthead(doc, header))
 
   const pageTop = header.designVersion === "editorial-v2" || (header.designVersion === "workshop-v3" || header.designVersion === "workshop-v4" || header.designVersion === "structured-v5") ? editorialPageTop(doc, header, CONTENT_WIDTH, toPdfSafeText) : MARGIN_TOP
-  render(new CerpDocumentContext(doc, afterIdentity, geometry.reserve, header.designVersion, pageTop, colors, moduleTint))
+  render(new CerpDocumentContext(doc, afterIdentity, geometry.reserve, header.designVersion, pageTop, colors, moduleTint, header.legacyTypography ? "—" : "-"))
 
   const watermark = header.watermark && header.watermark.trim() ? header.watermark.trim() : null
 

@@ -1583,7 +1583,7 @@ export async function repoShipLivraison(
             allocation.unite,
             allocation.magasin_id,
             allocation.emplacement_id,
-            `BL ${snapshot.header.numero} — allocation ${allocation.id}`,
+            `BL ${snapshot.header.numero} · Allocation ${allocation.id}`,
             userId,
           ]
         )

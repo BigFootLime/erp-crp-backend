@@ -397,7 +397,7 @@ describe("#164 création d'un article de traitement depuis Stock", () => {
     expect(preview.status).toBe(200);
     expect(preview.body.spec_fingerprint).toMatch(/^[0-9a-f]{64}$/);
     expect(preview.body.generated_designation).toBe(
-      "PS/ANO-PL-4521-C — Anodisation noire RAL 9005 20 µm cl. AA20"
+      "PS/ANO-PL-4521-C · Anodisation noire RAL 9005 20 µm cl. AA20"
     );
     expect(String(preview.body.generated_comment)).toContain("Norme / spécification : ISO 7599");
     expect(mocks.poolConnect).not.toHaveBeenCalled();
@@ -505,7 +505,7 @@ describe("#210 aperçu", () => {
     expect(status).toBe(200);
     expect(body.spec_fingerprint).toMatch(/^[0-9a-f]{64}$/);
     expect(body.preview_hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(body.generated_designation).toBe("PS/ANO-PL-4521-C — Anodisation noire RAL 9005 20 µm cl. AA20");
+    expect(body.generated_designation).toBe("PS/ANO-PL-4521-C · Anodisation noire RAL 9005 20 µm cl. AA20");
     expect(String(body.generated_comment)).toContain("Norme / spécification : ISO 7599");
     expect(String(body.generated_comment)).not.toMatch(/null|undefined/i);
   });
@@ -529,7 +529,7 @@ describe("#210 aperçu", () => {
     const spec = res.body.spec_canonical as Record<string, unknown>;
     expect(spec.teinte_ral).toBeNull();
     expect(spec.couleur).toBeNull();
-    expect(res.body.generated_designation).toBe("PS/ANO-PL-4521-C — Anodisation noire 20 µm cl. AA20");
+    expect(res.body.generated_designation).toBe("PS/ANO-PL-4521-C · Anodisation noire 20 µm cl. AA20");
   });
 
   it("annonce la classification CAT sans jamais inventer le code article", async () => {

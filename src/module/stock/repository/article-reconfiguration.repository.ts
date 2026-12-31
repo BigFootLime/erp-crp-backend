@@ -26,6 +26,29 @@ const REFERENCES = `
     JOIN public.piece_technique_versions v ON v.id = g.piece_technique_version_id
    WHERE f.article_id = $1::uuid`;
 
+/** Counts use the exact article references read by replaceTechnicalArticleTx.
+ * The preview never locks a version, returns names or allocates an article. */
+export async function repoArticleReconfigurationImpact(sourceId: string) {
+  const result = await db.query<{
+    row_version: number; is_active: boolean; affected_pieces: number; new_drafts: number;
+    editable_versions: number; has_references: boolean;
+  }>(`
+    WITH refs AS (${REFERENCES}), impact AS (
+      SELECT COUNT(DISTINCT r.piece_technique_id) FILTER (
+          WHERE r.version_id IS NULL OR v.statut <> 'OBSOLETE')::int AS affected_pieces,
+        COUNT(DISTINCT v.id) FILTER (WHERE v.statut = 'APPLICABLE')::int AS new_drafts,
+        COUNT(DISTINCT v.id) FILTER (WHERE v.statut NOT IN ('APPLICABLE','OBSOLETE'))::int AS editable_versions,
+        COUNT(*) > 0 AS has_references
+      FROM refs r
+      LEFT JOIN public.piece_technique_versions v ON v.id = r.version_id
+    )
+    SELECT a.row_version, a.is_active, impact.*
+    FROM public.articles a CROSS JOIN impact
+    WHERE a.id = $1::uuid
+  `, [sourceId]);
+  return result.rows[0] ?? null;
+}
+
 async function restoreClonedPurchaseLinksTx(client: PoolClient, sourceVersion: string, nextVersion: string) {
   // The generic version copier predates generated finish purchases. Rebuild
   // only the new draft's copies, mapping their operation FKs to the cloned

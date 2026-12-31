@@ -10,6 +10,7 @@ import {
   createWorkLogSchema,
   entryParamsSchema,
   linkEntryEvidenceSchema,
+  listErrorRecordsQuerySchema,
   listWorkLogsQuerySchema,
   patchEntrySchema,
   patchErrorRecordSchema,
@@ -127,7 +128,9 @@ export const postWorkLog = asyncHandler(async (req: Request, res: Response) => {
 
 export const getErrors = asyncHandler(async (req: Request, res: Response) => {
   const { id } = projectIdParamsSchema.parse(req.params);
-  res.json(await svc.listErrorRecords(requireUser(req), id));
+  const query = listErrorRecordsQuerySchema.parse(req.query);
+  res.setHeader("Cache-Control", "no-store");
+  res.json(await svc.listErrorRecords(requireUser(req), id, query.with_permissions === "1"));
 });
 
 export const postError = asyncHandler(async (req: Request, res: Response) => {

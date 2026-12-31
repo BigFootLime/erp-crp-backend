@@ -351,7 +351,7 @@ export async function repoListEvidence(
   params.push(filter.pageSize, (filter.page - 1) * filter.pageSize);
   const res = await q.query(
     `SELECT ${EVIDENCE_RETURNING} FROM public.project_evidence WHERE ${where}
-      ORDER BY created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      ORDER BY created_at DESC, id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
     params
   );
   return { items: res.rows.map(mapEvidence), total: Number(totalRes.rows[0]?.n ?? 0) };

@@ -39,6 +39,23 @@ describe("commande list read owner", () => {
     expect(dataSql.indexOf("FROM public.commande_ligne l")).toBeGreaterThan(dataSql.indexOf("OFFSET $3"));
   });
 
+  it("projects physical balances after pagination only when explicitly requested", async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [] });
+    const owner = createCommandeListReadRepository({
+      pool: { query } as unknown as Pool, normalizedCommandeStatusSql: () => "normalized_status", toInt: Number,
+    });
+    await owner.repoListCommandes(listCommandesQuerySchema.parse({ with_delivery_progress: "true", q: "042" }));
+    const sql = query.mock.calls[1][0] as string;
+    expect(sql).toContain("'client_code', c.client_code");
+    expect(sql).toContain("c.client_code ILIKE $1");
+    expect(sql.indexOf("delivery_promise_parts")).toBeGreaterThan(sql.indexOf("OFFSET $3"));
+    expect(query.mock.calls[0][0]).not.toContain("delivery_promise_parts");
+    expect(query.mock.calls[0][0]).toContain("c.client_code ILIKE $1");
+    await owner.repoListCommandes(listCommandesQuerySchema.parse({ with_delivery_progress: "false" }));
+    expect(query.mock.calls[3][0]).not.toContain("delivery_promise_parts");
+    expect(listCommandesQuerySchema.safeParse({ with_delivery_progress: "42" }).success).toBe(false);
+  });
+
   it("binds every real filter in the same count/data order without interpolating search text", async () => {
     const query = vi.fn().mockResolvedValueOnce({ rows: [{ total: 0 }] }).mockResolvedValueOnce({ rows: [] });
     const owner = createCommandeListReadRepository({

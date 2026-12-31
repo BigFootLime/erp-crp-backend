@@ -5,11 +5,14 @@ import { coverageFingerprint } from '../../production/domain/of-material';
 import { lockFinishedPackagingQuality } from '../../qualite/repository/quality-operational-gate.repository';
 import { readHistoricalPackagingTx } from './stock-historical-packaging.repository';
 import { packagingPolicySchema, packagingPortions } from '../domain/finished-packaging';
-import type { PackagingCommand } from '../validators/finished-packaging.validators';
+import type { PackagingBrotherTarget, PackagingCommand } from '../validators/finished-packaging.validators';
 import { randomUUID } from 'node:crypto';
 import { repoFindActiveLabel, repoFindEntity, repoInsertLabel, repoInsertAudit } from '../../identification/identification.repository';
 import { buildHumanCode } from '../../identification/domain/identification';
 import { repoInsertAuditLog } from '../../audit-logs/repository/audit-logs.repository';
+type BrotherHistory = PackagingBrotherTarget & {
+    requestedAt: string; labelCount: number; acknowledged: number | null; recordedAt: string | null;
+};
 type Db = Pick<PoolClient, 'query'>;
 async function readPackagingTx(tx: Db, lotId: string) {
     const outputs = (await tx.query<{
@@ -53,7 +56,13 @@ async function readPackagingTx(tx: Db, lotId: string) {
         reason: string;
         createdAt: string;
         voided: boolean;
-    }>(`SELECT p.id::text,p.quantity,p.portion_quantities AS portions,p.policy_snapshot AS policy,p.reason,p.created_at::text AS "createdAt",v.id IS NOT NULL AS voided
+        lastBrother: BrotherHistory | null;
+    }>(`SELECT p.id::text,p.quantity,p.portion_quantities AS portions,p.policy_snapshot AS policy,p.reason,p.created_at::text AS "createdAt",v.id IS NOT NULL AS voided,
+      (SELECT jsonb_build_object('model',r.printer_model,'firstPackage',r.first_package,'labelCount',r.label_count,
+          'requestedAt',r.requested_at,'acknowledged',a.acknowledged_count,'recordedAt',a.recorded_at)
+       FROM public.packaging_brother_requests r
+       LEFT JOIN public.packaging_brother_receipts a ON a.intent_id=r.intent_id
+       WHERE r.packaging_id=p.id ORDER BY r.requested_at DESC,r.intent_id DESC LIMIT 1) AS "lastBrother"
     FROM public.finished_lot_packaging p LEFT JOIN public.finished_packaging_voids v ON v.packaging_id=p.id WHERE p.lot_id=$1::uuid ORDER BY p.created_at,p.id`, [lotId])).rows;
     const source = outputs.length === 1 ? outputs[0] : null;
     const parsed = packagingPolicySchema.safeParse(source?.policy);
@@ -144,25 +153,35 @@ export async function createFinishedPackaging(lotId: string, body: PackagingComm
         tx.release();
     }
 }
-export async function recordPackagingPrint(lotId: string, packagingId: string, key: string, reason: string, actor: number) {
+export async function recordPackagingPrint(lotId: string, packagingId: string, key: string, reason: string, actor: number, brother?: PackagingBrotherTarget) {
     const tx = await pool.connect();
     try {
         await tx.query('BEGIN');
         await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['packaging-print:' + key]);
         const record = (await tx.query<{
             id: string;
-        }>(`SELECT p.id::text FROM public.finished_lot_packaging p WHERE p.id=$1::uuid AND p.lot_id=$2::uuid AND NOT EXISTS(SELECT 1 FROM public.finished_packaging_voids v WHERE v.packaging_id=p.id)`, [packagingId, lotId])).rows[0];
+            count: number;
+        }>(`SELECT p.id::text,jsonb_array_length(p.portion_quantities) AS count FROM public.finished_lot_packaging p WHERE p.id=$1::uuid AND p.lot_id=$2::uuid AND NOT EXISTS(SELECT 1 FROM public.finished_packaging_voids v WHERE v.packaging_id=p.id)`, [packagingId, lotId])).rows[0];
         if (!record)
             throw new HttpError(404, 'PACKAGING_NOT_FOUND', 'Conditionnement introuvable pour ce lot.');
+        if (brother && (brother.firstPackage > record.count || record.count > 1000))
+            throw new HttpError(422, 'PACKAGING_RANGE', 'Relisez le nombre de colis avant de reprendre.');
         const prior = (await tx.query<{
-            packaging_id: string;
-            reason: string;
-            created_by: number;
-        }>('SELECT packaging_id::text,reason,created_by FROM public.finished_packaging_print_intents WHERE idempotency_key=$1::uuid', [key])).rows[0];
-        if (prior && (prior.packaging_id !== packagingId || prior.reason !== reason || prior.created_by !== actor))
+            packaging_id: string; reason: string; created_by: number;
+            model: string | null; first_package: number | null;
+        }>(`SELECT i.packaging_id::text,i.reason,i.created_by,r.printer_model AS model,r.first_package
+            FROM public.finished_packaging_print_intents i LEFT JOIN public.packaging_brother_requests r ON r.intent_id=i.id
+            WHERE i.idempotency_key=$1::uuid`, [key])).rows[0];
+        if (prior && (prior.packaging_id !== packagingId || prior.reason !== reason || prior.created_by !== actor ||
+            prior.model !== (brother?.model ?? null) || prior.first_package !== (brother?.firstPackage ?? null)))
             throw new HttpError(409, 'IDEMPOTENCY_KEY_REUSED', 'Cette clé correspond à une autre demande d’impression.');
-        if (!prior)
-            await tx.query('INSERT INTO public.finished_packaging_print_intents(packaging_id,reason,created_by,idempotency_key) VALUES($1::uuid,$2,$3,$4::uuid)', [packagingId, reason, actor, key]);
+        if (!prior) {
+            const intent = (await tx.query<{ id:string }>(`INSERT INTO public.finished_packaging_print_intents(packaging_id,reason,created_by,idempotency_key)
+                VALUES($1::uuid,$2,$3,$4::uuid) RETURNING id::text`, [packagingId, reason, actor, key])).rows[0];
+            if (brother) await tx.query(`INSERT INTO public.packaging_brother_requests
+                (intent_id,packaging_id,printer_model,first_package,label_count) VALUES($1::uuid,$2::uuid,$3,$4,$5)`,
+                [intent.id, packagingId, brother.model, brother.firstPackage, record.count - brother.firstPackage + 1]);
+        }
         await tx.query('COMMIT');
         return { packagingId, replayed: !!prior };
     }
@@ -174,6 +193,37 @@ export async function recordPackagingPrint(lotId: string, packagingId: string, k
         tx.release();
     }
 }
+// A receipt reports what the desktop bridge accepted. It is not proof of paper output.
+// Keep it even if a concurrent correction voids the package after the print request.
+export async function recordBrotherReceipt(lotId: string, packagingId: string, key: string, acknowledged: number, actor: number) {
+    const tx = await pool.connect();
+    try {
+        await tx.query('BEGIN');
+        await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['packaging-print:' + key]);
+        const request = (await tx.query<{ id:string; count:number; prior:number | null }>(`
+          SELECT r.intent_id::text AS id, r.label_count AS count, a.acknowledged_count AS prior
+            FROM public.finished_packaging_print_intents i
+            JOIN public.packaging_brother_requests r ON r.intent_id=i.id AND r.packaging_id=i.packaging_id
+            JOIN public.finished_lot_packaging p ON p.id=i.packaging_id
+            LEFT JOIN public.packaging_brother_receipts a ON a.intent_id=i.id
+           WHERE i.idempotency_key=$1::uuid AND i.created_by=$2 AND p.id=$3::uuid AND p.lot_id=$4::uuid`,
+            [key, actor, packagingId, lotId])).rows[0];
+        if (!request) throw new HttpError(404,'PACKAGING_PRINT_NOT_FOUND','Envoi Brother introuvable pour ce conditionnement.');
+        if (acknowledged > request.count) throw new HttpError(422,'PACKAGING_RANGE','Le nombre dépasse celui de l’envoi demandé.');
+        if (request.prior !== null && request.prior !== acknowledged)
+            throw new HttpError(409,'PACKAGING_RECEIPT_CONFLICT','Un autre résultat est déjà enregistré. Relisez le dernier envoi.');
+        if (request.prior === null)
+            await tx.query('INSERT INTO public.packaging_brother_receipts(intent_id,acknowledged_count) VALUES ($1::uuid,$2)', [request.id, acknowledged]);
+        await tx.query('COMMIT');
+        return { packagingId, acknowledged, replayed: request.prior !== null };
+    } catch (error) {
+        await tx.query('ROLLBACK');
+        throw error;
+    } finally {
+        tx.release();
+    }
+}
+
 export async function voidFinishedPackaging(lotId: string, packagingId: string, key: string, reason: string, actor: number) {
     const tx = await pool.connect();
     try {

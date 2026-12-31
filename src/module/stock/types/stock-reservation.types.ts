@@ -21,6 +21,9 @@ export type StockReservationListItem = {
   lot_code: string | null;
   stock_batch_id: string | null;
   qty_reserved: number;
+  qty_remaining?: number;
+  unit_code?: string | null;
+  risk_reason?: "EXPIRED" | "STOCK" | "EXPIRING" | null;
   source_type: StockReservationSourceType;
   source_id: string;
   status: StockReservationStatus;

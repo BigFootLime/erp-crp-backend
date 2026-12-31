@@ -118,7 +118,7 @@ describe("BL et certificat de conformité — références par ligne", () => {
     for (const pdf of [bl, certificate]) {
       const text = pdfPageTexts(pdf).join("")
       expect(text.match(/Votre référence RC1412C01-VUI01/g)).toHaveLength(1)
-      expect(text.slice(text.indexOf("Ligne libre"))).toContain("B027—")
+      expect(text.slice(text.indexOf("Ligne libre"))).toContain("B027-")
       expect(text.slice(text.indexOf("Ligne libre"))).not.toMatch(/PO-ESSAI-A|Votre référence/)
     }
   })

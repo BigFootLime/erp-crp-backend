@@ -2177,6 +2177,7 @@ export type PreparationCartItem = {
   designation: string | null
   requested_unit?: string|null
   stock_unit?: string|null
+  remaining_qty?: number
   requested_qty: number
   reserved_qty: number
   deliverable_qty: number
@@ -2331,6 +2332,7 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
     designation: string | null
     requested_unit: string|null
     stock_unit: string|null
+    remaining_qty: number
     requested_qty: number
     reserved_qty: number
     deliverable_qty: number
@@ -2380,6 +2382,13 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
         NULLIF(TRIM(cl.unite),'') AS requested_unit,
         NULLIF(TRIM(art.unite),'') AS stock_unit,
         a.qty_ordered::float8 AS requested_qty,
+        ${filters.include_balance ? `greatest(a.qty_ordered-COALESCE((
+          SELECT sum(allocated.quantite)
+          FROM public.bon_livraison_ligne_allocations allocated
+          JOIN public.bon_livraison_ligne line ON line.id=allocated.bon_livraison_ligne_id
+          JOIN public.bon_livraison bl ON bl.id=line.bon_livraison_id
+          WHERE allocated.commande_ligne_affaire_allocation_id=a.id AND bl.statut IN ('SHIPPED','DELIVERED')
+        ),0),0)::float8 AS remaining_qty,` : ""}
         (${remainingReservedQuantitySql})::float8 AS reserved_qty,
         (r.qty_reserved - r.qty_consumed - r.qty_prepared)::float8 AS deliverable_qty,
         r.qty_consumed::float8 AS qty_consumed,
@@ -2547,6 +2556,7 @@ export async function repoListPreparationCart(filters: PreparationCartQueryDTO):
         designation: row.designation,
         // Older tablets validate the cart with a strict object schema.
         ...(filters.include_units ? {requested_unit:row.requested_unit,stock_unit:row.stock_unit} : {}),
+        ...(filters.include_balance ? {remaining_qty:Number(row.remaining_qty)} : {}),
         requested_qty: Number(row.requested_qty),
         reserved_qty: Number(row.reserved_qty),
         deliverable_qty: Number(row.deliverable_qty),

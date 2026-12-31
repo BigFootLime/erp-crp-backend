@@ -103,7 +103,7 @@ describe.skipIf(!isolated)("Achats matière sur PostgreSQL jetable", () => {
     app.use("/commandes-fournisseurs", supplierOrderRoutes);
     app.use(validationErrorMiddleware);
     app.use(((error, _req, res, _next) => {
-      res.status(error.statusCode ?? error.status ?? 500).json({ code: error.code, message: error.message });
+      res.status(error.statusCode ?? error.status ?? 500).json({ code: error.code, message: error.message, details: error.details });
     }) as ErrorRequestHandler);
     const api = request(app);
 
@@ -155,7 +155,7 @@ describe.skipIf(!isolated)("Achats matière sur PostgreSQL jetable", () => {
     }
 
     const tierIds: string[] = created.lines.map((line: { tiers: { id: string }[] }, index: number) => line.tiers[index].id);
-    const offers = tierIds.map((tierId, index) => ({ tierId, price: 42 + index, delay: 5 + index, supplierReference: `REF-${index}` }));
+    const offers = tierIds.map((tierId, index) => ({ tierId, price: index === 0 ? 42.123456 : 62.345, delay: 5 + index, supplierReference: `REF-${index}` }));
     const responseUrl = `${base}/rfqs/${created.id}/suppliers/${suppliers[0]}/response`;
     // A first response just before the Paris DST switch anchors all subsequent calendar quotes.
     await pool.query("UPDATE public.material_rfq_suppliers SET responded_at='2026-03-28T23:30:00Z' WHERE rfq_id=$1 AND supplier_id=$2",
@@ -164,15 +164,24 @@ describe.skipIf(!isolated)("Achats matière sur PostgreSQL jetable", () => {
     const calendar = tierIds.map((tierId, i) => ({ tierId, price: offers[i].price, deliveryDate: ["2026-03-30","2026-03-29"][i] }));
     await api.put(responseUrl).send({offers:[calendar[1]]}).expect(200);
     const edited = await api.put(responseUrl).send({offers:[calendar[0]]}).expect(200);
-    const expected = calendar.map((quote,index) => ({...quote,delay:1-index,supplierReference:index === 0 ? "REF-0" : ""}));
+    const expected = calendar.map((quote,index) => ({...quote,delay:1-index,supplierReference:index === 0 ? "REF-0" : "",
+      draftPrice:index === 0 ? 42.1235 : 62.345, merchandiseHT:index === 0 ? 42.12 : 124.69}));
     expect(edited.body.suppliers.find((s: {id:string}) => s.id === suppliers[0]).offers)
       .toEqual(expect.arrayContaining(expected));
     for (const deliveryDate of ["2026-03-28","2040-01-01"]) {
-      await api.put(responseUrl).send({offers:[{...calendar[0],price:999},{...calendar[1],deliveryDate}]}).expect(422);
+      const failure = await api.put(responseUrl).send({offers:[{...calendar[0],price:999},{...calendar[1],deliveryDate}]}).expect(422);
+      expect(failure.body).toMatchObject({code:"MATERIAL_RFQ_DELIVERY_DATE_INVALID",details:{tierId:tierIds[1],field:"deliveryDate"}});
     }
     expect((await api.get(`${base}/rfqs/${created.id}`).expect(200)).body.suppliers[0].offers)
       .toEqual(expect.arrayContaining(expected));
-    const award = { supplierId: suppliers[0], tierIds };
+    const award = { supplierId: suppliers[0], tierIds, expectedOffers: calendar };
+    for (const change of [{price:62.34},{deliveryDate:"2026-03-30"}]) {
+      const wrong = await api.post(`${base}/rfqs/${created.id}/award`).send({
+        ...award,expectedOffers:[calendar[0],{...calendar[1],...change}],
+      }).expect(409);
+      expect(wrong.body.code).toBe("MATERIAL_RFQ_TERMS_CHANGED");
+      expect((await api.get(`${base}/rfqs/${created.id}`).expect(200)).body.orderId).toBeNull();
+    }
     await pool.query("UPDATE public.ordres_fabrication SET quantite_lancee=20 WHERE id=$1", [of.id]);
     const staleAward = await api.post(`${base}/rfqs/${created.id}/award`).send(award).expect(409);
     expect(staleAward.body.code).toBe("MATERIAL_NEED_EXCEEDS_DEMAND");
@@ -187,6 +196,8 @@ describe.skipIf(!isolated)("Achats matière sur PostgreSQL jetable", () => {
     expect(awarded.body.commands).toHaveLength(1);
     const { id: order } = awarded.body.commands[0];
     expect(replay.body.commands[0].id).toBe(order);
+    const persistedOrder = (await api.get(`/commandes-fournisseurs/${order}`).expect(200)).body;
+    expect(persistedOrder.lignes.map((l: {net_ht:number}) => l.net_ht)).toEqual(expected.map(e => e.merchandiseHT));
     await api.put(responseUrl).send({ offers: calendar }).expect(200);
     const unused = { ...calendar[0], tierId: created.lines[0].tiers[2].id, price: 39 };
     await api.put(responseUrl).send({offers:[unused]}).expect(200);
@@ -214,7 +225,7 @@ describe.skipIf(!isolated)("Achats matière sur PostgreSQL jetable", () => {
       FROM public.commande_fournisseur c JOIN public.commande_fournisseur_ligne l ON l.commande_id=c.id
       JOIN public.commande_fournisseur_ligne_besoin b ON b.ligne_id=l.id
       WHERE c.id=$1::uuid ORDER BY l.position`, [order])).rows).toEqual(expected.map((offer, index) => ({
-      statut: "BROUILLON", quantity: index + 1, price: offer.price, delay: offer.delay, reference: offer.supplierReference || null,
+      statut: "BROUILLON", quantity: index + 1, price: offer.draftPrice, delay: offer.delay, reference: offer.supplierReference || null,
       due: "2027-01-12", promised: offer.deliveryDate,
       material_need_id: null, besoin_ref: sourceRefs[index], covered: index === 0 ? 3000 : 5500,
     })));

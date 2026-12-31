@@ -131,6 +131,37 @@ describe("SOL-28 generated OpenAPI contract", () => {
     ]));
   });
 
+  it("announces the project filters, rights, edit token and stale update response", () => {
+    const paths = record(swaggerSpec.paths);
+    const list = record(record(paths["/project-office/work-packages"]).get);
+    expect(list.parameters).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "project_id", required: true }),
+      expect.objectContaining({ name: "focus", schema: expect.objectContaining({ enum: ["open","late"] }) }),
+      expect.objectContaining({ name: "pageSize", schema: expect.objectContaining({ maximum: 200 }) }),
+    ]));
+    expect(record(record(paths["/project-office/projects/{id}/evidence"]).get).parameters)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ name: "work_package_id", required: false })]));
+    for (const route of ["work-packages", "work-packages/{id}", "projects/{id}/gantt", "projects/{id}/kanban"]) {
+      expect(record(record(paths["/project-office/" + route]).get).description).toContain("can_write");
+    }
+    const patch = record(record(paths["/project-office/work-packages/{id}"]).patch);
+    expect(JSON.stringify(patch.requestBody)).toContain("expected_updated_at");
+    expect(JSON.stringify(record(patch.responses)["409"])).toContain("PO_WP_CHANGED");
+  });
+
+  it("documents the opt-in safeguards for quoted, replenishment and order prices", () => {
+    const paths = record(swaggerSpec.paths);
+    for (const [route, field] of [
+      ["/commandes-fournisseurs/material-purchasing/rfqs/{id}/award", "expectedOffers"],
+      ["/replenishment-proposals/{id}/validate", "expected_calculation"],
+      ["/commandes", "expected_reference_price"],
+    ]) {
+      const op = record(record(paths[route]).post);
+      expect(JSON.stringify(op.requestBody)).toContain(field);
+      expect(record(op.responses)).toHaveProperty("409");
+    }
+  });
+
   it("publishes deployment provenance without exposing secrets", () => {
     const serialized = JSON.stringify(swaggerSpec);
     expect(record(swaggerSpec.info)["x-cerp-source-sha256"]).toMatch(/^[0-9a-f]{64}$/);

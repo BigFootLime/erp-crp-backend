@@ -233,7 +233,7 @@ function postProcess(
         });
       }
     }
-    const provenance = `Migration CLIPPER — BC ${legacyKey} du ${String(draft.date_commande_source ?? "")}`;
+    const provenance = `Reprise CLIPPER · BC ${legacyKey} du ${String(draft.date_commande_source ?? "")}`;
     draft.note_interne = draft.note_interne
       ? `${provenance}\n${String(draft.note_interne)}`
       : provenance;

@@ -247,7 +247,7 @@ export async function repoListProjects(
   const res = await q.query(
     `SELECT ${PROJECT_COLS} FROM public.project_projects p
       WHERE ${where}
-      ORDER BY p.updated_at DESC
+      ORDER BY p.updated_at DESC, p.id
       LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
     listParams
   );
