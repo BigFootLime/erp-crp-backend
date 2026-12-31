@@ -1,6 +1,6 @@
 # Changelog
 
-## En préparation · 31 décembre 2026
+## 3.0.14 · 31 décembre 2026
 
 - Les listes de commandes, les réservations et les alertes stock peuvent fournir les soldes et les unités utiles à la consultation mobile. Les positions incompatibles et les données incomplètes restent identifiables.
 - Le retour d’une barre permet de rechercher un casier et de générer un PDF contrôlé de l’étiquette. Les demandes d’impression Brother du conditionnement et les accusés de la passerelle Windows sont enregistrés séparément. Appliquer le patch `20261230_packaging_brother_receipts.sql` avant la nouvelle API.
