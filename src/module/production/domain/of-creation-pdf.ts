@@ -104,7 +104,7 @@ export async function queueRootOfCreationPdf(
     originalName: `of-${root.id}-creation-v1.pdf`,
     sourceRevision: root.updated_at,
     sourceSnapshot: buildInternalCreationSnapshot({
-      entityLabel: "Ordre de fabrication — instantané de création",
+      entityLabel: "Ordre de fabrication à la création",
       reference: root.numero,
       summary: [
         { label: "OF", value: root.numero }, { label: "Statut initial", value: root.statut },

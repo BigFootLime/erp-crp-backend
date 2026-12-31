@@ -28,7 +28,7 @@ function n(value: number | null | undefined, unit?: string | null): string {
 }
 
 async function renderPdfToBuffer(args: { creationDate: Date; reference: string; render: (doc: PDFKit.PDFDocument) => void }): Promise<Buffer> {
-  return renderCerpRawBody({ module:"qualite",documentType:"Dossier de lot — conformité",name:args.reference,
+  return renderCerpRawBody({ module:"qualite",documentType:"Conformité du lot",name:args.reference,
     code:args.reference,status:"Traçabilité enregistrée",generatedAt:formatDateFR(args.creationDate.toISOString()),
     title:`Dossier de lot ${args.reference}`,subject:"Dossier as-built et preuves de conformité",creationDate:args.creationDate },args.render)
 }
@@ -43,11 +43,11 @@ function renderEvidence(ctx: CerpDocumentContext, p: AsBuiltPreview) {
       bodySize: 9.5,
       padding: 6,
       columns: columns.map(([label, flex], index) => ({ key: label, label, flex, bold: index === 0 })),
-      rows: rows.map(row => ({ cells: Object.fromEntries(columns.map(([key], i) => [key, row[i] || "—"])) })),
+      rows: rows.map(row => ({ cells: Object.fromEntries(columns.map(([key], i) => [key, row[i] || "-"])) })),
     })
   }
   table("Définition technique figée", [["OF", 2], ["Indice", 1], ["Plan", 3]], e?.technical_versions.map(v => [
-    v.of_numero, v.indice ?? "—", (v.plan_reference ?? "—") + (v.snapshot_sha256 ? "" : "\nDéfinition figée non documentée"),
+    v.of_numero, v.indice ?? "-", (v.plan_reference ?? "-") + (v.snapshot_sha256 ? "" : "\nDéfinition figée non documentée"),
   ]))
   table("Lots matière réellement consommés", [["Article", 1.5], ["Lot", 2], ["Quantité", 1], ["OF", 1.5], ["Date", 1.2]], e?.consumed_lots.map(c => [
     c.article_code, c.lot_code + (c.supplier_lot_code ? "\nFournisseur · " + c.supplier_lot_code : ""),
@@ -60,7 +60,7 @@ function renderEvidence(ctx: CerpDocumentContext, p: AsBuiltPreview) {
   ]))
   table("Opérations et machines", [["OF et phase", 2.1], ["Machine", 1.2], ["Opérateurs", 1.8], ["Pointages", 1], ["Réalisé / prévu", 1.5]], e?.operations.map(o => [
     o.of_numero + " · PH" + String(o.phase ?? 0).padStart(2, "0") + (o.designation ? "\n" + o.designation : ""),
-    o.machine_code ?? "—", o.operators.join(", "), String(o.clocking_count), n(o.real_minutes) + " / " + n(o.planned_minutes) + " min",
+    o.machine_code ?? "-", o.operators.join(", "), String(o.clocking_count), n(o.real_minutes) + " / " + n(o.planned_minutes) + " min",
   ]))
   table("Réceptions de production", [["OF", 1.7], ["Date", 1.3], ["Bon", 0.9], ["Rebut", 0.9], ["Retouche", 1], ["Qualité", 1.4]], e?.production_receipts.map(r => [
     r.of_numero, formatDateFR(r.created_at), n(r.qty_ok), n(r.qty_scrap), n(r.qty_rework), evidenceLabel(r.quality_status),
@@ -72,19 +72,19 @@ function renderEvidence(ctx: CerpDocumentContext, p: AsBuiltPreview) {
   table("Contrôles qualité", [["Contrôle", 1.7], ["Verdict", 1.2], ["Quantités", 1.9], ["Plan", 1.5], ["Date", 1.25]], e?.controls.map(c => [
     (c.reference ?? c.control_id) + (c.control_type ? "\n" + evidenceLabel(c.control_type) : ""), evidenceLabel(c.verdict ?? c.verdict_computed),
     "Contrôlé · " + n(c.qty_controlled, c.unit) + "\nConforme · " + n(c.qty_conforming, c.unit),
-    "v" + (c.plan_version ?? "—") + (c.plan_snapshot_sha256 ? "" : "\nPlan figé non documenté"), formatDateFR(c.control_date),
+    "v" + (c.plan_version ?? "-") + (c.plan_snapshot_sha256 ? "" : "\nPlan figé non documenté"), formatDateFR(c.control_date),
   ]))
   table("Mesures, instruments et certificats", [["Caractéristique", 1.8], ["Mesure et tolérance", 1.7], ["Résultat", 1.1], ["Instrument et certificat", 2.3], ["Date", 1.2]], e?.measurements.map(m => {
     const tolerance = m.tolerance_min !== null || m.tolerance_max !== null
       ? "\n[" + n(m.tolerance_min) + " ; " + n(m.tolerance_max) + "]" : ""
     const certificate = m.instrument_id === null ? "" : m.certificate_valid_at_measure
-      ? "\nCertificat " + (m.certificate_number ?? m.certificate_id?.slice(0, 8) ?? "—") + " valide"
+      ? "\nCertificat " + (m.certificate_number ?? m.certificate_id?.slice(0, 8) ?? "-") + " valide"
       : "\nAUCUN CERTIFICAT CONFORME VALIDE À LA DATE"
-    return [m.characteristic, n(m.measured_value, m.unit) + tolerance, m.result ?? "—",
+    return [m.characteristic, n(m.measured_value, m.unit) + tolerance, m.result ?? "-",
       (m.instrument_code || "SANS INSTRUMENT DÉCLARÉ") + certificate, formatDateFR(m.measured_at)]
   }))
   table("Décisions de libération", [["Décision", 1.4], ["Verdict", 1.2], ["Quantité", 1.2], ["Dérogation", 1.4], ["Date", 1.2]], e?.release_decisions.map(d => [
-    evidenceLabel(d.decision), evidenceLabel(d.verdict), n(d.qty, d.unit), d.derogation_code ?? "—", formatDateFR(d.decided_at),
+    evidenceLabel(d.decision), evidenceLabel(d.verdict), n(d.qty, d.unit), d.derogation_code ?? "-", formatDateFR(d.decided_at),
   ]))
   table("Dérogations", [["Code", 1.5], ["Statut et type", 1.7], ["Consommé / maximum", 2], ["Fin de validité", 1.4]], e?.derogations.map(d => [
     d.code, evidenceLabel(d.status) + (d.derogation_type ? "\n" + evidenceLabel(d.derogation_type) : ""), n(d.consumed_qty, d.unit) + " / " + n(d.max_qty, d.unit), formatDateFR(d.valid_to),
@@ -99,19 +99,19 @@ function renderEvidence(ctx: CerpDocumentContext, p: AsBuiltPreview) {
   table("Décisions et mouvements confirmés", [["Fiche",1.6], ["Décision",2.2], ["Quantité",1.1], ["Mouvement",1.65], ["Date",1.25]],
     p.non_conformities.flatMap(nc => (nc.dispositions ?? []).map(d => [
       nc.reference,evidenceLabel(d.type) + (d.derogation_code ? "\n" + d.derogation_code : ""),
-      n(d.qty,d.unit),d.movement_no ?? "—",formatDateFR(d.decided_at),
+      n(d.qty,d.unit),d.movement_no ?? "-",formatDateFR(d.decided_at),
     ])))
   table("Allocations de livraison", [["BL", 1.5], ["Désignation", 3], ["Quantité", 1.5]], e?.allocations.map(a => [
-    a.bon_livraison_numero, (a.designation ?? "—") + (a.stock_movement_line_id ? "" : "\nSANS MOUVEMENT DE SORTIE"), n(a.qty, a.unit),
+    a.bon_livraison_numero, (a.designation ?? "-") + (a.stock_movement_line_id ? "" : "\nSANS MOUVEMENT DE SORTIE"), n(a.qty, a.unit),
   ]))
   table("Bons de livraison", [["BL", 2], ["Statut", 2], ["Réception signée le", 2]], p.bon_livraisons.map(bl => [
     bl.numero, evidenceLabel(bl.statut), formatDateFR(bl.reception_date_signature),
   ]))
   table("Preuves de livraison", [["BL", 1.7], ["Preuve", 1.5], ["Reçu par", 2], ["Date", 1.3]], e?.delivery_proofs.map(pr => [
-    pr.bon_livraison_numero, pr.proof_type ?? "—", pr.received_by_name ?? "—", formatDateFR(pr.delivered_at),
+    pr.bon_livraison_numero, pr.proof_type ?? "-", pr.received_by_name ?? "-", formatDateFR(pr.delivered_at),
   ]))
   table("Versions précédentes du dossier", [["Version", 1], ["Statut", 1.5], ["Générée par", 2], ["Date", 1.3]], p.pack_versions.map(v => [
-    "v" + v.version, evidenceLabel(v.status), v.generated_by?.label ?? "—", formatDateFR(v.generated_at),
+    "v" + v.version, evidenceLabel(v.status), v.generated_by?.label ?? "-", formatDateFR(v.generated_at),
   ]))
   ctx.notes("Les mentions de données manquantes signalent des lacunes dans les preuves disponibles à la date de référence.")
 }

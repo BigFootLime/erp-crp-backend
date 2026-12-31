@@ -19,7 +19,7 @@ const descriptions: Readonly<Record<string, string>> = {
 }
 
 export function evidenceLabel(code: string | null | undefined): string {
-  return code && Object.prototype.hasOwnProperty.call(descriptions, code) ? descriptions[code] : (code || "—").replace(/_/g, " ")
+  return code && Object.prototype.hasOwnProperty.call(descriptions, code) ? descriptions[code] : (code || "-").replace(/_/g, " ")
 }
 
 export function movementLabel(type: string, reason: string | null | undefined) {

@@ -7,7 +7,7 @@ import { generateCommandeFournisseurCode } from "../../../shared/codes/code-gene
 import { HttpError } from "../../../utils/httpError"
 import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repository"
 import { computeCommandeTotaux } from "../domain/commande-fournisseur-totaux"
-import { allocateCoverage, calculateReplenishment, normalizeUnit } from "../domain/replenishment-calculation"
+import { allocateCoverage, calculateReplenishment, normalizeUnit, roundQty } from "../domain/replenishment-calculation"
 import {
   queueSupplierPurchaseOrderCreationPdfTx,
   type AuditContext,
@@ -255,6 +255,8 @@ async function loadCandidates(queryer: Queryer, context: StockContext): Promise<
     const blockers: string[] = []
     if (!purchaseUnit) blockers.push("PURCHASE_UNIT")
     if (!stockUnit) blockers.push("STOCK_UNIT")
+    // The catalogue coefficient converts into its own unit, never into another stock unit.
+    if (stockUnit && stockUnit !== normalizeUnit(context.stock_unit)) blockers.push("STOCK_UNIT_MISMATCH")
     if (stockUnit && purchaseUnit && stockUnit !== purchaseUnit && !coefficient) blockers.push("UNIT_CONVERSION")
     const cataloguePrice = nullableNumber(row.catalogue_price)
     const historicalPrice = nullableNumber(row.last_order_unit_price)
@@ -327,11 +329,7 @@ function hasBlockingScopeData(calculation: ReturnType<typeof calculateReplenishm
   ].includes(item))
 }
 
-async function upsertProposal(queryer: Queryer, context: StockContext, actorId: number | null) {
-  const candidates = await loadCandidates(queryer, context)
-  const selected = candidates.find((candidate) => candidate.preferred && candidate.blockers.length === 0)
-    ?? candidates.find((candidate) => candidate.blockers.length === 0)
-    ?? null
+function candidateCalculation(context: StockContext, selected: ReplenishmentSupplierCandidate | null) {
   const calculation = calculateReplenishment({
     qty_on_hand: context.qty_on_hand, qty_reserved: context.qty_reserved, qty_available: context.qty_available,
     qty_open_orders: context.qty_open_orders, open_order_conversion_missing: context.open_order_conversion_missing,
@@ -344,6 +342,46 @@ async function upsertProposal(queryer: Queryer, context: StockContext, actorId: 
     unit_price: selected?.unit_price ?? null,
   })
   addScopeMissingData(calculation, context, Boolean(selected))
+  return calculation
+}
+
+// Reuse the conversion, minimum and batch rules that actually produce the draft.
+// No price or quantity supplied by the browser enters the calculation.
+function candidatePreview(
+  context: StockContext, candidate: ReplenishmentSupplierCandidate,
+  calculation = candidateCalculation(context, candidate)
+): ReplenishmentSupplierCandidate["preview"] {
+  const { net_requirement_qty: net, proposed_purchase_qty: purchase,
+    proposed_stock_qty: stock, stock_units_per_purchase_unit: coefficient } = calculation
+  if (candidate.blockers.length || calculation.missing_data.length || purchase == null ||
+      stock == null || !coefficient || net <= 0) return null
+  const estimate = candidate.unit_price == null ? null : computeCommandeTotaux([{
+    quantite: purchase, prix_unitaire_ht: candidate.unit_price, remise_pct: 0, tva_pct: 20, frais_ht: 0,
+  }], { frais_port_ht: 0, tva_frais_pct: 20 }).total_ht
+  const value = {
+    required_purchase_qty: net / coefficient,
+    proposed_purchase_qty: purchase,
+    proposed_stock_qty: stock,
+    stock_units_per_purchase_unit: coefficient,
+    reorder_stock_qty: context.reorder_qty,
+    surplus_stock_qty: roundQty(Math.max(0, stock - net)),
+    estimated_total: estimate,
+    warnings: calculation.warnings,
+  }
+  const revision = hashRequest({
+    value, net, article: context.article_id, site: context.magasin_id, supplier: candidate.supplier_id,
+    catalogue: candidate.catalogue_id, price: candidate.unit_price, currency: candidate.currency,
+    unit: candidate.purchase_unit, stockUnit: context.stock_unit, minimum: candidate.moq, lot: candidate.purchase_lot_size,
+  })
+  return { ...value, revision }
+}
+
+async function upsertProposal(queryer: Queryer, context: StockContext, actorId: number | null) {
+  const candidates = await loadCandidates(queryer, context)
+  const selected = candidates.find((candidate) => candidate.preferred && candidate.blockers.length === 0)
+    ?? candidates.find((candidate) => candidate.blockers.length === 0)
+    ?? null
+  const calculation = candidateCalculation(context, selected)
   const budget = await budgetFor(queryer, context, selected, calculation.estimated_total)
   if (budget.status === "MISSING") calculation.warnings.push("BUDGET_MISSING")
   if (selected?.price_source === "HISTORICAL") calculation.warnings.push("HISTORICAL_PRICE")
@@ -444,7 +482,13 @@ async function hydrateProposals(queryer: Queryer, filters: ListReplenishmentProp
       scope: { article_id: row.article_id, magasin_id: row.magasin_id ?? null },
       limit: 1,
     })
-    const candidates = contexts[0] ? await loadCandidates(queryer, contexts[0]) : []
+    const stock = contexts[0]
+    const offers = stock ? await loadCandidates(queryer, stock) : []
+    const candidates = !stock || row.status !== "PROPOSEE" ? offers : offers.map(candidate => {
+      const current = candidateCalculation(stock, candidate)
+      const matches = current.net_requirement_qty === n(row.net_requirement_qty) && row.stock_unit === stock.stock_unit
+      return { ...candidate, preview: matches ? candidatePreview(stock, candidate, current) : null }
+    })
     items.push({
       id: row.id, status: row.status, version: Number(row.version), reason_code: row.reason_code,
       article_id: row.article_id, article_code: row.article_code, article_designation: row.article_designation,
@@ -561,17 +605,13 @@ export async function repoValidateReplenishmentProposal(
     const candidates = await loadCandidates(client, stock)
     const candidate = candidates.find((item) => item.catalogue_id === body.catalogue_id)
     if (!candidate) throw new HttpError(422, "SUPPLIER_CANDIDATE_INVALID", "Le fournisseur ou son catalogue n'est plus disponible.")
+    if (candidate.blockers.includes("STOCK_UNIT_MISMATCH")) {
+      throw new HttpError(422, "UNIT_CONVERSION_REQUIRED",
+        "L’unité de stock du catalogue diffère de celle de l’article. Vérifiez le conditionnement ou choisissez un autre fournisseur.",
+        { blockers: candidate.blockers })
+    }
     if (candidate.blockers.length) throw new HttpError(422, "UNIT_CONVERSION_REQUIRED", "La conversion d'unité du catalogue est incomplète.", { blockers: candidate.blockers })
-    const calculation = calculateReplenishment({
-      qty_on_hand: stock.qty_on_hand, qty_reserved: stock.qty_reserved, qty_available: stock.qty_available,
-      qty_open_orders: stock.qty_open_orders, open_order_conversion_missing: stock.open_order_conversion_missing,
-      minimum_stock_qty: stock.min_qty,
-      safety_stock_qty: stock.safety_stock_qty, target_stock_qty: stock.target_stock_qty,
-      reorder_qty: stock.reorder_qty, stock_unit: stock.stock_unit, purchase_unit: candidate.purchase_unit,
-      stock_units_per_purchase_unit: candidate.stock_units_per_purchase_unit, supplier_moq: candidate.moq,
-      purchase_lot_size: candidate.purchase_lot_size, unit_price: candidate.unit_price,
-    })
-    addScopeMissingData(calculation, stock, true)
+    const calculation = candidateCalculation(stock, candidate)
     if (hasBlockingScopeData(calculation)) {
       throw new HttpError(422, "REPLENISHMENT_DATA_INCOMPLETE", "Le périmètre article/site ou un reliquat historique exige une correction avant validation.", {
         missing_data: calculation.missing_data,
@@ -598,6 +638,10 @@ export async function repoValidateReplenishmentProposal(
     }
     if (calculation.missing_data.length || calculation.proposed_purchase_qty == null || calculation.proposed_stock_qty == null) {
       throw new HttpError(422, "REPLENISHMENT_DATA_INCOMPLETE", "La proposition ne peut pas être convertie tant que ses données obligatoires manquent.", { missing_data: calculation.missing_data })
+    }
+    if (body.expected_calculation && body.expected_calculation !== candidatePreview(stock, candidate, calculation)?.revision) {
+      throw new HttpError(409, "REPLENISHMENT_PREVIEW_CHANGED",
+        "Le besoin ou les conditions fournisseur ont changé. Recalculez la proposition avant de créer le brouillon.")
     }
     const budget = await budgetFor(client, stock, candidate, calculation.estimated_total)
     if (budget.status === "EXCEEDED") throw new HttpError(422, "REPLENISHMENT_BUDGET_EXCEEDED", "Le budget configuré est insuffisant pour ce brouillon.", { remaining: budget.remaining, estimate: calculation.estimated_total })

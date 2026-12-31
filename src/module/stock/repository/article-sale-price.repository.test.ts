@@ -83,3 +83,37 @@ describe("article sale price reference", () => {
     expect(query).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("relecture du prix avant remplacement", () => {
+  it.each([
+    { current: 40.0023, decision: "OVERWRITE" },
+    { current: null, decision: "OVERWRITE" },
+    { current: null, decision: "KEEP" },
+  ] as const)("refuse une référence modifiée ou retirée ($current, $decision)", async ({current,decision}) => {
+    const query = vi.fn(async () => ({
+      rows:[{sale_price_reference:current,sale_price_currency:"EUR",sale_price_source:"ARTICLE_SHEET"}],
+    }));
+    await expect(applyOrderLineSalePriceTx({query} as never, {
+      article_id:articleId, proposed_price:42, decision, expected_reference_price:40.0022,
+      source:"CUSTOMER_ORDER", source_entity_type:"COMMANDE", source_entity_id:"123",
+      actor_user_id:7, line_index:2,
+    })).rejects.toMatchObject({
+      status:409, code:"ARTICLE_SALE_PRICE_CHANGED",
+      details:{ article_id:articleId, line_index:2, current_reference_price:current },
+    });
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("garde une référence existante si seule la commande change de prix", async () => {
+    const query = vi.fn(async () => ({
+      rows:[{sale_price_reference:48,sale_price_currency:"EUR",sale_price_source:"ARTICLE_SHEET"}],
+    }));
+    const result = await applyOrderLineSalePriceTx({query} as never, {
+      article_id:articleId, proposed_price:42, decision:"KEEP", expected_reference_price:40,
+      source:"CUSTOMER_ORDER", source_entity_type:"COMMANDE", source_entity_id:"123",
+      actor_user_id:7, line_index:2,
+    });
+    expect(result).toMatchObject({reference_price:48, decision:"KEEP", history_id:null});
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+});

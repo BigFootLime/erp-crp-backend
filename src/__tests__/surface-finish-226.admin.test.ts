@@ -642,7 +642,7 @@ describe("#226 articles similaires", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.items[0].level).toBe("TRES_PROCHE");
-    expect(res.body.items[0].reasons).toContain("Archivé — à réactiver plutôt qu'à recréer");
+    expect(res.body.items[0].reasons).toContain("Article archivé. Réactivez sa fiche.");
   });
 
   it("refuse une désignation trop courte plutôt que de renvoyer le référentiel", async () => {

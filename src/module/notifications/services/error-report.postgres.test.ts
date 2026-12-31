@@ -37,13 +37,26 @@ describe.skipIf(!enabled)("signalement interne · destinataires, contenu et repr
     const reporter = await add(false);
     const recipient = await add(true);
     const audit = {user_id:reporter,ip:null,user_agent:null,device_type:null,os:null,browser:null,path:null,client_session_id:null};
+    const requestId = randomUUID();
+    const incident = errorReportSchema.parse({reportId:randomUUID(),kind:"ERROR",module:"Production",screen:"Ordre de fabrication",
+      tab:"Stock",ofId:42,ofNumber:"OF-0042",requestId,message:"Traçabilité indisponible. PIN 457821"});
+    const first = await Promise.all([svcSendErrorReport(incident,audit),svcSendErrorReport(incident,audit)]);
+    expect(first.map(r => r.replayed).sort()).toEqual([false,true]);
+    const received = await repoListAppNotifications({user_id:recipient});
+    expect(received.items).toHaveLength(1);
+    expect(received.items[0].message).toContain("Ordre de fabrication · Stock · OF-0042");
+    expect(received.items[0].message).toContain("Référence CERP " + requestId);
+    expect(received.items[0].message).not.toContain("457821");
+    await expect(svcSendErrorReport({...incident,requestId:randomUUID()},audit)).rejects.toMatchObject({status:409});
     const report = errorReportSchema.parse({reportId:randomUUID(),kind:"MISSING_PLAN",module:"Production",screen:"Découpe",
       tab:"Plan",ofId:42,ofNumber:"OF-0042",phase:10,message:"Plan non rattaché à l’indice B. PIN 457821"});
     const results = await Promise.all([svcSendErrorReport(report,audit),svcSendErrorReport(report,audit)]);
     expect(results.map(x=>x.replayed).sort()).toEqual([false,true]);
     const recipientItems = await repoListAppNotifications({user_id:recipient});
-    expect(recipientItems.items).toHaveLength(1);
-    const item = recipientItems.items[0];
+    expect(recipientItems.items).toHaveLength(2);
+    const item = recipientItems.items.find(row => row.title === "Plan demandé · Production")!;
+    expect(item).toBeDefined();
+    expect(item.message).not.toContain(requestId);
     expect(item).toMatchObject({title:"Plan demandé · Production",action_url:"/production/of/42?tab=documents",
       kind:"ERP_ERROR_REPORT",entity_id:String(reporter)});
     expect(item.message).toContain("Découpe · Plan · OF-0042 · Phase 10");
@@ -54,7 +67,7 @@ describe.skipIf(!enabled)("signalement interne · destinataires, contenu et repr
     await owner.query("UPDATE public.users SET is_superadmin=false WHERE id=$1",[recipient]);
     expect((await repoListAppNotifications({user_id:recipient})).unread_total).toBe(0);
     expect(await repoMarkAppNotificationRead({user_id:recipient,notification_id:item.id,read_by:recipient})).toBeNull();
-    for(let i=1;i<10;i++) await svcSendErrorReport({...report,reportId:randomUUID()},audit);
+    for(let i=2;i<10;i++) await svcSendErrorReport({...report,reportId:randomUUID()},audit);
     await expect(svcSendErrorReport({...report,reportId:randomUUID()},audit)).rejects.toMatchObject({status:429});
     expect((await svcSendErrorReport(report,audit)).replayed).toBe(true);
   },30000);

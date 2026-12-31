@@ -470,7 +470,7 @@ export async function repoGetToolLifecycle(idOutil: number) {
   return {
     metric: {
       ...metric.rows[0],
-      definition: "Disponibilité = stock physique - quantités réservées non encore sorties. Durée observée = pièces bonnes / outils cassés ou usés. Coût/pièce = coût snapshot des outils cassés ou usés / pièces bonnes des OF liés.",
+      definition: "Disponible = stock physique moins réservations non sorties. Durée = pièces bonnes par outil cassé ou usé. Coût par pièce = coût figé de ces outils divisé par les pièces bonnes des OF liés.",
       unit: `outil; coût par pièce en ${metric.rows[0].cost_currency ?? metric.rows[0].currency ?? "devise indisponible"}`,
       period: "cumul des allocations tracées SOL-20",
       source: metric.rows[0].source ?? "Aucun paramètre de coût/durée de vie validé",
@@ -660,7 +660,7 @@ export async function repoGetTechnicalCompleteness(
     && row.clean_document_count >= row.required_document_count;
   const items = [
     item("index", "Indice applicable", row.statut === "APPLICABLE" && row.is_current ? "READY" : row.statut === "OBSOLETE" ? "BLOCKED" : "MISSING",
-      `${row.indice} — ${row.statut}${row.is_current ? " (courant)" : ""}`, "piece_technique_versions", `/pieces-techniques/${pieceId}?version=${versionId}`),
+      `${row.indice} · ${row.statut}${row.is_current ? " (courant)" : ""}`, "piece_technique_versions", `/pieces-techniques/${pieceId}?version=${versionId}`),
     item("plan", "Plan et indice documentaire", row.plan_reference && row.plan_document_count > 0 ? "READY" : "MISSING",
       row.plan_reference ? `${row.plan_reference}; ${row.plan_document_count} plan GED propre applicable` : "Référence de plan absente",
       "piece_technique_versions + GED/antivirus", `/pieces-techniques/${pieceId}?tab=documents&version=${versionId}`),

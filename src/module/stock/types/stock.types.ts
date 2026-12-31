@@ -17,6 +17,7 @@ export type HistoricalStockImport = {
   finished_packaging?: { quantity: number; portions: number[]; technical_version_id: string | null };
 };
 export type ConsolidatedInventoryRow = {
+  position_id: string; unit_code: string | null;
   article_id: string; article_code: string; article_designation: string; old_material_definition: string | null; scope: "OLD" | "NEW";
   article_reference: string | null; piece_indice: string | null; client_code: string | null;
   magasin_id: string; magasin_code: string; rayon_code: string; lot_id: string | null; lot_code: string | null;
@@ -293,6 +294,7 @@ export type StockArticleListItem = {
   qty_available: number;
   qty_reserved: number;
   qty_total: number;
+  stock_unit_code?: string | null;
   available_lots_count: number;
   plan_reference: string | null;
   client_code: string | null;
@@ -410,6 +412,7 @@ export type StockEmplacementListItem = {
   is_active: boolean;
   location_type: "RECEIVING" | "PRODUCTION" | "QUARANTINE" | "SCRAP" | "SHIPPING" | "STORAGE";
   allow_inbound: boolean;
+  is_mapped?: boolean;
   allow_outbound: boolean;
   restrictions: Record<string, unknown>;
   updated_at: string;
@@ -549,6 +552,7 @@ export type StockMovementListItem = {
   piece_technique_version: string | null;
   direction: "IN" | "OUT" | "TRANSFER" | null;
   qty_total: number;
+  unit_code?: string | null;
   effective_at: string;
   posted_at: string | null;
   source_document_type: string | null;
@@ -723,7 +727,39 @@ export type StockMovementKpis = {
   qty_out_30d: number;
 };
 
+export type StockQuantityGroup = StockAnalytics["series"] & {
+  unit_id: string;
+  unit_code: string;
+  position: Pick<StockAnalytics["kpis"], "qty_on_hand" | "qty_available" | "qty_reserved"> | null;
+};
+
+export type StockUnitSummary = {
+  groups: StockQuantityGroup[];
+  incomplete_positions: boolean;
+  incomplete_movements: boolean;
+};
+
+export type StockAlertItem = {
+  id: string;
+  article_id: string;
+  article_code: string;
+  article_designation: string | null;
+} & ({
+  kind: "HELD_LOT";
+  lot_code: string;
+  lot_status: string;
+  locations_count: number;
+} | {
+  kind: "OUT_OF_STOCK" | "BELOW_MINIMUM";
+  magasin_code: string | null;
+  emplacement_code: string | null;
+  qty_available: number;
+  min_qty: number;
+  unit_code: string | null;
+});
+
 export type StockAnalytics = {
+  units?: StockUnitSummary;
   authoritative: true;
   as_of: string;
   scope: {

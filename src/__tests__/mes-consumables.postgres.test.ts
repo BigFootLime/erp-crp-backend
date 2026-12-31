@@ -87,8 +87,10 @@ describe.runIf(isolated)("Réception et consommation sur OF avec stock fictif",(
       const of=(await tx.query(`INSERT INTO public.ordres_fabrication(numero,piece_technique_id,piece_technique_version_id,affaire_id,quantite_lancee,technical_snapshot,
           technical_snapshot_sha256,technical_snapshot_at,technical_readiness,notes,created_by,updated_by)
         SELECT $1,piece_technique_id,piece_technique_version_id,$2,1,$3::jsonb,$4,now(),'VALIDATED','Consommables fictifs',$5,$5
-        FROM public.ordres_fabrication WHERE numero='OF-2026-000001' RETURNING id::int,piece_technique_version_id`,
+        FROM public.ordres_fabrication WHERE id=1 AND numero ~ '^OF-[0-9]{4}-000001$' AND statut='TERMINE'
+          AND piece_technique_version_id IS NOT NULL RETURNING id::int,piece_technique_version_id`,
         [number,customerOrder,snapshot,hash,audit.user_id])).rows[0]
+      if(!of) throw new Error("Exécuter mes-chain.spec.ts jusqu’à la facturation du premier OF avant le scénario consommables.")
       await tx.query(`INSERT INTO public.of_technical_snapshots(of_id,piece_technique_version_id,snapshot,snapshot_sha256,created_by) VALUES($1,$2,$3::jsonb,$4,$5)`,
         [of.id,of.piece_technique_version_id,snapshot,hash,audit.user_id])
       const revision=(await tx.query(`INSERT INTO public.of_revisions(of_id,revision_rank,revision_code,statut,snapshot,snapshot_sha256,motif,author_user_id)
@@ -251,7 +253,7 @@ describe.runIf(isolated)("Réception et consommation sur OF avec stock fictif",(
     const allOrders=await svcGetTraceabilityChain({...scope,maxDepth:1,direction:"downstream",seed:{type:"fournisseur",id:supplier}})
     expect.soft(allOrders.nodes.filter(n=>n.type==="commande_fournisseur").map(n=>n.id)).toEqual(expect.arrayContaining([f.order.id,other.order.id]))
     const sibling=await svcGetTraceabilityChain({...scope,maxDepth:1,direction:"downstream",seed:{type:"piece_version",id:version!.id}})
-    expect.soft(sibling.nodes.filter(n=>n.type==="of").length).toBeGreaterThan(1)
+    expect.soft(sibling.nodes.filter(n=>n.type==="of").map(n=>n.id)).toEqual(expect.arrayContaining(["1",String(of.id)]))
     // An order price is not the applied cost of the issued stock.
     expect(rows.every(item=>item.amount_ht===null)).toBe(true)
     expect((await getOfConsumables(of.id)).needs[0]).toMatchObject({reserved:0,consumed:30,missing:0})

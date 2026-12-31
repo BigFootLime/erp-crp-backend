@@ -20,7 +20,7 @@ export const deliveryAffairsSchemas: Record<string, Schema> = {
         preview_hash:{...text,pattern:'^[0-9a-f]{64}$'},lane_status:{...text,enum:['ACTIVE','CONFIGURING']},candidate_limit_reached:{type:'boolean'},
         lots:{type:'array',maxItems:200,items:object({lot_id:{...text,format:'uuid'},lot_code:text,stock_batch_id:{...text,format:'uuid'},
             scope:{...text,enum:['OLD','NEW','UNKNOWN']},location:text,available_qty:qty,proposed_qty:qty,blocker:nullable})}}),
-    DeliveryAffairLine: { type: "object", additionalProperties: false, required: Object.keys(properties), properties },
+    DeliveryAffairLine: { type: "object", additionalProperties: false, required: Object.keys(properties), properties: { ...properties, stock_unit: nullable, usable_reserved_qty: qty } },
     DeliveryAffairs: { type: "object", additionalProperties: false, required: ["items", "total", "page", "pageSize", "as_of", "quantity_basis", "ar_basis"],
         properties: { items: { type: "array", items: { $ref: "#/components/schemas/DeliveryAffairLine" } }, total: { type: "integer", minimum: 0 },
             page: id, pageSize: id, as_of: text, quantity_basis: { ...text, enum: ["SHIPPED_OR_DELIVERED_BL_ALLOCATIONS"] },
@@ -37,11 +37,15 @@ export function deliveryAffairsOperation(key: string, operation: Schema): Schema
         responses:{...(operation.responses as Schema),'200':{description:'Canonical reservation result or read-only stock proposal.',content:{'application/json':{schema:{$ref:`#/components/schemas/${recoveryPreview?'DeliveryStockRecoveryPreview':'DeliveryStockRecoveryResult'}`}}}}}};
     if (key === "get /livraisons/preparation-cart")
         return { ...operation, parameters: [...(operation.parameters as Schema[] ?? []),
-                { name: "reservation_ids", in: "query", required: false, schema: { type: "string" }, description: "Optional comma-separated UUIDs, 1–200. Limits the cart to reservations from the selected affair lines." }] };
+                { name: "include_units", in: "query", required: false, schema: { type: "boolean", default: false }, description: "Add requested_unit and stock_unit when available." },
+                { name: "include_balance", in: "query", required: false, schema: { type: "boolean", default: false }, description: "Add remaining_qty per allocation before this shipment. Deduct only shipped or delivered BL allocations." },
+                { name: "reservation_ids", in: "query", required: false, schema: { type: "string" }, description: "Optional comma-separated list of 1 to 200 UUIDs. Limits the cart to reservations from the selected affair lines." }] };
     if (key !== "get /livraisons/affaires")
         return operation;
     return { ...operation, summary: "Affaires à livrer, y compris sans réservation", description: "One row per canonical article/affair allocation. Read-only, one database snapshot. Requested/reserved/prepared quantities are distinct; shipped quantities derive from SHIPPED/DELIVERED BL allocations, excluding cancelled BLs. Initial AR is immutable sent-AR evidence or null, never a replacement by today's commercial date. Preparation retains the existing physical/quality/contract gates.",
         parameters: [{ name: "q", in: "query", schema: { ...text, maxLength: 160 } },
+            { name: "with_coverage", in: "query", schema: { ...text, enum: ["1"] },
+                description: "Include stock_unit and usable_reserved_qty for this order. Unconsumed active holds backed by stock, including prepared units. Does not authorize delivery." },
             { name: "client_id", in: "query", schema: text }, { name: "commande_id", in: "query", schema: id },
             { name: "affaire_id", in: "query", schema: id }, { name: "state", in: "query", schema: { ...text, enum: ["ALL", "PENDING", "PARTIAL", "COMPLETE"], default: "ALL" } },
             { name: "page", in: "query", schema: { ...id, maximum: 100000, default: 1 } },

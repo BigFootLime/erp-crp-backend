@@ -348,7 +348,7 @@ function evaluateRange(
     reasons.push({
       code: "INSTRUMENT_RANGE_MISMATCH",
       severity: "BLOCKING",
-      message: `Valeur hors plage de l'instrument (${min ?? "-∞"} – ${max ?? "+∞"} ${instrumentUnit}).`,
+      message: `Valeur hors plage de l'instrument (${min ?? "-∞"} à ${max ?? "+∞"} ${instrumentUnit}).`,
       details: {
         instrument_unit: instrumentUnit,
         plage_min: min,

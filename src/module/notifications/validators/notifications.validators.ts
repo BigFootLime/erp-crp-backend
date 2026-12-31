@@ -54,6 +54,8 @@ const reportField = (max: number) => z.string().trim().min(1).max(max).transform
   .pipe(z.string().trim().min(1).max(max));
 export const errorReportSchema = z.object({
   reportId: z.string().uuid(),
+  // A diagnostic request has its own field. Never extract identifiers from free text.
+  requestId: z.string().length(36).regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i).optional(),
   kind: z.enum(["ERROR", "MISSING_PLAN"]),
   module: reportField(64),
   screen: reportField(96),
@@ -64,5 +66,6 @@ export const errorReportSchema = z.object({
   phase: z.number().int().min(0).max(999999).optional(),
   build: z.string().trim().max(48).regex(/^[\w. -]+$/).optional(),
 }).strict().refine(value => value.kind !== "MISSING_PLAN" || value.ofId !== undefined,
-  { message: "Indiquez l’OF pour demander un plan." });
+  { message: "Indiquez l’OF pour demander un plan." })
+  .refine(value => !value.requestId || value.kind === "ERROR", { message: "Référence réservée aux erreurs." });
 export type ErrorReport = z.infer<typeof errorReportSchema>;

@@ -134,7 +134,7 @@ export async function repoFindEntity(entityType: IdentificationEntityType, entit
       return descriptorFromQuery(queryer, entityType,
         `SELECT l.id::text AS entity_id,l.lot_code::text AS canonical_code,
                 CASE WHEN l.lot_code ~ '^((MP|TR)-[0-9]{4,}|LOT-[0-9]{4}-[0-9]{6,})$' THEN l.lot_code END AS display_code,
-                (a.code||' — lot '||l.lot_code)::text AS label,l.lot_status::text AS status
+                (a.code||' · lot '||l.lot_code)::text AS label,l.lot_status::text AS status
            FROM public.lots l JOIN public.articles a ON a.id=l.article_id WHERE l.id=$1::uuid`, entityId);
     case "STOCK_MATERIAL_BAR":
       assertUuidEntityId(entityId);
@@ -142,7 +142,7 @@ export async function repoFindEntity(entityType: IdentificationEntityType, entit
         `SELECT bar.id::text AS entity_id,
           bar.receipt_bar_code AS canonical_code,
           bar.receipt_bar_code AS display_code,
-          (a.code||' — '||l.lot_code||' — barre '||bar.receipt_bar_code)::text AS label,l.id::text AS parent_entity_id,
+          (a.code||' · '||l.lot_code||' · barre '||bar.receipt_bar_code)::text AS label,l.id::text AS parent_entity_id,
           CASE WHEN bar.retired_at IS NOT NULL OR bar.remaining_length_mm=0 THEN 'SOLDE'
                WHEN EXISTS (SELECT 1 FROM public.stock_material_bar_reservations h
                  JOIN public.stock_reservations r ON r.id=h.reservation_id
@@ -154,7 +154,7 @@ export async function repoFindEntity(entityType: IdentificationEntityType, entit
       assertIntegerEntityId(entityId);
       return descriptorFromQuery(queryer, entityType,
         `SELECT e.id::text AS entity_id,e.code::text AS canonical_code,
-                (m.code||' — '||e.name)::text AS label,
+                (m.code||' · '||e.name)::text AS label,
                 CASE WHEN e.is_active THEN 'ACTIVE' ELSE 'INACTIVE' END AS status
            FROM public.emplacements e JOIN public.magasins m ON m.id=e.magasin_id WHERE e.id=$1::integer`, entityId);
     case "WORK_ORDER":

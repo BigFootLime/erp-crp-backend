@@ -325,6 +325,23 @@ describe("/api/v1/stock", () => {
     expect(mocks.poolQuery).toHaveBeenCalledTimes(2);
   });
 
+  it("filtre les alertes par magasin avec le droit de lecture des stocks", async () => {
+    const path = "/api/v1/stock/analytics/alerts"
+    const magasin_id = "7f7601ab-f93f-4dcf-aa81-141b44ffc1e6"
+    const query = { kind: "OUT_OF_STOCK", magasin_id, page: 2, pageSize: 10 }
+    mocks.poolQuery.mockResolvedValueOnce({ rows: [{ items: [], total: 8 }] })
+    const result = await request(app).get(path).query(query)
+    expect(result.status).toBe(200)
+    expect(result.headers["cache-control"]).toContain("no-store")
+    expect(result.body).toEqual({ ...query, items: [], total: 8 })
+    expect(mocks.poolQuery.mock.calls[0][1]).toEqual([magasin_id, "OUT_OF_STOCK", 10, 10])
+    expect((await request(app).get(path).query({ ...query, kind: "ALL" })).status).toBe(400)
+    expect((await request(app).get(path).query({ ...query, pageSize: 999 })).status).toBe(400)
+    mocks.currentRole.value = "Commercial"
+    expect((await request(app).get(path).query(query)).status).toBe(403)
+    expect(mocks.poolQuery).toHaveBeenCalledTimes(1)
+  })
+
   it("GET /api/v1/stock/analytics returns analytics payload", async () => {
     mocks.poolQuery
       .mockResolvedValueOnce({ rows: [{ articles_count: 12, stock_managed_articles: 9, qty_on_hand: 120, qty_available: 100, qty_reserved: 20 }] })

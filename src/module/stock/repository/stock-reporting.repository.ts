@@ -1,4 +1,7 @@
+import { stockAlertSources } from "./stock-alerts.repository";
+import { RESERVATION_ALERT_SQL, RESERVATION_POSITION_SQL } from "./reservation-alert.sql";
 import { RETURN_AWARE_STOCK_SQL } from "./customer-return-availability.sql";
+import { stockUnitSummary, type StockSeriesRow, type StockPositionTotals } from "./stock-analytics-units";
 import db from "../../../config/database";
 import { stockLotTraceReferenceValuesSql } from "../../../shared/provenance/stock-lot-trace.sql";
 import type {
@@ -79,6 +82,7 @@ export async function repoListConsolidatedInventory(
   const direction = sortDirection(filters.sortDir);
   const fromSql = `
     FROM ${RETURN_AWARE_STOCK_SQL} b
+    LEFT JOIN public.units position_unit ON position_unit.id = b.unit_id
     JOIN public.articles a ON a.id = b.article_id
     LEFT JOIN public.pieces_techniques piece ON piece.id = a.piece_technique_id
     LEFT JOIN public.clients piece_client ON piece_client.client_id = piece.client_id
@@ -96,7 +100,8 @@ export async function repoListConsolidatedInventory(
     LEFT JOIN public.magasins m ON m.id = e.magasin_id
     LEFT JOIN public.lots l ON l.id = b.lot_id
     LEFT JOIN LATERAL (
-      SELECT COALESCE(SUM(movement_line.qty), 0)::float8 AS qty_initial
+      SELECT CASE WHEN bool_or(movement_line.unite IS DISTINCT FROM position_unit.code) THEN NULL
+             ELSE COALESCE(SUM(movement_line.qty), 0)::float8 END AS qty_initial
       FROM public.stock_movement_lines movement_line
       JOIN public.stock_movements movement ON movement.id = movement_line.movement_id
       WHERE movement_line.lot_id = b.lot_id
@@ -143,6 +148,7 @@ export async function repoListConsolidatedInventory(
   const rows = await db.query<InventoryRow>(
     `SELECT
        b.article_id::text AS article_id, a.code AS article_code, a.designation AS article_designation,
+       b.availability_id::text AS position_id, position_unit.code::text AS unit_code,
        article_version.plan_reference AS article_reference,
        article_version.indice AS piece_indice,
        ${pieceClientCodeSql("piece")} AS client_code,
@@ -175,7 +181,7 @@ export async function repoListConsolidatedInventory(
        b.qty_total::float8 AS qty_total, b.qty_reserved::float8 AS qty_reserved,
        b.qty_available::float8 AS qty_available, b.updated_at::text AS updated_at
      ${fromSql} ${whereSql}
-     ORDER BY ${sort} ${direction}, a.code ASC
+     ORDER BY ${sort} ${direction}, a.code ASC, b.availability_id ASC
      LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
     [...values, pageSize, offset]
   );
@@ -371,6 +377,28 @@ export async function repoListBalances(filters: ListBalancesQueryDTO): Promise<P
 }
 
 
+// A day on the stock screen is a civil day in Paris, including on 23/25-hour days.
+function movementRange(
+  filters: { from?: string; to?: string },
+  pushMovement: (value: string) => string,
+  civilDays: boolean
+): string[] {
+  const movementWhere: string[] = [];
+  if (filters.from) {
+    const start = pushMovement(filters.from);
+    movementWhere.push(civilDays && filters.from.length === 10
+      ? `m.effective_at >= (${start}::date::timestamp AT TIME ZONE 'Europe/Paris')`
+      : `m.effective_at >= ${start}::timestamptz`);
+  }
+  if (filters.to) {
+    const end = pushMovement(filters.to);
+    movementWhere.push(civilDays && filters.to.length === 10
+      ? `m.effective_at < ((${end}::date + 1)::timestamp AT TIME ZONE 'Europe/Paris')`
+      : `m.effective_at <= ${end}::timestamptz`);
+  }
+  return movementWhere;
+}
+
 export async function repoGetStockAnalytics(filters: ListAnalyticsQueryDTO): Promise<StockAnalytics> {
   const movementValues: unknown[] = [];
   const currentValues: unknown[] = [];
@@ -391,8 +419,10 @@ export async function repoGetStockAnalytics(filters: ListAnalyticsQueryDTO): Pro
 
   const currentWhere: string[] = [];
 
-  if (filters.from) movementWhere.push(`m.effective_at >= ${pushMovement(filters.from)}::timestamptz`);
-  if (filters.to) movementWhere.push(`m.effective_at <= ${pushMovement(filters.to)}::timestamptz`);
+  const withUnits = filters.with_units === true;
+  const movementUnit = "CASE WHEN sl.article_id = m.article_id AND m.qty IS NOT NULL THEN sl.unit_id END";
+  const daySql = withUnits ? "(m.effective_at AT TIME ZONE 'Europe/Paris')::date" : "date_trunc('day', m.effective_at)";
+  movementWhere.push(...movementRange(filters, pushMovement, withUnits));
   if (filters.magasin_id) {
     movementWhere.push(`e.magasin_id = ${pushMovement(filters.magasin_id)}::uuid`);
     currentWhere.push(`e.magasin_id = ${pushCurrent(filters.magasin_id)}::uuid`);
@@ -403,26 +433,31 @@ export async function repoGetStockAnalytics(filters: ListAnalyticsQueryDTO): Pro
   const currentWhereSqlCombined = currentWhereSql.replace(/\$(\d+)/g, (_match, n: string) => `$${Number(n) + movementValues.length}`);
 
   const [kpisRes, cockpitRes, magasinsRes, categoriesRes, seriesRes, topArticlesRes] = await Promise.all([
-    db.query<StockAnalytics["kpis"]>(
+    db.query<StockPositionTotals>(
       `
-        SELECT
-          COUNT(*)::int AS articles_count,
-          COUNT(*) FILTER (WHERE a.stock_managed)::int AS stock_managed_articles,
-          COALESCE(SUM(cur.qty_total), 0)::float8 AS qty_on_hand,
-          COALESCE(SUM(cur.qty_available), 0)::float8 AS qty_available,
-          COALESCE(SUM(cur.qty_reserved), 0)::float8 AS qty_reserved
-        FROM public.articles a
-        LEFT JOIN (
-          SELECT
-            b.article_id,
-            SUM(b.qty_total)::float8 AS qty_total,
-            SUM(b.qty_available)::float8 AS qty_available,
-            SUM(b.qty_reserved)::float8 AS qty_reserved
+        WITH position_totals AS (
+          SELECT b.unit_id,
+            SUM(b.qty_total) AS qty_on_hand,
+            SUM(b.qty_available) AS qty_available,
+            SUM(b.qty_reserved) AS qty_reserved
           FROM ${RETURN_AWARE_STOCK_SQL} b
+          JOIN public.articles article ON article.id = b.article_id
           LEFT JOIN public.emplacements e ON e.location_id = b.location_id
           ${currentWhereSql}
-          GROUP BY b.article_id
-        ) cur ON cur.article_id = a.id
+          GROUP BY b.unit_id
+        )
+        SELECT counts.*, amounts.*
+        FROM (
+          SELECT COUNT(*)::int AS articles_count, COUNT(*) FILTER (WHERE a.stock_managed)::int AS stock_managed_articles
+          FROM public.articles a
+        ) counts CROSS JOIN (
+          SELECT COALESCE(SUM(t.qty_on_hand), 0)::float8 AS qty_on_hand,
+            COALESCE(SUM(t.qty_available), 0)::float8 AS qty_available,
+            COALESCE(SUM(t.qty_reserved), 0)::float8 AS qty_reserved
+            ${withUnits ? ", COALESCE(jsonb_agg(to_jsonb(t) || jsonb_build_object('unit_code', u.code)), '[]'::jsonb) AS positions" : ""}
+          FROM position_totals t
+          ${withUnits ? "LEFT JOIN public.units u ON u.id = t.unit_id" : ""}
+        ) amounts
       `,
       currentValues
     ),
@@ -435,50 +470,21 @@ export async function repoGetStockAnalytics(filters: ListAnalyticsQueryDTO): Pro
       discrepancies_to_review_count: number;
     }>(
       `
-        WITH scoped_availability AS (
-          SELECT
-            availability.*,
-            level.min_qty::float8 AS min_qty
-          FROM ${RETURN_AWARE_STOCK_SQL} availability
-          JOIN public.stock_levels level ON level.id = availability.stock_level_id
-          LEFT JOIN public.emplacements e ON e.location_id = availability.location_id
-          ${currentWhereSql}
-        ),
+        WITH ${stockAlertSources(!!filters.magasin_id)},
         stock_alerts AS (
-          SELECT
-            COUNT(*) FILTER (
-              WHERE managed_in_stock = true
-                AND COALESCE(min_qty, 0) > 0
-                AND qty_available <= 0
-            )::int AS ruptures_count,
-            COUNT(*) FILTER (
-              WHERE managed_in_stock = true
-                AND COALESCE(min_qty, 0) > 0
-                AND qty_available > 0
-                AND qty_available < min_qty
-            )::int AS below_minimum_count,
-            COUNT(DISTINCT lot_id) FILTER (
-              WHERE lot_id IS NOT NULL
-                AND (lot_status IN ('EN_ATTENTE', 'QUARANTAINE', 'BLOQUE') OR qty_quarantine > 0)
-                AND qty_on_hand > 0
-            )::int AS quarantine_lots_count
-          FROM scoped_availability
+          SELECT COUNT(*) FILTER (WHERE kind = 'OUT_OF_STOCK')::int AS ruptures_count,
+            COUNT(*) FILTER (WHERE kind = 'BELOW_MINIMUM')::int AS below_minimum_count,
+            (SELECT COUNT(*)::int FROM held_lots) AS quarantine_lots_count
+          FROM low_levels
         ),
         reservation_alerts AS (
           SELECT COUNT(*)::int AS at_risk_reservations_count
           FROM public.stock_reservations reservation
-          LEFT JOIN scoped_availability availability
-            ON availability.article_id = reservation.article_id
-           AND availability.location_id = reservation.location_id
-           AND availability.lot_id IS NOT DISTINCT FROM reservation.lot_id
+          LEFT JOIN public.emplacements e ON e.location_id = reservation.location_id
+          ${RESERVATION_POSITION_SQL}
           WHERE reservation.status = 'ACTIVE'
-            AND (
-              (reservation.expires_at IS NOT NULL AND reservation.expires_at <= now() + interval '7 days')
-              OR COALESCE(
-                availability.qty_on_hand - availability.qty_depreciated,
-                0
-              ) < reservation.qty_reserved
-            )
+            AND ($${currentValues.length + 1}::uuid IS NULL OR e.magasin_id = $${currentValues.length + 1}::uuid)
+            AND (${RESERVATION_ALERT_SQL}) IS NOT NULL
         ),
         scoped_inventory AS (
           SELECT DISTINCT session.id, session.status
@@ -549,10 +555,11 @@ export async function repoGetStockAnalytics(filters: ListAnalyticsQueryDTO): Pro
         ORDER BY a.article_category ASC
       `
     ),
-    db.query<StockAnalytics["series"]["net_by_date"][number]>(
+    db.query<StockSeriesRow<"net_by_date">>(
       `
         SELECT
-          to_char(date_trunc('day', m.effective_at), 'YYYY-MM-DD') AS date,
+          to_char(${daySql}, 'YYYY-MM-DD') AS date,
+          ${withUnits ? "u.id AS unit_id, u.code AS unit_code, GROUPING(u.id) = 1 AS all_units," : ""}
           COALESCE(SUM(
             CASE
               WHEN m.movement_type = 'IN'::public.movement_type THEN ABS(m.qty)
@@ -579,51 +586,58 @@ export async function repoGetStockAnalytics(filters: ListAnalyticsQueryDTO): Pro
         FROM public.stock_movements m
         LEFT JOIN public.stock_levels sl ON sl.id = m.stock_level_id
         LEFT JOIN public.emplacements e ON e.location_id = sl.location_id
+        ${withUnits ? `LEFT JOIN public.units u ON u.id = ${movementUnit}` : ""}
         ${movementWhereSql}
-        GROUP BY date_trunc('day', m.effective_at)
+        GROUP BY ${daySql}${withUnits ? ", ROLLUP((u.id, u.code))" : ""}
         ORDER BY date ASC
       `,
       movementValues
     ),
-    db.query<StockAnalytics["series"]["top_articles"][number]>(
+    db.query<StockSeriesRow<"top_articles">>(
       `
-        WITH moved AS (
-          SELECT
-            m.article_id,
-            SUM(ABS(m.qty))::float8 AS qty_moved
+        WITH volumes AS (
+          SELECT m.article_id, ${movementUnit} AS unit_id, SUM(ABS(m.qty)) AS qty_moved,
+                 0::numeric AS qty_on_hand, 0::numeric AS qty_available
           FROM public.stock_movements m
           LEFT JOIN public.stock_levels sl ON sl.id = m.stock_level_id
           LEFT JOIN public.emplacements e ON e.location_id = sl.location_id
           ${movementWhereSql}
-          GROUP BY m.article_id
-        ), current_stock AS (
-          SELECT
-            b.article_id,
-            SUM(b.qty_total)::float8 AS qty_on_hand,
-            SUM(b.qty_available)::float8 AS qty_available
-            FROM ${RETURN_AWARE_STOCK_SQL} b
+          GROUP BY m.article_id, 2
+          UNION ALL
+          SELECT b.article_id, b.unit_id, 0, SUM(b.qty_total), SUM(b.qty_available)
+          FROM ${RETURN_AWARE_STOCK_SQL} b
           LEFT JOIN public.emplacements e ON e.location_id = b.location_id
           ${currentWhereSqlCombined}
-          GROUP BY b.article_id
+          GROUP BY b.article_id, b.unit_id
+        ), per_article AS (
+          SELECT article_id,
+            ${withUnits ? "unit_id, GROUPING(unit_id) = 1 AS all_units," : ""}
+            SUM(qty_moved)::float8 AS qty_moved,
+            SUM(qty_on_hand)::float8 AS qty_on_hand,
+            SUM(qty_available)::float8 AS qty_available
+          FROM volumes
+          GROUP BY article_id${withUnits ? ", ROLLUP(unit_id)" : ""}
+          HAVING SUM(qty_moved) > 0 OR SUM(qty_on_hand) > 0
+        ), ranked AS (
+          SELECT v.*, a.code, a.designation,
+            row_number() OVER (${withUnits ? "PARTITION BY v.all_units, v.unit_id" : ""}
+              ORDER BY v.qty_moved DESC, a.code, a.id) AS position
+          FROM per_article v JOIN public.articles a ON a.id = v.article_id
         )
-        SELECT
-          a.id::text AS article_id,
-          a.code,
-          a.designation,
-          COALESCE(moved.qty_moved, 0)::float8 AS qty_moved,
-          COALESCE(current_stock.qty_on_hand, 0)::float8 AS qty_on_hand,
-          COALESCE(current_stock.qty_available, 0)::float8 AS qty_available
-        FROM public.articles a
-        LEFT JOIN moved ON moved.article_id = a.id
-        LEFT JOIN current_stock ON current_stock.article_id = a.id
-        WHERE COALESCE(moved.qty_moved, 0) > 0 OR COALESCE(current_stock.qty_on_hand, 0) > 0
-        ORDER BY COALESCE(moved.qty_moved, 0) DESC, a.code ASC
-        LIMIT 8
+        SELECT r.article_id::text AS article_id, r.code, r.designation, r.qty_moved, r.qty_on_hand, r.qty_available
+          ${withUnits ? ", r.all_units, r.unit_id, u.code AS unit_code" : ""}
+        FROM ranked r
+        ${withUnits ? "LEFT JOIN public.units u ON u.id = r.unit_id" : ""}
+        WHERE r.position <= 8
+        ORDER BY r.position, r.article_id
       `,
       [...movementValues, ...currentValues]
     ),
   ]);
 
+  const { positions, ...kpis } = kpisRes.rows[0] ?? {
+    articles_count: 0, stock_managed_articles: 0, qty_on_hand: 0, qty_available: 0, qty_reserved: 0,
+  };
   return {
     authoritative: true,
     as_of: new Date().toISOString(),
@@ -633,13 +647,7 @@ export async function repoGetStockAnalytics(filters: ListAnalyticsQueryDTO): Pro
       to: filters.to ?? null,
     },
     kpis: {
-      ...(kpisRes.rows[0] ?? {
-        articles_count: 0,
-        stock_managed_articles: 0,
-        qty_on_hand: 0,
-        qty_available: 0,
-        qty_reserved: 0,
-      }),
+      ...kpis,
       ...(cockpitRes.rows[0] ?? {
         ruptures_count: 0,
         below_minimum_count: 0,
@@ -651,10 +659,9 @@ export async function repoGetStockAnalytics(filters: ListAnalyticsQueryDTO): Pro
     },
     magasins: magasinsRes.rows,
     category_counts: categoriesRes.rows,
-    series: {
-      net_by_date: seriesRes.rows,
-      top_articles: topArticlesRes.rows,
-    },
+    ...(withUnits
+      ? stockUnitSummary(positions, seriesRes.rows, topArticlesRes.rows)
+      : { series: { net_by_date: seriesRes.rows, top_articles: topArticlesRes.rows } }),
   };
 }
 
@@ -689,8 +696,7 @@ export async function repoListMovements(filters: ListMovementsQueryDTO): Promise
         AND version_lot.piece_technique_version_id = ${versionParam}::uuid
     )`);
   }
-  if (filters.from) where.push(`m.effective_at >= ${push(filters.from)}::timestamptz`);
-  if (filters.to) where.push(`m.effective_at <= ${push(filters.to)}::timestamptz`);
+  where.push(...movementRange(filters, push, true));
 
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const orderBy = movementSortColumn(filters.sortBy);
@@ -721,6 +727,7 @@ export async function repoListMovements(filters: ListMovementsQueryDTO): Promise
         ELSE NULL
       END::text AS direction,
       ABS(m.qty)::float8 AS qty_total,
+      movement_unit.code::text AS unit_code,
       m.effective_at::text AS effective_at,
       m.posted_at::text AS posted_at,
       m.source_document_type,
@@ -734,6 +741,9 @@ export async function repoListMovements(filters: ListMovementsQueryDTO): Promise
       COALESCE(ml.lines_count, 0)::int AS lines_count
     FROM public.stock_movements m
     JOIN public.articles a ON a.id = m.article_id
+    LEFT JOIN public.stock_levels movement_level
+      ON movement_level.id = m.stock_level_id AND movement_level.article_id = m.article_id
+    LEFT JOIN public.units movement_unit ON movement_unit.id = movement_level.unit_id
     LEFT JOIN LATERAL (
       SELECT CASE
         WHEN COUNT(DISTINCT resolved.version_id) = 1
@@ -773,7 +783,7 @@ export async function repoListMovements(filters: ListMovementsQueryDTO): Promise
       GROUP BY movement_id
     ) ml ON ml.movement_id = m.id
     ${whereSql}
-    ORDER BY ${orderBy} ${orderDir}
+    ORDER BY ${orderBy} ${orderDir}, m.id ASC
     LIMIT $${values.length + 1}
     OFFSET $${values.length + 2}
   `;

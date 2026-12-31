@@ -1,30 +1,41 @@
 import { CERP_DOC_COLORS, CONTENT_WIDTH, type CerpDocumentContext } from "../../../shared/pdf/cerp-document";
 import { renderWorkshopBoxes, renderWorkshopTable, type WorkshopFieldBox } from "../../../shared/pdf/workshop-document-blocks";
-import { formatDateFr, formatNumberFr, formatQuantity, OF_WORKSHOP_TEMPLATE_VERSION, type OfDocumentPayload } from "../domain/of-document";
+import { formatDateFr, formatNumberFr, formatQuantity, hasWorkshopColor, hasWorkshopCutting, OF_WORKSHOP_TEMPLATE_VERSION, type OfDocumentPayload } from "../domain/of-document";
 import type { WorkshopDocumentTechnicalEvidence } from "../domain/of-document-technical-source";
 import { formatWorkshopDuration } from "../../../shared/pdf/workshop-duration";
 
-const number = (value: number | null | undefined) => formatQuantity(value);
-const componentQuantity = (value: number | null, unit: string | null) => `${number(value)} ${unit === "pièce" && value !== 1 ? "pièces" : unit ?? ""}`;
-const mm = (value: number | null) => value === null ? "Non renseigné" : `${number(value)} mm`;
+// The labels are part of the issued PDF. Choose them once per render so that
+// reprinting a stored payload cannot inherit today's fallback text.
+function workshopFormats(current: boolean) {
+  const number = (value: number | null | undefined) =>
+    current && !Number.isFinite(value) ? "-" : formatQuantity(value);
+  const componentQuantity = (value: number | null, unit: string | null) =>
+    current && value === null ? "À préciser" : `${number(value)} ${unit === "pièce" && value !== 1 ? "pièces" : unit ?? ""}`;
+  const mm = (value: number | null) => value === null ? "Non renseigné" : `${number(value)} mm`;
+  const date = (value: string | null | undefined) => current && !value ? "À définir" : formatDateFr(value);
+  return { number, componentQuantity, mm, date };
+}
+
+type WorkshopFormats = ReturnType<typeof workshopFormats>;
 const executionStates: Record<string, string> = { DONE: "Terminée", RUNNING: "En cours", IN_PROGRESS: "En cours", TODO: "À réaliser", READY: "Prête", BLOCKED: "Bloquée", CANCELLED: "Annulée" };
 
-function materialHeader(payload: OfDocumentPayload): WorkshopFieldBox {
+function materialHeader(payload: OfDocumentPayload, { number, componentQuantity, mm }: WorkshopFormats): WorkshopFieldBox {
+  const current = payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION;
   const evidence = payload.technicalEvidence;
   if (evidence?.commonMachiningOf) return { title: "Matière et débit", fields: [
     { label: "Provenance de la pièce à finir", value: `Usinage commun ${evidence.commonMachiningOf}` },
   ] };
   if (evidence?.materialNotRequired) return { title: "Matière et débit", fields: [
-    { label: "Matière première directe", value: "Non applicable — montage" },
+    { label: "Matière première directe", value: current ? "Montage sans matière directe" : "Non applicable — montage" },
     { label: "Composants", value: evidence.nomenclature?.map(item => `${item.reference ?? item.repere ?? "À compléter"} : ${componentQuantity(item.requiredQuantity, item.unit)}`).join("\n") || "Voir nomenclature" },
   ] };
   if (evidence?.materials.length) {
     const materials = evidence.materials;
     const dimensionNames: Record<string, string> = { diametre_mm: "Ø", longueur_mm: "Lg", largeur_mm: "Largeur", epaisseur_mm: "Ép." };
     const lines = (read: (material: typeof materials[number]) => string | null) => materials.map(material => read(material) ?? "À compléter").join("\n");
-    const cuttingFields = (payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION || payload.templateVersion === "of-ordre-fabrication/1.8") ? [{
+    const cuttingFields = hasWorkshopCutting(payload.templateVersion) ? [{
       label: "Calcul de débit OF", span: 2 as const, value: lines(material => material.cutting
-        ? `${[material.reference, material.designation].filter(Boolean).join(" — ")}\nLongueur de coupe : ${material.cutting.longueurCoupeMm === null ? "Non renseignée" : `${number(material.cutting.longueurCoupeMm)} mm`}\n${material.cutting.piecesParBrut >= 1 ? `Pièces / brut : ${number(material.cutting.piecesParBrut)}` : `Bruts / pièce : ${number(material.cutting.brutsParPiece)}`}\nNombre de bruts : ${number(material.cutting.nombreBruts)}\nLinéaire total : ${material.cutting.longueurTotaleMm === null ? "Non renseigné" : `${number(material.cutting.longueurTotaleMm)} mm`}`
+        ? `${[material.reference, material.designation].filter(Boolean).join(current ? " · " : " — ")}\nLongueur de coupe : ${material.cutting.longueurCoupeMm === null ? "Non renseignée" : `${number(material.cutting.longueurCoupeMm)} mm`}\n${material.cutting.piecesParBrut >= 1 ? `Pièces / brut : ${number(material.cutting.piecesParBrut)}` : `Bruts / pièce : ${number(material.cutting.brutsParPiece)}`}\nNombre de bruts : ${number(material.cutting.nombreBruts)}\nLinéaire total : ${material.cutting.longueurTotaleMm === null ? "Non renseigné" : `${number(material.cutting.longueurTotaleMm)} mm`}`
         : null),
     }] : [];
     return { title: "Matière et débit", columns: 2, fields: [
@@ -46,13 +57,13 @@ function materialHeader(payload: OfDocumentPayload): WorkshopFieldBox {
   ] };
 }
 
-function visaText(phase: OfDocumentPayload["phases"][number]): string {
+function visaText(phase: OfDocumentPayload["phases"][number], { number, date }: WorkshopFormats): string {
   const visa = phase.visa;
   return [
     visa.operateur,
     visa.visaOperateur ? `Visa op. : ${visa.visaOperateur}` : "Visa op. :\n__________",
     visa.visaControle ? `Contrôle : ${visa.visaControle}` : "Contrôle :\n__________",
-    visa.visaAt ? formatDateFr(visa.visaAt) : null,
+    visa.visaAt ? date(visa.visaAt) : null,
     visa.quantiteBonne !== null ? `Bonnes au visa : ${number(visa.quantiteBonne)}` : null,
     visa.quantiteRebut !== null ? `Rebuts au visa : ${number(visa.quantiteRebut)}` : null,
     visa.motifRebut,
@@ -63,6 +74,9 @@ function visaText(phase: OfDocumentPayload["phases"][number]): string {
 
 /** Clear workshop zones and a wide operation column. Every instruction is retained, however many pages it needs. */
 export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDocumentPayload): void {
+  const current = payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION;
+  const formats = workshopFormats(current);
+  const { number, componentQuantity, mm, date } = formats;
   const commercial = payload.commercialScope ? payload.commercialScope === "CUSTOMER" : Boolean(payload.commandeNumero || payload.affaires.length);
   const q = payload.quantites;
   const arDates = [...new Set(payload.affaires.flatMap(affaire => affaire.delaiClient ? [affaire.delaiClient] : []))].sort();
@@ -74,17 +88,17 @@ export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDo
       fields: [
         { label: "Référence commande", value: [payload.commandes?.length === 1 ? payload.commandes[0].referenceClient : null,
           payload.commandeNumero ?? (commercial ? null : "Sans commande ferme")].filter(Boolean).join("\n") || null },
-        { label: arDates.length ? arDates.length > 1 ? "AR le plus proche" : "Délai client — AR" : "Délai interne", value: arDates.length
-          ? `${formatDateFr(arDates[0])}${arDates.length > 1 ? "\nVoir cadence détaillée" : ""}` : payload.internalDueDate ? formatDateFr(payload.internalDueDate) : "À définir", prominent: true },
+        { label: arDates.length ? arDates.length > 1 ? "AR le plus proche" : current ? "Délai client (AR)" : "Délai client — AR" : "Délai interne", value: arDates.length
+          ? `${date(arDates[0])}${arDates.length > 1 ? "\nVoir cadence détaillée" : ""}` : payload.internalDueDate ? date(payload.internalDueDate) : "À définir", prominent: true },
         { label: "Quantité demandée", value: commercial ? `${number(q.quantiteDemandee)} pièces` : "Sans commande ferme", prominent: commercial },
         { label: "Quantité lancée", value: payload.quantiteLancee === undefined ? null : `${number(payload.quantiteLancee)} pièces`, prominent: true },
       ],
     },
-    materialHeader(payload),
+    materialHeader(payload, formats),
   ], { compact: true });
   renderWorkshopBoxes(ctx, [
     { title: "Client et documents", columns: 2,
-      backgroundColor: payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION ? payload.clientPlanningColor : undefined,
+      backgroundColor: hasWorkshopColor(payload.templateVersion) ? payload.clientPlanningColor : undefined,
       fields: [
       { label: "Code client", value: payload.clientCode },
       { label: "Affaire de livraison", value: payload.affaires.map(affaire => affaire.numero ?? `Affaire #${affaire.affaireId}`).join("\n") || "Aucune affaire rattachée" },
@@ -116,7 +130,7 @@ export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDo
   if (payload.affaires.length > 2) renderWorkshopTable(ctx, {
     title: "Toutes les affaires rattachées",
     columns: [{ key: "ref", label: "Affaire", flex: 2 }, { key: "ar", label: "Délai AR", flex: 1.2 }, { key: "qty", label: "Pièces", flex: 0.8 }],
-    rows: payload.affaires.map(affaire => ({ cells: { ref: affaire.numero ?? `#${affaire.affaireId}`, ar: formatDateFr(affaire.delaiClient), qty: number(affaire.quantite) } })),
+    rows: payload.affaires.map(affaire => ({ cells: { ref: affaire.numero ?? `#${affaire.affaireId}`, ar: date(affaire.delaiClient), qty: number(affaire.quantite) } })),
   });
   ctx.section("Nomenclature", { cohesion: payload.technicalEvidence?.materials.length ? 180 : 130 });
   if (payload.technicalEvidence?.materials.length) renderWorkshopTable(ctx, {
@@ -139,14 +153,14 @@ export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDo
     columns: [{ key: "repere", label: "Repère", flex: 1 }, { key: "article", label: "Référence / indice / désignation", flex: 4, firstLineBold: true },
       { key: "perParent", label: "Qté par ensemble", flex: 1.4 }, { key: "total", label: "Besoin de cet OF", flex: 1.5 }],
     rows: payload.technicalEvidence.nomenclature.map(component => ({ cells: {
-      repere: component.repere ?? "—", article: [component.reference ?? "Référence à compléter", component.indice ? `Indice ${component.indice}` : null,
+      repere: component.repere ?? (current ? "-" : "—"), article: [component.reference ?? "Référence à compléter", component.indice ? `Indice ${component.indice}` : null,
         component.designation].filter(Boolean).join("\n"),
       perParent: componentQuantity(component.quantityPerParent, component.unit),
       total: componentQuantity(component.requiredQuantity, component.unit),
     } })),
   });
   if (payload.technicalEvidence?.materials.length) {
-    renderDocumentMaterialEvidence(ctx, payload.technicalEvidence);
+    renderDocumentMaterialEvidence(ctx, payload.technicalEvidence, formats);
   } else if (!payload.technicalEvidence?.materialNotRequired) {
   const details = [
     payload.decoupe.longueurUtileMm !== null ? `Longueur utile : ${mm(payload.decoupe.longueurUtileMm)}` : null,
@@ -191,10 +205,10 @@ export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDo
           phase.coefficient !== 1 ? `Coefficient : ${number(phase.coefficient)}` : null,
           phase.execution ? `Production : ${executionStates[phase.execution.statut] ?? phase.execution.statut}\n${number(phase.execution.bonnes)} bonnes / ${number(phase.execution.rebuts)} rebuts${phase.execution.attenteControle ? ` / ${number(phase.execution.attenteControle)} en contrôle` : ""}${phase.execution.reprises ? ` / ${number(phase.execution.reprises)} reprises` : ""}` : null,
         ].filter(Boolean).join("\n"),
-        unit: formatWorkshopDuration(phase.tempsUnitaireH),
-        setup: phase.preparationH > 0 && phase.preparationLabel === "0 min" ? formatWorkshopDuration(phase.preparationH) : phase.preparationLabel,
+        unit: formatWorkshopDuration(phase.tempsUnitaireH, current ? "-" : undefined),
+        setup: phase.preparationH > 0 && phase.preparationLabel === "0 min" ? formatWorkshopDuration(phase.preparationH, current ? "-" : undefined) : phase.preparationLabel,
         load: phase.finalLabel,
-        visa: visaText(phase),
+        visa: visaText(phase, formats),
       },
     })),
     emptyLabel: "Aucune opération enregistrée dans cette révision.",
@@ -214,17 +228,17 @@ export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDo
   if (payload.cadenceLivraison.length) renderWorkshopTable(ctx, {
     title: "Cadence de livraison",
     columns: [{ key: "date", label: "Échéance", flex: 1 }, { key: "ref", label: "Affaire", flex: 2 }, { key: "qty", label: "Pièces", flex: 1 }],
-    rows: payload.cadenceLivraison.map(item => ({ cells: { date: formatDateFr(item.date), ref: item.affaireNumero ?? "Non renseignée", qty: number(item.quantite) } })),
+    rows: payload.cadenceLivraison.map(item => ({ cells: { date: date(item.date), ref: item.affaireNumero ?? "Non renseignée", qty: number(item.quantite) } })),
   });
   if (payload.cadenceProduction.length || payload.derniereFabrication) ctx.notesSection("Production", [
-    ...payload.cadenceProduction.map(item => `Cadence : ${formatDateFr(item.date)} - ${number(item.quantite)} pièces`),
-    payload.derniereFabrication ? `Dernière fabrication : ${payload.derniereFabrication.numero ?? "Non renseignée"} - ${formatDateFr(payload.derniereFabrication.date)}` : null,
+    ...payload.cadenceProduction.map(item => `Cadence : ${date(item.date)} - ${number(item.quantite)} pièces`),
+    payload.derniereFabrication ? `Dernière fabrication : ${payload.derniereFabrication.numero ?? "Non renseignée"} - ${date(payload.derniereFabrication.date)}` : null,
   ].filter(Boolean).join("\n"));
   if (payload.avertissements.length) ctx.notesSection("Points à vérifier", payload.avertissements.map(item => `[${item.severite}] ${item.message}`).join("\n"));
   ctx.signatureBox("Visas complémentaires sur papier", ["Nom", "Date", "Signature"]);
 }
 
-function renderDocumentMaterialEvidence(ctx: CerpDocumentContext, evidence: WorkshopDocumentTechnicalEvidence): void {
+function renderDocumentMaterialEvidence(ctx: CerpDocumentContext, evidence: WorkshopDocumentTechnicalEvidence, { number, date }: WorkshopFormats): void {
   for (const material of evidence.materials) {
     if (material.certificates.length || material.manualChecks.length) ctx.notes([
       material.certificates.length ? `Certificats requis : ${material.certificates.join(", ")}` : null,
@@ -242,7 +256,7 @@ function renderDocumentMaterialEvidence(ctx: CerpDocumentContext, evidence: Work
       { key: "quantity", label: "Qté déclarée", flex: 1.2, align: "right" },
     ],
     rows: evidence.debits.map(debit => ({ cells: {
-      source: [debit.lot, debit.bar, `Phase ${debit.phase} - ${formatDateFr(debit.recordedAt)}`].filter(Boolean).join("\n"),
+      source: [debit.lot, debit.bar, `Phase ${debit.phase} - ${date(debit.recordedAt)}`].filter(Boolean).join("\n"),
       actual: `${number(debit.actual)} ${debit.unit ?? ""}`,
       cut: `${number(debit.cut)} ${debit.unit ?? ""}`, discarded: `${number(debit.discarded)} ${debit.unit ?? ""}`,
       remaining: debit.closed ? "Soldée" : debit.remaining === null ? "Non renseigné" : `${number(debit.remaining)} mm`,

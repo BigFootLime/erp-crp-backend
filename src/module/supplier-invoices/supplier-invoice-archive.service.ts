@@ -111,7 +111,7 @@ export async function archiveInboundSupplierInvoiceArtifact(params: {
     const created = await repoCreateDocumentWithVersion(tx, {
       class_key: "FACTURE_FOURNISSEUR",
       domain: "ACHATS",
-      title: `${params.kind === "ORIGINAL" ? "Original" : params.kind === "FACTUR_X" ? "Lisible Factur-X" : "Pièce jointe"} — facture fournisseur`,
+      title: `${params.kind === "ORIGINAL" ? "Original" : params.kind === "FACTUR_X" ? "Lisible Factur-X" : "Pièce jointe"} · Facture fournisseur`,
       description: "Document reçu par SUPER PDP et archivé automatiquement sans modification.",
       blob_id: blob.id,
       original_name: params.fileName,

@@ -1,4 +1,5 @@
 import { HttpError } from "../../../utils/httpError";
+import type { DbQueryer } from "../repository/temps-deplacements.repository";
 import { repoFindActivePeriodClosure } from "../repository/temps-deplacements-operations.repository";
 
 export type HrActor = {
@@ -16,8 +17,8 @@ export function isHrPrivileged(actor: HrActor): boolean {
   return actor.hrSensitiveRead === true || actor.hrSensitiveWrite === true;
 }
 
-export async function assertPeriodOpen(employeeId: string, from: string, to = from): Promise<void> {
-  const closure = await repoFindActivePeriodClosure(employeeId, from, to);
+export async function assertPeriodOpen(employeeId: string, from: string, to = from, tx?: DbQueryer): Promise<void> {
+  const closure = await repoFindActivePeriodClosure(employeeId, from, to, tx);
   if (closure) {
     throw new HttpError(
       409,

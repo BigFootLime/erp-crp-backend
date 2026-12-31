@@ -45,6 +45,8 @@ export const listStockReservationsQuerySchema = z
     emplacement_id: z.coerce.number().int().positive().optional(),
     lot_id: uuid.optional(),
     status: stockReservationStatusSchema.optional(),
+    at_risk: z.union([z.boolean(), z.enum(["1", "0", "true", "false"])])
+      .transform(value => value === true || value === "1" || value === "true").optional(),
     source_type: z
       .enum(["COMMANDE_LIGNE", "OF", "BON_LIVRAISON_LIGNE", "AFFAIRE"])
       .optional(),

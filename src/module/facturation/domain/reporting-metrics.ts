@@ -149,7 +149,7 @@ const CATALOG: MetricDefinition[] = [
     currency: "Sans objet.",
     tax_basis: "N/A",
     timezone: COMMON.timezone,
-    as_of: "État courant observé au moment de la requête — ce n'est PAS un état historisé.",
+    as_of: "État à la date de consultation, sans historique.",
     refresh: COMMON.refresh,
     unit: "ratio",
     owner: "Direction commerciale",
@@ -195,7 +195,7 @@ const CATALOG: MetricDefinition[] = [
     formula: "SUM(devis.total_ht) WHERE statut = 'ENVOYE'",
     sources: ["devis.total_ht", "devis.statut", "devis.date_validite"],
     grain: "Un devis.",
-    date_field: "Aucun — photographie de l'état courant.",
+    date_field: "Aucun (état actuel).",
     statuses_included: DEVIS_OPEN_STATUSES,
     statuses_excluded: ["BROUILLON", "ACCEPTE", "REFUSE", "EXPIRE", "ANNULE"],
     cancellation: "Exclus.",
@@ -312,7 +312,7 @@ const CATALOG: MetricDefinition[] = [
       "bon_livraison.statut",
     ],
     grain: "Une ligne de commande.",
-    date_field: "Aucun — photographie de l'état courant (ou à `as_of` via la date d'expédition).",
+    date_field: "Aucun (état actuel ou date d’expédition à as_of).",
     statuses_included: BL_SHIPPED_STATUSES,
     statuses_excluded: ["DRAFT", "READY", "CANCELLED"],
     cancellation: "Un BL annulé ne consomme pas la commande (aligné sur `v_bon_livraison_reliquats_226`).",
@@ -574,7 +574,7 @@ const CATALOG: MetricDefinition[] = [
     availability: "available",
     limitations: [
       "Libellé volontairement « Facturé net » et non « Chiffre d'affaires » : aucune règle comptable formelle n'a été validée pour le CERP.",
-      "Indicateur de pilotage commercial — ne remplace pas les états comptables validés.",
+      "Cet indicateur ne remplace pas les états comptables validés.",
     ],
   },
   {
@@ -700,7 +700,7 @@ const CATALOG: MetricDefinition[] = [
     definition:
       "Ventilation des créances ouvertes en cinq tranches d'ancienneté d'échéance à la date d'arrêté.",
     formula:
-      "Tranches sur (as_of − échéance) : non échu (< 0), 1–30, 31–60, 61–90, > 90 jours. Bornes disjointes et exhaustives.",
+      "Retard à la date de référence (as_of) en jours. Les échéances à venir, de 1 à 30, de 31 à 60, de 61 à 90 et au-delà de 90 jours sont séparées.",
     sources: ["facture.date_echeance", "facture.date_emission", "facture.total_ttc"],
     grain: "Une facture.",
     date_field: "facture.date_echeance, à défaut facture.date_emission",
@@ -826,7 +826,7 @@ const CATALOG: MetricDefinition[] = [
     owner: "Comptabilité",
     availability: "available",
     limitations: [
-      "Numérateur et dénominateur ne portent pas sur les mêmes pièces : un encaissement de janvier peut solder une facture de décembre. Le ratio mesure une trésorerie relative, pas un recouvrement de cohorte.",
+      "Un paiement peut solder une facture d’une période antérieure. Le ratio compare la trésorerie et la facturation de la période, toutes dates de facture confondues.",
       "Le dénominateur peut être nul ou négatif (avoirs) : le ratio est alors renvoyé à `null`, jamais à zéro.",
     ],
   },
@@ -834,7 +834,7 @@ const CATALOG: MetricDefinition[] = [
     id: "cash.dso",
     family: "encaissement",
     label: "DSO",
-    definition: "Days Sales Outstanding — délai moyen d'encaissement.",
+    definition: "Délai moyen d’encaissement (DSO).",
     formula: "Indisponible.",
     sources: [],
     grain: "Période.",
@@ -852,7 +852,7 @@ const CATALOG: MetricDefinition[] = [
     owner: "Comptabilité",
     availability: "deferred",
     limitations: [
-      "Bloquant : la méthode (moyenne simple, countback / épuisement du solde) n'est pas arbitrée, et l'historique de facturation est vide — un DSO calculé sur quelques semaines n'aurait aucun sens.",
+      "Points bloquants. Méthode à définir et historique de facturation insuffisant.",
       "Livrable après arbitrage Finance et 12 mois d'historique réel.",
     ],
   },

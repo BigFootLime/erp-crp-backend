@@ -43,7 +43,7 @@ export function buildProformaDepositInvoiceLine(source:ProformaDepositSource,sel
     throw new HttpError(409,"PROFORMA_DEPOSIT_AMOUNT_EXCEEDED","Le montant dépasse le solde d'acompte disponible pour cette affaire.");
   }
   return {source_type:'DEPOSIT',source_id:source.source_id,source_line_id:source.source_line_id,
-    designation:`Acompte ${source.proforma_reference} — ${source.designation}`,code_piece:source.code_piece,quantity:'1.000',unit:'acompte',
+    designation:`Acompte ${source.proforma_reference} · ${source.designation}`,code_piece:source.code_piece,quantity:'1.000',unit:'acompte',
     unit_price_ex_tax:amount,discount_percent:'0.0000',tax_rate_percent:source.tax_rate_percent,
     total_ex_tax:exact.totalExTax,tax_amount:exact.taxAmount,total_incl_tax:exact.totalInclTax,
     pricing_version:source.source_revision,rule_code:'PROFORMA_DEPOSIT_V1'};

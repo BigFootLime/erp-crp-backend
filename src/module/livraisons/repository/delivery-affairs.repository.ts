@@ -1,10 +1,22 @@
-import { completedDeliveryLine, noOpenDeliveryProduction, partialDeliveryReservation } from "./urgent-reservation.sql";
+import { completedDeliveryLine, noOpenDeliveryProduction, partialDeliveryReservation, reservedStockOnHand } from "./urgent-reservation.sql";
 import pool from "../../../config/database";
 import { deliveryContractGroupKey } from "../domain/delivery-contract-boundary";
 import type { DeliveryAffairsQuery } from "../validators/delivery-affairs.validators";
 // Start from canonical delivery allocations, never from reservations or current PTs.
 // One statement keeps counters, page and total on the same PostgreSQL snapshot.
-export const DELIVERY_AFFAIRS_SQL = `
+function deliveryAffairsSql(withCoverage: boolean) {
+    // Limit this extra stock check to the visible page, on the same snapshot.
+    const coverage = withCoverage ? ` || jsonb_build_object(
+      'stock_unit', (SELECT NULLIF(btrim(a.unite),'') FROM public.articles a WHERE a.id = page.article_id::uuid),
+      'usable_reserved_qty', COALESCE((
+        SELECT sum(r.qty_reserved-r.qty_consumed)
+        FROM public.stock_reservations r
+        WHERE r.commande_ligne_affaire_allocation_id=page.id AND r.livraison_affaire_id=page.livraison_affaire_id
+          AND r.article_id=page.article_id::uuid AND r.status='ACTIVE' AND r.qty_reserved>r.qty_consumed
+          AND ${reservedStockOnHand("coverage")}
+      ), 0)
+    )` : "";
+    return `
 WITH sources AS (
   SELECT allocation.id, allocation.commande_id, allocation.commande_ligne_id,
     allocation.livraison_affaire_id, allocation.qty_ordered,
@@ -80,9 +92,12 @@ WITH sources AS (
   AND (NOT $9::boolean OR (remaining_qty > 0 AND available_qty > 0))),
 page AS (SELECT * FROM filtered ORDER BY ar_due_date NULLS LAST,requested_due_date NULLS LAST,commande_id,livraison_affaire_id,id
   LIMIT $7::int OFFSET $8::int)
-SELECT COALESCE((SELECT jsonb_agg(to_jsonb(page) ORDER BY ar_due_date NULLS LAST,requested_due_date NULLS LAST,commande_id,livraison_affaire_id,id)
+SELECT COALESCE((SELECT jsonb_agg(to_jsonb(page)${coverage} ORDER BY ar_due_date NULLS LAST,requested_due_date NULLS LAST,commande_id,livraison_affaire_id,id)
   FROM page),'[]'::jsonb) AS items,(SELECT count(*)::int FROM filtered) AS total,now()::text AS as_of
 `;
+}
+export const DELIVERY_AFFAIRS_SQL = deliveryAffairsSql(false);
+const ORDER_COVERAGE_SQL = deliveryAffairsSql(true);
 type AffairRow = {
     id: number;
     commande_id: number;
@@ -107,6 +122,8 @@ type AffairRow = {
     contract_id: string | null;
     contract_reference: string | null;
     reserved_qty: number;
+    stock_unit?: string | null;
+    usable_reserved_qty?: number;
     available_qty: number;
     shipped_qty: number;
     prepared_qty: number;
@@ -120,7 +137,7 @@ export async function repoListDeliveryAffairs(query: DeliveryAffairsQuery) {
         items: AffairRow[];
         total: number;
         as_of: string;
-    }>(DELIVERY_AFFAIRS_SQL, [query.q, `%${query.q}%`, query.client_id ?? null, query.commande_id ?? null, query.affaire_id ?? null,
+    }>(query.with_coverage ? ORDER_COVERAGE_SQL : DELIVERY_AFFAIRS_SQL, [query.q, `%${query.q}%`, query.client_id ?? null, query.commande_id ?? null, query.affaire_id ?? null,
         query.state, query.pageSize, (query.page - 1) * query.pageSize, query.preparable === "1"]);
     const row = result.rows[0];
     return { items: row.items.map(item => ({
@@ -131,6 +148,7 @@ export async function repoListDeliveryAffairs(query: DeliveryAffairsQuery) {
             article_id: item.article_id, article_code: item.article_code, article_indice: item.article_indice, designation: item.designation,
             unit: item.unit, ar_due_date: item.ar_due_date, requested_due_date: item.requested_due_date,
             requested_qty: Number(item.qty_ordered), reserved_qty: Number(item.reserved_qty), available_qty: Number(item.available_qty),
+            ...(query.with_coverage ? { stock_unit: item.stock_unit, usable_reserved_qty: item.usable_reserved_qty } : {}),
             prepared_qty: Number(item.prepared_qty), shipped_qty: Number(item.shipped_qty), remaining_qty: Number(item.remaining_qty),
             delivery_state: item.delivery_state, delivery_readiness_state: item.available_qty > 0 ? 'READY_FOR_BL' : item.delivery_readiness_state,
             contract_group_key: deliveryContractGroupKey({ commande_id: String(item.commande_id), client_id: item.client_id,

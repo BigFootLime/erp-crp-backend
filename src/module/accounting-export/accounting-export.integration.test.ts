@@ -142,9 +142,16 @@ integration("SOL-27 accounting export repository", () => {
 
     const cancelled = await repoCancelAccountingBatch({ batchId: generated.id, body: { expected_version: generated.row_version, reason: "Import cabinet annulé pour reprise contrôlée" }, actor, idempotencyKey: `${prefix}-cancel` });
     expect(cancelled.status).toBe("CANCELLED");
+    expect(cancelled.cancellation_reason).toBe("Import cabinet annulé pour reprise contrôlée");
+    await expect(repoDownloadAccountingArtifact(cancelled.id)).rejects.toMatchObject({ code: "ACCOUNTING_ARTIFACT_NOT_AVAILABLE" });
     const reexport = await repoReexportAccountingBatch({ batchId: cancelled.id, body: { reason: "Réexport demandé après annulation logique" }, actor, idempotencyKey: `${prefix}-reexport` });
     expect(reexport.status).toBe("PREVIEWED");
     expect(reexport.reexport_of_batch_id).toBe(cancelled.id);
+    expect(reexport.id).not.toBe(cancelled.id);
+    expect(reexport.artifact_filename).toBeNull();
+    await expect(repoDownloadAccountingArtifact(reexport.id)).rejects.toMatchObject({ code: "ACCOUNTING_ARTIFACT_NOT_AVAILABLE" });
+    const retry = await repoReexportAccountingBatch({ batchId: cancelled.id, body: { reason: "Réexport demandé après annulation logique" }, actor, idempotencyKey: `${prefix}-reexport` });
+    expect(retry.id).toBe(reexport.id);
 
     await pool.query("UPDATE public.paiement SET updated_at=updated_at+interval '1 second' WHERE id=$1", [paymentId]);
     await expect(repoValidateAccountingBatch({ batchId: reexport.id, body: { expected_version: reexport.row_version }, actor, idempotencyKey: `${prefix}-stale-validate` })).rejects.toMatchObject({ code: "ACCOUNTING_EXPORT_PREVIEW_STALE" });

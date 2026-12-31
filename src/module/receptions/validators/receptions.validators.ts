@@ -114,6 +114,7 @@ export type CreateLotForLineBodyDTO = z.infer<typeof createLotForLineSchema>["bo
 export const attachDocumentsBodySchema = z
   .object({
     document_type: receptionDocumentTypeSchema,
+    uploadKey: uuid.transform(value => value.toLowerCase()).optional(),
     reception_line_id: uuid.optional().nullable(),
     commentaire: z.string().trim().min(1).max(5000).optional().nullable(),
     label: z.string().trim().min(1).max(200).optional().nullable(),

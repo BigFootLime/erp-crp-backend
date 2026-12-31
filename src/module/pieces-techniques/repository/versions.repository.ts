@@ -273,7 +273,7 @@ export async function repoUpdateVersion(
       return null
     }
     if (current.statut === "APPLICABLE" || current.statut === "OBSOLETE") {
-      throw new HttpError(409, "VERSION_LOCKED", "Une version applicable/obsolète ne se modifie pas — créez une nouvelle version")
+      throw new HttpError(409, "VERSION_LOCKED", "Créez une nouvelle version pour modifier cet indice applicable ou obsolète.")
     }
     if (body.expected_updated_at && body.expected_updated_at !== current.updated_at) {
       throw new HttpError(409, "CONCURRENT_MODIFICATION", "La version a été modifiée entre-temps")
@@ -472,7 +472,7 @@ export async function publishVersionTx(
     }
 
     if (current.statut === "OBSOLETE") {
-      throw new HttpError(409, "VERSION_NOT_PUBLISHABLE", "Une version obsolète ne peut pas redevenir applicable — créez un nouvel indice")
+      throw new HttpError(409, "VERSION_NOT_PUBLISHABLE", "Indice obsolète. Créez un nouvel indice.")
     }
     const targetDateEffet = extra.date_effet !== undefined ? extra.date_effet : current.date_effet
     await assertVersionEffectiveToday(client, targetDateEffet)

@@ -417,7 +417,7 @@ describe("Assistant d’import CLIPPER", () => {
       date_commande_source: "2026-07-22",
       devise: "EUR",
       date_besoin: "2026-07-29",
-      note_interne: "Migration CLIPPER — BC 4542 du 2026-07-22\nCommande ouverte au cut-off.",
+      note_interne: "Reprise CLIPPER · BC 4542 du 2026-07-22\nCommande ouverte au cut-off.",
       lignes: [{
         type: "PRESTATION",
         designation: "SHERARDISATION 45µM",

@@ -1,5 +1,5 @@
 import { Router, type RequestHandler } from "express";
-import { reconfigureStockArticle } from "../controllers/stock.controller";
+import { getArticleReconfigurationImpact, reconfigureStockArticle } from "../controllers/stock.controller";
 import { updateArticleFamily } from "../controllers/article-family.controller";
 import { requestHasGrantedAccountModuleAccess } from "../../access-control/context/account-module-access.context";
 
@@ -7,7 +7,7 @@ import { authenticateToken, authorizeRole } from "../../auth/middlewares/auth.mi
 import { SUPPLIER_WRITE_ROLES } from "../../fournisseurs/fournisseurs.permissions";
 import { createSecureUpload } from "../../../shared/uploads/secure-upload";
 import { HttpError } from "../../../utils/httpError";
-import { decideBarHold, getBarIsolation, moveIsolatedBar, getReturnBar, returnMaterialBar, getMaterialBarInventory, putMaterialBarInventory } from '../controllers/material-bars.controller';
+import { decideBarHold, getBarIsolation, moveIsolatedBar, getReturnBar, getReturnLocation, getReturnLabelPdf, returnMaterialBar, getMaterialBarInventory, putMaterialBarInventory } from '../controllers/material-bars.controller';
 import {
   attachStockArticleDocuments,
   attachStockMovementDocuments,
@@ -42,6 +42,7 @@ import {
   downloadStockArticleDocument,
   downloadStockMovementDocument,
   getStockAnalytics,
+  listStockAlerts,
   getStockInventorySession,
   getStockArticle,
   listAvailableStockArticleLots,
@@ -112,7 +113,7 @@ import { roleHasStockCapability, type StockCapability } from "../domain/stock-rb
 import { readStockLaneLocations, readStockLanePositions, writeStockLaneLocation } from "../controllers/stock-lanes.controller";
 import { getLegacyDocuments, postLegacyDocument } from "../controllers/legacy-documents.controller";
 import { getStockArticleValuation } from '../controllers/cump-coverage.controller';
-import { getHistoricalPackagingProposal, getFinishedPackaging, postFinishedPackaging, postPackagingPrint,postPackagingVoid, getPackagingLabels } from "../controllers/finished-packaging.controller";
+import { getHistoricalPackagingProposal, getFinishedPackaging, postFinishedPackaging, postPackagingPrint, postPackagingReceipt, postPackagingVoid, getPackagingLabels } from "../controllers/finished-packaging.controller";
 import {readConsumableSupply,prepareConsumableSupply,finishConsumablePack,findScannedConsumable} from '../controllers/consumable-supply.controller';
 import {
   createStockIntelligencePolicy,
@@ -153,6 +154,7 @@ const requireStockCapability = (capability: StockCapability): RequestHandler => 
 };
 
 router.get("/analytics", requireStockCapability("read"), getStockAnalytics);
+router.get("/analytics/alerts", requireStockCapability("read"), listStockAlerts);
 router.get("/lanes/locations", requireStockCapability("read"), readStockLaneLocations);
 router.get("/lanes/positions", requireStockCapability("read"), readStockLanePositions);
 router.put("/lanes/locations/:locationId", requireStockCapability("referential_manage"), writeStockLaneLocation);
@@ -169,6 +171,8 @@ router.post(
 );
 router.get("/positions", requireStockCapability("read"), listConsolidatedInventory);
 router.get('/material-bars/return', requireStockCapability('read'), requireStockCapability('movement_create'), requireStockCapability('movement_post'), getReturnBar);
+router.get('/material-bars/return/destination', requireStockCapability('read'), requireStockCapability('movement_create'), requireStockCapability('movement_post'), getReturnLocation);
+router.get('/material-bars/return/label.pdf', requireStockCapability('read'), requireStockCapability('movement_create'), requireStockCapability('movement_post'), getReturnLabelPdf);
 router.post('/material-bars/return', requireStockCapability('read'), requireStockCapability('movement_create'), requireStockCapability('movement_post'), returnMaterialBar);
 router.get('/material-bars/batches/:batchId', requireStockCapability('read'), getMaterialBarInventory);
 router.put('/material-bars/batches/:batchId', requireStockCapability('inventory_approve'), putMaterialBarInventory);
@@ -210,6 +214,7 @@ router.get("/articles/:id", requireStockCapability("read"), getStockArticle);
 router.get('/articles/:id/valuation',requireStockCapability('read'),getStockArticleValuation);
 router.get("/articles/:id/available-lots", requireStockCapability("read"), listAvailableStockArticleLots);
 router.patch("/articles/:id", requireArticleWrite, requireSupplierConditionsWrite, updateStockArticle);
+router.get("/articles/:id/reconfiguration-impact", requireStockCapability("read"), requireArticleWrite, getArticleReconfigurationImpact);
 router.post("/articles/:id/reconfigure", requireArticleWrite, (req, res, next) => {
   if (req.body?.action === "ARCHIVE_OLD") return requireArticleArchive(req, res, next);
   next();
@@ -307,6 +312,7 @@ router.post("/lots/:id/legacy-documents", requireStockCapability("documents_mana
 router.get("/lots/:id/packaging", requireStockCapability("read"), getFinishedPackaging);
 router.post("/lots/:id/packaging", requireStockCapability("documents_manage"), postFinishedPackaging);
 router.post("/lots/:id/packaging/:packagingId/print-intents", requireStockCapability("read"), postPackagingPrint);
+router.post("/lots/:id/packaging/:packagingId/brother-receipt", requireStockCapability("read"), postPackagingReceipt);
 router.post("/lots/:id/packaging/:packagingId/void", requireStockCapability("documents_manage"), postPackagingVoid);
 router.get("/lots/:id/packaging/:packagingId/labels.pdf", requireStockCapability("read"), getPackagingLabels);
 router.patch("/lots/:id", requireStockCapability("referential_manage"), updateStockLot);

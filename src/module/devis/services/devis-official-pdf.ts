@@ -51,7 +51,7 @@ export async function renderDevisOfficialPdf({ archive }: { archive: Authoritati
   const compact = baseDocumentRenderVersion(archive.renderVersion) === "devis-pdf-v2";
   const displayedRate = (value: string | null) => value ? (compact ? rate(value) : percent(value)) : null;
   const rows: CerpLineRow[] = source.lines.map((line) => ({
-    cells: { pos: String(line.position), ref: line.reference ?? "—", designation: line.designation, quantity: compact ? quantity(line.quantity) : line.quantity, unit: line.unit ?? "—", price: (compact ? unitPrice : money)(line.unit_price_ht, source.currency), vat: displayedRate(line.vat_pct) ?? "—", total: money(line.total_ht, source.currency) },
+    cells: { pos: String(line.position), ref: line.reference ?? "-", designation: line.designation, quantity: compact ? quantity(line.quantity) : line.quantity, unit: line.unit ?? "-", price: (compact ? unitPrice : money)(line.unit_price_ht, source.currency), vat: displayedRate(line.vat_pct) ?? "-", total: money(line.total_ht, source.currency) },
     meta: line.discount_pct && (!compact || !/^[+-]?0+(?:[.,]0+)?$/.test(line.discount_pct))
       ? "Remise : " + displayedRate(line.discount_pct) : null,
     metaColumn: "designation",
@@ -63,9 +63,9 @@ export async function renderDevisOfficialPdf({ archive }: { archive: Authoritati
     status: source.status, monogramName: customer, generatedAt: formatDateFR(archivedAt.toISOString()),
     flag: draft ? "INTERNE / BROUILLON" : null,
     watermark: draft ? "INTERNE / BROUILLON" : null,
-    footerNote: draft ? "Instantané interne GED — non opposable" : "Original GED",
+    footerNote: draft ? "Copie interne GED non opposable" : "Original GED",
     legalIdentity: issuerIdentityLine(source.issuer), legalMentions: issuerLegalMentions(source.issuer),
-    title: `Devis ${source.number}`, subject: draft ? "Instantané interne CERP — brouillon" : "Devis CERP", creationDate: archivedAt,
+    title: `Devis ${source.number}`, subject: draft ? "Brouillon interne CERP" : "Devis CERP", creationDate: archivedAt,
   }, (ctx) => {
     ctx.legalStrip([
       { label: "Client", value: customer }, { label: "Code client", value: source.customer.code ?? null }, { label: "Validité", value: source.valid_until ? formatDateFR(source.valid_until) : null },
@@ -82,7 +82,7 @@ export async function renderDevisOfficialPdf({ archive }: { archive: Authoritati
     const top = ctx.y;
     const bottom = Math.max(
       ctx.field("Total HT", money(source.totals.total_ht, source.currency), 38, 135),
-      ctx.field("Remise globale", displayedRate(source.totals.global_discount_pct) ?? "—", 208, 135),
+      ctx.field("Remise globale", displayedRate(source.totals.global_discount_pct) ?? "-", 208, 135),
       ctx.total("Total TTC", money(source.totals.total_ttc, source.currency), 416, 140),
     );
     ctx.y = Math.max(top + 34, bottom + 7);

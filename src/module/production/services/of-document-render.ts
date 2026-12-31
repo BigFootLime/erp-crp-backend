@@ -34,7 +34,7 @@ import {
   formatDateFr,
   formatNumberFr,
   formatQuantity,
-  OF_WORKSHOP_TEMPLATE_VERSION,
+  hasWorkshopCutting, OF_WORKSHOP_TEMPLATE_VERSION,
   type OfDocumentPayload,
 } from "../domain/of-document";
 
@@ -119,9 +119,10 @@ export async function renderOfDocument(payload: OfDocumentPayload): Promise<OfDo
 
   const buffer = await renderCerpDocument(
     {
+      legacyTypography: payload.templateVersion !== OF_WORKSHOP_TEMPLATE_VERSION,
       appearance: payload.documentCharter ?? "legacy-v1",
       module: "production",
-      designVersion: (payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION || payload.templateVersion === "of-ordre-fabrication/1.8") || payload.templateVersion === "of-ordre-fabrication/1.7" || payload.templateVersion === "of-ordre-fabrication/1.6" || payload.templateVersion === "of-ordre-fabrication/1.5" ? "workshop-v4" : payload.templateVersion === "of-ordre-fabrication/1.4" ? "workshop-v3" : payload.templateVersion === "of-ordre-fabrication/1.3" ? "editorial-v2" : "classic-v1",
+      designVersion: hasWorkshopCutting(payload.templateVersion) || payload.templateVersion === "of-ordre-fabrication/1.7" || payload.templateVersion === "of-ordre-fabrication/1.6" || payload.templateVersion === "of-ordre-fabrication/1.5" ? "workshop-v4" : payload.templateVersion === "of-ordre-fabrication/1.4" ? "workshop-v3" : payload.templateVersion === "of-ordre-fabrication/1.3" ? "editorial-v2" : "classic-v1",
       documentType: "Ordre de fabrication",
       name: payload.ofNumero,
       code: payload.revisionCode,
@@ -136,9 +137,11 @@ export async function renderOfDocument(payload: OfDocumentPayload): Promise<OfDo
       // Le gabarit figure au pied : deux PDF de même contenu rendus par deux
       // gabarits différents ne sont pas le même document, et une réimpression
       // doit pouvoir le prouver sans ouvrir la base.
-      footerNote: payload.templateVersion === "of-ordre-fabrication/1.3" || payload.templateVersion === "of-ordre-fabrication/1.4" || payload.templateVersion === "of-ordre-fabrication/1.5" || payload.templateVersion === "of-ordre-fabrication/1.6" || payload.templateVersion === "of-ordre-fabrication/1.7" || (payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION || payload.templateVersion === "of-ordre-fabrication/1.8")
-        ? `${payload.ofNumero} ${payload.revisionCode} — gabarit ${payload.templateVersion}`
-        : `${payload.ofNumero} ${payload.revisionCode} — instantané ${payload.snapshotId} — gabarit ${payload.templateVersion}`,
+      footerNote: payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION
+        ? `${payload.ofNumero} ${payload.revisionCode} · Gabarit ${payload.templateVersion}`
+        : payload.templateVersion === "of-ordre-fabrication/1.3" || payload.templateVersion === "of-ordre-fabrication/1.4" || payload.templateVersion === "of-ordre-fabrication/1.5" || payload.templateVersion === "of-ordre-fabrication/1.6" || payload.templateVersion === "of-ordre-fabrication/1.7" || hasWorkshopCutting(payload.templateVersion)
+          ? `${payload.ofNumero} ${payload.revisionCode} — gabarit ${payload.templateVersion}`
+          : `${payload.ofNumero} ${payload.revisionCode} — instantané ${payload.snapshotId} — gabarit ${payload.templateVersion}`,
       title: `Ordre de fabrication ${payload.ofNumero} ${payload.revisionCode}`,
       subject: `OF ${payload.ofNumero} révision ${payload.revisionCode}`,
       creationDate: generatedAt,
@@ -148,7 +151,7 @@ export async function renderOfDocument(payload: OfDocumentPayload): Promise<OfDo
         renderWorkshopOfDocumentV14(ctx, payload);
         return;
       }
-      if (payload.templateVersion === "of-ordre-fabrication/1.7" || (payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION || payload.templateVersion === "of-ordre-fabrication/1.8")) {
+      if (payload.templateVersion === "of-ordre-fabrication/1.7" || hasWorkshopCutting(payload.templateVersion)) {
         renderWorkshopOfDocument(ctx, payload);
         return;
       }
@@ -186,7 +189,7 @@ function buildSubtitle(payload: OfDocumentPayload): string | null {
     (part): part is string => Boolean(part && part.trim())
   );
   if (payload.pieceIndice) parts.push(`Indice ${payload.pieceIndice}`);
-  return parts.length ? parts.join(" — ") : null;
+  return parts.length ? parts.join(payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION ? " · " : " — ") : null;
 }
 
 // ---------------------------------------------------------------------------

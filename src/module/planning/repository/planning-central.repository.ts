@@ -123,7 +123,7 @@ WITH operation_rows AS (
  SELECT t.id,NULL::text AS operation_id,pr.id::text AS programming_id,NULL::bigint AS draft_of_id,
    t.version,t.envelope_minutes,t.earliest_start,t.forecast_start,t.forecast_end,t.forecast_resource_ids,t.locked,t.blockers,t.configuration_key,
     o.id,o.commande_id,o.numero,pt.code_piece,v.id::text,
-   'Préparer le programme — indice '||v.indice||COALESCE(' · version du plan '||v.plan_version,''),0::int,
+   'Préparer le programme · indice '||v.indice||COALESCE(' · version du plan '||v.plan_version,''),0::int,
     'programming'::text,COALESCE(cc.order_type='INTERNE',false),cc.internal_order_purpose,1::numeric,
     COALESCE((to_jsonb(pr)->>'progress_percent')::numeric,CASE WHEN pr.status='DONE' THEN 100 ELSE 0 END)/100,
    0::numeric,0::numeric,0::numeric,'person:'||pr.assignee_id::text,t.committed_start,t.committed_end,
@@ -450,7 +450,7 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
         task.resourceIds=[task.eligibleResourceIds[0]];
       } else if (isWorkstationType(type)) {
         if (!task.eligibleResourceIds.length) {
-          const issue={code:"WORKSTATION_NOT_CONFIGURED",message:`Aucun poste de travail utilisable pour ${WORKSTATION_LABELS[type]} (phase ${task.phase ?? '—'}). Configurez un poste autonome actif ou vérifiez l’affectation de cet OF.`,actionPath:"/administration/erp-settings?setup=machines&view=postes"};
+          const issue={code:"WORKSTATION_NOT_CONFIGURED",message:`Aucun poste de travail utilisable pour ${WORKSTATION_LABELS[type]} (phase ${task.phase ?? '-'}). Configurez un poste autonome actif ou vérifiez l’affectation de cet OF.`,actionPath:"/administration/erp-settings?setup=machines&view=postes"};
           task.resourceIssues=[issue];task.blockers.push(issue.message);
         } else if (!task.resourceIds.length && !task.committed && task.eligibleResourceIds.length===1) {
           // Resolve the reusable default without writing an assignment or a slot.

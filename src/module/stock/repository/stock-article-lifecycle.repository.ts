@@ -768,6 +768,7 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       COALESCE(bs.qty_available, 0)::float8 AS qty_available,
       COALESCE(bs.qty_reserved, 0)::float8 AS qty_reserved,
       COALESCE(bs.qty_total, 0)::float8 AS qty_total,
+      bs.stock_unit_code,
       COALESCE(bs.available_lots_count, 0)::int AS available_lots_count,
       COALESCE(bs.locations_count, 0)::int AS locations_count,
       (SELECT username FROM public.users WHERE id=a.created_by) AS creator_name,
@@ -799,11 +800,14 @@ export async function repoListArticles(filters: ListArticlesQueryDTO): Promise<P
       SELECT
         article_id::text AS article_id,
         COUNT(*)::int AS locations_count,
-        COUNT(DISTINCT lot_id) FILTER (WHERE qty_available > 0)::int AS available_lots_count,
+        CASE WHEN COUNT(DISTINCT stock_by_article.unit_id) = 1 AND COUNT(stock_unit.code) = COUNT(*)
+               THEN MIN(stock_unit.code)::text ELSE NULL END AS stock_unit_code,
+          COUNT(DISTINCT lot_id) FILTER (WHERE qty_available > 0)::int AS available_lots_count,
         COALESCE(SUM(qty_available), 0)::float8 AS qty_available,
         COALESCE(SUM(qty_reserved), 0)::float8 AS qty_reserved,
         COALESCE(SUM(qty_total), 0)::float8 AS qty_total
       FROM ${RETURN_AWARE_STOCK_SQL} stock_by_article
+        LEFT JOIN public.units stock_unit ON stock_unit.id = stock_by_article.unit_id
       GROUP BY article_id
     ) bs ON bs.article_id = a.id::text
     LEFT JOIN LATERAL (
@@ -994,7 +998,8 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
          COALESCE(bs.qty_available, 0)::float8 AS qty_available,
          COALESCE(bs.qty_reserved, 0)::float8 AS qty_reserved,
          COALESCE(bs.qty_total, 0)::float8 AS qty_total,
-         COALESCE(bs.available_lots_count, 0)::int AS available_lots_count,
+         bs.stock_unit_code,
+      COALESCE(bs.available_lots_count, 0)::int AS available_lots_count,
          COALESCE(bs.locations_count, 0)::int AS locations_count,
          (SELECT username FROM public.users WHERE id=a.created_by) AS creator_name,
          (SELECT username FROM public.users WHERE id=a.updated_by) AS editor_name,
@@ -1028,11 +1033,14 @@ export async function repoGetArticle(id: string, includeCosts = false): Promise<
          SELECT
            article_id::text AS article_id,
            COUNT(*)::int AS locations_count,
-           COUNT(DISTINCT lot_id) FILTER (WHERE qty_available > 0)::int AS available_lots_count,
+           CASE WHEN COUNT(DISTINCT stock_by_article.unit_id) = 1 AND COUNT(stock_unit.code) = COUNT(*)
+               THEN MIN(stock_unit.code)::text ELSE NULL END AS stock_unit_code,
+          COUNT(DISTINCT lot_id) FILTER (WHERE qty_available > 0)::int AS available_lots_count,
            COALESCE(SUM(qty_available), 0)::float8 AS qty_available,
            COALESCE(SUM(qty_reserved), 0)::float8 AS qty_reserved,
            COALESCE(SUM(qty_total), 0)::float8 AS qty_total
         FROM ${RETURN_AWARE_STOCK_SQL} stock_by_article
+        LEFT JOIN public.units stock_unit ON stock_unit.id = stock_by_article.unit_id
         GROUP BY article_id
       ) bs ON bs.article_id = a.id::text
       LEFT JOIN LATERAL (

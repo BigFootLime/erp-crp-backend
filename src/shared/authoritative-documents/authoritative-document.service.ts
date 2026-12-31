@@ -317,7 +317,7 @@ export async function archiveClaimedAuthoritativePdf(
       await tx.query(`UPDATE public.ged_documents SET title = $2, updated_at = now() WHERE id = $1::uuid`, [documentId, item.archive.title]);
     }
   } else {
-    const created = await repoCreateDocumentWithVersion(tx, { class_key: gedPolicy.classKey, domain: PDF_DOMAIN, title: item.archive.title, description: `${item.archive.documentKind} — ${item.archive.entityType}:${item.archive.entityId}`, blob_id: blob.id, original_name: item.archive.originalName, change_reason: changeReason, created_by: item.archive.actorUserId });
+    const created = await repoCreateDocumentWithVersion(tx, { class_key: gedPolicy.classKey, domain: PDF_DOMAIN, title: item.archive.title, description: `${item.archive.documentKind} · ${item.archive.entityType}:${item.archive.entityId}`, blob_id: blob.id, original_name: item.archive.originalName, change_reason: changeReason, created_by: item.archive.actorUserId });
     documentId = created.document_id;
     versionId = created.version_id;
   }

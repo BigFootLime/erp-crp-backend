@@ -97,7 +97,7 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   lot: {
     cast: "uuid",
     sql: `SELECT l.id::text AS id, l.lot_code AS code,
-                 (l.lot_code || ' — ' || COALESCE(a.designation, a.code, '')) AS label,
+                 (l.lot_code || ' · ' || COALESCE(a.designation, a.code, '')) AS label,
                  l.lot_status AS status,
                  COALESCE(l.manufactured_at::text, l.received_at::text, l.created_at::text) AS date,
                  NULL::float8 AS qty, a.unite AS unit,
@@ -112,7 +112,7 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   article: {
     cast: "uuid",
     sql: `SELECT a.id::text AS id, a.code AS code,
-                 (a.code || ' — ' || COALESCE(a.designation, '')) AS label,
+                 (a.code || ' · ' || COALESCE(a.designation, '')) AS label,
                  a.status AS status, a.updated_at::text AS date,
                  NULL::float8 AS qty, a.unite AS unit,
                  a.article_type AS meta_article_type, a.article_category AS meta_article_category
@@ -122,7 +122,7 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   piece_technique: {
     cast: "uuid",
     sql: `SELECT p.id::text AS id, p.code_piece AS code,
-                 (COALESCE(p.code_piece, '') || ' — ' || COALESCE(p.designation, '')) AS label,
+                 (COALESCE(p.code_piece, '') || ' · ' || COALESCE(p.designation, '')) AS label,
                  p.statut AS status, p.updated_at::text AS date,
                  NULL::float8 AS qty, NULL::text AS unit,
                  p.ensemble::text AS meta_ensemble
@@ -132,7 +132,7 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   piece_version: {
     cast: "uuid",
     sql: `SELECT v.id::text AS id, COALESCE(v.code_metier, v.indice) AS code,
-                 ('Indice ' || COALESCE(v.indice, '?') || COALESCE(' — plan ' || v.plan_reference, '')) AS label,
+                 ('Indice ' || COALESCE(v.indice, '?') || COALESCE(' · plan ' || v.plan_reference, '')) AS label,
                  v.statut AS status, COALESCE(v.date_effet::text, v.created_at::text) AS date,
                  NULL::float8 AS qty, NULL::text AS unit,
                  v.plan_reference AS meta_plan_reference, v.is_current::text AS meta_is_current
@@ -156,7 +156,7 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   of_operation: {
     cast: "uuid",
     sql: `SELECT op.id::text AS id, ('PH' || LPAD(op.phase::text, GREATEST(2, length(op.phase::text)), '0')) AS code,
-                 ('PH' || LPAD(op.phase::text, GREATEST(2, length(op.phase::text)), '0') || ' — ' || COALESCE(op.designation, '')) AS label,
+                 ('PH' || LPAD(op.phase::text, GREATEST(2, length(op.phase::text)), '0') || ' · ' || COALESCE(op.designation, '')) AS label,
                  op.status::text AS status,
                  COALESCE(op.ended_at::text, op.started_at::text, op.created_at::text) AS date,
                  NULL::float8 AS qty, NULL::text AS unit,
@@ -387,7 +387,7 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   metrology_equipment: {
     cast: "uuid",
     sql: `SELECT e.id::text AS id, e.code AS code,
-                 (e.code || ' — ' || COALESCE(e.designation, '')) AS label,
+                 (e.code || ' · ' || COALESCE(e.designation, '')) AS label,
                  COALESCE(e.etat, e.statut) AS status, e.updated_at::text AS date,
                  NULL::float8 AS qty, e.unite AS unit,
                  e.criticite AS meta_criticite, e.last_conforme_at::text AS meta_last_conforme_at
@@ -616,7 +616,7 @@ export async function repoHydrateNodesBatched(
       type_label: NODE_TYPE_LABELS[ref.type] ?? ref.type,
       family: NODE_TYPE_FAMILY[ref.type] ?? "preuve",
       id: ref.id,
-      code: "—",
+      code: "-",
       label: `${NODE_TYPE_LABELS[ref.type] ?? ref.type} introuvable`,
       status: null,
       date: null,

@@ -37,7 +37,13 @@ export const rfqResponseSchema = z.object({
     path: ["deliveryDate"],
   })).min(1).max(480).refine(offers => new Set(offers.map(offer => offer.tierId)).size === offers.length),
 }).strict();
-export const awardSchema = z.object({ supplierId: id, tierIds: ids }).strict();
+export const awardSchema = z.object({
+  supplierId: id,
+  tierIds: ids,
+  expectedOffers: z.array(z.object({
+    tierId: id, price: z.number().nonnegative().max(999_999_999), deliveryDate: z.iso.date(),
+  }).strict()).min(1).max(100).optional(),
+}).strict();
 export const purchasingListSchema = z.object({
   page: z.coerce.number().int().min(1).max(100_000).default(1),
   limit: z.coerce.number().int().min(1).max(200).default(100),

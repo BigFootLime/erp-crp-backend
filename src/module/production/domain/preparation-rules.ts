@@ -290,7 +290,7 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
       if (service && !supplierAtPreparation && (!p.gamme_operation_id || !f.operations?.some(op =>
         op.id === p.gamme_operation_id && op.type_operation === "SOUS_TRAITANCE" && op.phase != null
       ))) fields.push("phase de sous-traitance");
-      return fields.length ? [`${p.designation?.trim() || "Ligne d’achat"} — ${fields.join(", ")} à renseigner`] : [];
+      return fields.length ? [`${p.designation?.trim() || "Ligne d’achat"} · ${fields.join(", ")} à renseigner`] : [];
     });
     const complete = rows.length > 0 && missing.length === 0;
     add(

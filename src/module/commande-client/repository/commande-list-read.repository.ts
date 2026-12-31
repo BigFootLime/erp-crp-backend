@@ -1,3 +1,4 @@
+import { COMMANDE_DELIVERY_PROGRESS_SQL } from "./commande-delivery-progress.sql";
 import type { Pool } from "pg";
 import type { CommandeListItem, ClientLite } from "../types/commande-client.types";
 import type { ListCommandesQueryDTO } from "../validators/commande-client.validators";
@@ -42,7 +43,7 @@ export function createCommandeListReadRepository(deps: {
 
     if (filters.q && filters.q.trim().length > 0) {
       const p = push(`%${filters.q.trim()}%`);
-      where.push(`(cc.numero ILIKE ${p} OR c.company_name ILIKE ${p} OR cc.code_client ILIKE ${p})`);
+      where.push(`(cc.numero ILIKE ${p} OR c.company_name ILIKE ${p} OR cc.code_client ILIKE ${p} OR c.client_code ILIKE ${p})`);
     }
 
     if (filters.client_id && filters.client_id.trim().length > 0) {
@@ -144,6 +145,7 @@ export function createCommandeListReadRepository(deps: {
         ${normalizedCommandeStatusSql("st.nouveau_statut")} AS statut,
         CASE WHEN c.client_id IS NULL THEN NULL ELSE jsonb_build_object(
           'client_id', c.client_id,
+          'client_code', c.client_code,
           'company_name', c.company_name,
           'email', c.email,
           'phone', c.phone,
@@ -166,6 +168,7 @@ export function createCommandeListReadRepository(deps: {
       OFFSET $${values.length + 2}
       )
       SELECT page.*, commercial_lines.line_summary,
+        ${filters.with_delivery_progress ? "delivery_balance.delivery_progress," : ""}
         ARRAY(SELECT DISTINCT l.delai_client::date::text FROM public.commande_ligne l
               WHERE l.commande_id=page.id::bigint AND l.delai_client IS NOT NULL ORDER BY 1) AS dates_besoin,
         ARRAY(SELECT DISTINCT bl.date_livraison::date::text
@@ -185,6 +188,7 @@ export function createCommandeListReadRepository(deps: {
                 AND bl.date_livraison IS NOT NULL ORDER BY 1) AS dates_livraison
       FROM page
       ${COMMANDE_LINE_SUMMARY_JOIN_SQL}
+      ${filters.with_delivery_progress ? COMMANDE_DELIVERY_PROGRESS_SQL : ""}
       ORDER BY page.list_order ${orderDir}, page.id::bigint ${orderDir}
     `;
     const dataValues = [...values, pageSize, offset];

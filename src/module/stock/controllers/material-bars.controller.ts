@@ -1,8 +1,8 @@
 import { asyncHandler } from '../../../utils/asyncHandler';
 import { roleHasStockCapability } from '../domain/stock-rbac';
 import { requestHasGrantedAccountModuleAccess } from '../../access-control/context/account-module-access.context';
-import { barHoldCommand, barIsolationCommand, barIsolationLot, barReturnCommand, barReturnLookup, materialBarBatchParams, materialBarInventoryCommand } from '../validators/material-bars.validators';
-import { postBarHold, postBarIsolation, readBarIsolation, findReturnBar, postBarReturn, readMaterialBarInventory, confirmMaterialBarInventory } from '../services/material-bars.service';
+import { barHoldCommand, barIsolationCommand, barIsolationLot, barReturnCommand, barReturnLookup, barReturnPdfQuery, barReturnPlaceQuery, materialBarBatchParams, materialBarInventoryCommand } from '../validators/material-bars.validators';
+import { postBarHold, postBarIsolation, readBarIsolation, findReturnBar, findReturnLocation, returnedBarPdf, postBarReturn, readMaterialBarInventory, confirmMaterialBarInventory } from '../services/material-bars.service';
 
 export const getBarIsolation = asyncHandler(async (req, res) => {
   const grant = requestHasGrantedAccountModuleAccess(req);
@@ -34,6 +34,23 @@ export const moveIsolatedBar = asyncHandler(async (req, res) => {
 export const getReturnBar = asyncHandler(async (req, res) => {
   const { code } = barReturnLookup.parse(req.query);
   res.json(await findReturnBar(code));
+});
+
+export const getReturnLocation = asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json(await findReturnLocation(barReturnPlaceQuery.parse(req.query)));
+});
+
+export const getReturnLabelPdf = asyncHandler(async (req, res) => {
+  const { pdf, code } = await returnedBarPdf(barReturnPdfQuery.parse(req.query), {
+    user_id: req.user!.id,
+    role: typeof req.user?.role === 'string' ? req.user.role : null,
+    request_id: req.requestId ?? null,
+    correlation_id: req.correlationId ?? null,
+  });
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.attachment('etiquette-' + code.replace(/[^A-Z0-9_-]/gi, '_') + '.pdf').type('application/pdf').send(pdf);
 });
 
 export const returnMaterialBar = asyncHandler(async (req, res) => {

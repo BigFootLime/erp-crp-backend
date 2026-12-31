@@ -5,6 +5,7 @@ export const deliveryAffairsQuerySchema = z.object({
     commande_id: z.coerce.number().int().positive().optional(),
     affaire_id: z.coerce.number().int().positive().optional(),
     preparable: z.enum(["1"]).optional(),
+    with_coverage: z.enum(["1"]).optional(),
     state: z.enum(["ALL", "PENDING", "PARTIAL", "COMPLETE"]).default("ALL"),
     page: z.coerce.number().int().min(1).max(100000).default(1),
     pageSize: z.coerce.number().int().min(1).max(100).default(24),

@@ -117,6 +117,6 @@ export async function renderSelfInspectionWorkshop(snapshot: SelfInspectionSnaps
     ctx.ensureSpace(writingHeight + (snapshot.header_only ? 164 : 113));
     renderWorkshopWritingArea(ctx, "Observations / modification de programme", writingHeight);
     if (snapshot.header_only) ctx.notes('En-tête prérempli. Renseigner les cotes, les tolérances, les moyens et la fréquence de contrôle avant utilisation en fabrication.');
-    ctx.notes("Après tout changement de programme, recontrôler la première pièce. Sur papier, scan obligatoire de la fiche remplie lié à l’OF et à l’opération, sans ressaisie des mesures. La libération qualité reste distincte.");
+    ctx.notes("Programme modifié ? Recontrôlez la première pièce. Sur papier, scan obligatoire de la fiche remplie. Liez-le à l’OF et à l’opération sans ressaisir les mesures. La libération qualité reste distincte.");
   });
 }

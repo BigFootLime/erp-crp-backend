@@ -10,24 +10,24 @@ import { createGammeSchema } from "../module/gammes/validators/gammes.validators
 describe("#227 — nom de gamme calculé par le serveur", () => {
   it("compose le nom depuis le code pièce et l'indice", () => {
     expect(buildGammeName({ codePiece: "045-10233-000", indice: "A" })).toBe(
-      "Gamme 045-10233-000 — indice A"
+      "Gamme 045-10233-000 · Indice A"
     );
   });
 
   it("suffixe le rang à partir de la deuxième gamme du même indice", () => {
     expect(buildGammeName({ codePiece: "045-10233-000", indice: "A", rank: 1 })).toBe(
-      "Gamme 045-10233-000 — indice A"
+      "Gamme 045-10233-000 · Indice A"
     );
     expect(buildGammeName({ codePiece: "045-10233-000", indice: "A", rank: 2 })).toBe(
-      "Gamme 045-10233-000 — indice A (2)"
+      "Gamme 045-10233-000 · Indice A (2)"
     );
   });
 
   it("retombe sur la désignation quand le code manque, puis sur l'indice seul", () => {
     expect(buildGammeName({ codePiece: null, designation: "Carter aluminium", indice: "B" })).toBe(
-      "Gamme Carter aluminium — indice B"
+      "Gamme Carter aluminium · Indice B"
     );
-    expect(buildGammeName({ indice: "C" })).toBe("Gamme — indice C");
+    expect(buildGammeName({ indice: "C" })).toBe("Gamme · Indice C");
     expect(buildGammeName({})).toBe("Gamme");
   });
 
@@ -44,7 +44,7 @@ describe("#227 — nom de gamme calculé par le serveur", () => {
 
   it("normalise les espaces parasites du code et de l'indice", () => {
     expect(buildGammeName({ codePiece: "  045-10233-000  ", indice: " A " })).toBe(
-      "Gamme 045-10233-000 — indice A"
+      "Gamme 045-10233-000 · Indice A"
     );
   });
 });
@@ -57,7 +57,7 @@ describe("#227 — le nom fourni reste prioritaire, l'absence déclenche le calc
   });
 
   it("nomme quand le client n'envoie rien — c'est le cas du parcours de création", () => {
-    const generated = "Gamme 045-10233-000 — indice A";
+    const generated = "Gamme 045-10233-000 · Indice A";
     expect(resolveGammeName(undefined, { codePiece: "045-10233-000", indice: "A" })).toBe(generated);
     expect(resolveGammeName(null, { codePiece: "045-10233-000", indice: "A" })).toBe(generated);
     expect(resolveGammeName("   ", { codePiece: "045-10233-000", indice: "A" })).toBe(generated);

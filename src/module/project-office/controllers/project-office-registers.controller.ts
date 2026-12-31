@@ -10,6 +10,7 @@ import {
   createEvidenceFileSchema,
   evidenceFileContentQuerySchema,
   evidenceFilesQuerySchema,
+  evidenceListQuerySchema,
   createExternalLinkSchema,
   createRiskSchema,
   createSpecSchema,
@@ -109,8 +110,8 @@ export const patchAction = asyncHandler(async (req: Request, res: Response) => {
 // -------------------------------------------------------------- Preuves & liens
 export const getEvidence = asyncHandler(async (req: Request, res: Response) => {
   const { id } = projectIdParamsSchema.parse(req.params);
-  const { page, pageSize } = paginationQuerySchema.parse(req.query);
-  res.json(await reg.listEvidence(requireUser(req), { project_id: id, page, pageSize }));
+  const { page, pageSize, work_package_id } = evidenceListQuerySchema.parse(req.query);
+  res.json(await reg.listEvidence(requireUser(req), { project_id: id, work_package_id, page, pageSize }));
 });
 
 export const postEvidence = asyncHandler(async (req: Request, res: Response) => {

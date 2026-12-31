@@ -41,9 +41,9 @@ function evaluateGammeProfitability<GammeId extends string | null>(
    const rate=op.taux_horaire_source&&op.taux_horaire_source!=='ABSENT'?numeric(op.taux_horaire):null;
    const cost=hours===0?0:rate===null?null:money(hours*rate);
    const selling=numeric(op.prix_vente_horaire);
-   if(cost===null)missing.push(`Tarif de coût manquant · OP ${op.phase??'—'}`);
-   if(['FRAISAGE','TOURNAGE'].includes(op.type_operation)&&Number(op.tf_unit??0)<=0)missing.push(`Temps unitaire à renseigner · OP ${op.phase??'—'}`);
-   if(op.devise!=='EUR')missing.push(`Conversion de devise requise · OP ${op.phase??'—'}`);
+   if(cost===null)missing.push(`Tarif de coût manquant · OP ${op.phase??'-'}`);
+   if(['FRAISAGE','TOURNAGE'].includes(op.type_operation)&&Number(op.tf_unit??0)<=0)missing.push(`Temps unitaire à renseigner · OP ${op.phase??'-'}`);
+   if(op.devise!=='EUR')missing.push(`Conversion de devise requise · OP ${op.phase??'-'}`);
    return {operation_id:op.id,quantity,hours,cost_rate:rate,selling_rate:selling,currency:op.devise,...profitability(selling===null?null:money(hours*selling),cost)};
   });
   const purchaseCosts=purchases.map(p=>{

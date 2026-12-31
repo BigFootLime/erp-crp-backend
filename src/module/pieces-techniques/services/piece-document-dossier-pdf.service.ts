@@ -47,7 +47,7 @@ const STATE_MARK: Record<DocumentSlotState, string> = {
 };
 
 async function renderToBuffer(render: (doc: PDFKit.PDFDocument) => void, creationDate: Date, reference: string): Promise<Buffer> {
-  return renderCerpRawBody({module:"production",documentType:"Dossier documentaire — pièce technique",name:reference,code:reference,
+  return renderCerpRawBody({module:"production",documentType:"Documents de la pièce technique",name:reference,code:reference,
     status:"État documentaire",generatedAt:creationDate.toLocaleString("fr-FR",{timeZone:"Europe/Paris"}),
     title:"Dossier documentaire pièce technique",subject:"État des exigences et documents enregistrés",creationDate},render);
 }
@@ -92,7 +92,7 @@ export async function renderPieceDocumentDossierPdf(args: {
         { label: "Code pièce", value: d.piece.code_piece || "-" },
         { label: "Désignation", value: d.piece.designation || "-" },
         { label: "Client", value: d.piece.client_id ? `${d.piece.client_name ?? "-"} (${d.piece.client_id})` : "Pièce standard (aucun client)" },
-        { label: "Indice", value: d.version.indice ? `${d.version.indice} — ${d.version.statut ?? "-"}` : "-" },
+        { label: "Indice", value: d.version.indice ? `${d.version.indice} · ${d.version.statut ?? "-"}` : "-" },
         { label: "Pièce critique", value: d.piece.piece_critique ? "Oui" : "Non" },
       ]);
       if (d.piece.piece_critique && d.piece.piece_critique_motif) {
@@ -106,7 +106,7 @@ export async function renderPieceDocumentDossierPdf(args: {
         "Client :",
         d.piece.client_id ? `${d.piece.client_name ?? "-"} (${d.piece.client_id})` : "Pièce standard (aucun client)"
       );
-      keyValue(doc, "Indice :", d.version.indice ? `${d.version.indice} — ${d.version.statut ?? "-"}` : "-");
+      keyValue(doc, "Indice :", d.version.indice ? `${d.version.indice} · ${d.version.statut ?? "-"}` : "-");
       keyValue(doc, "Pièce critique :", d.piece.piece_critique ? "Oui" : "Non");
       if (d.piece.piece_critique && d.piece.piece_critique_motif) {
         keyValue(doc, "Motif de criticité :", d.piece.piece_critique_motif);
@@ -120,7 +120,7 @@ export async function renderPieceDocumentDossierPdf(args: {
       "Origine :",
       d.policy.frozen
         ? `Exigences figées à la publication de l'indice le ${formatDateTimeFR(d.version.requirements_frozen_at)}`
-        : "Exigences calculées en direct — l'indice n'est pas encore publié"
+        : "Exigences provisoires avant publication"
     );
     if (d.policy.diverged_from_client) {
       doc.moveDown(0.2);
@@ -140,7 +140,7 @@ export async function renderPieceDocumentDossierPdf(args: {
       doc.text(
         winAnsi(
           "Avertissement : le référentiel documentaire n'est pas installé sur cette base. " +
-            "Aucune exigence n'a pu être évaluée — ce dossier ne prouve aucune conformité."
+            "Aucune exigence évaluée. La conformité reste à vérifier."
         ),
         { width: 500 }
       );
@@ -178,11 +178,11 @@ export async function renderPieceDocumentDossierPdf(args: {
         rows: d.slots.map(slot => ({
           cells: {
             type: `${STATE_MARK[slot.state] ?? "[?]"} ${slot.document_type_label}${slot.required ? " (requis)" : ""}`,
-            state: `${DOCUMENT_SLOT_STATE_LABELS[slot.state]} — ${slot.state_detail}` +
+            state: `${DOCUMENT_SLOT_STATE_LABELS[slot.state]} · ${slot.state_detail}` +
               (slot.reason_label ? `\nPourquoi : ${slot.reason_label}` : ""),
             file: slot.document
               ? `${slot.document.original_name}\n${slot.document.mime_type ?? "type inconnu"}, déposé le ${formatDateTimeFR(slot.document.created_at)}`
-              : "—",
+              : "-",
           },
           continuationLabel: slot.document_type_label,
         })),
@@ -200,7 +200,7 @@ export async function renderPieceDocumentDossierPdf(args: {
         doc.font("Helvetica-Bold").fontSize(10);
         doc.text(winAnsi(`${mark} ${slot.document_type_label}${slot.required ? " (requis)" : ""}`));
         doc.font("Helvetica").fontSize(9).fillColor(C.graphite);
-        doc.text(winAnsi(`État : ${DOCUMENT_SLOT_STATE_LABELS[slot.state]} — ${slot.state_detail}`), { width: 500 });
+        doc.text(winAnsi(`État : ${DOCUMENT_SLOT_STATE_LABELS[slot.state]} · ${slot.state_detail}`), { width: 500 });
         if (slot.reason_label) doc.text(winAnsi(`Pourquoi : ${slot.reason_label}`), { width: 500 });
         if (slot.document) {
           doc.text(

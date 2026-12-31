@@ -261,8 +261,8 @@ export function classifySimilarity(score: number, exactIdentity: boolean): Simil
 
 export const SIMILARITY_LEVEL_LABELS: Record<SimilarityLevel, string> = {
   IDENTIQUE: "Doublon : cette finition existe déjà",
-  TRES_PROCHE: "Très proche — vérifiez avant de créer",
-  PROCHE: "Proche — peut-être la même prestation",
+  TRES_PROCHE: "Très proche. Vérifiez avant de créer.",
+  PROCHE: "Prestation similaire",
 };
 
 /** Motif d'archivage : assez long pour dire pourquoi, pas un simple « ok ». */
@@ -729,7 +729,7 @@ export function buildGeneratedDesignation(ctx: DesignationContext): string {
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  const full = `PS/${abbreviation ? `${abbreviation}-` : ""}${codePiece} — ${tail}`;
+  const full = `PS/${abbreviation ? `${abbreviation}-` : ""}${codePiece} · ${tail}`;
   return truncateReadable(full, DESIGNATION_MAX_LENGTH);
 }
 
@@ -776,11 +776,11 @@ export type CommentTemplateVariable = (typeof COMMENT_TEMPLATE_VARIABLES)[number
 
 export const DEFAULT_COMMENT_TEMPLATE = [
   "Sous-traitance issue de la gamme {gamme_code}.",
-  "Pièce : {code_piece} — {designation_piece}",
+  "Pièce : {code_piece} · {designation_piece}",
   "Indice : {indice}",
   "Plan : {plan_reference}",
-  "Opération : {numero_operation} — {designation_operation}",
-  "Finition : {code_finition} — {designation_finition}",
+  "Opération : {numero_operation} · {designation_operation}",
+  "Finition : {code_finition} · {designation_finition}",
   "Révision de finition : {revision_finition}",
   "Norme / spécification : {norme}",
   "Épaisseur : {epaisseur}",

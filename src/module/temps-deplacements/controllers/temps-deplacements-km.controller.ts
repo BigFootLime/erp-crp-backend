@@ -3,6 +3,7 @@ import { asyncHandler } from "../../../utils/asyncHandler";
 import * as svc from "../services/temps-deplacements-km.service";
 import {
   createKmSchema,
+  submitKmSchema,
   myKmQuerySchema,
   teamKmQuerySchema,
   uuidParamsSchema,
@@ -22,7 +23,8 @@ export const getMyKm = asyncHandler(async (req: Request, res: Response) => {
 });
 export const submitKm = asyncHandler(async (req: Request, res: Response) => {
   const { id } = uuidParamsSchema.parse(req.params);
-  res.json(await svc.submitMyKmEntry(requireUser(req), id, buildAuditContext(req)));
+  const { vehicle_id } = submitKmSchema.parse(req.body ?? {});
+  res.json(await svc.submitMyKmEntry(requireUser(req), id, buildAuditContext(req), vehicle_id));
 });
 
 // ------------------------------------------------------------------ Responsable

@@ -123,7 +123,7 @@ export async function trackPieces(req: Request, res: Response, next: NextFunctio
 export async function commercialOverview(req: Request, res: Response, next: NextFunction) {
   try {
     const data = await repository.repoGetPortalCommercialOverview(portalIdentity(req));
-    res.json({ data, meta: { source: "CERP PostgreSQL — portal scoped commercial cockpit", reliability: "SYSTEM_OF_RECORD" } });
+    res.json({ data, meta: { source: "CERP PostgreSQL · Espace commercial du portail", reliability: "SYSTEM_OF_RECORD" } });
   } catch (error) { next(error); }
 }
 

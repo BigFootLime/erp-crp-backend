@@ -77,8 +77,8 @@ export async function readRecoveryConsolidationContextTx(tx:Db,recoveryId:string
   // The promise in force at request time already includes accepted amendments.
   // A later change may shorten the window, never extend it.
   const deadlines=[
-    {of_id:recovery.id,label:'Affaire donneuse — engagement protégé',before:context.protected_before},
-    {of_id:recovery.id,label:'Affaire donneuse — délai courant',before:donor?.before??null},
+    {of_id:recovery.id,label:'Engagement protégé de l’affaire donneuse',before:context.protected_before},
+    {of_id:recovery.id,label:'Délai actuel de l’affaire donneuse',before:donor?.before??null},
     ...sources.filter(s=>s.quantity>s.received).map(s=>({of_id:s.id,label:s.number,before:
       s.requires_promise&&!s.current_before?null:[s.before,s.current_before,s.initial_before].filter((v):v is string=>!!v).sort((a,b)=>Date.parse(a)-Date.parse(b))[0]??null}))];
   return {context,recovery,producer,sources,deadlines,issues,originalIdentityMatches,
