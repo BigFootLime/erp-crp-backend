@@ -153,7 +153,7 @@ export const adminPortalOperationalNoticeSchema = z
   );
 /** Explicit allow-list for imports and demand visibility; default remains deny. */
 export const adminPortalDemandSiteBindingSchema = z
-  .object({ external_site: z.string().trim().min(1).max(80) })
+  .object({ external_site: z.string().trim().min(1).max(80), expected_client_id: z.string().trim().min(1).max(3).optional() })
   .strict();
 
 export type PortalLoginInput = z.infer<typeof portalLoginSchema>;

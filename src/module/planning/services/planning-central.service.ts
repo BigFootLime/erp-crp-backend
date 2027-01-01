@@ -1,4 +1,7 @@
+import { readPlanningDeliveryImpacts } from "../repository/planning-delivery-impact";
+import { relatedPlanningPhases } from "../domain/related-planning-phases";
 import {activeSeriesLinks} from "../../production/repository/machining-series.repository";
+import { readSharedFeed, readSharedLink } from "../../production/repository/shared-blank.repository";
 import { attachCuttingSurplus, readCuttingSurplusProofs, summarizeCuttingSurplus, type CuttingSurplusIntent } from '../repository/cutting-surplus.repository';
 import { committedCapacityMinutes, operationCapacityMinutes } from '../domain/central-scheduler';
 import type { PoolClient } from "pg";
@@ -151,13 +154,17 @@ async function simulationSnapshot(input:SimulationInput,tx:PoolClient) {
   const capacities=new Set(selected.resources.filter(r=>ids.has(r.id)).map(r=>r.capacityId??r.id));
   const capacityResourceIds=selected.resources.filter(r=>ids.has(r.id)||capacities.has(r.capacityId??r.id)).map(r=>r.id);
   const snapshot=await scopeClientUrgency(await readCentralSnapshot({...query,capacityResourceIds,committedCapacityOnly:input.limitToRequestedTasks},tx,false),input,tx);
+  const temporarilyLocked=new Set<string>();
   if(input.preserveCommitted){
     const explicitMoves=new Set(input.limitToRequestedTasks
       ? input.changes.filter(change=>change.rescheduleCommitted).map(change=>change.taskId)
       : []);
     expandSelection(explicitMoves,links);
     // Keep all other commitments fixed, including dependent operations on another resource.
-    for(const task of snapshot.tasks)if(task.committed&&!explicitMoves.has(task.id))task.locked=true;
+    for(const task of snapshot.tasks) if(task.committed && !explicitMoves.has(task.id) && !task.locked) {
+      if(input.manualPlacement) temporarilyLocked.add(task.id);
+      task.locked=true;
+    }
   }
   if (input.cuttingSurplus) {
     attachCuttingSurplus(snapshot.tasks, await assertCuttingSurplusInput(input, tx), input.cuttingSurplus);
@@ -173,7 +180,7 @@ async function simulationSnapshot(input:SimulationInput,tx:PoolClient) {
     }
   }
   const capacityBookings = await readAdditionalCapacityBookings(tx, input.from, input.to, capacityResourceIds, snapshot.tasks);
-  return { ...snapshot, capacityBookings };
+  return { ...snapshot, capacityBookings, temporarilyLocked };
 }
 
 export async function previewCentralWindow(input: CentralPreviewInput, signal?: AbortSignal) {
@@ -228,6 +235,9 @@ async function createCentralSimulationTx(input: SimulationInput, audit: AuditCon
       ...(align ? { advanceFinishBy: input.to } : {}),
       from:input.from,requested:input.changes,reserveOperationMargin:true,limitToRequestedTasks:input.limitToRequestedTasks,manualPlacement:input.manualPlacement,capacityBookings:snapshot.capacityBookings})),snapshot,input) : noSlotChanges();
     const result = input.advance && snapshot ? assessAdvance({ ...input, advance: input.advance }, snapshot, calculated) : calculated;
+    if (snapshot && input.manualPlacement && result.feasible) {
+      result.deliveryImpacts = await readPlanningDeliveryImpacts(tx, snapshot.tasks, result);
+    }
     // Keep the accepted lower bounds and explicit resources, never a second
     // optimisation under the apply lock. Apply still recalculates every slot
     // from current data and rejects any difference before writing an event.
@@ -241,7 +251,10 @@ async function createCentralSimulationTx(input: SimulationInput, audit: AuditCon
     if(latest.revision!==input.revision)throw stale();
     const {rows}=await tx.query<{id:string}>(`INSERT INTO public.planning_simulations(created_by,base_revision,request,result)
       VALUES($1,$2,$3::jsonb,$4::jsonb) RETURNING id::text`,[audit.user_id,input.revision,JSON.stringify(replay.preserveCommitted ? {...replay,planningScopeVersion:1} : replay),JSON.stringify(result)]);
-    return {id:rows[0].id,revision:input.revision,result};
+    const related = snapshot && input.manualPlacement && !result.feasible
+      ? relatedPlanningPhases(result,tasksById,new Set(input.changes.map(c=>c.taskId)),snapshot.temporarilyLocked)
+      : [];
+    return {id:rows[0].id,revision:input.revision,result,...(related.length ? {related} : {})};
 }
 export async function getCentralSimulation(id:string,audit:AuditContext) {
   const {rows}=await pool.query("SELECT id,base_revision::text AS revision,result,status,created_at FROM public.planning_simulations WHERE id=$1::uuid AND created_by=$2",
@@ -285,6 +298,10 @@ export async function applyCentralSimulation(id:string,revision:string,audit:Aud
       : noSlotChanges();
     const result = input.advance && current ? assessAdvance({ ...input, advance: input.advance }, current, calculated) : calculated;
     if(!result.feasible || centralCanonicalJson(result.changes)!==centralCanonicalJson(simulation.result.changes))throw stale();
+    if (current && simulation.result.deliveryImpacts) {
+      result.deliveryImpacts = await readPlanningDeliveryImpacts(tx, current.tasks, result);
+      if (centralCanonicalJson(result.deliveryImpacts) !== centralCanonicalJson(simulation.result.deliveryImpacts)) throw stale();
+    }
     if (input.limitToRequestedTasks) {
       const requestedIds = new Set(input.changes.map(change => change.taskId));
       for(const task of current?.tasks ?? []) if(requestedIds.has(task.id)&&task.machiningSeries)
@@ -420,14 +437,27 @@ async function previewCompleteOf(ofId:number,earliestStart:string,autoAssign:boo
   const own=await readCentralSnapshot({from,to,of_id:ofId,completeOf:true,limit:10000},tx,false);
   if(!own.tasks.length)throw new HttpError(409,'PLANNING_OF_NOT_READY','Cet OF ne possède pas de dossier validé à planifier.');
   if(own.nextCursor)throw new HttpError(422,'PLANNING_CHAIN_TOO_DENSE','Cet OF dépasse la capacité du calcul.');
+  // A shared cut must also place the other reference's independent downstream
+  // steps. The scheduler still reserves a common machine cycle exactly once.
+  const link=await readSharedLink(tx,ofId);
+  const partnerId=link && (ofId===link.base_of_id ? link.additional_of_id : link.base_of_id);
+  const seeds=own.tasks.map(t=>t.id);
+  if(link && partnerId){
+    const feed=await readSharedFeed(tx,link);
+    if(!feed?.source_current || !feed.follower_current || (link.mode==="SHARED_CYCLE" && !feed.joint))
+      throw new HttpError(409,"SHARED_BLANK_PLANNING_NOT_READY","Validez les dossiers de "+link.base_number+" et "+link.additional_number+" avant de planifier le brut partagé.");
+    const partner=await readCentralSnapshot({from,to,of_id:partnerId,completeOf:true,limit:10000},tx,false);
+    if(partner.nextCursor)throw new HttpError(422,'PLANNING_CHAIN_TOO_DENSE','Les opérations des deux OF dépassent la capacité du calcul.');
+    seeds.push(...partner.tasks.map(t=>t.id));
+  }
   let linked:Set<string>;
- try { linked=dependencyClosure(await readCentralDependencies(tx),own.tasks.map(t=>t.id),'upstream'); }
+  try { linked=dependencyClosure(await readCentralDependencies(tx),seeds,'upstream'); }
  catch { throw new HttpError(422,'PLANNING_CHAIN_TOO_DENSE','La chaîne de cet OF dépasse la capacité du calcul.'); }
   const complete=await readCentralSnapshot({from,to,includeTaskIds:[...linked],taskIdsOnly:true,limit:10000},tx,false);
   if(complete.nextCursor)throw new HttpError(422,'PLANNING_CHAIN_TOO_DENSE','La chaîne de cet OF dépasse la capacité du calcul.');
   const member=await readSymmetricOfMemberTx(tx,ofId);
   const commonOfId=member && member.member_role!=="COMMON" ? member.common_of_id : undefined;
-  tasks=complete.tasks.filter(t=>t.ofId===ofId||t.ofId===commonOfId||t.source==='PROGRAMMING'&&linked.has(t.id));revision=complete.revision;
+  tasks=complete.tasks.filter(t=>t.ofId===ofId||(partnerId!==null&&t.ofId===partnerId)||t.ofId===commonOfId||t.source==='PROGRAMMING'&&linked.has(t.id));revision=complete.revision;
   await tx.query('COMMIT');
  }catch(e){await tx.query('ROLLBACK');throw e;}finally{tx.release();}
  const changes=tasks.filter(t=>!t.committed&&!t.locked&&t.commitment!=='DONE'&&t.commitment!=='STARTED').map(t=>({taskId:t.id,expectedVersion:t.version,earliestStart,autoAssign:autoAssign&&t.source==='OPERATION'}));

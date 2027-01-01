@@ -14,6 +14,7 @@
 // AUCUNE arête n'est fabriquée par rapprochement de codes, de textes, de dates
 // proches ou de quantités supposées.
 
+import { barCutEvidence } from "../domain/bar-cut-evidence";
 import { documentLabel } from "../domain/traceability-document-label"
 import pool from "../../../config/database";
 import { NC_EXIT_JOINS, NC_EXIT_MATCH, SUPPLIER_NC_RECEIPT_JOINS } from "../../receptions/repository/supplier-nc-evidence.sql";
@@ -119,7 +120,7 @@ function toEdge(spec: EdgeSpec, row: Row): NeighborEdge | null {
     correlation_id: str(row.correlation_id),
     evidence_ref: str(row.evidence_ref),
     historical_status: str(row.historical_status),
-    meta: null,
+    meta: spec.relation === "BAR_CUT_FOR" ? barCutEvidence(num(row.qty), row.cut_sources) : null,
   };
 }
 
@@ -190,7 +191,7 @@ function barCutEdges(ids: string[], direction: "upstream" | "downstream", asOf: 
   return edgesFrom({direction, relation:"BAR_CUT_FOR", fromType:"material_bar", toType:"of",
     proof:"proven",source:"stock_material_bar_events.CUT → production_material_debits.command_key"},
     `SELECT ev.bar_id::text AS from_id,d.of_id::text AS to_id,ev.id::text AS evidence_ref,
-       ev.created_at AS effective_at,
+       ev.created_at AS effective_at,ev.after_state->'sources' AS cut_sources,
        ((ev.before_state->>'remainingMm')::numeric-(ev.after_state->>'remainingMm')::numeric)::float8 AS qty,'mm'::text AS unit
      FROM public.stock_material_bar_events ev
      JOIN public.production_material_debits d ON d.command_key=ev.command_key
@@ -752,11 +753,55 @@ async function symmetricFinishingEdges(ids: string[], direction: "upstream" | "d
   return out;
 }
 
+/** The association alone is a preparation decision. Only net releases from
+ * the actual debit prove a physical origin, including for a historical view. */
+async function sharedBlankEdges(ids: string[], direction: "upstream" | "downstream", asOf: string | null) {
+  const selector = direction === "upstream" ? "g.additional_of_id" : "g.base_of_id";
+  const rows = await safeQuery(
+    `SELECT g.base_of_id::text AS from_id, g.additional_of_id::text AS to_id,
+            g.id::text AS evidence_ref, COALESCE(net.effective_at,g.created_at) AS effective_at,
+            CASE WHEN net.qty>0 THEN net.qty END AS qty,
+            CASE WHEN net.qty>0 THEN 'brut' END AS unit
+       FROM public.production_machining_groups g
+       LEFT JOIN LATERAL (
+         SELECT SUM(CASE e.action WHEN 'RELEASE' THEN e.quantity WHEN 'RETURN' THEN -e.quantity ELSE 0 END) AS qty,
+                MAX(e.created_at) AS effective_at
+           FROM public.production_transfer_batches t
+           JOIN public.production_material_debits d ON d.id=t.material_debit_id AND d.of_id=g.base_of_id
+             AND d.operation_id=t.operation_id AND d.compensates_id IS NULL
+           JOIN public.production_material_transfer_events e ON e.transfer_id=t.id
+          WHERE t.operation_id=(g.evidence #>> '{shared_blank,source_cut}')::uuid
+            AND t.successor_operation_id=(g.evidence #>> '{shared_blank,source_operation}')::uuid
+            AND ($2::timestamptz IS NULL OR e.created_at<=$2)
+            AND NOT EXISTS(SELECT 1 FROM public.production_material_debits undo
+              WHERE undo.compensates_id=d.id AND ($2::timestamptz IS NULL OR undo.created_at<=$2))
+       ) net ON true
+      WHERE ${selector}=ANY($1::bigint[]) AND g.evidence->>'mode' IN ('SHARED_CYCLE','SEPARATE_RUNS')
+        AND ($2::timestamptz IS NULL OR g.created_at<=$2)
+        AND (g.unlinked_at IS NULL OR g.unlinked_at>$2)
+      ORDER BY g.base_of_id,g.additional_of_id
+      LIMIT ${CAP}`,
+    [ids,asOf],
+  );
+  const out: NeighborEdge[] = [];
+  for (const row of rows) {
+    const released = Number(row.qty) > 0;
+    const edge = toEdge({
+      direction, fromType: "of", toType: "of", proof: "proven",
+      relation: released ? "SHARED_BLANK_TRANSFER" : "SHARED_BLANK_PLANNED",
+      source: released ? "production_material_transfer_events.transfer_id" : "production_machining_groups.id",
+    }, row);
+    if (edge) out.push(edge);
+  }
+  return out;
+}
+
 const expandOf: Expander = async (rawIds, direction, ctx) => {
   const ids = bigints(rawIds);
   if (!ids.length) return [];
   const asOf = ctx.asOf;
   const out: NeighborEdge[] = await symmetricFinishingEdges(ids, direction, asOf);
+  out.push(...await sharedBlankEdges(ids, direction, asOf));
 
   if (direction === "upstream") {
     out.push(

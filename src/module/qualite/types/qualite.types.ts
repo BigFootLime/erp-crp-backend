@@ -137,6 +137,8 @@ export type QualityEventLog = {
 };
 
 export type QualityControlListItem = {
+  lot_code?: string | null;
+  trigger_type?: string | null;
   id: string;
   reference: string;
   control_type: QualityControlType;

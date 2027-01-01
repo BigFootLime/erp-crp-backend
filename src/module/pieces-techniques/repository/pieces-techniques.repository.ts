@@ -1,3 +1,4 @@
+import { purchaseMaterialBasisSql } from "./purchase-material-basis.sql";
 import { syncOperationFinishTitleTx } from "../../surface-finish/repository/surface-finish-purchase-link.repository";
 // src/module/pieces-techniques/repository/pieces-techniques.repository.ts
 import type { PoolClient } from "pg";
@@ -1653,6 +1654,7 @@ function blankLossFactor(row: BlankCounts) {
 type AchatRow = {
   alternative_article_ids: string[];
   traceability: Achat["traceability"];
+  material_cost_basis?: Achat["material_cost_basis"];
   gamme_operation_id?: string | null;
   piece_technique_version_id: string | null;
   article_id: string | null;
@@ -1695,6 +1697,7 @@ async function repoListAchats(pieceTechniqueId: string,queryer:Pick<PoolClient,"
       type_achat,
       article_id::text AS article_id, alternative_article_ids,
       (SELECT art.traceability FROM public.articles art WHERE art.id=pieces_techniques_achats.article_id) AS traceability,
+      ${purchaseMaterialBasisSql} AS material_cost_basis,
       piece_technique_version_id::text AS piece_technique_version_id,
       famille_piece_id::text AS famille_piece_id,
       nom,
@@ -1732,6 +1735,7 @@ async function repoListAchats(pieceTechniqueId: string,queryer:Pick<PoolClient,"
     article_id: r.article_id,
     alternative_article_ids: r.alternative_article_ids,
     traceability: r.traceability,
+    material_cost_basis: r.material_cost_basis,
     piece_technique_version_id: r.piece_technique_version_id,
     famille_piece_id: r.famille_piece_id,
     nom: r.nom,

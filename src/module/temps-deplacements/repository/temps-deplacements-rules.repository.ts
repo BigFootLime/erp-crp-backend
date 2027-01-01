@@ -1,6 +1,8 @@
 import pool from "../../../config/database";
-import { effectiveRuleSetFromRows, type ContractRow, type HrRuleSet, type RuleSetRow } from "../services/temps-deplacements-rules";
+import { HttpError } from "../../../utils/httpError";
+import { effectiveRuleSetFromRows, expectedWorkMinutes, type ContractRow, type HrRuleSet, type RuleSetRow } from "../services/temps-deplacements-rules";
 import type { DbQueryer } from "./temps-deplacements.repository";
+import { retiredAccountPredicate } from "../../auth/domain/account-retirement";
 
 // -------------------------------------------------------------- T5 : contrats / horaires / règles + résolution
 
@@ -57,9 +59,20 @@ export async function repoGetEffectiveRuleSet(employeeId: string, date: string, 
     `SELECT c.id::text, c.contract_type::text, c.weekly_hours_target, c.daily_hours_target, c.rule_set_id::text,
             rs.id::text AS rs_id, rs.name AS rs_name, rs.weekly_target_minutes, rs.daily_target_minutes,
             rs.overtime_threshold_1_minutes, rs.overtime_rate_1, rs.overtime_threshold_2_minutes, rs.overtime_rate_2,
-            rs.rounding_rule, rs.break_rule, rs.active AS rs_active
+            rs.rounding_rule, rs.break_rule, rs.active AS rs_active, shifts.by_day
        FROM public.hr_employment_contracts c
        LEFT JOIN public.hr_time_rule_sets rs ON rs.id = c.rule_set_id
+       LEFT JOIN LATERAL (
+         SELECT jsonb_object_agg(shift.day_of_week, shift.minutes) AS by_day
+         FROM (
+           SELECT s.day_of_week,
+             round(sum(extract(epoch FROM (s.expected_end - s.expected_start)) / 60 -
+                       COALESCE(s.expected_break_minutes, 0)))::int AS minutes
+             FROM public.hr_work_schedules s
+            WHERE s.employee_id=c.employee_id AND s.active AND s.expected_start < s.expected_end
+            GROUP BY s.day_of_week
+         ) shift
+       ) shifts ON true
       WHERE c.employee_id = $1::uuid
         AND c.start_date <= $2::date AND (c.end_date IS NULL OR c.end_date >= $2::date)
       ORDER BY c.active DESC, c.start_date DESC
@@ -90,16 +103,32 @@ export async function repoGetEffectiveRuleSet(employeeId: string, date: string, 
         active: r.rs_active === true,
       }
     : null;
-  return effectiveRuleSetFromRows(contract, ruleSet);
+  const rule = effectiveRuleSetFromRows(contract, ruleSet);
+  return { ...rule, daily_target_minutes: expectedWorkMinutes(rule, date, r.by_day) };
 }
 
 // -------------------------------------------------------------- Employés (lecture pour pickers admin)
 export async function repoListEmployees(q: DbQueryer = pool) {
   const res = await q.query(
     `SELECT e.id::text, e.matricule, e.service, e.status::text, e.user_id, e.manager_user_id,
-            u.name, u.surname
+            u.name, u.surname, u.username,
+            CASE WHEN u.id IS NULL THEN NULL WHEN ${retiredAccountPredicate("u")} THEN u.status::text ELSE 'Inactive' END AS account_status,
+            u.employment_end_date::text AS departure_date, contract.end_date AS contract_end,
+            contract.id IS NOT NULL AS has_contract, pending.days_to_check
        FROM public.hr_employees e
        LEFT JOIN public.users u ON u.id = e.user_id
+       LEFT JOIN LATERAL (
+         SELECT c.id, c.end_date::text AS end_date
+           FROM public.hr_employment_contracts c WHERE c.employee_id = e.id AND c.active
+          ORDER BY c.start_date DESC, c.id DESC LIMIT 1
+       ) contract ON true
+       LEFT JOIN LATERAL (
+         SELECT count(*)::int AS days_to_check
+           FROM public.hr_timesheet_days d WHERE d.employee_id=e.id
+            AND d.validation_status IN ('DRAFT','TO_REVIEW')
+            AND d.date < (now() AT TIME ZONE 'Europe/Paris')::date
+            AND (d.worked_minutes > 0 OR d.anomaly_count > 0)
+       ) pending ON true
       ORDER BY e.matricule ASC LIMIT 1000`
   );
   return res.rows;
@@ -110,7 +139,7 @@ export async function repoListEmployeeCandidates(q: DbQueryer = pool) {
     `SELECT u.id AS user_id, u.username, u.name, u.surname, u.role, u.status AS account_status
        FROM public.users u
        LEFT JOIN public.hr_employees e ON e.user_id = u.id
-      WHERE e.id IS NULL
+      WHERE e.id IS NULL AND ${retiredAccountPredicate("u")}
       ORDER BY u.surname ASC NULLS LAST, u.name ASC NULLS LAST, u.username ASC
       LIMIT 1000`
   );
@@ -121,7 +150,9 @@ export async function repoInsertEmployee(q: DbQueryer, input: EmployeeInput) {
   const res = await q.query(
     `WITH inserted AS (
        INSERT INTO public.hr_employees (user_id, matricule, service, manager_user_id, status)
-       VALUES ($1, $2, $3, $4, $5::hr_employee_status)
+       SELECT u.id, $2, $3, $4, $5::hr_employee_status FROM public.users u
+        WHERE u.id = $1 AND ${retiredAccountPredicate("u")}
+          AND NOT EXISTS (SELECT 1 FROM public.hr_employees e WHERE e.user_id=u.id)
        RETURNING *
      )
      SELECT i.id::text, i.user_id, i.matricule, i.service, i.manager_user_id, i.status::text,
@@ -130,6 +161,8 @@ export async function repoInsertEmployee(q: DbQueryer, input: EmployeeInput) {
        LEFT JOIN public.users u ON u.id = i.user_id`,
     [input.user_id, input.matricule, input.service, input.manager_user_id, input.status]
   );
+  if (!res.rows[0]) throw new HttpError(409, "HR_EMPLOYEE_ACCOUNT_UNAVAILABLE",
+    "Compte déjà rattaché ou indisponible. Actualisez la liste des salariés.");
   return res.rows[0];
 }
 
@@ -199,8 +232,8 @@ export async function repoUpdateContract(q: DbQueryer, id: string, i: ContractIn
     `UPDATE public.hr_employment_contracts SET
        contract_type=$2::hr_contract_type, weekly_hours_target=$3, daily_hours_target=$4,
        start_date=$5::date, end_date=$6::date, rule_set_id=$7, active=$8, updated_at=now()
-     WHERE id=$1::uuid RETURNING ${CT_COLS}`,
-    [id, i.contract_type, i.weekly_hours_target, i.daily_hours_target, i.start_date, i.end_date, i.rule_set_id, i.active]
+     WHERE id=$1::uuid AND employee_id=$10::uuid RETURNING ${CT_COLS}`,
+    [id, i.contract_type, i.weekly_hours_target, i.daily_hours_target, i.start_date, i.end_date, i.rule_set_id, i.active, i.employee_id]
   );
   return res.rows[0] ?? null;
 }
@@ -214,7 +247,25 @@ export async function repoListSchedules(q: DbQueryer, employeeId: string) {
   const res = await q.query(`SELECT ${SC_COLS} FROM public.hr_work_schedules WHERE employee_id=$1::uuid ORDER BY day_of_week ASC LIMIT 500`, [employeeId]);
   return res.rows;
 }
+// Sérialiser les modifications d'un même salarié, y compris si aucun horaire
+// n'existe encore. Deux plages qui se touchent restent distinctes.
+async function assertScheduleAvailable(q: DbQueryer, i: ScheduleInput, exceptId: string | null) {
+  if (!i.active || !i.expected_start || !i.expected_end) return;
+  const employee = await q.query("SELECT id FROM public.hr_employees WHERE id=$1::uuid FOR UPDATE", [i.employee_id]);
+  if (!employee.rowCount) throw new HttpError(404, "HR_EMPLOYEE_NOT_FOUND", "Salarié introuvable.");
+  const match = await q.query(
+    `SELECT 1 FROM public.hr_work_schedules
+      WHERE employee_id=$1::uuid AND day_of_week=$2 AND active AND id IS DISTINCT FROM $5::uuid
+        AND expected_start < $4::time AND expected_end > $3::time LIMIT 1`,
+    [i.employee_id, i.day_of_week, i.expected_start, i.expected_end, exceptId]
+  );
+  if (match.rowCount) {
+    throw new HttpError(409, "HR_SCHEDULE_OVERLAP", "Un horaire couvre déjà cette plage. Modifiez l’horaire existant ou choisissez une autre plage.");
+  }
+}
+
 export async function repoInsertSchedule(q: DbQueryer, i: ScheduleInput) {
+  await assertScheduleAvailable(q, i, null);
   const res = await q.query(
     `INSERT INTO public.hr_work_schedules
        (employee_id, day_of_week, expected_start, expected_end, expected_break_minutes, flexible_start_window, flexible_end_window, active)
@@ -224,12 +275,13 @@ export async function repoInsertSchedule(q: DbQueryer, i: ScheduleInput) {
   return res.rows[0];
 }
 export async function repoUpdateSchedule(q: DbQueryer, id: string, i: ScheduleInput) {
+  await assertScheduleAvailable(q, i, id);
   const res = await q.query(
     `UPDATE public.hr_work_schedules SET
        day_of_week=$2, expected_start=$3::time, expected_end=$4::time, expected_break_minutes=$5,
        flexible_start_window=$6, flexible_end_window=$7, active=$8
-     WHERE id=$1::uuid RETURNING ${SC_COLS}`,
-    [id, i.day_of_week, i.expected_start, i.expected_end, i.expected_break_minutes, i.flexible_start_window, i.flexible_end_window, i.active]
+     WHERE id=$1::uuid AND employee_id=$9::uuid RETURNING ${SC_COLS}`,
+    [id, i.day_of_week, i.expected_start, i.expected_end, i.expected_break_minutes, i.flexible_start_window, i.flexible_end_window, i.active, i.employee_id]
   );
   return res.rows[0] ?? null;
 }
@@ -254,4 +306,16 @@ export async function repoUpsertTimesheetWeek(
      WHERE public.hr_timesheet_weeks.validation_status = 'DRAFT'`,
     [w.employee_id, w.week_start, w.week_end, w.contract_minutes, w.worked_minutes, w.overtime_25_minutes, w.overtime_50_minutes, w.absence_minutes]
   );
+}
+
+export async function repoReadClosedWeek(employeeId: string, weekStart: string, q: DbQueryer = pool) {
+  const saved = await q.query<{
+    contract_minutes: number; worked_minutes: number; overtime_25_minutes: number; overtime_50_minutes: number; absence_minutes: number;
+  }>(
+    `SELECT contract_minutes, worked_minutes, overtime_25_minutes, overtime_50_minutes, absence_minutes
+       FROM public.hr_timesheet_weeks
+      WHERE employee_id=$1::uuid AND week_start=$2::date AND validation_status <> 'DRAFT'`,
+    [employeeId, weekStart],
+  );
+  return saved.rows[0] ?? null;
 }

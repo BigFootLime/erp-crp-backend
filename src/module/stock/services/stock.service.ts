@@ -529,7 +529,7 @@ export async function listStockMovementsSVC(filters: ListMovementsQueryDTO) {
 }
 
 export async function getStockMovementSVC(id: string): Promise<StockMovementDetail | null> {
-  return repoGetMovement(id);
+  return repoGetMovement(id, undefined, true);
 }
 
 export async function createStockMovementSVC(body: CreateMovementBodyDTO, audit: AuditContext): Promise<StockMovementDetail> {

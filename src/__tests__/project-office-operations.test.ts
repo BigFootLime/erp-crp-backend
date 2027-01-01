@@ -11,7 +11,8 @@ vi.mock("../module/project-office/repository/project-office.repository", () => (
   isPgUniqueViolation: vi.fn((error: { code?: string }) => error?.code === "23505"),
 }));
 vi.mock("../module/project-office/repository/project-office-operations.repository", () => ({
-  repoGetCurrentProjectBudget: vi.fn(),
+  repoLockLatestProjectBudget: vi.fn(),
+  repoReadProjectBudgetSchedule: vi.fn(),
   repoListProjectAffaireLinks: vi.fn(),
   repoGetProjectTimeBudget: vi.fn(),
   repoListOverdueMilestones: vi.fn(),
@@ -56,7 +57,8 @@ function marginResult(cost: string | null, partial: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  repository.repoGetCurrentProjectBudget.mockResolvedValue(budget());
+  repository.repoLockLatestProjectBudget.mockResolvedValue(budget());
+  repository.repoReadProjectBudgetSchedule.mockResolvedValue({ active: budget(), scheduled: [] });
   repository.repoListProjectAffaireLinks.mockResolvedValue([
     { id: "l1", project_id: PROJECT, affaire_id: 10, affaire_reference: "AFF-10", affaire_status: "OUVERTE", source_ref: null, created_by: 7, created_at: "t" },
   ]);
@@ -90,6 +92,19 @@ describe("SOL-24 project operations", () => {
     expect(result.financial.consumed_ht).toBe("300.30");
     expect(result.financial.remaining_ht).toBe("699.70");
     expect(result.financial.reliability).toBe("ACTUAL");
+  });
+
+  it("une révision à venir ne remplace pas le budget du jour", async () => {
+    const next = { ...budget("1200"), id: "b2", effective_from: "2027-01-03" };
+    repository.repoReadProjectBudgetSchedule.mockResolvedValue({active: budget(), scheduled: [next]});
+    repository.repoListProjectAffaireLinks.mockResolvedValue([]);
+    const result = await service.getProjectOperations({ id: 7, role: "Employee" }, PROJECT);
+    expect(result.financial.budget?.id).toBe("b");
+    expect(result.financial.scheduled_budgets).toEqual([next]);
+    repository.repoReadProjectBudgetSchedule.mockResolvedValue({active: null, scheduled: [next]});
+    const pending = await service.getProjectOperations({ id: 7, role: "Employee" }, PROJECT);
+    expect(pending.financial.budget).toBeNull();
+    expect(pending.financial.remaining_ht).toBeNull();
   });
 
   it("versionne le budget et audite la provenance", async () => {

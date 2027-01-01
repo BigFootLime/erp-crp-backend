@@ -75,6 +75,7 @@ export type PreparationFacts = {
   manufacturing_mode: string;
   index_rework?: boolean;
   symmetric_finishing?: { common_number: string; route_current: boolean };
+  shared_blank?: { source: string; valid: boolean; pieces_per_blank: number };
   decisions: PreparationDecisions;
   purchases: PurchaseEvidence[];
   client_plan_count: number;
@@ -173,7 +174,7 @@ function hasSupplierProvidedBlank(facts: PreparationFacts, supplierRequired: boo
 /** Guide the operator with the same evidence used for validation. This hint
  * is not persisted in the approved dossier or its hash. */
 export function materialDecisionMode(f: PreparationFacts, rulesVersion = PREPARATION_RULES_VERSION) {
-  if (f.index_rework || f.symmetric_finishing) return "AUTOMATIC";
+  if (f.index_rework || f.symmetric_finishing || f.shared_blank) return "AUTOMATIC";
   if (f.purchases.some(p => p.type_achat === "MATIERE" && p.piece_technique_version_id === f.version_id)) return "REQUIRED";
   if (rulesVersion < 2 || f.manufacturing_mode === "ASSEMBLY") return "CHOICE";
   if (rulesVersion >= SUPPLIER_MATERIAL_RULES_VERSION &&
@@ -269,6 +270,16 @@ export function evaluatePreparation(f: PreparationFacts, rulesVersion = PREPARAT
       const valid=!hasCut && !rows.length && !assembly;
       items.push({key,label,scope:"OF",required:!valid,status:valid?"NOT_REQUIRED":"BLOCKED",
         detail:valid?"Pièces déjà débitées pour la reprise.":"Vérifiez la sortie et la gamme de reprise."});
+      continue;
+    }
+    if (key === "material" && f.shared_blank) {
+      const feed = f.shared_blank;
+      const first = [...(f.operations ?? [])].sort((a,b) => (a.phase ?? 0) - (b.phase ?? 0))[0];
+      const compatible = feed.valid && suitableSymmetricFinishingRoute(f) &&
+        ["FRAISAGE","TOURNAGE","REPRISE"].includes(first?.type_operation ?? "");
+      items.push({key, label:"Brut partagé", scope:"OF", required:!compatible, status:compatible?"NOT_REQUIRED":"BLOCKED",
+        detail:compatible ? `Découpe sur ${feed.source} · ${feed.pieces_per_blank} pièces par brut pour cet OF.`
+          : `Vérifiez ${feed.source}. Commencez cet OF par l’usinage, sans autre matière, découpe ou assemblage.`});
       continue;
     }
     const finishing = key === "material" ? f.symmetric_finishing : undefined;

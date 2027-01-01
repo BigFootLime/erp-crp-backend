@@ -41,7 +41,10 @@ export async function reuseRevisionDocument(actor: GedActor, documentId: string,
     if (revisions.find(row => row.id === input.revision_id)?.statut === "OBSOLETE") {
       throw new HttpError(409, "GED_REUSE_TARGET_OBSOLETE", "La révision cible est obsolète.");
     }
-    const created = await repoAddLink(tx, { document_id: documentId, entity_type: "PIECE_TECHNIQUE_VERSION",
+    const alreadyLinked = state.links.some(link => link.entity_id === input.revision_id &&
+      (link.link_role === input.link_role || (input.link_role === "PLAN_CLIENT" &&
+        (link.link_role === "PLAN" || link.link_role === "TECHNICAL_DRAWING"))));
+    const created = !alreadyLinked && await repoAddLink(tx, { document_id: documentId, entity_type: "PIECE_TECHNIQUE_VERSION",
       entity_id: input.revision_id, link_role: input.link_role, created_by: actor.id });
     if (created) await repoLogAccess(tx, { document_id: documentId, version_id: version.id,
       event_type: "CHECKIN", actor_id: actor.id, details: { action: "REVISION_LINK_ADDED",

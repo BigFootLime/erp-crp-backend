@@ -203,6 +203,7 @@ describe("BUG-CERP-0015 - validation serveur POST/PATCH commandes", () => {
           },
         ],
       })
+      .mockResolvedValueOnce({ rows: [{ cancelled: false }] }) // cancellation check under lock
       .mockResolvedValueOnce({ rows: [] }) // no converted forecast quantity
       .mockResolvedValueOnce({ rows: [] }) // no firm contract call
       .mockResolvedValueOnce({ rows: [] }) // no historical contract association

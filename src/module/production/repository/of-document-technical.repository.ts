@@ -1,5 +1,6 @@
 import { validatedOfDocumentsSql, type OfDossierDocument } from "./of-dossier-documents.repository";
 import type { DbQueryer, OfRevisionRow } from "./of-versioning.repository";
+import { readSharedBlankState } from "./shared-blank.repository";
 import {
   documentUuid, ofDocumentCommonMachiningOf, ofDocumentComponent, ofDocumentExecution, ofDocumentFrozenDocuments, ofDocumentFrozenMaterialExemption, ofDocumentMaterialCutting,
   ofDocumentFrozenNomenclature, ofDocumentFrozenPurchases,
@@ -97,6 +98,8 @@ export async function readOfDocumentTechnical(tx: DbQueryer, ofId: number, revis
       dimensions: need?.requirements?.dimensions ?? {}, certificates: need?.requirements?.certificates ?? [], manualChecks: need?.requirements?.manualChecks ?? [],
       form: rule?.form ?? null, debitPerBlank: rule?.unitsPerBlank !== undefined && Number.isFinite(rule.unitsPerBlank)
         ? Number(rule.unitsPerBlank) + Number(rule.kerfPerBlank ?? 0) : null, confirmed: need?.confirmed === true,
+      ...(rule?.form === "BAR" && need?.unit === "mm" && rule.kerfPerBlank && rule.kerfPerBlank > 0
+        ? { kerfMm: rule.kerfPerBlank } : {}),
       cutting: ofDocumentMaterialCutting(purchase, root?.quantity),
     };
   });
@@ -104,7 +107,8 @@ export async function readOfDocumentTechnical(tx: DbQueryer, ofId: number, revis
   const debits = needIds.length ? (await tx.query<WorkshopDocumentMaterialDebit>(`
     SELECT op.phase,l.lot_code AS lot,
       b.receipt_bar_code AS bar,
-      n.unit,COALESCE((event.source->>'cutMm')::float8+(event.source->>'discardedMm')::float8+(event.source->>'extraMm')::float8,s.actual_qty,abs(m.qty))::float8 AS actual,
+      -- The reservation extension is already included in the physical cut and discarded length.
+      n.unit,COALESCE((event.source->>'cutMm')::numeric+(event.source->>'discardedMm')::numeric,s.actual_qty,abs(m.qty))::float8 AS actual,
       COALESCE((event.source->>'cutMm')::float8,s.cut_qty,s.actual_qty,abs(m.qty))::float8 AS cut,
       COALESCE((event.source->>'discardedMm')::float8,s.discarded_qty,0)::float8 AS discarded,
       (event.after_state->>'remainingMm')::float8 AS remaining,s.bar_closed AS closed,
@@ -124,11 +128,21 @@ export async function readOfDocumentTechnical(tx: DbQueryer, ofId: number, revis
   const correctionCount = Number((await tx.query<{ count: number }>(
     `SELECT count(*)::int AS count FROM public.production_material_debits d JOIN public.of_operations op ON op.id=d.operation_id
       WHERE d.of_id=$1 AND op.of_id=$1 AND op.revision_id=$2::uuid AND d.compensates_id IS NOT NULL`, [ofId, revision.id])).rows[0]?.count ?? 0);
-  const decoupeNotRequired = ofDocumentFrozenMaterialExemption(source);
+  // A group belongs to the active route. Never attach a new association to an archived dossier.
+  const state = revision.statut === "ACTIVE" && !root?.archived_hash ? await readSharedBlankState(tx, ofId) : null;
+  const group = state?.valid ? state.source : null;
+  const sharedCut = group ? {
+    source: group.base_number, companion: group.additional_number,
+    primary: ofId === group.base_of_id, joint: group.mode === "SHARED_CYCLE",
+    blanks: group.shared_blank.blanks, sourceYield: group.shared_blank.base_per_blank,
+    companionYield: group.shared_blank.additional_per_blank,
+  } : undefined;
+  const decoupeNotRequired = sharedCut?.primary === false || ofDocumentFrozenMaterialExemption(source);
   const commonMachiningOf = decoupeNotRequired ? ofDocumentCommonMachiningOf(source) : undefined;
   const evidence: WorkshopDocumentTechnicalEvidence = {
     source: { kind: source.kind, hash: source.hash, technicalVersionId: source.technicalVersionId }, materials, debits, correctionCount,
     materialNotRequired: decoupeNotRequired, ...(commonMachiningOf ? {commonMachiningOf} : {}), nomenclature,
+    ...(sharedCut ? { sharedCut } : {}),
     documents: reviewedWorkshopDocumentLabels(source,
       revision.statut === "ACTIVE" && !root?.archived_hash ? root?.of_documents ?? [] : []),
     purchases: purchases.filter(purchase => purchase.type_achat !== "MATIERE").map(purchase => ({

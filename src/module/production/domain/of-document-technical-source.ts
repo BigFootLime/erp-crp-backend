@@ -37,6 +37,7 @@ export type WorkshopDocumentMaterial = {
   requiredQuantity: number | null; unit: string | null; grade: string | null; condition: string | null;
   dimensions: Record<string, number>; certificates: string[]; manualChecks: string[];
   debitPerBlank: number | null; form: string | null; confirmed: boolean;
+  kerfMm?: number;
   cutting?: WorkshopDocumentMaterialCutting | null;
 };
 export type WorkshopDocumentMaterialCutting = {
@@ -60,6 +61,10 @@ export type WorkshopDocumentTechnicalEvidence = {
   purchases: WorkshopDocumentPurchase[]; documents: string[]; correctionCount: number;
   materialNotRequired: boolean;
   commonMachiningOf?: string;
+  sharedCut?: {
+    source: string; companion: string; primary: boolean; joint: boolean;
+    blanks: number; sourceYield: number; companionYield: number;
+  };
   nomenclature?: WorkshopDocumentComponent[];
 };
 

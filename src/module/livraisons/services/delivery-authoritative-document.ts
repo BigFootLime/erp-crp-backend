@@ -154,7 +154,8 @@ export async function loadDeliveryAuthoritativeSnapshot(tx: Queryable, deliveryI
   const lines = await tx.query<SnapshotLine>(`
     SELECT line.id::text AS id, line.commande_ligne_id::text AS commande_ligne_id, line.ordre, line.designation, line.code_piece, line.quantite::float8 AS quantite, line.unite, line.delai_client::text,
       COALESCE(array_agg(DISTINCT CASE WHEN revision.id IS NULL THEN lot.lot_code ELSE
-        concat_ws(' · ',lot.lot_code,revision.indice,'V'||revision.plan_version,allocation.quantite::text||' p.',
+        concat_ws(' · ',lot.lot_code,revision.indice,'V'||revision.plan_version,
+          concat_ws(' ',replace(trim_scale(allocation.quantite)::text,'.',','),NULLIF(btrim(line.unite),'')),
           CASE WHEN agreement.id IS NOT NULL THEN 'Ancien indice autorisé le '||to_char(agreement.authorized_on,'DD/MM/YYYY') END) END) FILTER (WHERE lot.lot_code IS NOT NULL), ARRAY[]::text[]) AS lot_codes
     FROM public.bon_livraison_ligne line
     LEFT JOIN public.bon_livraison_ligne_allocations allocation ON allocation.bon_livraison_ligne_id = line.id

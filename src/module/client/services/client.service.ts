@@ -2,7 +2,7 @@
 import pool from "../../../config/database";
 import { normalizeStoredImagePath } from "../../../utils/imageStorage";
 import { findAssetIdsByStorageKeys } from "../../operational-media/repository/operational-media.repository";
-import { CLIENT_CODE_ORDER_SQL, CLIENT_CODE_SQL } from "../repository/client-code.sql";
+import { CLIENT_CODE_SQL, CLIENT_EXACT_KEY_SQL, CLIENT_SEARCH_ORDER_SQL, exactClientCodeQuery } from "../repository/client-code.sql";
 
 export type ClientRow = {
   client_id: string
@@ -104,18 +104,6 @@ export async function updateClientLogoPath(id: string, logoPath: string): Promis
 }
 
 
-/**
- * A short numeric search is a client-code lookup, not a broad text search.
- * Without this distinction, entering "001" also matched SIRETs and made the
- * client selector unreliable. The stored legacy code may be "001", "CLI-001"
- * or "CLI 001"; all three forms are normalized by the SQL predicate below.
- */
-function exactClientCodeQuery(q: string): string | null {
-  const match = q.trim().match(/^(?:CLI[-\s]?)?(\d{1,3})$/i);
-  if (!match) return null;
-
-  return `CLI-${match[1].padStart(3, "0")}`;
-}
 
 export async function listClients(q = "", limit = 25): Promise<ClientRow[]> {
   const codeQuery = exactClientCodeQuery(q);
@@ -221,20 +209,7 @@ export async function listClients(q = "", limit = 25): Promise<ClientRow[]> {
   LEFT JOIN mode_reglement         mr  ON mr.payment_id          = cpm.payment_id
 
     WHERE
-      $1 = '' OR (
-        CASE
-          WHEN $3::text IS NOT NULL THEN
-            'CLI-' || LPAD(
-              REGEXP_REPLACE(
-                ${CLIENT_CODE_SQL},
-                '^CLI[- ]?',
-                '',
-                'i'
-              ),
-              3,
-              '0'
-            ) = $3
-          ELSE
+      $1 = '' OR ${CLIENT_EXACT_KEY_SQL} OR ($3::text IS NULL AND (
             c.company_name ILIKE '%' || $1 || '%'
             OR ${CLIENT_CODE_SQL} ILIKE '%' || $1 || '%'
             OR c.email ILIKE '%' || $1 || '%'
@@ -242,17 +217,17 @@ export async function listClients(q = "", limit = 25): Promise<ClientRow[]> {
             OR c.vat_number ILIKE '%' || $1 || '%'
             OR af.city ILIKE '%' || $1 || '%'
             OR al.city ILIKE '%' || $1 || '%'
-        END
+      )
       )
 
   GROUP BY
     c.client_id, af.bill_address_id, al.delivery_address_id, ib.bank_info_id, ct.contact_id
 
-  ORDER BY ${CLIENT_CODE_ORDER_SQL}
+  ORDER BY ${CLIENT_SEARCH_ORDER_SQL}
   LIMIT $2
 `;
 
-  const { rows } = await pool.query<Omit<ClientRow, "logo_path" | "logo_url" | "logo_asset"> & { logo_path: string | null }>(sql, [q, limit, codeQuery]);
+  const { rows } = await pool.query<Omit<ClientRow, "logo_path" | "logo_url" | "logo_asset"> & { logo_path: string | null }>(sql, [q.trim(), limit, codeQuery]);
   const ids = await findAssetIdsByStorageKeys(rows.map((row) => row.logo_path));
   return rows.map((row) => {
     const assetId = ids.get(normalizeStoredImagePath(row.logo_path) ?? "") ?? null;

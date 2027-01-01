@@ -820,6 +820,7 @@ export const listLotsQuerySchema = z.object({
   q: z.string().trim().optional(),
   article_id: uuid.optional(),
   lot_status: z.enum(["LIBERE", "EN_ATTENTE", "QUARANTAINE", "BLOQUE"]).optional(),
+  quality_queue: z.literal("1").optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
   pageSize: z.coerce.number().int().min(1).max(200).optional().default(50),
   sortBy: z.enum(["updated_at", "created_at", "lot_code", "received_at"]).optional().default("updated_at"),

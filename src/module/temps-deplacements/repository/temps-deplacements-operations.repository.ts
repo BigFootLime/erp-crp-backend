@@ -168,6 +168,49 @@ export async function repoGetClosurePreflight(
   };
 }
 
+export async function repoClosureReview(input:{period_start:string;period_end:string}, actorId:number, tx: DbQueryer) {
+  // Les totaux restent ceux du contrôle de clôture. Les deux listes sont bornées et se renouvellent après validation.
+  const rows = await tx.query<{
+    kind:"DAY"|"WEEK"; id:string; matricule:string; date:string; minutes:number; expected:number;
+    missing:number; anomalies:number; own:boolean; pending:boolean; days_left:number;
+    future:boolean; outside_days: { id:string; date:string; minutes:number; expected:number;
+      missing:number; anomalies:number; pending:boolean; future:boolean }[];
+  }>(`WITH periods AS (
+    SELECT 'DAY' kind, d.id, d.employee_id, d.date, d.worked_minutes AS minutes, d.expected_minutes AS expected,
+           d.missing_minutes AS missing, d.anomaly_count AS anomalies, 0 AS days_left, d.date AS last_date
+      FROM public.hr_timesheet_days d
+     WHERE d.date BETWEEN $1::date AND $2::date AND d.validation_status IN ('DRAFT','TO_REVIEW')
+    UNION ALL
+    SELECT 'WEEK', w.id, w.employee_id, w.week_start, w.worked_minutes, w.contract_minutes, 0, 0,
+           (SELECT count(*)::int FROM public.hr_timesheet_days dd
+             WHERE dd.employee_id=w.employee_id AND dd.date BETWEEN w.week_start AND w.week_end
+               AND dd.validation_status IN ('DRAFT','TO_REVIEW')), w.week_end
+      FROM public.hr_timesheet_weeks w
+     WHERE w.week_start <= $2::date AND w.week_end >= $1::date AND w.validation_status IN ('DRAFT','TO_REVIEW')
+  )
+  SELECT p.kind,p.id::text,e.matricule,p.date::text,p.minutes,p.expected,p.missing,p.anomalies,p.days_left,
+         p.date > (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Paris')::date AS future,
+         CASE WHEN p.kind='WEEK' AND p.days_left>0 THEN COALESCE((
+           SELECT jsonb_agg(jsonb_build_object(
+             'id',dd.id::text, 'date',dd.date::text, 'minutes',dd.worked_minutes, 'expected',dd.expected_minutes,
+             'missing',dd.missing_minutes, 'anomalies',dd.anomaly_count,
+             'future',dd.date > (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Paris')::date,
+             'pending',EXISTS (SELECT 1 FROM public.hr_time_adjustments ad
+               WHERE ad.target_id=dd.id AND ad.target_type='DAY' AND ad.status='REQUESTED')
+           ) ORDER BY dd.date)
+             FROM public.hr_timesheet_days dd
+            WHERE dd.employee_id=p.employee_id AND dd.date BETWEEN p.date AND p.last_date
+              AND dd.date NOT BETWEEN $1::date AND $2::date AND dd.validation_status IN ('DRAFT','TO_REVIEW')
+         ),'[]'::jsonb) ELSE '[]'::jsonb END AS outside_days,
+         (e.user_id=$3) AS own, EXISTS (
+           SELECT 1 FROM public.hr_time_adjustments a WHERE a.target_id=p.id
+             AND a.target_type::text=p.kind AND a.status='REQUESTED'
+         ) AS pending
+    FROM periods p JOIN public.hr_employees e ON e.id=p.employee_id
+   ORDER BY p.kind,p.date,e.matricule,p.id LIMIT 200`,[input.period_start,input.period_end,actorId]);
+  return rows.rows;
+}
+
 export async function repoCreatePeriodClosure(
   q: DbQueryer,
   input: { period_start: string; period_end: string; employee_id: string | null; timezone: string; reason: string; closed_by: number },

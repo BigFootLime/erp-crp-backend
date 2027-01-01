@@ -141,8 +141,30 @@ export async function repoListMachineUnavailability(machineId: string, query: Li
 }
 
 export async function repoGetMachineParkContext(machineId: string): Promise<MachineParkContext | null> {
-  const machineResult = await pool.query<{ status: string; is_available:boolean; maintenance_hold:boolean; scheduling_enabled: boolean; archived_at: string | null }>(
+  const machineResult = await pool.query<{ breakdown: MachineParkContext["breakdown"]; status: string; is_available:boolean; maintenance_hold:boolean; scheduling_enabled: boolean; archived_at: string | null }>(
     `SELECT status::text AS status,is_available,EXISTS(SELECT 1 FROM public.production_maintenance_holds h WHERE h.machine_id=machines.id AND h.resolved_at IS NULL) AS maintenance_hold, scheduling_enabled, archived_at::text AS archived_at
+       , CASE WHEN status='OUT_OF_SERVICE' THEN (
+         WITH events AS MATERIALIZED (
+           SELECT a.created_at, a.details->'breakdown' AS point,
+             CASE WHEN a.action='production.machines.breakdown' THEN 'STOP'
+                  ELSE a.details->'breakdown'->>'event' END AS kind
+           FROM public.erp_audit_logs a
+           WHERE a.entity_type='machines' AND a.entity_id=machines.id::text
+             AND (a.action='production.machines.breakdown' OR
+               (a.action='production.machines.update' AND a.details ? 'breakdown'))
+         ), current_stop AS (
+           SELECT created_at,kind FROM events WHERE kind IN ('STOP','CLOSE')
+           ORDER BY created_at DESC LIMIT 1
+         )
+         SELECT jsonb_build_object(
+           'started_at',(SELECT created_at FROM current_stop WHERE kind='STOP'),
+           'review_at', e.point->>'review_at', 'expected_restart_at', e.point->>'expected_restart_at',
+           'contact', e.point->>'contact',
+           'review_count', count(*) FILTER(WHERE kind='REVIEW') OVER()
+         ) FROM events e WHERE e.kind IN ('STOP','REVIEW')
+           AND e.created_at >= COALESCE((SELECT created_at FROM current_stop), '-infinity'::timestamptz)
+         ORDER BY e.created_at DESC LIMIT 1
+       ) END AS breakdown
        FROM public.machines WHERE id = $1::uuid`,
     [machineId]
   );
@@ -213,6 +235,7 @@ export async function repoGetMachineParkContext(machineId: string): Promise<Mach
 
   return {
     available_now: availableNow,
+    breakdown: machine.breakdown ?? null,
     availability_reason: reason,
     active_unavailability: active,
     upcoming_unavailability: unavailabilityResult.rows.filter((item) => Date.parse(item.start_ts) > now),

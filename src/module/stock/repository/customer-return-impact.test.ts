@@ -10,7 +10,7 @@ const mock = vi.hoisted(() => ({
 }));
 vi.mock("../../../config/database", () => ({ default: { query: mock.query } }));
 vi.mock("./customer-return-transfer", () => ({ previewCustomerReturnTransfer: mock.check }));
-vi.mock("./material-bar-posting.repository", () => ({ readMaterialBarPostingScope: mock.bars }));
+vi.mock("./material-bar-posting.repository", () => ({ requiresMaterialBarSelection: mock.bars }));
 vi.mock("./stock-movement-core.repository", async importOriginal => ({
   ...await importOriginal<typeof import("./stock-movement-core.repository")>(),
   ensureArticleStockManaged: vi.fn(), ensureLotTrackingRespected: vi.fn(), getEmplacementMapping: mock.map,
@@ -46,7 +46,7 @@ describe("customer return · display-only movement impacts", () => {
   beforeEach(() => {
     mock.query.mockReset();
     mock.check.mockReset().mockResolvedValue(undefined);
-    mock.bars.mockReset().mockResolvedValue({ enabled: false });
+    mock.bars.mockReset().mockResolvedValue(false);
     mock.map.mockReset().mockImplementation((_db, _wh, id) => id === 18
       ? { location_id: source, location_type: "QUARANTINE" }
       : { location_id: dest, location_type: "STORAGE" });

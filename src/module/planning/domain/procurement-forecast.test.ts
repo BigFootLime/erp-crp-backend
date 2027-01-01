@@ -1,4 +1,5 @@
 import {describe,it,expect} from 'vitest';
+import {provisionalServiceReturn} from './external-schedule';
 import {provisionalMaterialAvailability,defaultProcurementDay,materialForecastStart,provisionalServiceQuantity} from './procurement-forecast';
 import {schedule} from './central-scheduler';
 import {estimateDuration} from './central-estimation';
@@ -23,6 +24,16 @@ describe('prévisions approvisionnement #1836',()=>{
   expect(provisionalServiceQuantity(50,[{status:'TODO',good:0,processed:0,direct:true},{status:'RUNNING',good:20,processed:23,direct:false}])).toEqual({quantity:47,final:false});
   expect(provisionalServiceQuantity(50,[{status:'DONE',good:47,processed:50}])).toEqual({quantity:47,final:true});
   expect(provisionalServiceQuantity(50,[{status:'DONE',good:0,processed:50}])).toEqual({quantity:0,final:true});
+ });
+ it('respecte le week-end, le changement d’heure et la date de retour déjà fixée',()=>{
+  const service:NonNullable<CentralTask["external"]>={packages:[],issues:[],fullReadyAt:null,
+    firstBatchReadyAt:null,forecastLeadDays:2,forecastLeadBasis:"WORKING"};
+  const friday="2026-10-23T12:30:00Z";
+  expect(provisionalServiceReturn(friday,service)).toBe("2026-10-27T23:00:00.000Z");
+  expect(provisionalServiceReturn(friday,{...service,forecastLeadBasis:"CALENDAR"})).toBe("2026-10-25T23:00:00.000Z");
+  expect(provisionalServiceReturn(friday,{...service,forecastLeadDays:0})).toBe("2026-10-23T22:00:00.000Z");
+  const promised="2026-11-02T23:00:00.000Z";
+  expect(provisionalServiceReturn(friday,{...service,plannedReturnAt:promised})).toBe(promised);
  });
  it('calcule toute la chaîne malgré le stock manquant et un traitement sans AR',()=>{
   const from='2026-11-06T08:00:00Z',available='2026-11-13T08:00:00Z';

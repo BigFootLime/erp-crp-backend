@@ -99,8 +99,14 @@ export async function hydratePlanningSupply(tx:Pick<PoolClient,'query'>,tasks:Ce
    const confirmed=projected.reduce((sum,p)=>sum+(p.promisedDate || (p.returned>=p.planned&&p.released>=p.planned)?p.planned:0),0)>=task.quantity
      && projected.every(p=>p.promisedDate || (p.returned>=p.planned&&p.released>=p.planned));
    if(!confirmed){
-     external.forecastLeadDays=7;
-     task.procurementWarnings=[...(task.procurementWarnings??[]),task.label+" · délai prévisionnel en attente de l’AR fournisseur. Confirmez le retour avant la sortie d’usinage."];
+     external.forecastLeadDays ??= 7;
+     const days=external.forecastLeadDays;
+     const unit=external.forecastLeadBasis==='WORKING' ? (days===1?'jour ouvré':'jours ouvrés')
+       : (days===1?'jour calendaire':'jours calendaires');
+     const reason=external.plannedReturnAt ? 'Date de retour prévue dans le planning'
+       : external.forecastLeadBasis ? 'Fiche article · '+days+' '+unit
+       : 'Estimation provisoire de 7 jours calendaires';
+     task.procurementWarnings=[...(task.procurementWarnings??[]),task.label+" · "+reason+". Confirmez le retour avec le fournisseur."];
    }
   }
  }

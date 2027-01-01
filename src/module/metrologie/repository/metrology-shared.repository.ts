@@ -534,7 +534,7 @@ export async function loadInstrumentState(
  */
 export async function loadInstrumentCandidates(
   q: DbQueryer,
-  params: { category: string | null; search: string | null; limit: number }
+  params: { category: string | null; search: string | null; limit: number; includeUnavailable?: boolean }
 ): Promise<MetrologyInstrumentState[]> {
   const values: unknown[] = [];
   const push = (v: unknown) => {
@@ -544,7 +544,9 @@ export async function loadInstrumentCandidates(
 
   const where: string[] = [
     "e.deleted_at IS NULL",
-    "e.etat IN ('ACTIVE','QUALIFIED')",
+    params.includeUnavailable
+      ? "e.etat IN ('ACTIVE','QUALIFIED','QUARANTINE','OUT_OF_TOLERANCE','UNDER_REPAIR')"
+      : "e.etat IN ('ACTIVE','QUALIFIED')",
   ];
 
   if (params.category) {
@@ -564,7 +566,7 @@ export async function loadInstrumentCandidates(
 
   const res = await q.query<InstrumentRow>(
     `${INSTRUMENT_SELECT} WHERE ${where.join(" AND ")}
-     ORDER BY COALESCE(pv.next_due_date, legacy.next_due_date) DESC NULLS LAST, e.designation ASC
+     ORDER BY (e.etat NOT IN ('ACTIVE','QUALIFIED')), COALESCE(pv.next_due_date, legacy.next_due_date) DESC NULLS LAST, e.designation ASC
      LIMIT ${push(params.limit)}`,
     values
   );

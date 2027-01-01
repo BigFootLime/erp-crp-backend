@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { assertDeliveryDraftSources } from "./delivery-draft-sources.repository"
+import { assertDeliveryDraftSources, assertDeliveryDraftQuantities } from "./delivery-draft-sources.repository"
 
 const client = { client_id: "002" }
 describe("Origine des lignes d’un bon de livraison manuel", () => {
@@ -23,5 +23,34 @@ describe("Origine des lignes d’un bon de livraison manuel", () => {
     await assertDeliveryDraftSources({ query }, { ...client, affaire_id: 4 })
     await assertDeliveryDraftSources({ query }, { ...client, lignes: [{ commande_ligne_id: 12 }] })
     expect(query).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("Solde d’une commande à préparer", () => {
+  it("sans ligne, ne bloque aucune commande", async () => {
+    const query = vi.fn()
+    await assertDeliveryDraftQuantities({ query }, [])
+    expect(query).not.toHaveBeenCalled()
+  })
+
+  it("verrouille chaque origine une fois puis cumule les deux lignes du BL", async () => {
+    const query = vi.fn().mockResolvedValueOnce({ rows: [{ id: 8 }] })
+      .mockResolvedValueOnce({ rows: [{ remaining: "4.000", proposed: "5", unit: "pce", line: 1 }] })
+    await expect(assertDeliveryDraftQuantities({ query }, [
+      { commande_ligne_id: 8, quantite: 2 },
+      { commande_ligne_id: 8, quantite: 3 },
+    ])).rejects.toMatchObject({
+      status: 409, code: "DELIVERY_QUANTITY_EXCEEDS_REMAINDER", message: expect.stringContaining("4 pce"),
+    })
+    expect(query.mock.calls[0]).toEqual([expect.stringContaining("ORDER BY id FOR NO KEY UPDATE"), [[8]]])
+    expect(JSON.parse(query.mock.calls[1][1][0]).map((v: {quantite:number}) => v.quantite)).toEqual([2, 3])
+  })
+
+  it("sur modification, retire seulement la ligne remplacée du cumul", async () => {
+    const query = vi.fn().mockResolvedValueOnce({ rows: [{ id: 8 }] }).mockResolvedValueOnce({ rows: [] })
+    const lineId = "00000000-0000-4000-8000-000000000008"
+    await assertDeliveryDraftQuantities({query}, [{ commande_ligne_id: 8, quantite: 4 }], lineId)
+    expect(query.mock.calls[1][1][1]).toBe(lineId)
+    expect(query.mock.calls[1][0]).toContain("l.id IS DISTINCT FROM scope.replaced_id")
   })
 })

@@ -63,6 +63,8 @@ export type AdminUserListRow = {
   status: string | null;
   last_login: string | null;
   profile_incomplete: boolean;
+  employee_linked?: boolean;
+  invitation_pending?: boolean;
   // Marqueur de compte exposé en LECTURE SEULE : aucune route admin ne l'écrit,
   // il ne s'obtient que par le seed SQL gardé de la tour de contrôle (#326).
   is_superadmin: boolean;
@@ -415,6 +417,10 @@ export async function repoListUsers(): Promise<AdminUserListRow[]> {
         ) AS roles,
         u.status,
         u.last_login::text AS last_login,
+        EXISTS (SELECT 1 FROM public.hr_employees e WHERE e.user_id=u.id) AS employee_linked,
+        EXISTS (SELECT 1 FROM public.admin_account_invitations inv
+                 WHERE inv.user_id=u.id AND inv.accepted_at IS NULL AND inv.revoked_at IS NULL
+                   AND inv.expires_at>now() AND u.status='Inactive') AS invitation_pending,
         (
           NULLIF(btrim(u.username), '') IS NULL
           OR NULLIF(btrim(u.name), '') IS NULL
@@ -659,7 +665,7 @@ export async function repoProvisionUser(input: {
     });
 
     if (input.avatar_key) await tx.query('UPDATE public.users SET avatar_key=$2 WHERE id=$1',[created.id,input.avatar_key]);
-    if (input.work_profile) await createEmployeeWorkProfile(tx,created.id,input.work_profile,`EMP-${created.id}`);
+    if (input.work_profile) await createEmployeeWorkProfile(tx,created.id,input.work_profile,`EMP-${created.id}`,input.employment_date ?? undefined);
     if (input.test_superadmin) {
       if (!await registrationEnabled(tx)) throw new HttpError(403,'TEST_SUPERADMIN_FORBIDDEN','Ce rôle d’essai est réservé à une base Test ouverte à la création.');
       await tx.query('UPDATE public.users SET is_superadmin=true,mfa_reenrollment_required=true WHERE id=$1',[created.id]);

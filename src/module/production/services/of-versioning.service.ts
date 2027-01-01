@@ -11,6 +11,7 @@
 
 import { HttpError } from "../../../utils/httpError";
 import { readOfDocumentTechnical } from "../repository/of-document-technical.repository";
+import { readPhysicalPhaseQuantities } from "../repository/physical-route.repository";
 import { readOfDocumentCommercial } from "../repository/of-document-commercial.repository";
 import { readOfDocumentInternalDue } from "../repository/of-document-deadline.repository";
 import { ofDocumentModernDebit, ofDocumentTechnicalIdentity } from "../domain/of-document-technical-source";
@@ -1011,13 +1012,14 @@ async function buildDocumentPayloadTx(
     );
   }
 
-  const [operations, visaRows, familles, commercial, technical, lastManufacture] = await Promise.all([
+  const [operations, visaRows, familles, commercial, technical, lastManufacture, physical] = await Promise.all([
     repo.listOperations(ofId, revision.id, tx),
     repo.listVisas(ofId, revision.id, tx),
     repo.readMachineFamilies(tx),
     readOfDocumentCommercial(tx, ofId),
     readOfDocumentTechnical(tx, ofId, revision),
     repo.readLastFabrication(header, tx),
+    readPhysicalPhaseQuantities(tx, revision.statut === "ACTIVE" ? [ofId] : []),
   ]);
 
   const visas: Record<number, Record<string, unknown>> = {};
@@ -1072,6 +1074,7 @@ async function buildDocumentPayloadTx(
     commandes: commercial.commands.map(command => ({ numero: command.numero, referenceClient: command.customer_reference })),
     sourceOrders: commercial.sourceOrders.map(source => ({ number: source.number, launched: source.launched, remaining: source.remaining })),
     quantiteLancee: Number(header.quantite_lancee),
+    phaseTargets: Object.fromEntries(operations.map(operation => [operation.phase, physical.get(operation.id)])),
     executions: technical.executions,
     technicalEvidence: technical.evidence,
     cadenceProduction: [],

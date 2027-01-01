@@ -36,6 +36,11 @@ describe("delivery list read owner", () => {
       expect(sql).not.toContain(search)
       expect(sql).toContain("scope_commande.numero ILIKE $1")
       expect(sql).toContain("scope_allocation.commande_id = $3::bigint")
+      expect(sql).toContain("source_order.numero ILIKE $1")
+      expect(sql).toContain("source_order.id = $3::bigint")
+      expect(sql).toContain("source_order.client_id=bl.client_id")
+      expect(sql).toContain("bl.statut IN ('DRAFT', 'CANCELLED')")
+      expect(sql).toContain("source_line.id=draft_line.commande_ligne_id")
     }
     expect(query.mock.calls[2][0]).toContain("scope_affaire.reference")
     expect(query.mock.calls[2][0]).toContain("ORDER BY bl.updated_at DESC")
@@ -96,14 +101,18 @@ function functionContract(source: string, name: string) {
 }
 
 describe("delivery list extraction proof", () => {
-  it("moves the exact original helpers, type and list body behind an unchanged public signature", () => {
+  it("preserves the original contract and statements outside the manual draft scope", () => {
     const base = readHistoricalRepositoryFixture("deliveryListBeforeExtraction")
     const ownerSource = readFileSync(path.join(process.cwd(), "src/module/livraisons/repository/delivery-list-read.repository.ts"), "utf8")
     const facade = readFileSync(path.join(process.cwd(), "src/module/livraisons/repository/livraisons.repository.ts"), "utf8")
+    const expected = base.replace(/\r\n/g, "\n")
+      .replace("      bl.commande_id = ${p}::bigint", "      bl.commande_id = ${p}::bigint\n      OR EXISTS (SELECT 1 ${directOrderLines} AND source_order.id = ${p}::bigint)")
+      .replace("      OR (cc.numero IS NOT NULL AND cc.numero ILIKE ${p})", "$&\n      OR EXISTS (SELECT 1 ${directOrderLines} AND source_order.numero ILIKE ${p})")
+      .replace("          SELECT cc.numero WHERE cc.numero IS NOT NULL", "          SELECT source_order.numero ${directOrderLines}\n          UNION\n$&")
     for (const name of ["sortColumn", "sortDirection", "ListWhere", "buildListWhere"]) {
-      expect(declaration(ownerSource, name)).toBe(declaration(base, name))
+      expect(declaration(ownerSource, name)).toBe(declaration(expected, name))
     }
-    expect(functionContract(ownerSource, "repoListLivraisons")).toEqual(functionContract(base, "repoListLivraisons"))
+    expect(functionContract(ownerSource, "repoListLivraisons")).toEqual(functionContract(expected, "repoListLivraisons"))
     expect(facade).toMatch(/export async function repoListLivraisons\(\s*filters: ListLivraisonsQueryDTO\s*\): Promise<Paginated<BonLivraisonListItem> & \{ summary: BonLivraisonListSummary \}>/)
     expect(facade).toContain("return createDeliveryListReadRepository({ pool, toInt }).repoListLivraisons(filters)")
     expect(facade).not.toContain("function buildListWhere")

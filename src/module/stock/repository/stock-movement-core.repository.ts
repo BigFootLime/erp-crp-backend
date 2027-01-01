@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import db from "../../../config/database";
 import { HttpError } from "../../../utils/httpError";
 import { assertOperationalLotQualityEligibility, recordDirectLotQualityConsumption } from "../../qualite/repository/quality-operational-gate.repository";
+import { restoreDirectIssueRelease } from "./direct-issue-compensation";
 import { assertPieceReceiptMovement } from "../../receptions/repository/receipt-processing-guard";
 import { customerReturnOwnsMovement, requireReturnDisposition, returnCompensationBlocker } from "./customer-return-guard";
 import { assertCustomerReturnTransfer } from "./customer-return-transfer";
@@ -16,7 +17,7 @@ import type { StockDocument, StockMovementDetail, StockMovementEvent, StockMovem
 import type { CreateMovementBodyDTO, CreateMovementLineDTO, PostMovementBodyDTO, StockMovementTypeDTO } from "../validators/stock.validators";
 import { consumableWithdrawalOwnsMovement } from "./consumable-movement-guard";
 import { assemblyComponentWithdrawalOwnsMovement } from "./assembly-component-movement-guard";
-import { lockMaterialBarPostingScopeTx, prepareMaterialBarPostingTx, applyMaterialBarPostingTx } from "./material-bar-posting.repository";
+import { barSelectionForDraft, requiresMaterialBarSelection, lockMaterialBarPostingScopeTx, prepareMaterialBarPostingTx, applyMaterialBarPostingTx } from "./material-bar-posting.repository";
 import type { MaterialBarPostingOwner } from "./material-bar-posting-owner";
 import {
   insertAuditLog,
@@ -828,7 +829,7 @@ export async function insertMovementEvent(
 
 
 
-export async function repoGetMovement(id: string, tx: Pick<PoolClient, "query"> = db): Promise<StockMovementDetail | null> {
+export async function repoGetMovement(id: string, tx: Pick<PoolClient, "query"> = db, describeDraft = false): Promise<StockMovementDetail | null> {
   const m = await tx.query<MovementRow>(
     `
       SELECT
@@ -841,11 +842,12 @@ export async function repoGetMovement(id: string, tx: Pick<PoolClient, "query"> 
         stock_batch_id::text AS stock_batch_id,
         qty::float8 AS qty,
         effective_at::text AS effective_at,
-        posted_at::text AS posted_at,
+        to_char(posted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS posted_at,
         source_document_type,
         source_document_id,
         reason_code,
         correlation_id::text AS correlation_id,
+        CASE WHEN doc_type='STOCK_TRANSFER_INTERNAL' THEN doc_id::text END AS parent_transfer_id,
         reversal_of_id::text AS reversal_of_id,
         notes,
         created_at::text AS created_at,
@@ -938,6 +940,7 @@ export async function repoGetMovement(id: string, tx: Pick<PoolClient, "query"> 
 
   return {
     movement,
+    ...(describeDraft ? { bar_selection: await barSelectionForDraft(tx, movement, l.rows[0]) } : {}),
     lines: l.rows,
     documents: docs.rows,
     events: events.rows,
@@ -1061,7 +1064,7 @@ export async function repoCreateMovement(
         throw new HttpError(400, "INVALID_MOVEMENT", "TRANSFER requires source and destination locations");
       }
       const src = await getEmplacementMapping(client, first.src_magasin_id, first.src_emplacement_id, "src");
-      await getEmplacementMapping(client, first.dst_magasin_id, first.dst_emplacement_id, "dst");
+      const destination = await getEmplacementMapping(client, first.dst_magasin_id, first.dst_emplacement_id, "dst");
 
       stockLevelId = await ensureStockLevel(client, {
         article_id: articleId,
@@ -1071,6 +1074,22 @@ export async function repoCreateMovement(
         actor_user_id: audit.user_id,
       });
       qtyForMovement = totalQty;
+      // A manual transfer needs the actual destination version before posting.
+      // Set up only the (possibly empty) same-lot balance. Do not copy bars,
+      // move quantities or revise the destination on a GET or a preview.
+      const lotId = assertSameLotIfSet(body.lines);
+      if (ownsTransaction && lotId && !options.trusted_source_flow) {
+        const { rows } = await client.query<{ id: string }>(
+          `SELECT b.id::text FROM public.stock_batches b
+            WHERE b.stock_level_id=$1::uuid AND b.lot_id=$2::uuid`, [stockLevelId, lotId]);
+        if (await requiresMaterialBarSelection(client, articleId, rows.map(row => row.id))) {
+          const target = await ensureStockLevel(client, {
+            article_id: articleId, unit_id: unitId, warehouse_id: destination.warehouse_id,
+            location_id: destination.location_id, actor_user_id: audit.user_id,
+          });
+          await ensureStockBatchId(client, { stock_level_id: target, lot_id: lotId });
+        }
+      }
     } else if (body.movement_type === "ADJUST" || body.movement_type === "ADJUSTMENT") {
       direction = first.direction ?? null;
       if (direction !== "IN" && direction !== "OUT") {
@@ -1409,6 +1428,8 @@ export async function repoPostMovement(
         body.material_bars.bars[0]?.barId !== m.source_document_id)) {
       throw new HttpError(409, "BAR_ISOLATION_REQUIRED", "Ouvrez le lot pour déplacer la barre en quarantaine.");
     }
+    if (m.reversal_of_id && (await client.query("SELECT FROM public.stock_movements WHERE id=$1 AND doc_type='STOCK_TRANSFER_INTERNAL'", [m.reversal_of_id])).rowCount)
+      throw new HttpError(409, "TRANSFER_CORRECTION_REQUIRED", "Ouvrez le transfert pour corriger les deux emplacements ensemble.");
     if (m.reversal_of_id && (await client.query("SELECT FROM public.stock_movements WHERE id=$1 AND source_document_type='MATERIAL_BAR_ISOLATION'", [m.reversal_of_id])).rowCount)
       throw new HttpError(409, "BAR_ISOLATION_REQUIRED", "Pour déplacer cette barre, ouvrez son lot dans Stock.");
     if (m.reversal_of_id && (await client.query("SELECT FROM public.stock_movements WHERE id=$1 AND source_document_type IN ('OF_INDEX_CHANGE','OF_INDEX_REFUSAL','OF_INDEX_REWORK')",[m.reversal_of_id])).rowCount)
@@ -1796,6 +1817,8 @@ export async function repoPostMovement(
       return await repoGetMovement(id, externalClient);
     }
 
+    const restoredRelease = m.reversal_of_id && m.movement_type === "IN" && m.source_document_type === "STOCK_COMPENSATION"
+      ? await restoreDirectIssueRelease(client, id) : null;
     const barMovement = await prepareMaterialBarPostingTx(client, { scope: barScope, movement: physicalMovement,
       command: body.material_bars, owner: physicalBarOwner, externalTransaction: !!externalClient });
     const lockedStates = await lockStockStates(client, [
@@ -1842,6 +1865,7 @@ export async function repoPostMovement(
       new_values: {
         status: "POSTED",
         negative_stock_override: body.negative_stock_override ?? null,
+        ...(restoredRelease ? { restored_quality_consumption: restoredRelease } : {}),
       },
       user_id: audit.user_id,
     });
@@ -1879,6 +1903,7 @@ export async function repoPostMovement(
         reserved_quality_gate:reservedQualityDecision,
         consumed_reservation_id:reservedConsumption?.reservationId??null,
         material_remnant_reversal: remnantReversal,
+        restored_quality_consumption: restoredRelease,
         traceability_consumptions_recorded: consumption.recorded,
         traceability_consumptions_compensated: consumption.compensated,
       },

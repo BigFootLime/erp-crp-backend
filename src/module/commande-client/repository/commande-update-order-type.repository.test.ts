@@ -10,7 +10,7 @@ vi.mock("../../../config/database", () => ({
   default: { connect: mocks.connect, query: vi.fn() },
 }));
 
-import { repoUpdateCommande } from "./commande-client.repository";
+import { repoConfirmGenerateAffaires, repoGenerateAffairesFromCommande, repoGenerateAffairesFromOrderTx, repoUpdateCommande } from "./commande-client.repository";
 
 beforeEach(() => {
   mocks.connect.mockReset();
@@ -20,6 +20,28 @@ beforeEach(() => {
 });
 
 describe("commande order type invariant", () => {
+  it.each(["edit", "launch", "generate", "confirm"] as const)("relit l’annulation après le verrou de commande (%s)", async mode => {
+    const reads: string[] = [];
+    mocks.query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM commande_client") && sql.includes("FOR UPDATE")) {
+        reads.push("lock");
+        return { rows: [{ numero: "CMD-123", client_id: "001", order_type: "FERME", creation_flow_version: 2, ar_sent_at: null }] };
+      }
+      if (sql.includes("commercial_order_cancellations")) {
+        reads.push("check");
+        return { rows: [{ cancelled: true }] };
+      }
+      return { rows: [] };
+    });
+    const request = mode === "edit" ? repoUpdateCommande("123", { order_type: "FERME", lignes: [] } as never, [])
+      : mode === "launch" ? repoGenerateAffairesFromOrderTx({ query: mocks.query } as never, "123", {} as never, {} as never)
+      : mode === "generate" ? repoGenerateAffairesFromCommande("123", {} as never)
+      : repoConfirmGenerateAffaires("123", {} as never);
+    await expect(request).rejects.toMatchObject({ status: 409, code: "COMMANDE_CANCELLED" });
+    expect(reads).toEqual(["lock", "check"]);
+    expect(mocks.query.mock.calls.some(([sql]) => /^\s*(INSERT|UPDATE|DELETE)/i.test(String(sql)))).toBe(false);
+  });
+
   it.each([{shipping_fee_ht:8.5,shipping_fee_tax_rate_percent:20},{shipping_fee_ht:null,shipping_fee_tax_rate_percent:null}])(
     "verrouille le port dès la première facture de livraison, y compris au brouillon",async patch=>{
       mocks.query.mockImplementation(async (sql:string) => {

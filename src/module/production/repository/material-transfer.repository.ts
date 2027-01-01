@@ -1,3 +1,4 @@
+import { assertSharedReturnable } from "./shared-blank.repository";
 import type {PoolClient} from 'pg';
 import {HttpError} from '../../../utils/httpError';
 import type {AuditContext} from './production.repository';
@@ -36,6 +37,7 @@ export async function commandMaterialTransfer(ofId:number,body:MaterialTransfer,
     if(body.action==='RELEASE')await releaseMaterialTransferTx(tx,{ofId,debitId:body.debitId,operationId:debit.operation_id,successorOperationId:body.successorOperationId,
       quantity:body.quantity,key:body.idempotencyKey,reason:body.reason},audit);
     else {
+      await assertSharedReturnable(tx,ofId);
       // A return is a physical reversal of unprocessed WIP. Never take pieces
       // away from an operation that has already started using them.
       const successor=(await tx.query<{status:string;processed:number}>(`SELECT o.status::text AS status,COALESCE((SELECT sum(qty_good+qty_scrap+qty_rework+qty_pending_control)

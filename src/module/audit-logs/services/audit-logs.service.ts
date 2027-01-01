@@ -1,5 +1,6 @@
 import type { CreateAuditLogBodyDTO, ListAuditLogsQueryDTO } from "../validators/audit-logs.validators";
 import * as repo from "../repository/audit-logs.repository";
+import { capabilityLabels, isSensitiveCapability } from "../../access-control/domain/sensitive-capabilities";
 
 export async function svcCreateAuditLog(params: {
   user_id: number;
@@ -14,5 +15,13 @@ export async function svcCreateAuditLog(params: {
 }
 
 export async function svcListAuditLogs(filters: ListAuditLogsQueryDTO) {
-  return repo.repoListAuditLogs(filters);
+  const result = await repo.repoListAuditLogs(filters);
+  return { ...result, items: result.items.map(entry => {
+    if (entry.event_type !== "ACTION" || entry.action !== "SENSITIVE_CAPABILITY_CHANGED" ||
+        entry.entity_type !== "account_capability" || entry.details === null || typeof entry.details !== "object")
+      return entry;
+    const { capability, granted } = entry.details as Record<string, unknown>;
+    if (!isSensitiveCapability(capability) || typeof granted !== "boolean") return entry;
+    return { ...entry, capability_change: { label: capabilityLabels[capability] ?? capability, granted } };
+  }) };
 }

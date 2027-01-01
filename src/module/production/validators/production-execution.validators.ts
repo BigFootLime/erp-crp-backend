@@ -141,6 +141,7 @@ export const startExecutionSchema = z.object({
     time_type: z.enum(["OPERATEUR", "MACHINE", "PROGRAMMATION"]).optional(),
     reopen_empty_operation: z.boolean().optional(),
     expected_readiness_version: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    expected_partial_warning_version: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     acknowledged_warning_codes: z.array(z.string().min(1).max(100)).max(100).optional(),
     comment: z.string().trim().max(2000).nullable().optional(),
 

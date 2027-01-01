@@ -47,11 +47,15 @@ export function blankShortfallMessage(c:BlankCoverage) {
   return `${c.coveredPieces} pièce(s) couvertes sur ${c.targetPieces}. Il manque ${c.missingBlanks} brut(s) pour ${c.missingPieces} pièce(s). Le solde ne peut pas être promis avant couverture.`
 }
 
-export function previewCutClosure(c:BlankCoverage) {
-  if(!c.missingIfClosed)return null
-  if (c.mixedCut) return `Clôture avec ${c.fromGood} pièce(s) bonne(s) sur ${c.targetPieces}. Il manque ${c.missingIfClosed} pièce(s). Poursuivez la découpe ou préparez un OF de complément après clôture.`
-  const uncut=Math.max(0,c.targetBlanks-c.goodBlanks)
-  return `Clôture avec ${c.goodBlanks} brut(s) bon(s) sur ${c.targetBlanks}. Il manque ${uncut} brut(s) pour couvrir les ${c.missingIfClosed} pièce(s) restantes.` +
-    (c.availableBlanks ? " Poursuivez la découpe des bruts disponibles ou préparez un OF de complément après clôture."
-       : " Complétez la matière ou préparez un OF de complément après clôture.")
+function count(value: number, unit: "brut" | "pièce") {
+  return value + " " + unit + (value > 1 ? "s" : "")
+}
+
+export function previewCutClosure(c: BlankCoverage) {
+  if (!c.missingIfClosed) return null
+  const rest = count(c.missingIfClosed, "pièce")
+  if (c.mixedCut) return "Il manque " + rest + ". Poursuivez la découpe ou prévoyez un OF de complément."
+  const uncut = count(Math.max(0, c.targetBlanks - c.goodBlanks), "brut")
+  return "Il manque " + uncut + " pour " + rest + ". " +
+    (c.availableBlanks ? "Poursuivez la découpe des bruts disponibles." : "Complétez la matière ou prévoyez un OF de complément.")
 }

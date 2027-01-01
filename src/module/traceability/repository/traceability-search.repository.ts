@@ -13,6 +13,7 @@
 // `LIMIT`, recherche insensible à la casse et aux accents via `unaccent` quand
 // l'extension existe, `lower()` sinon.
 
+import { receiptBagAt } from "../../../shared/receipt-label-batches";
 import { affaireIdentitySql } from "../../../shared/affaire-identity.sql";
 import pool from "../../../config/database";
 import type { DocumentParents } from "../services/traceability-source-access";
@@ -38,6 +39,7 @@ export type TraceabilitySearchHit = {
   status: string | null;
   date: string | null;
   context: string | null;
+  matched_bag_code?: string;
   route: string | null;
 };
 
@@ -379,6 +381,35 @@ const BRANCHES: SearchBranch[] = [
   },
 ];
 
+// A numbered receipt bag remains traceable after shipment. It describes
+// the original split and never authorizes a current pick or a reprint.
+async function findReceiptBag(lotCode: string, position: number): Promise<Row | null> {
+  const { rows } = await pool.query<{
+    id: string; code: string; label: string; status: string; date: string;
+    quantity: number; batches: unknown; posted: boolean
+  }>(`
+    SELECT l.id::text AS id, l.lot_code AS code,
+           COALESCE(a.designation, a.code, l.lot_code) AS label, l.lot_status AS status,
+           COALESCE(l.manufactured_at::text, l.received_at::text) AS date,
+           r.qty_ok::float8 AS quantity, r.result_payload->'label_batches' AS batches,
+           (m.status='POSTED' AND m.movement_type='IN' AND m.qty=r.qty_ok
+             AND NOT EXISTS (SELECT 1 FROM public.stock_movements undo
+               WHERE undo.reversal_of_id=m.id AND undo.status='POSTED')) AS posted
+      FROM public.lots l
+      JOIN public.of_receipts r ON r.lot_id=l.id
+      LEFT JOIN public.stock_movements m ON m.id=r.stock_movement_id
+      LEFT JOIN public.articles a ON a.id=l.article_id
+     WHERE l.lot_code=$1
+     LIMIT 2`, [lotCode])
+  if (rows.length !== 1 || !rows[0].posted) return null
+  const {id, code, label, status, date, quantity, batches} = rows[0]
+  const bag = receiptBagAt(batches, quantity, position)
+  if (!bag) return null
+  const lane = bag.lane && { FREE:"Stock libre", DELIVERY:"Livraison", ASSEMBLY:"Assemblage" }[bag.lane]
+  const context = ["Sachet " + position, bag.pieces + (bag.pieces > 1 ? " pièces" : " pièce"), lane && lane + " à l’entrée"].filter(Boolean).join(" · ")
+  return {type:"lot", id, code, label, status, date, context, rank:0, matched_bag_code:code+"-"+position}
+}
+
 export type SearchParams = {
   includeInvoices?: boolean;
   documentParents?: DocumentParents;
@@ -441,6 +472,22 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
     }
   }
   await search(branches);
+  const bagNumber = /^(LOT-[0-9]{4}-[0-9]{6,12})-([1-9][0-9]{0,8})$/.exec(term.toUpperCase())
+  let bagUnavailable = false
+  if (bagNumber && searched.includes("lot") &&
+      !rows.some(row => row.type === "lot" && str(row.code)?.toLowerCase() === normalized)) {
+    try {
+      const match = await findReceiptBag(bagNumber[1], Number(bagNumber[2]))
+      if (match) {
+        const previous = rows.findIndex(row => row.type === "lot" && row.id === match.id)
+        if (previous < 0) rows.push(match)
+        else rows[previous] = match
+      }
+    } catch (error) {
+      if (!["42P01","42501","42703"].includes((error as {code?:string}).code ?? "")) throw error
+      bagUnavailable = true
+    }
+  }
 
   const all: TraceabilitySearchHit[] = [];
   if (withDocuments && params.documentParents) {
@@ -467,6 +514,7 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
       status: str(row.status),
       date: iso(row.date),
       context: str(row.context),
+      ...(typeof row.matched_bag_code === "string" && {matched_bag_code:row.matched_bag_code}),
       route: authoritativeRoute(ref),
     });
   }
@@ -505,7 +553,7 @@ export async function repoSearchTraceability(params: SearchParams): Promise<Sear
   return {
     hits: page,
     has_more: all.length > params.offset + params.limit,
-    ...(searched.length < branches.length && { partial: true }),
+    ...((bagUnavailable || searched.length < branches.length) && { partial: true }),
     searched_types: [...searched, ...(withDocuments ? ["document" as const] : [])],
   };
 }

@@ -70,17 +70,13 @@ L'API refuse un remplacement manuel des barres par 422
 compensation antérieure. Réceptions métier et débits OF gardent leurs parcours
 de correction propres ; aucun contournement par la compensation générale.
 
-## Limites de livraison de cette branche
+## Préparer puis comptabiliser
 
-Les écrans doivent encore proposer ces commandes et préparer l'emplacement de
-destination avant un transfert. Les sessions de comptage acceptent maintenant
-leurs mesures physiques ; les écrans doivent les saisir et les présenter.
-`SCRAP` et `DEPRECIATE` conservent
-la quantité physique dans le ledger : ils ne sont pas acceptés comme `ISSUE`.
-Leur affectation qualité par barre reste à raccorder. Les anciennes routes sont
-protégées au commit mais ne constituent pas encore un parcours métier complet.
-Recette sur schéma ERP complet et validation web/tablette restent nécessaires
-avant fusion et déploiement. Ce document ne vaut pas validation métier.
+Si le seul obstacle est `MATERIAL_BAR_MOVEMENT_REQUIRED`, l’aperçu peut renvoyer `can_draft_with_bars: true`. La réponse conserve `can_post: false`. Le brouillon permet de choisir les barres. Le serveur revérifie les identités, les longueurs, les réservations, les décisions qualité et les versions avant la comptabilisation.
+
+Pour une correction, conserver la date `expected_posted_at` avec sa précision complète. Le brouillon et son lien au mouvement d’origine sont créés dans une seule transaction. Une sortie directe compensée ne rétablit une quantité contrôlée que si la consommation d’origine est prouvée et encore réversible. La correction est bornée à cette quantité et ne change pas le statut qualité.
+
+Les mouvements internes de sortie et d’entrée d’un transfert renvoient à leur transfert parent. Une compensation indépendante de ces lignes est refusée. Une barre réservée reste exclue du transfert. Les rebuts et décisions qualité conservent leur propre circuit.
 
 ## Comptage physique des barres
 

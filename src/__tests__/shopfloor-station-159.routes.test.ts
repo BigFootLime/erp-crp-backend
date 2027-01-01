@@ -935,9 +935,23 @@ describe("#159 — transmission de poste", () => {
     expect(String(res.body.code ?? res.body.error)).toContain("STATION_HANDOVER_SAME_USER");
   });
 
+  it.each([
+    { existing: [], code: "STATION_HANDOVER_RECIPIENT_UNAVAILABLE" },
+    { existing: [{ id: HANDOVER_ID, outgoing_user_id: 8 }], code: "STATION_HANDOVER_KEY_CONFLICT" },
+  ])("n'écrit rien lorsque le serveur renvoie $code", async ({ existing, code }) => {
+    on(/SELECT id, outgoing_user_id FROM public\.production_shift_handovers WHERE idempotency_key/i, existing);
+    on(/SELECT 1\s+FROM public\.users u\s+WHERE u\.status='Active'[\s\S]*a\.module_key='production'[\s\S]*a\.access='GRANTED'[\s\S]*AND u\.id=\$1/i, []);
+    const res = await station(
+      request(app).post(`${BASE}/handovers`).set("Idempotency-Key", KEY).send({ incoming_user_id: 9 })
+    );
+    expect(res.status).toBe(409);
+    expect(String(res.body.code ?? res.body.error)).toContain(code);
+    expect(executedSql.some((sql) => /INSERT INTO public\.production_shift_handovers/i.test(sql))).toBe(false);
+  });
+
   it("crée la transmission et rappelle qu'elle n'écrit rien en RH", async () => {
-    on(/SELECT id FROM public\.production_shift_handovers WHERE idempotency_key/i, []);
-    on(/SELECT 1 FROM public\.users WHERE id/i, [{ "?column?": 1 }]);
+    on(/SELECT id, outgoing_user_id FROM public\.production_shift_handovers WHERE idempotency_key/i, []);
+    on(/SELECT 1\s+FROM public\.users u\s+WHERE u\.status='Active'[\s\S]*a\.module_key='production'[\s\S]*a\.access='GRANTED'[\s\S]*AND u\.id=\$1/i, [{ "?column?": 1 }]);
     on(/INSERT INTO public\.production_shift_handovers/i, [{ id: HANDOVER_ID }]);
     on(/FROM public\.production_shift_handovers h/i, [
       {
@@ -977,7 +991,7 @@ describe("#159 — transmission de poste", () => {
   });
 
   it("rejoue la même clé sans créer de doublon", async () => {
-    on(/SELECT id FROM public\.production_shift_handovers WHERE idempotency_key/i, [{ id: HANDOVER_ID }]);
+    on(/SELECT id, outgoing_user_id FROM public\.production_shift_handovers WHERE idempotency_key/i, [{ id: HANDOVER_ID, outgoing_user_id: 7 }]);
     on(/FROM public\.production_shift_handovers h/i, [
       {
         id: HANDOVER_ID,

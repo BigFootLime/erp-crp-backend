@@ -23,6 +23,7 @@ import {
   getDerogation,
   getDeliveryPolicy,
   getExecution,
+  listExecutionInstruments,
   getNcAnalysis,
   getPlan,
   listDerogations,
@@ -100,6 +101,7 @@ router.post("/plans/:id/transitions", requireQualityCapability("plan_publish"), 
 // Exécutions de contrôle.
 router.get("/executions", requireQualityCapability("read"), listExecutions);
 router.get("/executions/:id", requireQualityCapability("read"), getExecution);
+router.get("/executions/:id/instruments", requireQualityCapability("measurement_write"), listExecutionInstruments);
 router.post("/executions/preview", requireQualityCapability("execution_run"), previewExecution);
 router.post("/executions", requireQualityCapability("execution_run"), createExecution);
 router.post(

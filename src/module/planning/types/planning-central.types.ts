@@ -8,6 +8,11 @@ export type Resource = {
   id: string; kind: ResourceKind; label: string; timezone: string;
   /** A machine and its linked workstations share the same physical capacity. */
   capacityId?: string;
+  workshopIssue?: {
+    state: "OUT_OF_SERVICE" | "MAINTENANCE" | "BREAKDOWN" | "INCIDENT";
+    since: string;
+    operationId: string | null;
+  };
   machineGroup?: "MILLING" | "TURNING" | "OTHER";
   dailyWorkingMinutes?: number;
   displayAvailability?: Interval[];
@@ -43,10 +48,12 @@ export type SupplierMaterialOrder = {
 export type SeriesPhase = {
   groupId:string; leader:string; follower:string; baseOfId:number; additionalOfId:number;
   baseNumber:string; additionalNumber:string; baseQuantity:number; additionalQuantity:number; phase:number;
+  sharedBlank?: { blanks:number; base_per_blank:number; additional_per_blank:number } | null;
 }
 
 export type CentralTask = {
   machiningSeries?: SeriesPhase;
+  sharedBlankConfirmation?: { id: number; number: string };
   requiresPlanningConfirmation?: boolean;
   resourceIssues?: Array<{code:string;message:string;actionPath:string}>;
   progressPercent?: number;
@@ -55,7 +62,7 @@ export type CentralTask = {
     supplierMaterialOrders?: SupplierMaterialOrder[];
     acknowledgedServices?: SupplierMaterialOrder[];
     preparationIssues?: string[];
-    fullReadyAt:string|null; firstBatchReadyAt:string|null; issues:string[];plannedReturnAt?:string;forecastLeadDays?:number };
+    fullReadyAt:string|null; firstBatchReadyAt:string|null; issues:string[];plannedReturnAt?:string;forecastLeadDays?:number;forecastLeadBasis?:"WORKING"|"CALENDAR" };
   /** Read-only impact on the reserved routing. Technical readiness remains independent. */
   materialImpact?: {
     status: 'BLOCKED' | 'PARTIAL' | 'UNCONFIRMED' | 'UPSTREAM'
@@ -89,6 +96,7 @@ export type CentralTask = {
   phase?: number | null;
   view: Exclude<CentralView, "global" | "machines" | "internal"> | "machines";
   internal: boolean; internalPurpose: string | null; quantity: number;
+  quantityUnit?: "BLANK"; orderQuantity?: number;
   good: number; scrap: number; rework: number; released: number;
   resourceIds: string[]; eligibleResourceIds: string[];
   /** Suggested placement only; never an assignment or capacity commitment. */
@@ -106,7 +114,15 @@ export type ScheduleConflict = {
   /** False only for an unrequested, uncommitted downstream step awaiting preparation. Absence blocks. */
   blocking?: boolean;
 };
+export type PlanningDeliveryImpact = {
+  ofId: number; ofNumber: string; orderNumber: string; orderId: number
+  reference: string | null; due: string | null; departure: string | null
+  originalReference?: string | null
+  originalDue: string | null; remaining: number | null
+  steps: Array<{ phase: number | null; kind: string; label: string; before: string | null; after: string | null }>
+}
 export type ScheduleResult = {
+  deliveryImpacts?: PlanningDeliveryImpact[];
   changes: ScheduleChange[]; forecasts: Record<string, Interval>;
   conflicts: ScheduleConflict[]; feasible: boolean; affected: string[];
 };

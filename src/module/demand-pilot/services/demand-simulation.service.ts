@@ -118,7 +118,7 @@ export async function simulateDemand(clientId: string, revisionId: string) {
         date: needDate,
         conditions: [],
       });
-    else if (Number(evidence.available_quantity) > 0)
+    else if (evidence.scenario_code === "PARTIAL_STOCK")
       options.push({
         code: "PARTIAL",
         label: "Proposer une livraison partielle",
@@ -197,6 +197,9 @@ export async function simulateDemand(clientId: string, revisionId: string) {
         )
         .digest("hex"),
       available_quantity: evidence.available_quantity,
+      blockers: evidence.blockers,
+      transit_missing: evidence.transit_missing,
+      shortfall_quantity: evidence.shortfall_quantity,
       exposure_before_eur: baseline.forecast_exposure_eur,
       exposure_after_eur: after.forecast_exposure_eur,
       purchase_and_work_order_proposals: supplyEffects,

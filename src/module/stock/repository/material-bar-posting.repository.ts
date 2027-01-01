@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { HttpError } from '../../../utils/httpError';
+import type { StockMovementDetail } from '../types/stock.types';
 import type { MaterialBarMovementCommand } from '../domain/material-bar-movement';
 import { lockMaterialBarReceiptLotTx } from './material-bar-receipt.repository';
 import { prepareMaterialBarMovementTx, applyMaterialBarMovementTx } from './material-bar-movement.repository';
@@ -47,6 +48,34 @@ export async function lockMaterialBarPostingScopeTx(tx: Db, input: {
 export async function readMaterialBarTracking(tx: Db, batches: string[]): Promise<boolean> {
   return (await tx.query<{ tracked: boolean }>(`SELECT EXISTS(SELECT 1 FROM public.stock_material_bar_inventories
     WHERE stock_batch_id=ANY($1::uuid[])) AS tracked`, [batches])).rows[0]?.tracked === true;
+}
+
+export async function requiresMaterialBarSelection(tx: Db, articleId: string, batches: string[]) {
+  const scope = await readMaterialBarPostingScope(tx, { articleId, explicit: false });
+  return scope.enabled && (scope.required || (batches.length > 0 && await readMaterialBarTracking(tx, batches)));
+}
+
+/** Hints for a manual draft only. A reversal derives its selection from the
+ * original events. Neither reading this hint nor creating a draft moves stock. */
+export async function barSelectionForDraft(tx: Db, movement: StockMovementDetail["movement"], first?: StockMovementDetail["lines"][number]): Promise<StockMovementDetail["bar_selection"]> {
+  const batchId = movement.stock_batch_id;
+  if (!batchId || movement.status !== "DRAFT" || movement.reversal_of_id || !first?.lot_id ||
+      movement.source_document_type === "MATERIAL_BAR_ISOLATION") return;
+  const type = movement.movement_type;
+  const kind = type === "TRANSFER" ? "TRANSFER" :
+    type === "DEPRECIATE" || type === "SCRAP" ? "DEPRECIATE" :
+    type === "OUT" ? "ISSUE" :
+    type === "ADJUSTMENT" || type === "ADJUST" ? (movement.qty < 0 ? "ISSUE" : "RECEIVE") : null;
+  if (!kind) return;
+  const destination = kind === "TRANSFER" ? (await tx.query<{ id: string }>(
+    `SELECT b.id::text FROM public.emplacements e
+      JOIN public.stock_levels s ON s.location_id=e.location_id AND s.article_id=$3::uuid
+      JOIN public.stock_batches b ON b.stock_level_id=s.id AND b.lot_id=$4::uuid
+      WHERE e.id=$1::bigint AND e.magasin_id=$2::uuid`,
+    [first.dst_emplacement_id, first.dst_magasin_id, movement.article_id, first.lot_id],
+  )).rows[0]?.id ?? null : null;
+  if (!await requiresMaterialBarSelection(tx, movement.article_id, destination ? [batchId, destination] : [batchId])) return;
+  return { kind, batch_id: batchId, destination_batch_id: destination, quantity_mm: Math.abs(movement.qty) };
 }
 
 export function assertMaterialBarPostingInputs(input: { hasLotAtLocations: boolean; hasGeometry: boolean }) {

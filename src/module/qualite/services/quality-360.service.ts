@@ -11,6 +11,7 @@ import {
   repoEvaluateEligibility,
   repoGetDerogation,
   repoGetExecution,
+  repoExecutionInstruments,
   repoGetNcAnalysis,
   repoGetPlan,
   repoListDerogations,
@@ -63,6 +64,7 @@ export const svcPlanApplicability = repoPlanApplicability;
 
 export const svcListExecutions = repoListExecutions;
 export const svcGetExecution = repoGetExecution;
+export const svcExecutionInstruments = repoExecutionInstruments;
 export const svcCancelEmptyExecution = repoCancelEmptyExecution;
 export const svcPreviewExecution = repoPreviewExecution;
 export const svcOfOperationExecutionContext = repoOfOperationExecutionContext;

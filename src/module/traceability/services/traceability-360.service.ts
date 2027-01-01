@@ -26,8 +26,7 @@ import {
   TRACEABILITY_RELATION_TYPES,
   nodeIdShapeIsValid,
   nodeKey,
-  relationInverseLabel,
-  relationLabel,
+  orientedLabels,
   type DataQualityIssue,
   type ImpactClassification,
   type TraceabilityDirection,
@@ -150,13 +149,14 @@ function normalizeAsOf(raw: string | null | undefined): string {
 }
 
 function toEdgeDTO(edge: GraphEdge): TraceabilityEdgeDTO {
+  const labels = orientedLabels(edge.relation, edge.source, edge.target, edge.historical_status);
   return {
     edge_id: edge.edge_id,
     source: edge.source,
     target: edge.target,
     relation: edge.relation,
-    relation_label: relationLabel(edge.relation),
-    relation_inverse_label: relationInverseLabel(edge.relation),
+    relation_label: labels.label,
+    relation_inverse_label: labels.inverse,
     direction: edge.direction,
     depth: edge.depth,
     proof_level: edge.proof_level,

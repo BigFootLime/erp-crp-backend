@@ -1,10 +1,64 @@
 import { completedDeliveryLine, noOpenDeliveryProduction, partialDeliveryReservation, reservedStockOnHand } from "./urgent-reservation.sql";
 import pool from "../../../config/database";
 import { deliveryContractGroupKey } from "../domain/delivery-contract-boundary";
-import type { DeliveryAffairsQuery } from "../validators/delivery-affairs.validators";
+import type { DeliveryAffairsQuery, DeliveryCustomersQuery } from "../validators/delivery-affairs.validators";
+import { draftLineTotalsSql } from "./delivery-draft-sources.repository";
+import { CLIENT_EXACT_KEY_SQL, CLIENT_SEARCH_ORDER_SQL, exactClientCodeQuery } from "../../client/repository/client-code.sql";
+
+// Only business names and codes already visible in Livraisons.
+// Filter by an eligible delivery before ranking or paging customers.
+export async function repoDeliveryCustomers(query: DeliveryCustomersQuery) {
+  const { rows } = await pool.query<{ client_id: string; client_code: string | null; company_name: string }>(
+    `SELECT c.client_id::text AS client_id, c.client_code, c.company_name
+       FROM public.clients c
+      WHERE (${CLIENT_EXACT_KEY_SQL}
+          OR strpos(lower(c.client_code), lower($1)) > 0
+          OR strpos(lower(c.company_name), lower($1)) > 0)
+        AND (EXISTS (
+          SELECT 1
+            FROM public.commande_client command
+            JOIN public.commande_ligne_affaire_allocation allocation ON allocation.commande_id=command.id
+            JOIN public.commande_ligne line ON line.id=allocation.commande_ligne_id AND line.commande_id=command.id
+            JOIN public.affaire affaire ON affaire.id=allocation.livraison_affaire_id
+           WHERE command.client_id=c.client_id AND command.order_type<>'INTERNE'
+             AND affaire.statut::text NOT IN ('ANNULE','ANNULEE','CANCELLED')
+             AND allocation.qty_ordered>0
+             AND COALESCE(allocation.article_ref_id,line.article_id) IS NOT NULL
+        ) OR ($2::boolean AND EXISTS (
+          SELECT 1 FROM public.bon_livraison bl WHERE bl.client_id=c.client_id
+        )))
+      ORDER BY ${CLIENT_SEARCH_ORDER_SQL}
+      LIMIT 50`,
+    [query.q, query.history === "1", exactClientCodeQuery(query.q)]
+  );
+  return rows;
+}
+
 // Start from canonical delivery allocations, never from reservations or current PTs.
 // One statement keeps counters, page and total on the same PostgreSQL snapshot.
-function deliveryAffairsSql(withCoverage: boolean) {
+function deliveryAffairsSql(withCoverage: boolean, withDraftTotals = false, withCommitments = false) {
+    // Keep the original AR date immutable for OTD. Only the dispatch queue
+    // needs the outstanding quantities grouped by their accepted dates.
+    const orderDate = withCommitments ? "COALESCE(next_due_date, ar_due_date)" : "ar_due_date";
+    const promises = withCommitments ? `
+  LEFT JOIN LATERAL (
+    SELECT COALESCE(min(due_date) FILTER (WHERE remaining>0), max(due_date))::text AS next_due_date,
+      jsonb_agg(jsonb_build_object('due_date', due_date, 'remaining', remaining) ORDER BY due_date) AS commitments
+    FROM (
+      SELECT p.due_date, sum(greatest(0, p.quantity - coalesce(sent.quantity, 0))) AS remaining
+      FROM public.delivery_promise_parts p
+      LEFT JOIN LATERAL (
+        SELECT sum(s.quantity) AS quantity FROM public.delivery_promise_shipments s WHERE s.part_id=p.id
+      ) sent ON true
+      WHERE p.root_id=promise.id AND p.retired_at IS NULL
+      GROUP BY p.due_date
+    ) balances
+  ) active ON true` : "";
+    const draftTotals = withDraftTotals ? ` || jsonb_build_object('draft_totals', (
+      SELECT jsonb_build_object('ordered', t.ordered, 'pending', t.pending, 'shipped', t.shipped)
+      FROM (SELECT page.commande_ligne_id, NULL::uuid AS replaced_id) scope
+      CROSS JOIN LATERAL (${draftLineTotalsSql}) t
+    ))` : "";
     // Limit this extra stock check to the visible page, on the same snapshot.
     const coverage = withCoverage ? ` || jsonb_build_object(
       'stock_unit', (SELECT NULLIF(btrim(a.unite),'') FROM public.articles a WHERE a.id = page.article_id::uuid),
@@ -34,6 +88,7 @@ WITH sources AS (
     COALESCE(line.designation,article.designation) AS designation,
     line.unite AS unit, technical.indice AS article_indice,
     promise.initial_due_date::text AS ar_due_date, line.delai_client::text AS requested_due_date,
+    ${withCommitments ? "active.next_due_date, active.commitments," : ""}
     COALESCE(call.contract_id,legacy.contract_id) AS contract_id,
     COALESCE(call.contract_snapshot->>'reference',legacy.contract_snapshot->>'reference') AS contract_reference
   FROM public.commande_ligne_affaire_allocation allocation
@@ -44,6 +99,8 @@ WITH sources AS (
   LEFT JOIN public.articles article ON article.id=COALESCE(allocation.article_ref_id,line.article_id)
   LEFT JOIN public.piece_technique_versions technical ON technical.id=line.piece_technique_version_id
   LEFT JOIN public.delivery_promise_roots promise ON promise.allocation_id=allocation.id
+    AND promise.commande_id=command.id AND promise.line_id=line.id
+  ${promises}
   LEFT JOIN public.client_contract_calls call ON call.commande_id=command.id
   LEFT JOIN public.client_contract_legacy_orders legacy ON legacy.commande_id=command.id
   WHERE command.order_type<>'INTERNE'
@@ -90,14 +147,14 @@ WITH sources AS (
   ) shipments ON true
 ), filtered AS (SELECT * FROM progress WHERE ($6::text='ALL' OR delivery_state=$6::text)
   AND (NOT $9::boolean OR (remaining_qty > 0 AND available_qty > 0))),
-page AS (SELECT * FROM filtered ORDER BY ar_due_date NULLS LAST,requested_due_date NULLS LAST,commande_id,livraison_affaire_id,id
+page AS (SELECT * FROM filtered ORDER BY ${orderDate} NULLS LAST,requested_due_date NULLS LAST,commande_id,livraison_affaire_id,id
   LIMIT $7::int OFFSET $8::int)
-SELECT COALESCE((SELECT jsonb_agg(to_jsonb(page)${coverage} ORDER BY ar_due_date NULLS LAST,requested_due_date NULLS LAST,commande_id,livraison_affaire_id,id)
+SELECT COALESCE((SELECT jsonb_agg(to_jsonb(page)${coverage}${draftTotals} ORDER BY ${orderDate} NULLS LAST,requested_due_date NULLS LAST,commande_id,livraison_affaire_id,id)
   FROM page),'[]'::jsonb) AS items,(SELECT count(*)::int FROM filtered) AS total,now()::text AS as_of
 `;
 }
 export const DELIVERY_AFFAIRS_SQL = deliveryAffairsSql(false);
-const ORDER_COVERAGE_SQL = deliveryAffairsSql(true);
+
 type AffairRow = {
     id: number;
     commande_id: number;
@@ -118,6 +175,7 @@ type AffairRow = {
     unit: string | null;
     article_indice: string | null;
     ar_due_date: string | null;
+    commitments?: Array<{ due_date: string; remaining: number }> | null;
     requested_due_date: string | null;
     contract_id: string | null;
     contract_reference: string | null;
@@ -127,6 +185,7 @@ type AffairRow = {
     available_qty: number;
     shipped_qty: number;
     prepared_qty: number;
+    draft_totals?: { ordered: number; pending: number; shipped: number };
     remaining_qty: number;
     preparable_reservation_ids: string[];
     delivery_state: "PENDING" | "PARTIAL" | "COMPLETE";
@@ -137,7 +196,8 @@ export async function repoListDeliveryAffairs(query: DeliveryAffairsQuery) {
         items: AffairRow[];
         total: number;
         as_of: string;
-    }>(query.with_coverage ? ORDER_COVERAGE_SQL : DELIVERY_AFFAIRS_SQL, [query.q, `%${query.q}%`, query.client_id ?? null, query.commande_id ?? null, query.affaire_id ?? null,
+    }>(deliveryAffairsSql(query.with_coverage === "1", query.with_draft_totals === "1", query.with_commitments === "1"),
+        [query.q, `%${query.q}%`, query.client_id ?? null, query.commande_id ?? null, query.affaire_id ?? null,
         query.state, query.pageSize, (query.page - 1) * query.pageSize, query.preparable === "1"]);
     const row = result.rows[0];
     return { items: row.items.map(item => ({
@@ -147,8 +207,10 @@ export async function repoListDeliveryAffairs(query: DeliveryAffairsQuery) {
             client_name: item.client_name, delivery_address_id: item.delivery_address_id, affaire_reference: item.affaire_reference,
             article_id: item.article_id, article_code: item.article_code, article_indice: item.article_indice, designation: item.designation,
             unit: item.unit, ar_due_date: item.ar_due_date, requested_due_date: item.requested_due_date,
+            ...(query.with_commitments ? { commitments: item.commitments ?? [] } : {}),
             requested_qty: Number(item.qty_ordered), reserved_qty: Number(item.reserved_qty), available_qty: Number(item.available_qty),
             ...(query.with_coverage ? { stock_unit: item.stock_unit, usable_reserved_qty: item.usable_reserved_qty } : {}),
+            ...(item.draft_totals ? { draft_totals: item.draft_totals } : {}),
             prepared_qty: Number(item.prepared_qty), shipped_qty: Number(item.shipped_qty), remaining_qty: Number(item.remaining_qty),
             delivery_state: item.delivery_state, delivery_readiness_state: item.available_qty > 0 ? 'READY_FOR_BL' : item.delivery_readiness_state,
             contract_group_key: deliveryContractGroupKey({ commande_id: String(item.commande_id), client_id: item.client_id,

@@ -6,6 +6,7 @@ type Queryer=Pick<PoolClient,'query'>;
 const FIELDS=`f.id::text,f.contract_id::text,f.contract_line_id::text,f.root_article_id::text,f.unit_id::text,
   f.article_snapshot,to_char(f.month,'YYYY-MM') AS month,f.quantity::text,f.delivery_due::text,f.estimate_date::text,
   f.status,f.version,f.created_at::text,f.updated_at::text,f.updated_by,actor.username AS actor_label,
+  (SELECT creator.username FROM public.users creator WHERE creator.id=f.created_by) AS creator_label,
   coverage.converted_quantity::text,coverage.remaining_quantity::text`;
 export const CLIENT_FORECAST_LIST_SQL=`WITH source AS MATERIALIZED (
   SELECT ${FIELDS} FROM public.client_contract_forecasts f JOIN public.users actor ON actor.id=f.updated_by

@@ -237,7 +237,7 @@ export async function prepareFirmDraft(
       );
     const command: CreateCommandeInput = {
       client_id: input.client_id,
-      code_client: input.client_id,
+      code_client: revisions[0].external_order_key,
       date_commande: new Date().toISOString().slice(0, 10),
       order_type: "FERME",
       commentaire:

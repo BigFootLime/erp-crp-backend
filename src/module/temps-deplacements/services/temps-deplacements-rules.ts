@@ -115,6 +115,39 @@ export function effectiveRuleSetFromRows(contract: ContractRow, ruleSet: RuleSet
   };
 }
 
+// Preserve complete split shifts, then distribute indivisible minutes once across the week.
+export function expectedWorkMinutes(
+  rule: Pick<HrRuleSet, "weekly_target_minutes" | "daily_target_minutes">,
+  date: string, schedule: Record<string, number> | null
+) {
+  const day = new Date(date + "T12:00:00Z").getUTCDay();
+  const order = [1, 2, 3, 4, 5, 6, 0];
+  const planned = order.filter(d => Number(schedule?.[d]) > 0);
+  const contract = rule.weekly_target_minutes;
+  const total = planned.reduce((sum, d) => sum + Number(schedule?.[d]), 0);
+  if (planned.length && total === contract) return Number(schedule?.[day] ?? 0);
+
+  // A single, incomplete schedule in the directory must not concentrate a full contract on one day.
+  const typical = rule.daily_target_minutes;
+  const standardWeek = [1, 2, 3, 4, 5];
+  const days = planned.length && Math.abs(planned.length * typical - contract) <= planned.length
+    ? planned : standardWeek;
+  const index = days.indexOf(day);
+  if (index < 0) return 0;
+  if (Math.abs(days.length * typical - contract) > days.length) return typical;
+  return Math.round((index + 1) * contract / days.length) - Math.round(index * contract / days.length);
+}
+
+export function targetForPeriod(weekly: HrRuleSet | null, days: readonly { expected_minutes: number }[]) {
+  if (!weekly) return null;
+  const target = days.reduce((sum, day) => sum + day.expected_minutes, 0);
+  return {
+    ...weekly, weekly_target_minutes: target,
+    // Preserve independently configured thresholds when the contract starts mid-week.
+    overtime_threshold_1_minutes: weekly.id.startsWith("contract:") ? target : weekly.overtime_threshold_1_minutes,
+  };
+}
+
 // Arrondi du temps travaillé selon la règle (aucun si unit absent/0).
 export function applyRounding(minutes: number, rule: RoundingRule): number {
   const unit = rule.unit_minutes ?? 0;

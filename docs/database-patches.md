@@ -1,5 +1,28 @@
 # Database Patches
 
+## Habitudes et journées de travail
+
+Appliquer [20270101_hr_workday_benefits.sql](../db/patches/20270101_hr_workday_benefits.sql) avant la nouvelle API sur chaque base métier concernée. Le patch transactionnel ajoute quatre tables vides. Aucun recalcul des journées, contrats et exports existants.
+
+| Table | Clé et usage |
+|---|---|
+| `hr_work_defaults` | Salarié et date d’effet. Mode de déplacement et droit aux tickets. |
+| `hr_private_day_notes` | Salarié, auteur et date. Note visible uniquement par son auteur dans son dossier. |
+| `hr_day_allowances` | Journée. Choix et compteurs retenus au moment de la décision. |
+| `hr_day_decisions` | Demande. Réponse et état antérieur, en insertion et lecture pour le rôle applicatif. |
+
+Contrôler la présence des tables référencées, le rôle `cerp_app` et le registre des patchs avec le mode de simulation habituel. Les index des clés primaires couvrent la lecture des profils par salarié et date, des notes par auteur, des compteurs par journée et des décisions par demande. Les clés étrangères prennent des verrous brefs sur les tables référencées. Le délai de verrouillage est de 3 secondes et la limite par instruction de 15 secondes. Si une transaction longue bloque le patch, en vérifier la cause et reprendre après libération des verrous.
+
+Après application, contrôler l’entrée du registre et les droits des quatre tables. Vérifier la consultation de son relevé, une demande de correction et sa décision avec des comptes de recette habilités. Les notes ne doivent apparaître ni dans les validations ni dans les exports. Inclure les nouvelles tables dans le périmètre de sauvegarde, avec les mêmes restrictions que les autres données RH.
+
+En cas d’échec avant validation de la transaction, vérifier l’absence de création partielle. Pour un retour applicatif après validation, suspendre les corrections RH et conserver les quatre tables et les décisions. L’ancienne API ne sait pas présenter tous les nouveaux champs. Vérifier la compatibilité des demandes en attente avant réouverture. Toute restauration de données suit le circuit de reprise de la base concernée.
+
+### Lectures et écritures des heures
+
+Sous `/api/v1/time-clock`, les accès `GET /me/statement?month=AAAA-MM`, `GET /me/day-note?date=AAAA-MM-JJ` et `PUT /me/day-note` utilisent le salarié rattaché au compte connecté. La lecture et la mise à jour des habitudes via `/admin/employees/:id/work-defaults` exigent les droits RH correspondants. Une nouvelle date d’effet est contrôlée par rapport aux périodes clôturées.
+
+Le décompte automatique s’appuie sur les plages fermées et les demi-journées travaillées, en heure de Paris. Les choix du profil servent de valeurs initiales. Une décision validée conserve ses compteurs. Une demande de rectification conserve les pointages source et n’écrase pas les anciens exports.
+
 ## Conditionnement et accusés Brother · 31 décembre 2026
 
 Le fichier [20261230_packaging_brother_receipts.sql](../db/patches/20261230_packaging_brother_receipts.sql) s’applique avant le démarrage de la nouvelle API. Les deux tables nouvelles sont vides à la création. Il n’y a ni reprise d’historique ni modification des intentions d’impression existantes. Une ancienne intention ne prouve aucun envoi à une imprimante.

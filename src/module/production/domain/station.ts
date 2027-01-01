@@ -584,6 +584,8 @@ export type WorklistSignals = {
   operation_status: string;
   empty_cut_candidate?: boolean;
   has_pending_predecessor: boolean;
+  transferred_blanks?: number;
+  active_incident?: boolean;
   has_active_execution_by_other: boolean;
   machine_matches: boolean;
   machine_available: boolean;
@@ -692,7 +694,22 @@ export function assessOperationReadiness(signals: WorklistSignals): ReadinessAss
     });
   }
 
-  if (signals.has_pending_predecessor) {
+  if (signals.active_incident) {
+    reasons.push({
+      code: "INCIDENT_RUNNING",
+      label: signals.machine_available ? "Aléa en cours. Vérifiez le poste avant de reprendre." : "Aléa en cours. Machine indisponible.",
+      severity: "WARNING",
+    });
+  }
+
+  if (signals.has_pending_predecessor && (signals.transferred_blanks ?? 0) > 0) {
+    const quantity = signals.transferred_blanks!;
+    reasons.push({
+      code: "PARTIAL_TRANSFER",
+      label: quantity === 1 ? "1 brut transféré. Découpe en cours." : `${quantity} bruts transférés. Découpe en cours.`,
+      severity: "INFO",
+    });
+  } else if (signals.has_pending_predecessor) {
     reasons.push({
       code: "PREDECESSOR_PENDING",
       label: "Une phase précédente n'est pas terminée.",
@@ -749,7 +766,7 @@ export function assessOperationReadiness(signals: WorklistSignals): ReadinessAss
   const headline =
     reasons.find((r) => r.severity === "BLOCKING")?.label ??
     reasons.find((r) => r.severity === "WARNING")?.label ??
-    "Prêt à démarrer : matière, plan et machine disponibles.";
+    reasons.find((r) => r.code === "PARTIAL_TRANSFER")?.label ?? "Prêt à démarrer.";
 
   return { level, reasons, headline };
 }

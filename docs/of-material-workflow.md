@@ -14,6 +14,18 @@ Sans conversion explicite dans la gamme, une unique découpe directement suivie 
 
 Pour 140 pièces à 35 pièces par brut, la cible est de 4 bruts. Pour 5 pièces au même rendement, elle est de 1 brut. La disponibilité expose alors `piecesPerBlank` sur la découpe. Les débits et transferts restent en bruts. Seuls les bruts bons transférés ouvrent une capacité en pièces à l’usinage. Un rebut de brut ne compte pas comme un rebut de pièce finie. Aucun stock fini n’est créé à la découpe.
 
+Pour un OF de 599 pièces à quatre pièces par brut, les 150 bruts transférés autorisent au plus 600 pièces. L’objectif reste 599. La tolérance atelier existante de 10 % est arrondie au nombre entier inférieur et ne peut pas augmenter ce plafond physique. Le nombre signé `remaining_after` du récapitulatif est préservé pour les clients existants. Une valeur négative correspond à un dépassement, les unités restantes à produire sont alors nulles.
+
+## Un cycle sur deux références
+
+Le mode `SHARED_CYCLE` du regroupement d’usinage relie deux OF du même client portant des références distinctes. Le premier dossier validé commence par une découpe et un usinage. Une seule règle de barre confirmée fournit le rendement. Le second dossier commence par l’usinage compatible, sans seconde réservation de matière. L’aperçu calcule les deux rendements entiers et la version attendue. Une quantité incompatible impose de traiter le solde séparément.
+
+La validation de la seconde gamme contrôle la compatibilité des opérations et du programme. Le calcul du planning conserve la cible physique de la coupe en bruts et les cibles par article en pièces. Une série sur brut partagé occupe un seul cycle machine. La durée d’une série ordinaire reste calculée séparément de ce cas.
+
+La quantité transférée se calcule à partir des transferts bons, retours déduits. Chaque ligne d’usinage additionne pièces bonnes et rebuts pour retrouver le nombre de cycles. Les deux résultats doivent être entiers, égaux et compatibles avec les bruts disponibles. Les mouvements de matière appartiennent au premier OF. Chaque OF garde ses déclarations, son contrôle et son lot fini.
+
+Avant une fin de découpe partielle, `cut_shortfall` identifie les pièces manquantes par OF. Toute évolution du solde impose de relire la proposition. Les relations prévues et les transferts issus du brut sont distincts dans la trace. Les longueurs ne doivent pas être additionnées entre les parcours des deux OF.
+
 ## Opération de découpe de l’OF
 
 La couverture fournit `cuttingOperationIds`. Pour un OF figé, seuls les types `DECOUPE` identifiés sans ambiguïté par phase dans la gamme figée sont proposés, hors opérations annulées. En brouillon, la proposition utilise les types de la gamme technique sélectionnée. Les libellés ne déterminent jamais le type.

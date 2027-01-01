@@ -1,4 +1,6 @@
 import type { Request, Response } from "express";
+import { z } from "zod";
+const decisionBody = z.object({reply:z.string().trim().min(1).max(1000).optional()}).strict();
 import { asyncHandler } from "../../../utils/asyncHandler";
 import * as svc from "../services/temps-deplacements-corrections.service";
 import {
@@ -30,33 +32,39 @@ export const postAdjustment = asyncHandler(async (req: Request, res: Response) =
 export const approveAdjustment = asyncHandler(async (req: Request, res: Response) => {
   const actor = requireUser(req);
   const { id } = uuidParamsSchema.parse(req.params);
-  const adj = await svc.decideAdjustment(actor, id, "APPROVED", buildAuditContext(req));
+  const adj = await svc.decideAdjustment(actor, id, "APPROVED", buildAuditContext(req), decisionBody.parse(req.body ?? {}).reply);
   res.json(adj);
 });
 
 export const rejectAdjustment = asyncHandler(async (req: Request, res: Response) => {
   const actor = requireUser(req);
   const { id } = uuidParamsSchema.parse(req.params);
-  const adj = await svc.decideAdjustment(actor, id, "REJECTED", buildAuditContext(req));
+  const adj = await svc.decideAdjustment(actor, id, "REJECTED", buildAuditContext(req), decisionBody.parse(req.body ?? {}).reply);
   res.json(adj);
 });
 
 export const getTeamAdjustments = asyncHandler(async (req: Request, res: Response) => {
   const actor = requireUser(req);
-  res.json(await svc.listTeamAdjustments(actor));
+  const approved = req.query.awaiting_validation === "1";
+  res.json(await svc.listTeamAdjustments(actor,approved));
 });
 
 // ------------------------------------------------------------------ Validation jour / semaine
+const totals = z.object({
+  minutes: z.number().int().nonnegative(), expected:z.number().int().nonnegative(), missing:z.number().int().nonnegative(),
+}).strict().optional();
 export const validateDay = asyncHandler(async (req: Request, res: Response) => {
   const actor = requireUser(req);
   const { id } = uuidParamsSchema.parse(req.params);
-  res.json(await svc.validateTimesheetDay(actor, id, buildAuditContext(req)));
+  const {expected_adjustment_id,shown} = z.object({expected_adjustment_id:z.string().uuid().optional(),shown:totals}).strict().parse(req.body ?? {});
+  res.json(await svc.validateTimesheetDay(actor, id, buildAuditContext(req), expected_adjustment_id));
 });
 
 export const validateWeek = asyncHandler(async (req: Request, res: Response) => {
   const actor = requireUser(req);
   const { id } = uuidParamsSchema.parse(req.params);
-  res.json(await svc.validateTimesheetWeek(actor, id, buildAuditContext(req)));
+  const {shown} = z.object({shown:totals}).strict().parse(req.body ?? {});
+  res.json(await svc.validateTimesheetWeek(actor, id, buildAuditContext(req), shown));
 });
 
 // ------------------------------------------------------------------ Périmètre équipe (lecture)

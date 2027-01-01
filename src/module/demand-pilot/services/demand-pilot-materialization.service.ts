@@ -1,3 +1,4 @@
+import { requireMatchingFirmBalance } from "../domain/firm-balance";
 import { laterScheduleConversions } from "../repository/demand-forecast-conversion";
 import { createHash } from "node:crypto";
 import pool from "../../../config/database";
@@ -250,25 +251,7 @@ async function materializeBoundFirm(
       );
     return { promise_root_id: binding.promise_root_id, replayed: true };
   }
-  const remaining =
-    Number(binding.initial_quantity) - Number(binding.shipped_quantity);
-  const requested = Number(
-    row.quantity_basis === "REMAINING"
-      ? row.quantity
-      : Number(row.quantity) - Number(binding.shipped_quantity),
-  );
-  if (remaining <= 0.000001)
-    throw new HttpError(
-      409,
-      "DEMAND_PILOT_FIRM_ALREADY_SHIPPED",
-      "La ligne est déjà entièrement expédiée.",
-    );
-  if (requested < -0.000001 || Math.abs(requested - remaining) > 0.000001)
-    throw new HttpError(
-      409,
-      "DEMAND_PILOT_FIRM_QUANTITY_REVIEW",
-      "La quantité ferme ne correspond pas au reliquat réellement expédiable; un avenant ADV est requis.",
-    );
+  const { remaining } = requireMatchingFirmBalance(row, binding);
   // Existing AR quantity remains immutable; this canonical promise revision is
   // deliberately date-only and keeps shipped parts untouched.
   const result = await reviseDeliveryPromises(

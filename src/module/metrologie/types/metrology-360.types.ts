@@ -177,6 +177,8 @@ export type MetrologyPlanVersionDTO = {
 
 export type MetrologyEquipmentDetailDTO = {
   equipement: MetrologyEquipmentDTO;
+  /** Preuve recevable depuis le dernier blocage, sans autoriser la remise en service. */
+  release_proof?: { id: string; code: string; ended_at: string; repair_done: boolean } | null;
   due: MetrologyDueDTO;
   plans: MetrologyPlanVersionDTO[];
   executions: MetrologyExecutionListItemDTO[];
@@ -410,6 +412,8 @@ export type MetrologyTimelineEntryDTO = {
   entity_type: string | null;
   entity_id: string | null;
   event_type: string;
+  verdict?: string | null;
+  decision?: string | null;
   reason: string | null;
   rule_code: string | null;
   correlation_id: string | null;
