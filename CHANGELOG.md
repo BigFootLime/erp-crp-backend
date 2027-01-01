@@ -1,5 +1,18 @@
 # Changelog
 
+## En préparation · Flux atelier, livraison et temps
+
+- Le suivi de pièce du planning relie la ligne de commande aux OF et aux opérations actives, à la couverture matière et aux sorties. Les droits de consultation limitent les informations renvoyées. Les simulations de panne et de sous-traitance conservent les engagements jusqu’à validation.
+- La charge de découpe suit les bruts nécessaires. Le partage d’un brut entre deux OF impose des rendements entiers, des opérations compatibles et un cycle unique. La capacité du poste suit les transferts. Les rebuts et les lots finis restent propres à chaque OF.
+- Les preuves de traçabilité rapprochent les longueurs coupées, les chutes et les restes utilisables. Les mouvements de barres, les compensations et les réservations respectent les quantités libérées et les versions de stock.
+- Les documents d’atelier distinguent bruts et pièces. Les nouveaux BL retrouvent le plan de la version du lot si la pièce appartient au client du bon, y compris sans périmètre commercial renseigné. Les nouveaux certificats établis avant expédition l’indiquent sans présumer du statut actuel du BL. Les copies déjà archivées restent figées.
+- Les changements de commande et les lancements relisent l’annulation après avoir verrouillé la commande. Un formulaire ouvert avant l’annulation reçoit une réponse 409 `COMMANDE_CANCELLED`, sans recréer de réservation.
+- Les contrôles de préparation et de création des BL tiennent compte des autres brouillons. La révision d’une demande client et les envois d’AR contrôlent la version en cours. Les documents et les opérations sensibles restent soumis aux droits du compte.
+- La vérification physique d’un sachet de livraison recoupe l’entrée d’OF, les quantités, la piste, l’affaire et la réservation sous verrou. Le numéro complet est conservé dans la vérification avec l’identité du lot. L’identification du lot par son QR reste disponible. La recherche distingue une correspondance historique prouvée du contrôle du prélèvement actuel.
+- Les corrections d’heures conservent les pointages d’origine et la décision du responsable. Les compteurs de trajet et de repas tiennent compte des demi-journées travaillées, du profil à la date et des choix de la journée. Le relevé distingue les heures saisies et validées.
+
+Avant démarrage, prévoir le [patch des journées et habitudes](docs/database-patches.md#habitudes-et-journées-de-travail) et vérifier les sauvegardes. Aucune reprise de l’historique de paie.
+
 ## 3.0.14 · 31 décembre 2026
 
 - Les listes de commandes, les réservations et les alertes stock peuvent fournir les soldes et les unités utiles à la consultation mobile. Les positions incompatibles et les données incomplètes restent identifiables.

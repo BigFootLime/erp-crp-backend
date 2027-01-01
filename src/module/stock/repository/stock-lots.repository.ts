@@ -9,16 +9,38 @@ import type { PoolClient } from "pg";import db from "../../../config/database";i
 
 // A release decision is historical. Quantities are the current position across
 // all warehouses, using the same entitlement and allocation as /stock/balances.
-const LOT_QUANTITIES_SQL = `CROSS JOIN LATERAL (
+const lotQuantitiesSql = (withLocations = false) => `CROSS JOIN LATERAL (
   SELECT COALESCE(SUM(v.qty_on_hand),0)::float8 AS quantity_on_hand,
          COALESCE(SUM(v.qty_reserved),0)::float8 AS quantity_reserved,
          COALESCE(SUM(v.qty_available),0)::float8 AS qty_available,
          COALESCE(SUM(v.qty_quarantine),0)::float8 AS qty_quarantine,
          COALESCE(SUM(v.qty_blocked),0)::float8 AS qty_blocked,
          COALESCE(SUM(v.qty_depreciated),0)::float8 AS qty_depreciated
+         ${withLocations ? `, COALESCE(ARRAY_AGG(DISTINCT NULLIF(CONCAT_WS(' / ', warehouse.code, location.code), ''))
+            FILTER (WHERE v.qty_on_hand > 0 AND (warehouse.code IS NOT NULL OR location.code IS NOT NULL)), ARRAY[]::text[]) AS locations` : ""}
   FROM ${RETURN_AWARE_STOCK_SQL} v
+  ${withLocations ? `LEFT JOIN public.locations location ON location.id = v.location_id
+    LEFT JOIN public.warehouses warehouse ON warehouse.id = v.warehouse_id` : ""}
   WHERE v.lot_id=l.id
 ) quantities`;
+
+// Only receipts posted against this physical lot. Its commercial code can be
+// shared by other receipts, and its current balance falls after each cut.
+const lotReceiptSource = `FROM public.reception_fournisseur_lignes rl
+  JOIN public.receptions_fournisseurs rf ON rf.id=rl.reception_id
+  WHERE rl.lot_id=l.id AND COALESCE(rl.stock_article_id,rl.article_id)=l.article_id
+    AND rl.stock_managed IS TRUE AND rf.status='CLOSED'`;
+const lotReceiptSql = `CROSS JOIN LATERAL (
+  SELECT MIN(rf.reception_date) AS first_day,
+    CASE WHEN BOOL_AND(stock_mm IS NOT NULL AND stock_mm > 0) THEN SUM(stock_mm)::float8 END AS length_mm
+  FROM (
+    SELECT rf.reception_date, rl.qty_received *
+      CASE WHEN rl.stock_conversion_coef > 0 THEN rl.stock_conversion_coef
+        WHEN lower(trim(COALESCE(rl.stock_unit,rl.unite)))=lower(trim(rl.unite)) THEN 1 END *
+      CASE lower(trim(COALESCE(rl.stock_unit,rl.unite))) WHEN 'mm' THEN 1 WHEN 'm' THEN 1000 END AS stock_mm
+    ${lotReceiptSource}
+  ) rf
+) receipt`;
 
 function lotSortColumn(sortBy: ListLotsQueryDTO["sortBy"]): string {
   switch (sortBy) {
@@ -27,7 +49,7 @@ function lotSortColumn(sortBy: ListLotsQueryDTO["sortBy"]): string {
     case "lot_code":
       return "l.lot_code";
     case "received_at":
-      return "l.received_at";
+      return `COALESCE(l.received_at, (SELECT MIN(rf.reception_date) ${lotReceiptSource}))`;
     case "updated_at":
     default:
       return "l.updated_at";
@@ -50,6 +72,7 @@ export async function repoListLots(filters: ListLotsQueryDTO): Promise<Paginated
 
   if (filters.article_id) where.push(`l.article_id = ${push(filters.article_id)}::uuid`);
   if (filters.lot_status) where.push(`l.lot_status = ${push(filters.lot_status)}`);
+  if (filters.quality_queue === "1") where.push("l.lot_status IN ('QUARANTAINE', 'EN_ATTENTE', 'BLOQUE')");
   if (filters.q && filters.q.trim().length > 0) {
     const q = normalizeLikeQuery(filters.q);
     const p = push(q);
@@ -91,21 +114,23 @@ export async function repoListLots(filters: ListLotsQueryDTO): Promise<Paginated
       a.code AS article_code,
       a.designation AS article_designation,
       a.unite AS unit_code,
+      ${filters.quality_queue === "1" ? "a.article_category," : ""}
       quantities.*,
       l.lot_code, l.material_properties->>'crp_lot_code' AS crp_lot_code,
       l.lot_status,
       l.lot_status_note,
       l.supplier_lot_code,
-      l.received_at::text AS received_at,
+      COALESCE(l.received_at, receipt.first_day)::text AS received_at,
       l.manufactured_at::text AS manufactured_at,
       l.expiry_at::text AS expiry_at,
-      NULLIF(to_jsonb(l) ->> 'quantite_lineaire_totale_mm', '')::float8 AS quantite_lineaire_totale_mm,
+      COALESCE(NULLIF(to_jsonb(l) ->> 'quantite_lineaire_totale_mm', '')::float8, receipt.length_mm) AS quantite_lineaire_totale_mm,
       l.updated_at::text AS updated_at,
       l.created_at::text AS created_at
     FROM lot_page page
     JOIN public.lots l ON l.id = page.id
     JOIN public.articles a ON a.id = l.article_id
-    ${LOT_QUANTITIES_SQL}
+    ${lotReceiptSql}
+    ${lotQuantitiesSql(filters.quality_queue === "1")}
     ORDER BY ${orderBy} ${orderDir}, l.id
   `;
 
@@ -145,17 +170,18 @@ export async function repoGetLot(id: string): Promise<StockLotDetail | null> {
         l.lot_status,
         l.lot_status_note,
         l.supplier_lot_code,
-        l.received_at::text AS received_at,
+        COALESCE(l.received_at, receipt.first_day)::text AS received_at,
         l.manufactured_at::text AS manufactured_at,
         l.expiry_at::text AS expiry_at,
-        NULLIF(to_jsonb(l) ->> 'quantite_lineaire_totale_mm', '')::float8 AS quantite_lineaire_totale_mm,
+        COALESCE(NULLIF(to_jsonb(l) ->> 'quantite_lineaire_totale_mm', '')::float8, receipt.length_mm) AS quantite_lineaire_totale_mm,
         l.notes,
         to_char(l.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
         l.created_at::text AS created_at
       FROM public.lots l
       JOIN public.articles a ON a.id = l.article_id
       LEFT JOIN public.clients c ON c.client_id = l.client_proprietaire_id
-      ${LOT_QUANTITIES_SQL}
+      ${lotReceiptSql}
+    ${lotQuantitiesSql()}
       WHERE l.id = $1::uuid
     `,
     [id]

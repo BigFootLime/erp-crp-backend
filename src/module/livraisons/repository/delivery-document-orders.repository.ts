@@ -53,8 +53,10 @@ export async function withDeliveryDocumentOrders<T extends SourceLine>(
                     revision.id = COALESCE(stock.piece_technique_version_id, cl.piece_technique_version_id)
                     AND (cl.piece_technique_id IS NULL OR cl.piece_technique_id = revision.piece_technique_id)
                   LEFT JOIN public.pieces_techniques part ON part.id = revision.piece_technique_id
-                    AND part.commercial_scope = 'CLIENTS'
-                    AND (part.client_id IS NULL OR part.client_id = bl.client_id)
+                    AND (
+                      (part.commercial_scope = 'CLIENTS' AND (part.client_id IS NULL OR part.client_id = bl.client_id))
+                      OR (part.commercial_scope IS NULL AND part.client_id = bl.client_id)
+                    )
                   LEFT JOIN public.stock_reservations res ON res.id = allocation.reservation_id
                   LEFT JOIN public.commande_ligne_affaire_allocation src ON
                     src.id = COALESCE(allocation.commande_ligne_affaire_allocation_id, res.commande_ligne_affaire_allocation_id)

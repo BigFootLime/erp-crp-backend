@@ -6,6 +6,7 @@ import {
   createAbsenceSchema,
   createKilometerRateSchema,
   createPeriodClosureSchema,
+  closureReviewQuery,
   uuidParamsSchema,
 } from "../validators/temps-deplacements.validators";
 import { buildAuditContext, requireUser } from "./temps-deplacements.controller";
@@ -39,7 +40,14 @@ export const getOperationsQueue = asyncHandler(async (req: Request, res: Respons
 });
 
 export const getClosures = asyncHandler(async (req: Request, res: Response) => {
-  res.json(await service.listClosures(requireUser(req)));
+  const actor = requireUser(req);
+  if (req.query.review !== undefined) {
+    const input = closureReviewQuery.parse(req.query);
+    res.setHeader("Cache-Control","private, no-store");
+    res.json(await service.reviewClosure(actor,input));
+    return;
+  }
+  res.json(await service.listClosures(actor));
 });
 
 export const postClosure = asyncHandler(async (req: Request, res: Response) => {

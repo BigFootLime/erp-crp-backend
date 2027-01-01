@@ -30,6 +30,14 @@ vi.mock("../module/temps-deplacements/repository/temps-deplacements.repository",
   };
 });
 
+const snapshots = vi.hoisted(() => ({refresh:vi.fn(),record:vi.fn()}));
+vi.mock("../module/temps-deplacements/services/temps-deplacements.service", async importOriginal => ({
+  ...await importOriginal<typeof import("../module/temps-deplacements/services/temps-deplacements.service")>(),
+  refreshDailyTimesheet:snapshots.refresh,
+}));
+vi.mock("../module/temps-deplacements/repository/workday-benefits.repository",()=>({
+  repoRecordBenefits:snapshots.record,
+}));
 import * as corRepo from "../module/temps-deplacements/repository/temps-deplacements-corrections.repository";
 import * as baseRepo from "../module/temps-deplacements/repository/temps-deplacements.repository";
 import * as svc from "../module/temps-deplacements/services/temps-deplacements-corrections.service";
@@ -162,8 +170,10 @@ describe("T4 — validateTimesheetDay", () => {
     cor.repoGetTimesheetDayById.mockResolvedValue({ id: UUID, employee_id: "emp-x", validation_status: "DRAFT" });
     base.repoGetEmployeeById.mockResolvedValue(emp({ user_id: 1 }));
     cor.repoSetDayValidation.mockResolvedValue({ id: UUID, employee_id: "emp-x", validation_status: "VALIDATED" });
+    snapshots.refresh.mockResolvedValue({benefits:{trips:1,tickets:0},review:{day_id:UUID}});
     const r = await svc.validateTimesheetDay({ id: 5, role: "Responsable RH", hrSensitiveRead: true, hrSensitiveWrite: true }, UUID, AUDIT);
     expect(r.validation_status).toBe("VALIDATED");
+    expect(snapshots.record).toHaveBeenCalledWith(expect.anything(), UUID, {trips:1,tickets:0});
     expect(base.insertAuditLog).toHaveBeenCalledWith(expect.anything(), AUDIT, expect.objectContaining({ action: "temps-deplacements.day.validated" }));
   });
 });

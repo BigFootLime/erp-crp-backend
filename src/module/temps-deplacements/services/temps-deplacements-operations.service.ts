@@ -14,6 +14,7 @@ import {
   repoDecideAbsence,
   repoGetAbsence,
   repoGetClosurePreflight,
+  repoClosureReview,
   repoGetCurrentKilometerRate,
   repoGetPeriodClosure,
   repoGetTeamOperationsQueue,
@@ -93,6 +94,16 @@ export async function decideAbsence(
       details: { decision, absence_date: absence.absence_date, employee_id: absence.employee_id },
     });
     return updated;
+  });
+}
+
+export async function reviewClosure(actor:Actor,input:{period_start:string;period_end:string}) {
+  assertPrivileged(actor);
+  return withTransaction(async tx=>{
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+    const blockers = await repoGetClosurePreflight({...input, employee_id:null},tx);
+    const entries = await repoClosureReview(input,actor.id,tx);
+    return { blockers, entries };
   });
 }
 

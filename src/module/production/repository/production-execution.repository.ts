@@ -1,6 +1,8 @@
 import { OPERATION_IDENTITY_SQL, OPERATION_IDENTITY_JOINS, phaseIdentity } from "./operation-identity.sql";
 import {reopenReviewedOperation, requireLocalOutputReview, type LocalOutputReview} from "../../subcontract/subcontract-local-output.repository";
 import { readSeriesPhases, individualOperationConflict, type SeriesPhase } from "./machining-series.repository"
+import { assertCommonClosure, assertCommonCycles } from "../domain/shared-blank"
+import { readSharedFeed, readSharedLink } from "./shared-blank.repository"
 import { previewCutClosure } from "../domain/blank-coverage";
 import {assertAssemblyFinish} from "../domain/assembly-output"
 import { resumablePauseSql } from "./execution-pause.sql";
@@ -1237,7 +1239,10 @@ export async function repoStartExecution(params: {
     if (reopen && (params.body.activity_code !== "PRODUCTION" || params.body.start_ts))
       throw new HttpError(409, "OPERATION_REOPEN_UNAVAILABLE", "Reprenez cette découpe en production à l’heure actuelle.");
     const materialAuthorization = await assertMaterialOperationStartTx(client,params.body.of_id,params.body.operation_id,
-      params.body.expected_readiness_version,params.body.machine_id,params.body.acknowledged_warning_codes??[],reopen);
+      params.body.expected_readiness_version,params.body.machine_id,params.body.acknowledged_warning_codes??[],reopen,undefined,{
+        operatorId: params.operatorUserId, sessionId: params.sessionId ?? null, workstation: params.body.poste_id ?? null,
+        expected: params.body.expected_partial_warning_version,
+      });
     const assignedMachine = params.body.machine_id ?? materialAuthorization?.operation.machineId ?? null;
     if (reopen && !materialAuthorization)
       throw new HttpError(409, "OPERATION_REOPEN_UNAVAILABLE", "La disponibilité de cette découpe doit être vérifiée.");
@@ -1890,6 +1895,8 @@ export type FinishOperationPreview = {
   qty_good_total?: number;
   remaining_before: number;
   remaining_after: number;
+  upstream_scrap_gap?: number;
+  cut_shortfall?: { of_number: string; missing_pieces: number }[];
   will_stop_segment: boolean;
   will_complete_operation: boolean;
   simple_validation_allowed?: boolean;
@@ -2042,11 +2049,21 @@ async function buildFinishPreview(
   }
 
   const warnings: string[] = [];
+  const cutShortfall: NonNullable<FinishOperationPreview["cut_shortfall"]> = [];
   if (params.body.complete_operation && authorization?.operation.blanks) {
     // Cutting yields are registered at the physical debit, including any
     // subsequent corrections. Without that debit a piece total is not proof.
-    const shortfall = previewCutClosure(authorization.operation.blanks);
-    if (shortfall) warnings.push(shortfall);
+    const coverage = authorization.operation.blanks;
+    const shortfall = previewCutClosure(coverage);
+    if (shortfall) {
+      cutShortfall.push({ of_number: of.numero as string, missing_pieces: coverage.missingIfClosed });
+      const link = await readSharedLink(tx, params.body.of_id);
+      if (link?.base_of_id === params.body.of_id && link.shared_blank.source_cut === params.body.operation_id) {
+        const secondGap = Math.max(0, link.additional_quantity - coverage.goodBlanks * link.shared_blank.additional_per_blank);
+        if (secondGap) cutShortfall.push({ of_number: link.additional_number, missing_pieces: secondGap });
+      }
+      warnings.push(shortfall);
+    }
   }
   if (declared.qty_scrap > 0) {
     warnings.push(
@@ -2062,16 +2079,16 @@ async function buildFinishPreview(
       quantityTarget:operationTarget, overproductionTolerance:workshopQuantityTolerance(operationTarget),
       reason: "Tolérance atelier de 10 %",
     });
-    warnings.push(`La production dépasse la quantité lancée de ${-remainingAfter} pièce(s), dans la tolérance atelier de 10 %.`);
+    warnings.push(`${-remainingAfter === 1 ? "1 pièce déclarée" : `${-remainingAfter} pièces déclarées`} au-delà du prévu. Tolérance atelier de 10 %.`);
   }
   const finalOperation = Boolean(params.body.complete_operation && operation.final_operation);
   const commonSplitOutput = finalOperation && (await readSymmetricOfMemberTx(tx, params.body.of_id))?.member_role === "COMMON";
   if (commonSplitOutput) {
     warnings.push("Confirmez la séparation depuis le dossier de l’OF commun.");
-  } else {
+  } else if (finalOperation || !authorization?.operation.cuttingOperation) {
     warnings.push(finalOperation
       ? "Après validation de l’opération, la réception des pièces bonnes s’ouvre."
-      : "Aucune entrée en stock n'est créée : la mise en stock passe par la réception de production.");
+      : "Aucune entrée en stock avant la réception des pièces.");
   }
 
   const preview = {
@@ -2098,6 +2115,9 @@ async function buildFinishPreview(
     ...(params.body.qty_good_total === undefined ? {} : { qty_good_total: params.body.qty_good_total }),
     remaining_before: remainingBefore,
     remaining_after: remainingAfter,
+    ...(cutShortfall.length ? { cut_shortfall: cutShortfall } : {}),
+    ...(remainingAfter > 0 && authorization?.operation.upstreamScrapGap === remainingAfter
+      ? {upstream_scrap_gap: remainingAfter} : {}),
     will_stop_segment: Boolean(params.body.stop_active_segment) && Boolean(activeRes.rows[0]),
     will_complete_operation: Boolean(params.body.complete_operation),
     final_operation: finalOperation,
@@ -2119,6 +2139,7 @@ async function buildFinishPreview(
     operation: preview.operation,
     declared: preview.declared,
     already_declared: preview.already_declared,
+    ...(preview.cut_shortfall ? { cut_shortfall: preview.cut_shortfall } : {}),
     ...(preview.qty_good_total === undefined ? {} : { qty_good_total: preview.qty_good_total }),
     active_segment_id: preview.active_segment?.id ?? null,
     will_complete_operation: preview.will_complete_operation,
@@ -2157,6 +2178,17 @@ async function pairedFinishPreview(tx:DbQueryer, params:{body:FinishOperationPre
       throw new HttpError(409,"MACHINING_SERIES_OVERFLOW","Le total dépasse la quantité de l’OF "+item.of.numero+".")
     if(item.declared.qty_scrap>0 && !(item===base?body.scrap_reason_code:additionalBody.scrap_reason_code))
       throw new HttpError(422,"PRODUCTION_QUANTITY_SCRAP_REASON_REQUIRED","Précisez le motif de rebut de l’OF "+item.of.numero+".")
+  }
+  if (phase.sharedBlank) {
+    const processed = (item: FinishOperationPreview) => item.already_declared.qty_good + item.already_declared.qty_scrap +
+      item.declared.qty_good + item.declared.qty_scrap
+    const cycles = assertCommonCycles(phase.sharedBlank, processed(base), processed(additional))
+    if (body.complete_operation && cycles < phase.sharedBlank.blanks) {
+      const link = await readSharedLink(tx, phase.baseOfId)
+      const feed = link && link.group_id === phase.groupId ? await readSharedFeed(tx, link) : null
+      assertCommonClosure(phase.sharedBlank.blanks, cycles,
+        feed?.source_current && feed.follower_current && feed.joint ? feed : null)
+    }
   }
   const preview_hash=fingerprintPayload("production.execution.series.finish",{
     phase,base:base.preview_hash,additional:additional.preview_hash,stop:body.stop_active_segment,

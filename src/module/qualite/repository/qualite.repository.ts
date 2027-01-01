@@ -849,6 +849,12 @@ export async function repoListControls(filters: ListControlsQueryDTO): Promise<P
     const p = push(q);
     where.push(`(
       COALESCE(qc.reference,'') ILIKE ${p}
+      OR lot.lot_code ILIKE ${p}
+      OR (qc.source_type = 'LOT' AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(qc.plan_snapshot->'bar_samples') = 'array'
+          THEN qc.plan_snapshot->'bar_samples' ELSE '[]'::jsonb END) bar
+        WHERE bar->>'code' ILIKE ${p}
+      ))
       OR COALESCE(o.numero,'') ILIKE ${p}
       OR COALESCE(a.reference,'') ILIKE ${p}
       OR COALESCE(pt.code_piece,'') ILIKE ${p}
@@ -874,6 +880,7 @@ export async function repoListControls(filters: ListControlsQueryDTO): Promise<P
     `
       SELECT COUNT(*)::int AS total
       FROM quality_control qc
+      LEFT JOIN public.lots lot ON lot.id = qc.lot_id AND qc.source_type = 'LOT'
       LEFT JOIN ordres_fabrication o ON o.id = qc.of_id
       LEFT JOIN affaire a ON a.id = COALESCE(qc.affaire_id, o.affaire_id)
       LEFT JOIN pieces_techniques pt ON pt.id = COALESCE(qc.piece_technique_id, o.piece_technique_id)
@@ -890,11 +897,12 @@ export async function repoListControls(filters: ListControlsQueryDTO): Promise<P
   const orderBy = controlSortColumn(filters.sortBy);
   const orderDir = sortDir(filters.sortDir);
 
-  const dataRes = await pool.query<ControlCoreRow>(
+  const dataRes = await pool.query<ControlCoreRow & Pick<QualityControlListItem, "lot_code" | "trigger_type">>(
     `
       SELECT
         qc.id::text AS id,
         qc.reference,
+        qc.trigger_type, lot.lot_code,
         qc.control_type::text AS control_type,
         qc.status::text AS status,
         qc.result::text AS result,
@@ -951,6 +959,7 @@ export async function repoListControls(filters: ListControlsQueryDTO): Promise<P
         po.code AS poste_code,
         po.label AS poste_label
       FROM quality_control qc
+      LEFT JOIN public.lots lot ON lot.id = qc.lot_id AND qc.source_type = 'LOT'
       LEFT JOIN ordres_fabrication o ON o.id = qc.of_id
       LEFT JOIN clients oc ON oc.client_id = o.client_id
       LEFT JOIN affaire a ON a.id = COALESCE(qc.affaire_id, o.affaire_id)
@@ -975,6 +984,8 @@ export async function repoListControls(filters: ListControlsQueryDTO): Promise<P
     const core = mapControlCore(r);
     return {
       id: core.id,
+      lot_code: r.lot_code,
+      trigger_type: r.trigger_type,
       reference: core.reference,
       control_type: core.control_type,
       status: core.status,

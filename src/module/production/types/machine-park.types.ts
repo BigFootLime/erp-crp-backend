@@ -61,6 +61,13 @@ export type MachineMaintenanceEvent = {
 };
 
 export type MachineParkContext = {
+  breakdown?: {
+    started_at: string | null
+    review_at: string | null
+    expected_restart_at: string | null
+    contact: string | null
+    review_count: number
+  } | null;
   available_now: boolean;
   availability_reason: string;
   active_unavailability: MachineUnavailability | null;

@@ -229,7 +229,9 @@ export const createHandover = asyncHandler(async (req: Request, res: Response) =
 
 export const listHandovers = asyncHandler(async (req: Request, res: Response) => {
   const onlyPending = String(req.query.pending ?? "") === "true";
-  res.json(await svcListHandovers({ station: requireStation(req), onlyPending }));
+  res.json(await svcListHandovers({
+    station: requireStation(req), onlyPending, includeOperators: req.query.include_operators === "true",
+  }));
 });
 
 export const acknowledgeHandover = asyncHandler(async (req: Request, res: Response) => {

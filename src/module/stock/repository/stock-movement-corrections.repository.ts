@@ -11,7 +11,8 @@ import { customerReturnOwnsMovement, returnCompensationBlocker } from "./custome
 import { previewCustomerReturnTransfer } from "./customer-return-transfer";
 import { readCustomerReturnImpacts } from "./customer-return-impact";
 import { previewMaterialBarCompensationTx } from "./material-bar-compensation.repository";
-import { assertMaterialBarPostingInputs, readMaterialBarPostingScope, readMaterialBarTracking } from "./material-bar-posting.repository";
+import { assertMaterialBarPostingInputs, requiresMaterialBarSelection } from "./material-bar-posting.repository";
+import { readOperationalLotQualityEligibility } from "../../qualite/repository/quality-operational-gate.repository";
 import {
   assertConsistentLocations,
   assertSameArticle,
@@ -117,6 +118,7 @@ export async function repoPreviewMovement(
   const locations: Partial<Record<"SOURCE" | "DESTINATION", string>> = {};
   const blockers: StockMovementImpactPreview["blockers"] = [];
   const batchIds: string[] = [];
+  let sourceBatchId: string | null = null;
   const addImpact = async (
     side: "SOURCE" | "DESTINATION",
     magasinId: string,
@@ -137,6 +139,7 @@ export async function repoPreviewMovement(
     locations[side] = mapping.location_id;
     const state = await readState(mapping.location_id);
     if (state.stock_batch_id) batchIds.push(state.stock_batch_id);
+    if (side === "SOURCE") sourceBatchId = state.stock_batch_id;
     const before = calculateStockAvailability(state);
     if (side === "SOURCE") {
       try {
@@ -194,6 +197,9 @@ export async function repoPreviewMovement(
     }
     const source = await addImpact("SOURCE", first.src_magasin_id, first.src_emplacement_id, "OUT");
     const destination = await addImpact("DESTINATION", first.dst_magasin_id, first.dst_emplacement_id, "IN");
+    if (locations.SOURCE === locations.DESTINATION) {
+      blockers.push({ code: "SAME_LOCATION", message: "Choisissez un autre emplacement de destination." });
+    }
     if (!blockers.length) {
       try {
         await previewCustomerReturnTransfer(db, { lotId, unit: first.unite ?? null, qty: totalQty, source, destination });
@@ -242,13 +248,27 @@ export async function repoPreviewMovement(
   }
 
   try {
-    const scope = await readMaterialBarPostingScope(db, { articleId, explicit: false });
-    if (scope.enabled && (scope.required || (batchIds.length > 0 && await readMaterialBarTracking(db, batchIds)))) {
-      assertMaterialBarPostingInputs({ hasLotAtLocations: Boolean(lotId), hasGeometry: false });
+    if (await requiresMaterialBarSelection(db, articleId, batchIds)) {
+      if (totalQty > 1e9 || Math.abs(totalQty * 1000 - Math.round(totalQty * 1000)) > 1e-6) {
+        blockers.push({ code: "MATERIAL_BAR_LENGTH_INVALID", message: "Vérifiez la longueur en millimètres. Utilisez trois décimales au maximum." });
+      }
+      if (!blockers.length && lotId && body.movement_type === "OUT") {
+        // Do not suggest a free bar when the lot's release has already been
+        // assigned to an OF. Posting evaluates the same gate again under lock.
+        const decision = await readOperationalLotQualityEligibility({
+          client: db, lotId, stockBatchId: sourceBatchId, qty: totalQty, unit: first.unite, purpose: "RESERVE",
+        });
+        if (!decision.eligibility.allowed) {
+          const available = decision.available.toLocaleString("fr-FR", { maximumFractionDigits: 3 });
+          blockers.push({ code: "QUALITY_NOT_ELIGIBLE", message: "Sortie limitée à " + available +
+            " mm sur ce lot, réservations déduites. Réduisez la longueur ou choisissez un autre lot." });
+        }
+      }
+      if (!blockers.length) assertMaterialBarPostingInputs({ hasLotAtLocations: Boolean(lotId), hasGeometry: false });
     }
   } catch (error) {
     if (!(error instanceof HttpError)) throw error;
-    blockers.unshift({ code: error.code, message: error.message });
+    blockers.push({ code: error.code, message: error.message });
   }
 
   return {
@@ -257,6 +277,8 @@ export async function repoPreviewMovement(
     movement_type: body.movement_type,
     qty_total: totalQty,
     can_post: blockers.length === 0,
+    ...(blockers.length === 1 && blockers[0]?.code === "MATERIAL_BAR_MOVEMENT_REQUIRED"
+      ? { can_draft_with_bars: true } : {}),
     blockers,
     // Display only. The existing physical, material and quality guards above
     // determine admission, including storage between protected locations.
@@ -497,6 +519,8 @@ export async function repoPreviewMovementCompensation(
     [id]
   );
   const built = buildCompensatingMovementBody(detail, body);
+  if (detail.movement.parent_transfer_id)
+    built.blockers.push({ code: "TRANSFER_CORRECTION_REQUIRED", message: "Ouvrez le transfert pour corriger les deux emplacements ensemble." });
   if (detail.movement.source_document_type === "MATERIAL_BAR_ISOLATION")
     throw new HttpError(409, "BAR_ISOLATION_REQUIRED", "Ouvrez le lot dans Stock pour déplacer la barre en quarantaine.");
   if (["OF_INDEX_CHANGE","OF_INDEX_REFUSAL","OF_INDEX_REWORK"].includes(detail.movement.source_document_type ?? ""))
@@ -631,15 +655,6 @@ export async function repoCompensateMovement(
       actor_user_id: audit.user_id,
       idempotency_key: key,
     });
-    const compensation = await repoCreateMovement(
-      {
-        ...built.movement,
-        idempotency_key: `comp-create-${derivedKeyHash}`,
-      },
-      audit,
-      { trusted_source_flow: true }
-    );
-
     await lockClient.query("BEGIN");
     const command = await beginStockCommand(lockClient, {
       audit,
@@ -651,6 +666,15 @@ export async function repoCompensateMovement(
       await lockClient.query("COMMIT");
       return repoGetMovement(command.existing.resource_id);
     }
+    // Never expose an inverse before it is linked to its original.
+    const compensation = await repoCreateMovement(
+      {
+        ...built.movement,
+        idempotency_key: `comp-create-${derivedKeyHash}`,
+      },
+      audit,
+      { trusted_source_flow: true, client: lockClient }
+    );
 
     const locked = await lockClient.query<{ original_status: string; compensation_status: string }>(
       `

@@ -1,5 +1,13 @@
 # External operation flow — backend #717, frontend #967/#968
 
+## Prévoir un retour avant le premier envoi
+
+La simulation du planning utilise la date de retour annoncée lorsqu’elle existe. Sinon le délai de la prestation s’applique en jours ouvrés ou calendaires. Un délai de l’article peut servir à défaut si son rattachement est unique. La date de retour estimée tient compte du calendrier et du fuseau de Paris. Elle ne crée ni départ, ni retour, ni décision de contrôle.
+
+L’aperçu permet de déplacer le départ prévisionnel avant le premier envoi. Les engagements existants, les verrous et les opérations démarrées restent protégés. Contrôler les ressources et les phases suivantes avant d’appliquer la proposition. Les engagements commerciaux suivent leur propre validation.
+
+## Registre des transferts
+
 The additive migration `20260915_subcontract_operation_flow_968.sql` links the
 existing `production_transfer_batches` ledger to `reception_subcontract_origins`.
 Custody, receipt, Quality, cutting and stock retain their canonical ledgers.

@@ -200,7 +200,7 @@ export async function buildOverview(tx?: DbQueryer): Promise<AccessOverview> {
       });
       matrix.push({ user_id: user.id, module_key: module.module_key, access: override, effective: allowed, source });
       if (allowed) counters.allowed += 1;
-      if (override === "DENIED") counters.denied += 1;
+      else counters.denied += 1;
     }
     userCounters.set(user.id, counters);
   }

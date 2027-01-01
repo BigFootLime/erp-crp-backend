@@ -10,7 +10,7 @@ type Row = {
   catalogue_id: string | null; supplier_id: string | null; supplier_name: string | null;
   unit: string | null; delay: number | null; lead_basis:"WORKING"|"CALENDAR"; order_line_ids: string[]; updated_at: string; packaged_quantity:number; supplier_active:boolean;
 };
-export type ExternalPreparationState = { preparations: ExternalServicePreparation[]; issues: string[] };
+export type ExternalPreparationState = { preparations: ExternalServicePreparation[]; issues: string[]; articleLead?: {days:number; basis:"WORKING"|"CALENDAR"} };
 
 const supplierMaterialCoverage = (purchaseId: string) => `COALESCE((
   SELECT sum(GREATEST(0,line.quantite-COALESCE(line.qty_annulee,0)))
@@ -63,15 +63,21 @@ export async function readExternalPreparationsTx(tx: Pick<PoolClient,'query'>, o
       AND op.status::text<>'CANCELLED'
       AND(op.revision_id IS NULL OR EXISTS(SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE'))
     ORDER BY op.id,prep.source_ref,prep.id`,[operationIds])).rows;
-  const required=(await tx.query<{operation_id:string;required_purchase:string;covered:boolean}>(`
+  const required=(await tx.query<{operation_id:string;required_purchase:string;covered:boolean; delay:number|null; basis:"WORKING"|"CALENDAR"|null}>(`
     SELECT op.id::text AS operation_id,purchase->>'id' AS required_purchase,
+      sd.lead_time_days AS delay,sd.lead_time_basis AS basis,
       COALESCE((SELECT sum(work.qty_planned) FROM public.subcontract_work_packages work
         JOIN public.subcontract_purchase_origins origin ON origin.line_id=work.supplier_order_line_id
         WHERE work.of_operation_id=op.id AND work.status<>'CANCELLED'
           AND origin.preparation_snapshot->'purchase'->>'id'=purchase->>'id'),0)
           + ${supplierMaterialCoverage("purchase->>'id'")}>=fab.quantite_lancee+$2::numeric AS covered
-    FROM public.of_operations op JOIN public.ordres_fabrication fab ON fab.id=op.of_id,
-      LATERAL jsonb_array_elements(COALESCE(${frozenPurchasesSql("fab")},'[]'::jsonb)) purchase
+    FROM public.of_operations op JOIN public.ordres_fabrication fab ON fab.id=op.of_id
+      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(${frozenPurchasesSql("fab")},'[]'::jsonb)) purchase
+    LEFT JOIN public.articles art ON art.id=CASE WHEN purchase->>'article_id' ~* '^[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}$'
+      THEN (purchase->>'article_id')::uuid END AND art.is_active
+    LEFT JOIN public.article_subcontract_definition sd ON sd.article_id=art.id
+      AND sd.piece_technique_version_id=fab.piece_technique_version_id
+      AND purchase->>'gamme_operation_id'=op.source_piece_operation_id::text
     WHERE op.id=ANY($1::uuid[]) AND purchase->>'type_achat' IN('SOUS_TRAITANCE','TRAITEMENT')
       AND(purchase->>'gamme_operation_id'=op.source_piece_operation_id::text
         OR (purchase->>'gamme_operation_id' IS NULL AND NOT EXISTS(
@@ -84,8 +90,15 @@ export async function readExternalPreparationsTx(tx: Pick<PoolClient,'query'>, o
             AND other.snapshot->'service'->'selection'->>'operationId' IS NOT NULL
             AND other.snapshot->'service'->'selection'->>'operationId'<>op.id::text)))
     ORDER BY op.id,purchase->>'id'`,[operationIds,additionalQuantity])).rows;
+  const counts=new Map<string,number>();
+  for (const need of required) counts.set(need.operation_id,(counts.get(need.operation_id)??0)+1);
   for(const need of required) if(!need.covered&&!rows.some(row=>row.operation_id===need.operation_id&&row.purchase_id===need.required_purchase)) {
-    const state=result.get(need.operation_id)??{preparations:[],issues:[]};
+    const state:ExternalPreparationState=result.get(need.operation_id)??{preparations:[],issues:[]};
+    // Only one unambiguously linked, unassigned service can supply a provisional lead time.
+    if(counts.get(need.operation_id)===1 && need.delay!=null && Number.isInteger(need.delay)
+      && need.delay>=0 && need.delay<=3660 && (need.basis==='WORKING'||need.basis==='CALENDAR')){
+      state.articleLead={days:need.delay,basis:need.basis};
+    }
     state.issues.push('Complétez les prestations fournisseur de cette phase avant de planifier.');
     result.set(need.operation_id,state);
   }

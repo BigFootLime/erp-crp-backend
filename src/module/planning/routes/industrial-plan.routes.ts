@@ -70,13 +70,35 @@ const mapping = z
     external_unit: z.string().trim().min(1).max(32),
     article_id: z.string().uuid(),
     units_per_external: z.number().positive().max(1e9),
+    only_if_new: z.boolean().optional(),
   })
   .strict();
 router.get(
   "/article-mappings",
   requirePlanningCapability("read_capacity"),
+  (req, res, next) => req.query.article_q === undefined ? next() : requireSuperadmin(req, res, next),
   asyncHandler(async (req, res) => {
     const id = industrialClient.parse(req.query.client_id);
+    if (req.query.article_q !== undefined) {
+      const term = z.string().trim().max(120).parse(req.query.article_q);
+      const rows = await industrialTx(async tx => (await tx.query(
+        `SELECT a.id::text AS article_id, a.code, a.designation, a.plan_index, a.unite AS unit
+           , active.indice AS applicable_index
+           FROM public.articles a
+           JOIN public.article_client_links acl ON acl.article_id=a.id AND acl.client_id=$1
+           LEFT JOIN LATERAL (
+             SELECT CASE WHEN count(*)=1 THEN min(v.indice) END AS indice
+               FROM public.piece_technique_versions v
+              WHERE v.piece_technique_id=a.piece_technique_id AND v.statut='APPLICABLE'
+           ) active ON true
+          WHERE a.status='VALIDE' AND a.archived_at IS NULL AND a.is_active
+            AND nullif(btrim(a.unite),'') IS NOT NULL
+            AND ($2::text='' OR strpos(upper(concat_ws(' ',a.code,active.indice,a.plan_index,a.designation)), upper($2))>0)
+          ORDER BY (upper(a.code)=upper($2)) DESC, a.code, a.plan_index, a.id LIMIT 51`, [id,term],
+      )).rows);
+      res.json({client_id:id, articles:rows.slice(0,50), has_more:rows.length > 50});
+      return;
+    }
     res.json({
       items: await industrialTx(
         async (tx) =>

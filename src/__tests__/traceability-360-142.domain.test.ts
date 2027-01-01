@@ -22,6 +22,7 @@ import {
   nodeKey,
   parseNodeKey,
   relationInverseLabel,
+  orientedLabels,
   relationLabel,
   type TraceabilityNodeType,
 } from "../module/traceability/domain/traceability-model";
@@ -126,6 +127,30 @@ describe("#142 modèle de traçabilité", () => {
     }
   });
 
+  it.each([
+    ["REJECT", "refusé par", "a refusé"],
+    ["HOLD", "ajourné par", "a ajourné"],
+    ["PARTIAL", "libéré en partie par", "a libéré en partie"],
+    ["FULL", "libéré par", "a libéré"],
+    ["UNKNOWN", "décision qualité", "concerne le contrôle"],
+  ])("respecte la décision historique %s dans les deux sens", (status, direct, inverse) => {
+    expect(relationLabel("RELEASED_BY", status)).toBe(direct);
+    expect(relationInverseLabel("RELEASED_BY", status)).toBe(inverse);
+    expect(relationLabel("INVOICED_ON", status)).toBe("facturée sur");
+  });
+
+  it.each([
+    ["ORDERED_BY", "client", "commande", "a passé la commande", "commandée par"],
+    ["ORDERED_BY", "commande", "affaire", "relève de l’affaire", "regroupe la commande"],
+    ["ORDERED_BY", "commande", "bon_livraison", "livrée sur le BL", "livre la commande"],
+    ["BELONGS_TO_AFFAIRE", "affaire", "of", "regroupe", "rattaché à l’affaire"],
+    ["MOVED_BY", "stock_movement", "lot", "a alimenté le lot", "alimenté par"],
+    ["MOVED_BY", "lot", "stock_movement", "déplacé par", "a déplacé"],
+    ["USES_VERSION", "piece_version", "of", "version utilisée par", "utilise la version"],
+  ] as const)("lit %s de %s à %s", (link, from, to, label, inverse) => {
+    expect(orientedLabels(link, from + ":1", to + ":2")).toEqual({ label, inverse });
+  });
+
   it("expose le vocabulaire métier attendu par la Qualité", () => {
     const labels = TRACEABILITY_RELATION_TYPES.flatMap((r) => [
       relationLabel(r),
@@ -146,7 +171,7 @@ describe("#142 modèle de traçabilité", () => {
       "contrôlé par",
       "mesuré avec",
       "concerné par une NC",
-      "libéré par",
+      "décision qualité",
       "bloqué par",
       "déplacé par",
       "réservé pour",

@@ -61,7 +61,7 @@ import {
   computeExecutionQuantities,
   evaluateSample,
   requiredSampleCount,
-  resolveCharacteristicBounds,
+
   selectApplicablePlan,
   type ApplicabilityContext,
   type PlanCandidate,
@@ -84,10 +84,9 @@ import {
 // #229 — Source de vérité unique de l'éligibilité d'un instrument : le module
 // Métrologie. Le module Qualité la consomme, il ne la ré-implémente pas.
 import { repoBuildInstrumentSnapshot } from "../../metrologie/repository/metrology-registry.repository";
-import type {
-  MetrologyInstrumentSnapshot,
-  MetrologyUsageRequirement,
-} from "../../metrologie/domain/metrology-eligibility";
+import { evaluateInstrumentEligibility, type MetrologyInstrumentSnapshot } from "../../metrologie/domain/metrology-eligibility";
+import { loadInstrumentCandidates, loadMetrologyPolicy } from "../../metrologie/repository/metrology-shared.repository";
+import { measurementInstrumentRequirement } from "../domain/measurement-instrument";
 import type {
   ConsumeDerogationBodyDTO,
   CreateDerogationBodyDTO,
@@ -1166,6 +1165,7 @@ export async function repoOfOperationExecutionContext(ofId: number, operationId:
 
 export type ExecutionDetail = {
   bar_samples?: BarSample[];
+  recorded_decision?: { decision: DecideExecutionBodyDTO["decision"]; qty: number; unite: string | null } | null;
   reception_ligne_id?: string | null;
   receipt_stock_movement_id?: string;
   of_id: number | null;
@@ -1175,7 +1175,7 @@ export type ExecutionDetail = {
   autocontrol_confirmable?: boolean;
   autocontrol_confirmation?: { mode: AutocontrolProof["mode"]; confirmed_at: string; lot_id: string | null };
   autocontrol_lots?: Array<{ id: string; code: string }>;
-  characteristics: QualityCharacteristicSpec[];
+  characteristics: Array<QualityCharacteristicSpec & { required_samples?: number }>;
   id: string;
   reference: string;
   status: string;
@@ -1224,6 +1224,7 @@ type PaperCapture = {
 };
 
 type ExecutionRow = {
+  recorded_decision?: ExecutionDetail["recorded_decision"];
   of_id: number | null;
   operation_id: string | null;
   paper_capture: PaperCapture | null;
@@ -1271,6 +1272,11 @@ type ExecutionRow = {
 
 const EXECUTION_COLUMNS = `
   qc.of_id::int AS of_id, qc.operation_id::text AS operation_id,
+  CASE WHEN qc.validation_date IS NOT NULL THEN (
+    SELECT jsonb_build_object('decision', d.decision, 'qty', d.qty::float8, 'unite', d.unite)
+    FROM public.quality_release_decision d WHERE d.quality_control_id = qc.id
+    ORDER BY d.decided_at DESC, d.id DESC LIMIT 1
+  ) END AS recorded_decision,
   (SELECT jsonb_build_object('document_id',ac.document_id,'document_sha256',ac.document_sha256,
     'conforming_qty',ac.conforming_qty,'captured_by',ac.captured_by,'captured_at',ac.captured_at,
     'instruments',(SELECT COALESCE(jsonb_agg(jsonb_build_object('characteristic_key',item->>'characteristic_key',
@@ -1358,6 +1364,7 @@ function buildExecutionDetail(row: ExecutionRow, measurements: ExecutionDetail["
       integrity = "TAMPERED";
     }
   }
+  const samples = integrity === "OK" ? frozenBars(row.plan_snapshot) : undefined;
   return {
     of_id: row.of_id ?? null,
     operation_id: row.operation_id ?? null,
@@ -1365,8 +1372,12 @@ function buildExecutionDetail(row: ExecutionRow, measurements: ExecutionDetail["
     paper_capture: row.paper_capture ?? null,
     id: row.id,
     reference: row.reference,
-    bar_samples: integrity === "OK" ? frozenBars(row.plan_snapshot) : undefined,
-    characteristics: integrity === "OK" ? characteristicsFromSnapshot(row.plan_snapshot) : [],
+    bar_samples: samples,
+    recorded_decision: row.recorded_decision ?? null,
+    characteristics: integrity === "OK" ? characteristicsFromSnapshot(row.plan_snapshot).map(spec => ({
+      ...spec,
+      required_samples: requiredSampleCount(spec, samples?.length ?? ledger.population),
+    })) : [],
     status: row.status,
     verdict: row.verdict ?? legacyResultToVerdict(row.result),
     verdict_computed: row.verdict_computed,
@@ -1401,6 +1412,39 @@ export async function repoGetExecution(id: string): Promise<ExecutionDetail | nu
   if (!row) return null;
   return buildAutocontrolDetail(pool, row);
 }
+
+async function lockMeasurementInstruments(client: PoolClient, ids: Array<string | null | undefined>) {
+  const keys = [...new Set(ids.filter(Boolean))];
+  if (!keys.length) return;
+  await client.query("SELECT id FROM public.metrologie_equipements WHERE id=ANY($1::uuid[]) ORDER BY id FOR SHARE", [keys]);
+}
+
+// The control supplies the measurement bounds. The caller cannot use this
+// endpoint to look up an arbitrary instrument, a certificate or registry settings.
+export async function repoExecutionInstruments(id: string, key: string) {
+  const control = await selectExecutionRow(pool, id);
+  if (!control) throw new HttpError(404, "NOT_FOUND", "Contrôle introuvable.");
+  if (control.validation_date || control.status === "CANCELLED" || !control.plan_snapshot_sha256) {
+    throw new HttpError(409, "CONTROL_NOT_MEASURABLE", "Rouvrez le contrôle pour vérifier son état.");
+  }
+  assertSnapshotIntegrity(control.plan_snapshot, control.plan_snapshot_sha256);
+  const spec = characteristicsFromSnapshot(control.plan_snapshot).find(item => item.key === key);
+  if (!spec || (spec.value_kind !== "NUMERIC" && !spec.requires_instrument)) {
+    throw new HttpError(422, "CONTROL_INSTRUMENT_SCOPE", "Choisissez une caractéristique mesurable de ce contrôle.");
+  }
+  const requirement = measurementInstrumentRequirement(spec);
+  const [policy, instruments] = await Promise.all([
+    loadMetrologyPolicy(pool),
+    loadInstrumentCandidates(pool, { category: spec.instrument_category ?? null, search: null, limit: 150, includeUnavailable: true }),
+  ]);
+  const at = new Date();
+  const results = instruments.map(instrument => {
+    const { eligible, message, severity } = evaluateInstrumentEligibility({ instrument, requirement, at, policy });
+    return { instrument_id: instrument.id, code: instrument.code, designation: instrument.designation, eligible, message, severity };
+  });
+  return { results: results.sort((a, b) => Number(b.eligible) - Number(a.eligible) || (a.code ?? "").localeCompare(b.code ?? "")) };
+}
+
 
 async function canConfirmMachiningAutocontrol(q: DbQueryer, row: ExecutionRow) {
   if (!row.of_id || !row.operation_id || row.source_type !== "OF_OPERATION" || row.source_id !== row.operation_id ||
@@ -1580,6 +1624,7 @@ export async function repoRecordAutocontrolCapture(params: {
       if (assignments.size !== body.instruments.length || body.instruments.some(item => !specs.some(spec => spec.key === item.characteristic_key))) {
         throw new HttpError(422, "AUTOCONTROL_INSTRUMENT_SCOPE", "Sélectionnez les instruments des caractéristiques de ce plan.");
       }
+      await lockMeasurementInstruments(client, [...assignments.values()]);
       const snapshots = [];
       for (const spec of specs) {
         const check = await evaluateInstrumentForCharacteristic(client, { spec, instrumentId: assignments.get(spec.key) ?? null, at: new Date(before.control_date) });
@@ -1913,19 +1958,7 @@ async function evaluateInstrumentForCharacteristic(
   snapshot: MetrologyInstrumentSnapshot | null;
 }> {
   const { spec } = params;
-  const bounds = resolveCharacteristicBounds(spec);
-  const requirement: MetrologyUsageRequirement = {
-    characteristic_key: spec.key,
-    requires_instrument: spec.requires_instrument,
-    instrument_category: spec.instrument_category,
-    method: spec.method,
-    unit: spec.unit,
-    nominal: spec.nominal,
-    tolerance_min: bounds.min,
-    tolerance_max: bounds.max,
-    // Une caractéristique critique exige une preuve documentaire opposable.
-    requires_certificate: spec.criticality === "CRITICAL",
-  };
+  const requirement = measurementInstrumentRequirement(spec);
 
   if (!spec.requires_instrument && !params.instrumentId) {
     return {
@@ -2013,6 +2046,8 @@ export async function repoRecordMeasurements(params: {
 
     const specs = characteristicsFromSnapshot(before.plan_snapshot);
     const specByKey = new Map(specs.map((spec) => [spec.key, spec]));
+    // Serialize the measurement with a change of state, even for an optional instrument.
+    await lockMeasurementInstruments(client, params.body.measurements.map(row => row.instrument_id));
     const now = new Date();
     const warnings: Array<{ characteristic_key: string; code: string; message: string }> = [];
 

@@ -192,6 +192,11 @@ export const updateMachineSchema = z.object({
     hourly_rate_effective_at: z.string().date().optional().nullable(),
     currency: currencyPatchSchema,
     status: machineStatusSchema.optional(),
+    breakdown: z.object({
+      review_at: z.string().datetime({ offset: true }).nullable(),
+      expected_restart_at: z.string().datetime({ offset: true }).nullable(),
+      contact: z.string().trim().min(1).max(100).nullable(),
+    }).strict().optional(),
     dashboard_color: z.string().trim().min(1).max(40).optional().nullable(),
     model_3d_path: optionalPathSchema,
     documentation_url: optionalUrlSchema,

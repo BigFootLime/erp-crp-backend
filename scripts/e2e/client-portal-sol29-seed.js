@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 const { Client } = require("pg");
+const { seedPlan } = require("./seed-ged-plan.cjs");
 
 function assertIsolated() {
   if (process.env.CERP_E2E_ISOLATED !== "1") {
@@ -62,18 +63,11 @@ async function main() {
              AND existing.commentaire='Fixture isolée SOL-29'
         )`
     );
-    await client.query(
-      `INSERT INTO public.ged_document_links (
-         id,document_id,entity_type,entity_id,link_role,created_by
-       ) VALUES (
-         '92900000-0000-4000-8000-000000000001',
-         '92000000-0000-4000-8000-000000000005',
-         'CLIENT','901','PORTAL_SOL29',
-         (SELECT id FROM public.users WHERE username='KEENAN')
-       ) ON CONFLICT (document_id,entity_type,entity_id,link_role) DO NOTHING`
-    );
+    await seedPlan(client, {
+      prefix: "92900000", label: "SOL-29", parentType: "CLIENT", parentId: "901", role: "PORTAL_SOL29",
+    });
     await client.query("COMMIT");
-    process.stdout.write("SOL-29 isolated fixture ready: clients=901/902 orders=SOL29-ORDER-A/B document=GED-E2E-SOL20-PLAN\n");
+    process.stdout.write("SOL-29 isolated fixture ready: clients=901/902 orders=SOL29-ORDER-A/B document=GED-E2E-SOL29-PLAN\n");
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

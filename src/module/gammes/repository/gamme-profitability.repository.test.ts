@@ -39,6 +39,41 @@ function useGamme({ price = "8", ops = [operation], purchases = [directPurchase,
 }
 
 describe("repoGammeProfitability economic quantity", () => {
+  it("compte les deux bruts fournis sans les acheter et conserve le coût des autres lignes", async () => {
+    useGamme({ purchases: [{ ...directPurchase, material_cost_basis: "CUSTOMER_SUPPLIED", unit_price: null }, treatmentMinimum] });
+    const result = await repoGammeProfitability("gamme", 6);
+    expect(result.purchases[0]).toMatchObject({ quantity: 2, cost: 0, material_cost_basis: "CUSTOMER_SUPPLIED" });
+    expect(result.operation_cost).toBe(5);
+    expect(result.purchase_cost).toBeGreaterThan(0);
+    expect(result.global.cost).toBe(result.operation_cost + result.purchase_cost);
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each(["CHECK_VALUE", "CHECK_OWNERSHIP"])("ne publie pas de marge si le brut est ambigu (%s)", async basis => {
+    useGamme({ purchases: [{ ...directPurchase, material_cost_basis: basis }] });
+    const result = await repoGammeProfitability("gamme", 6);
+    expect(result.purchases[0].cost).toBeNull();
+    expect(result.global.profit).toBeNull();
+    expect(result.missing.join(" ")).toMatch(/propriétaire|confié/);
+  });
+
+  it.each([
+    ["MM", "1000.000", "1.000", "0.01", 6000, 60],
+    ["M", "1000.000", "1", "10.00", 6, 60],
+    ["MM", "1000.250", "4", "0.01", 2000.5, 20.01],
+    ["U", "1000", "4", "10", 2, 20],
+  ] as const)("prices six parts in %s with PostgreSQL numeric columns", async (unit, length, yieldPerBlank, price, need, cost) => {
+    useGamme({ purchases: [{ ...directPurchase, unite_prix: unit, longueur_mm: length, quantite_pieces: yieldPerBlank, unit_price: price }] });
+    const result = await repoGammeProfitability("gamme", 6);
+    expect(result).toMatchObject({ purchase_cost: cost, purchases: [{ quantity: need, unit, cost }] });
+  });
+
+  it.each([null, "0", ""])("never prices an unspecified yield as millimetres (%s)", async yieldPerBlank => {
+    useGamme({ purchases: [{ ...directPurchase, unite_prix: "MM", quantite_pieces: yieldPerBlank }] });
+    const result = await repoGammeProfitability("gamme", 6);
+    expect(result).toMatchObject({ purchases: [{ quantity: null, cost: null }], global: { profit: null } });
+  });
+
   it("preserves the original response when the option is absent", async () => {
     const { query, release } = useGamme();
     const result = await repoGammeProfitability("gamme", 4);

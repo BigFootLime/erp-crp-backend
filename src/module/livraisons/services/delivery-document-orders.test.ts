@@ -88,6 +88,26 @@ describe("BL et certificat de conformité — références par ligne", () => {
     ])
   })
 
+  it("fige le plan de chaque lot client, y compris sans périmètre commercial explicite", async () => {
+    const rows = orders.map((o, index) => ({
+      ...o,
+      shipment: { ordered: "600", remaining: "0", lots: [
+        { lot: "LOT-" + o.line_id, affair: null, plan: "PLAN-" + o.line_id, revision: index ? "A" : "B" },
+      ] },
+    }))
+    const query = vi.fn(async (_sql: string, _values: unknown[]) => ({ rows }))
+    const result = await withDeliveryDocumentOrders({ query } as never, deliveryId, "ID-INTERNE", lines, true)
+    const sql = query.mock.calls[0]![0].replace(/\s+/g, " ")
+    expect(sql).toContain("part.commercial_scope IS NULL AND part.client_id = bl.client_id")
+    expect(sql).toContain("part.commercial_scope = 'CLIENTS' AND (part.client_id IS NULL OR part.client_id = bl.client_id)")
+    expect(sql).toContain("cl.piece_technique_id = revision.piece_technique_id")
+    expect(sql).toContain("COALESCE(stock.piece_technique_version_id, cl.piece_technique_version_id)")
+    expect(result.map(item => item.document_order?.shipment?.lots[0])).toEqual([
+      { lot: "LOT-L1", affair: null, plan: "PLAN-L1", revision: "A" },
+      { lot: "LOT-L2", affair: null, plan: "PLAN-L2", revision: "B" },
+    ])
+  })
+
   it("ne crédite pas de départ au pack préparé, même si une date est déjà saisie", async () => {
     const preview = await prepared()
     preview.bon_livraison.date_expedition = "2027-01-19"
@@ -98,11 +118,12 @@ describe("BL et certificat de conformité — références par ligne", () => {
     for (const pdf of [bl, certificate]) {
       checkLines(pdf)
       const text = pdfPageTexts(pdf).join("")
-      expect(text).toMatch(/à expédier/i)
+      expect(text).toMatch(pdf === bl ? /à expédier/i : /avant expédition/i)
       expect(text).not.toMatch(/expédié|livrées|19\/01\/2027/i)
       expect(text).toContain("UNITÉ")
     }
     expect(pdfPageTexts(bl).join("")).toContain("Signature")
+    expect(pdfPageTexts(certificate).join("")).not.toMatch(/à expédier/i)
     for (const value of ["VISA-Q-01", "Visa de recette", "Conforme"]) expect(pdfPageTexts(certificate).join("")).toContain(value)
   })
 

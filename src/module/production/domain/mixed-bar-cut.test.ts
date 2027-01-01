@@ -41,7 +41,7 @@ describe('découpe de matières à rendements distincts',()=>{
     })!
     expect(project(2,2)).toMatchObject({availableBlanks:4,coveredPieces:6,missingPieces:0})
     expect(project(1,2)).toMatchObject({coveredPieces:5,missingPieces:1})
-    expect(previewCutClosure(project(1,2,true))).toContain('Il manque 5 pièce(s)')
+    expect(previewCutClosure(project(1,2,true))).toContain('Il manque 5 pièces')
   })
   it('le motif ne couvre ni une longueur insuffisante ni deux demi-bruts de barres distinctes',()=>{
     expect(()=>checked(6,[source('a',6,260)])).toThrow(/longueur/)

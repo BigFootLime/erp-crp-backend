@@ -297,6 +297,9 @@ export const createLivraisonFromReservationsBodySchema = z
       .min(1)
       .max(500),
     commentaire_interne: z.string().trim().min(1).max(5000).optional().nullable(),
+    commentaire_client: nullableText(2000),
+    transporteur: nullableText(200),
+    tracking_number: nullableText(200),
   })
   .strict()
 export type CreateLivraisonFromReservationsBodyDTO = z.infer<typeof createLivraisonFromReservationsBodySchema>

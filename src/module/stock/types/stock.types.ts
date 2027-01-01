@@ -420,6 +420,8 @@ export type StockEmplacementListItem = {
 };
 
 export type StockLotListItem = {
+  locations?: string[];
+  article_category?: string | null;
   id: string;
   article_id: string;
   article_code: string;
@@ -621,6 +623,12 @@ export type StockMovementEvent = {
 };
 
 export type StockMovementDetail = {
+  bar_selection?: {
+    kind: "ISSUE" | "RECEIVE" | "TRANSFER" | "DEPRECIATE";
+    batch_id: string;
+    destination_batch_id: string | null;
+    quantity_mm: number;
+  };
   movement: {
     id: string;
     movement_no: string | null;
@@ -629,6 +637,7 @@ export type StockMovementDetail = {
     article_id: string;
     stock_level_id: string;
     stock_batch_id: string | null;
+    parent_transfer_id?: string | null;
     qty: number;
     effective_at: string;
     posted_at: string | null;
@@ -695,6 +704,8 @@ export type StockMovementImpactPreview = {
   qty_total: number;
   can_post: boolean;
   blockers: Array<{ code: string; message: string }>;
+  /** A draft is possible. Posting still requires an exact, versioned selection. */
+  can_draft_with_bars?: boolean;
   impacts: Array<{
     side: "SOURCE" | "DESTINATION";
     magasin_id: string;

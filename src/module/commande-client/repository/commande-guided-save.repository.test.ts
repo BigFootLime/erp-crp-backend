@@ -125,7 +125,7 @@ describe("R75-003 • Reçu des lignes saisies", () => {
   it("refuse les jetons périmés avant écriture, même à une microseconde près", async () => {
     await expect(repoUpdateCommande("20", order({ expected_updated_at: "2026-12-15 13:00:27.569224+00" }), [], 7))
       .rejects.toMatchObject({ status: 409, code: "COMMANDE_PREVIEW_STALE" });
-    expect(statements()).toEqual(["BEGIN", expect.stringContaining("FOR UPDATE"), "ROLLBACK"]);
+    expect(statements()).toEqual(["BEGIN", expect.stringContaining("FOR UPDATE"), expect.stringContaining("commercial_order_cancellations"), "ROLLBACK"]);
   });
 
   it.each([{ expected_updated_at: "" }, { expected_updated_at: null }, { return_line_ids: "true" }])(

@@ -52,6 +52,10 @@ export function createCommandeDetailReadRepository(deps: {
         cc.date_commande::text AS date_commande,
         cc.arc_edi,
         cc.arc_date_envoi::text AS arc_date_envoi,
+        (SELECT jsonb_build_object('reference', ar.ar_reference, 'sent_at', ar.sent_at)
+           FROM public.commande_ar_log ar
+          WHERE ar.commande_id=cc.id AND ar.status='SENT' AND ar.sent_at IS NOT NULL
+          ORDER BY ar.sent_at DESC, ar.id DESC LIMIT 1) AS last_sent_ar,
         cc.compteur_affaire_id::text AS compteur_affaire_id,
         cc.type_affaire,
         cc.order_type,
@@ -114,6 +118,7 @@ export function createCommandeDetailReadRepository(deps: {
       date_commande: string;
       arc_edi: boolean;
       arc_date_envoi: string | null;
+      last_sent_ar: { reference: string; sent_at: string } | null;
       compteur_affaire_id: string | null;
       type_affaire: string;
       order_type: string;
@@ -183,6 +188,26 @@ export function createCommandeDetailReadRepository(deps: {
               cl.remise_ligne::float8 AS remise_ligne,
               cl.taux_tva::float8 AS taux_tva,
               cl.delai_client::text AS delai_client,
+              (SELECT jsonb_agg(jsonb_build_object(
+                    'initial_date', root.initial_due_date, 'due_date', p.due_date,
+                    'requested_date', requested.need_date,
+                    'remaining', greatest(0, p.quantity - shipped.qty)
+                  ) ORDER BY p.due_date, p.id)
+                 FROM public.delivery_promise_roots root
+                 JOIN public.delivery_promise_parts p ON p.root_id=root.id AND p.retired_at IS NULL
+                 JOIN public.commande_client parent ON parent.id=root.commande_id
+                 CROSS JOIN LATERAL (
+                    SELECT coalesce(sum(s.quantity),0) AS qty
+                      FROM public.delivery_promise_shipments s WHERE s.part_id=p.id
+                 ) shipped
+                 LEFT JOIN LATERAL (
+                    SELECT r.need_date FROM public.demand_pilot_revisions r
+                     WHERE r.client_id=parent.client_id AND r.status='MATERIALIZED'
+                       AND r.materialization_ref='promise:' || root.id::text
+                     ORDER BY r.decided_at DESC NULLS LAST,r.revision_no DESC,r.id LIMIT 1
+                 ) requested ON true
+                WHERE root.line_id=cl.id AND root.commande_id=cl.commande_id
+              ) AS commitments,
               cl.delai_interne::text AS delai_interne,
               cl.total_ht::float8 AS total_ht,
               cl.total_ttc::float8 AS total_ttc,

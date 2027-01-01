@@ -145,7 +145,7 @@ export async function qualifyCarcoReferences(
       error(
         row,
         "CARCO_ARTICLE_UNKNOWN",
-        "Article CRP à associer dans les correspondances article client.",
+        "Référence inconnue pour ce client.",
       );
     if (!c.unit && permitted && permitted.size > 1)
       error(

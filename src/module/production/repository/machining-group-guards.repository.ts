@@ -25,7 +25,7 @@ export async function assertMachiningGroupAdditionalQuantityEditable(tx: Db, ofI
   const membership = await tx.query(
     `SELECT 1 FROM public.production_machining_group_members m
       JOIN public.production_machining_groups g ON g.id = m.group_id
-      WHERE m.of_id = $1 AND m.active AND (g.additional_of_id = m.of_id OR g.evidence->>'mode'='SERIES') AND g.unlinked_at IS NULL`,
+      WHERE m.of_id = $1 AND m.active AND (g.additional_of_id = m.of_id OR g.evidence->>'mode' IN ('SERIES','SHARED_CYCLE','SEPARATE_RUNS')) AND g.unlinked_at IS NULL`,
     [ofId],
   );
   if (membership.rowCount)

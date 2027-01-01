@@ -1,13 +1,15 @@
 import type { CentralTask, Estimate, ScheduleResult } from "../types/planning-central.types"
 import type { ScheduleInput } from "./central-scheduler"
 
-function jointEstimate(a: Estimate | null, b: Estimate | null): Estimate | null {
+function jointEstimate(a: Estimate | null, b: Estimate | null, sameCycle: boolean): Estimate | null {
   if (!a || !b) return null
-  // One setup on the common machine, both remaining production runs.
+  // A shared blank produces both references simultaneously. Keep the longer
+  // forecast for that cycle. Ordinary series still run both batches in sequence.
   return {
     ...a,
     setupMinutes: Math.max(a.setupMinutes, b.setupMinutes),
-    remainingMinutes: a.remainingMinutes + b.remainingMinutes - Math.min(
+    remainingMinutes: sameCycle ? Math.max(a.remainingMinutes,b.remainingMinutes) :
+      a.remainingMinutes + b.remainingMinutes - Math.min(
       a.setupMinutes, b.setupMinutes, a.remainingMinutes, b.remainingMinutes
     ),
     provisional: a.provisional || b.provisional,
@@ -22,7 +24,7 @@ function joinTasks(a: CentralTask, b: CentralTask, resources: Map<string, Schedu
   })
   const commonEstimates: Record<string, Estimate> = {}
   for (const id of eligible) {
-    const estimate = jointEstimate(a.resourceEstimates?.[id] ?? a.estimate, b.resourceEstimates?.[id] ?? b.estimate)
+    const estimate = jointEstimate(a.resourceEstimates?.[id] ?? a.estimate, b.resourceEstimates?.[id] ?? b.estimate, !!a.machiningSeries?.sharedBlank)
     if (estimate) commonEstimates[id] = estimate
   }
   const assignment = a.resourceIds.concat(b.resourceIds).find(id => eligible.includes(id))
@@ -30,7 +32,7 @@ function joinTasks(a: CentralTask, b: CentralTask, resources: Map<string, Schedu
   return {
     ...a,
     label: a.label + " · " + a.ofNumber + " + " + b.ofNumber,
-    estimate: jointEstimate(a.estimate, b.estimate), resourceEstimates: commonEstimates,
+    estimate: jointEstimate(a.estimate, b.estimate, !!a.machiningSeries?.sharedBlank), resourceEstimates: commonEstimates,
     resourceIds: assignment ? [assignment] : [], eligibleResourceIds: eligible,
     good: a.good + b.good, scrap: a.scrap + b.scrap, rework: a.rework + b.rework,
     released: a.released + b.released, quantity: a.quantity + b.quantity,

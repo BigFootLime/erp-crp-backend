@@ -63,6 +63,33 @@ describe("planning central — couverture économique", () => {
     expect(result[0].allocations).toEqual([]);
   });
 });
+describe("arrêt du parc pendant la planification", () => {
+  const stopped = { ...resource, capacityEnabled: false };
+  const attached: Resource = { ...resource, id: "poste:1", kind: "POSTE", capacityId: stopped.id };
+  const backup = { ...resource, id: "machine:2", label: "Takumi" };
+  const phase = task("fraisage", { eligibleResourceIds: [stopped.id, attached.id, backup.id] });
+  const input = { tasks: [phase], resources: [stopped, attached, backup], dependencies: [], from };
+
+  it.each([stopped.id, attached.id])("exclut la même machine arrêtée pour %s", id => {
+    const result = schedule({ ...input, requested: [{ taskId: phase.id, earliestStart: from, resourceIds: [id] }] });
+    expect(result.feasible).toBe(false);
+    expect(result.conflicts).toContainEqual(expect.objectContaining({ code: "NO_CAPACITY", taskId: phase.id }));
+    expect(result.changes).toEqual([]);
+  });
+
+  it("propose uniquement la machine de secours qualifiée sans modifier l’affectation", () => {
+    const result = schedule({ ...input, requested: [{ taskId: phase.id, earliestStart: from, autoAssign: true }] });
+    expect(result.feasible).toBe(true);
+    expect(result.changes[0].resourceIds).toEqual([backup.id]);
+    expect(phase.resourceIds).toEqual([stopped.id]);
+  });
+
+  it("conserve la capacité si une panne est seulement signalée", () => {
+    const reported = { ...resource, workshopIssue: { state: "BREAKDOWN" as const, since: from, operationId: phase.id } };
+    expect(schedule({ ...input, resources: [reported], requested: [{ taskId: phase.id, earliestStart: from }] }).feasible).toBe(true);
+  });
+});
+
 describe("capacité et surplus de découpe", () => {
   it("réserve 20 % sur l'opération et absorbe trois bruts supplémentaires dans la marge", () => {
     const operation = task("usiner", { quantity: 60 });

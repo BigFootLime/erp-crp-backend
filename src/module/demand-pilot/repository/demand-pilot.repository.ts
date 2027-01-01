@@ -1,3 +1,4 @@
+import { firmBalance, requireMatchingFirmBalance } from "../domain/firm-balance";
 import { counterOfferSql, resolveDemandDecisionDate } from "./demand-counter-offer";
 import { firmScheduleBound } from "./firm-binding-scope";
 import { createHash, randomUUID } from "node:crypto";
@@ -18,7 +19,46 @@ const hash = (value: unknown) =>
 const currentWhere = `NOT EXISTS(SELECT 1 FROM public.demand_pilot_revisions n WHERE n.client_id=r.client_id AND n.external_site=r.external_site AND n.external_order_key=r.external_order_key AND n.external_line_key=r.external_line_key AND n.external_schedule_key=r.external_schedule_key AND n.revision_no>r.revision_no)`;
 const fields = `r.id::text,r.import_id::text,r.client_id,r.external_site,r.external_order_key,r.external_line_key,r.external_schedule_key,r.source_version,r.source_as_of::text,r.kind,r.quantity::text,r.unit,r.quantity_basis,r.need_date::text,r.article_code,r.article_id::text,r.contract_id::text,r.contract_line_id::text,r.customer_reference,r.comment,r.revision_no,r.diff_type,r.status,r.before_snapshot,r.after_snapshot,r.created_at::text,r.decided_at::text,r.decision_reason,r.scenario_code,r.planner_evidence,r.materialization_ref,r.accepted_need_date::text,
  ${counterOfferSql} AS counter_offer`;
-const advFields = `${fields},${firmScheduleBound} AS firm_bound`;
+// Informations réservées à l'ADV. Une échéance réimportée conserve ses clés métier.
+// En cas de liens historiques contradictoires, ne jamais choisir une commande arbitraire.
+const advFields = `${fields},${firmScheduleBound} AS firm_bound,
+ CASE WHEN r.kind='FIRM' THEN (
+   SELECT jsonb_build_object('id',MIN(c.id),'numero',MIN(c.numero))
+     || CASE WHEN COUNT(DISTINCT rt.id)=1 THEN jsonb_build_object(
+       'initial_quantity', MIN(rt.initial_quantity)::text, 'shipped_quantity',MIN(delivered.shipped)::text
+     ) ELSE '{}'::jsonb END
+   FROM (
+     SELECT s.promise_root_id FROM public.demand_pilot_firm_binding_scopes s
+      WHERE s.client_id=r.client_id AND s.external_site=r.external_site
+        AND s.external_order_key=r.external_order_key AND s.external_line_key=r.external_line_key
+        AND s.external_schedule_key=r.external_schedule_key
+     UNION ALL
+     SELECT b.promise_root_id FROM public.demand_pilot_firm_bindings b
+       JOIN public.demand_pilot_revisions v ON v.id=b.revision_id
+      WHERE v.client_id=r.client_id AND v.external_site=r.external_site
+        AND v.external_order_key=r.external_order_key AND v.external_line_key=r.external_line_key
+        AND v.external_schedule_key=r.external_schedule_key
+   ) links
+   JOIN public.delivery_promise_roots rt ON rt.id=links.promise_root_id
+   JOIN public.commande_client c ON c.id=rt.commande_id AND c.client_id=r.client_id
+   CROSS JOIN LATERAL (
+     SELECT COALESCE(SUM(sh.quantity),0) AS shipped
+       FROM public.delivery_promise_parts pt JOIN public.delivery_promise_shipments sh ON sh.part_id=pt.id
+      WHERE pt.root_id=rt.id
+   ) delivered
+   HAVING COUNT(DISTINCT c.id)=1
+ ) END AS firm_order`;
+
+function withFirmBalance(row: DemandRow): DemandRow {
+  const match = row.firm_order as (NonNullable<DemandRow["firm_order"]> & {
+    initial_quantity?: string; shipped_quantity?: string;
+  }) | null | undefined;
+  if (!match || match.initial_quantity == null || match.shipped_quantity == null) return row;
+  const { id, numero, initial_quantity, shipped_quantity } = match;
+  const { remaining, requested, issue } = firmBalance(row, { initial_quantity, shipped_quantity });
+  return { ...row, firm_order: { id, numero, ...(issue ? { review: { remaining, requested, issue } } : {}) } };
+}
+
 const snapshot = (r: CanonicalRow) => ({
   ...r,
   quantity_basis: r.quantity_basis ?? "TOTAL",
@@ -222,7 +262,7 @@ export async function listDemand(p: {
         countValues,
       )
     ).rows[0]?.count ?? 0;
-  return { data, pagination: { page: p.page, page_size: p.pageSize, total } };
+  return { data: data.map(withFirmBalance), pagination: { page: p.page, page_size: p.pageSize, total } };
 }
 
 export async function getDemand(
@@ -241,7 +281,7 @@ export async function getDemand(
   ).rows[0];
   if (!row)
     throw new HttpError(404, "DEMAND_PILOT_NOT_FOUND", "Demande introuvable.");
-  return row;
+  return withFirmBalance(row);
 }
 
 export { importDemand } from "./demand-ingest.repository";
@@ -440,10 +480,11 @@ export async function decideDemand(p: {
         await tx.query<{
           line_id: string;
           allocation_id: string;
-          shipped: string;
+          initial_quantity: string;
+          shipped_quantity: string;
         }>(
-          `SELECT r.line_id::text,r.allocation_id::text,
-        COALESCE((SELECT sum(sh.quantity) FROM public.delivery_promise_shipments sh JOIN public.delivery_promise_parts pt ON pt.id=sh.part_id WHERE pt.root_id=r.id),0)::text AS shipped
+          `SELECT r.line_id::text,r.allocation_id::text,r.initial_quantity::text,
+        COALESCE((SELECT sum(sh.quantity) FROM public.delivery_promise_shipments sh JOIN public.delivery_promise_parts pt ON pt.id=sh.part_id WHERE pt.root_id=r.id),0)::text AS shipped_quantity
        FROM public.demand_pilot_firm_binding_scopes b JOIN public.delivery_promise_roots r ON r.id=b.promise_root_id
        JOIN public.commande_client c ON c.id=r.commande_id AND c.client_id=b.client_id
        WHERE b.client_id=$1 AND b.external_site=$2 AND b.external_order_key=$3 AND b.external_line_key=$4 AND b.external_schedule_key=$5
@@ -466,9 +507,7 @@ export async function decideDemand(p: {
           "PROMISE_CHANGE_REVIEW",
           "Une modification de ferme déjà reçu nécessite un contrôle des engagements.",
         );
-      const remaining =
-        Number(row.quantity) -
-        (bound && row.quantity_basis === "TOTAL" ? Number(bound.shipped) : 0);
+      const remaining = bound ? requireMatchingFirmBalance(row, bound).remaining : Number(row.quantity);
       if (remaining <= 0)
         throw new HttpError(
           409,
@@ -496,7 +535,9 @@ export async function decideDemand(p: {
       throw new HttpError(
         409,
         "DEMAND_PILOT_EVIDENCE_REQUIRED",
-        "Aucune preuve serveur ne permet cette acceptation.",
+        evidence?.blockers?.length
+          ? `${evidence.blockers.join(" ")} Vérifiez la simulation avant de confirmer.`
+          : "Disponibilité non vérifiée. Relancez la simulation de cette échéance.",
       );
     const status =
       p.action === "REJECT"

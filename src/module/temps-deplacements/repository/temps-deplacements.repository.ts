@@ -70,6 +70,7 @@ function mapEvent(r: Record<string, unknown>): HrTimeEvent {
     device_id: (r.device_id as string | null) ?? null,
     event_type: r.event_type as HrTimeEvent["event_type"],
     event_time: String(r.event_time),
+    ...(typeof r.pressed_at === "string" && Number.isFinite(Date.parse(r.pressed_at)) ? { pressed_at: r.pressed_at } : {}),
     source: r.source as HrTimeEvent["source"],
     created_at: String(r.created_at),
   };
@@ -166,13 +167,13 @@ export async function repoGetAttendanceSchedule(employeeId: string, date: string
   start_at: string; end_at: string;
 } | null> {
   const result = await q.query<{ start_at: string; end_at: string }>(
-    `SELECT (($2::date + expected_start) AT TIME ZONE 'Europe/Paris')::text AS start_at,
-            (($2::date + expected_end) AT TIME ZONE 'Europe/Paris')::text AS end_at
+    `SELECT (($2::date + min(expected_start)) AT TIME ZONE 'Europe/Paris')::text AS start_at,
+            (($2::date + max(expected_end)) AT TIME ZONE 'Europe/Paris')::text AS end_at
        FROM public.hr_work_schedules
       WHERE employee_id = $1::uuid AND active
         AND day_of_week = extract(dow FROM $2::date)
         AND expected_start IS NOT NULL AND expected_end > expected_start
-      ORDER BY id LIMIT 1`,
+      HAVING count(*) > 0`,
     [employeeId, date]
   );
   return result.rows[0] ?? null;
@@ -224,7 +225,8 @@ export async function repoInsertTimeEvent(
 
 export async function repoListEventsForDay(employeeId: string, date: string, q: DbQueryer = pool): Promise<HrTimeEvent[]> {
   const res = await q.query(
-    `SELECT id::text, employee_id::text, device_id::text, event_type::text, event_time::text, source::text, created_at::text
+    `SELECT id::text, employee_id::text, device_id::text, event_type::text, event_time::text, source::text, created_at::text,
+            CASE WHEN source='WEB' THEN raw_payload_json->>'pressed_at' END AS pressed_at
        FROM public.hr_time_events
       WHERE employee_id = $1::uuid AND (event_time AT TIME ZONE 'Europe/Paris')::date = $2::date
       ORDER BY event_time ASC, created_at ASC`,
@@ -324,8 +326,8 @@ export async function repoGetDailyTargetMinutes(employeeId: string, date: string
 export async function repoUpsertTimesheetDay(
   q: DbQueryer,
   d: { employee_id: string; date: string; expected_minutes: number; worked_minutes: number; overtime_minutes: number; missing_minutes: number; anomaly_count: number }
-): Promise<void> {
-  await q.query(
+): Promise<string | undefined> {
+  const result = await q.query<{ id: string }>(
     `INSERT INTO public.hr_timesheet_days (employee_id, date, expected_minutes, worked_minutes, overtime_minutes, missing_minutes, anomaly_count)
      VALUES ($1::uuid, $2::date, $3, $4, $5, $6, $7)
      ON CONFLICT (employee_id, date) DO UPDATE SET
@@ -335,9 +337,10 @@ export async function repoUpsertTimesheetDay(
        missing_minutes = EXCLUDED.missing_minutes,
        anomaly_count = EXCLUDED.anomaly_count,
        updated_at = now()
-     WHERE public.hr_timesheet_days.validation_status = 'DRAFT'`,
+     WHERE public.hr_timesheet_days.validation_status = 'DRAFT' RETURNING id::text`,
     [d.employee_id, d.date, d.expected_minutes, d.worked_minutes, d.overtime_minutes, d.missing_minutes, d.anomaly_count]
   );
+  return result.rows[0]?.id;
 }
 
 // -------------------------------------------------------------- Audit

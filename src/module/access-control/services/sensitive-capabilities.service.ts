@@ -5,25 +5,33 @@ import { repoInsertAuditLog } from "../../audit-logs/repository/audit-logs.repos
 import { bumpRealtimeAuthorizationEpoch } from "../../../shared/realtime/realtime-control-plane";
 import { findAuthenticatedAccountState } from "../../auth/repository/auth.repository";
 import { sharedDirectoryClient } from "../../../shared-directory/site-runtime";
-import { SENSITIVE_CAPABILITIES, type SensitiveCapability } from "../domain/sensitive-capabilities";
+import { SENSITIVE_CAPABILITIES, capabilityLabels, isSensitiveCapability, type SensitiveCapability } from "../domain/sensitive-capabilities";
+import { retiredAccountPredicate } from "../../auth/domain/account-retirement";
 import { withTransaction } from "../repository/access-control.repository";
 import type { AccessAuditContext } from "../types/access-control.types";
 
-const labels: Partial<Record<SensitiveCapability, string>> = {
-  "audit.read": "Consulter le journal global", "privacy.manage": "Traiter les demandes RGPD",
-  "hr.sensitive.read": "Consulter les données RH sensibles", "hr.sensitive.write": "Modifier les données RH sensibles",
-  "finance.validate": "Valider les factures", "finance.issue": "Émettre les factures",
-  "finance.credit_issue": "Émettre les avoirs", "finance.payment_allocate": "Affecter les règlements",
-  "finance.reporting_financial": "Consulter les données financières", "finance.reporting_client_detail": "Consulter le détail financier client",
-  "finance.reporting_export": "Exporter les données financières", "finance.settings_manage": "Configurer la facturation",
-  "finance.einvoice_admin": "Configurer la facturation électronique", "finance.einvoice_submit": "Transmettre les factures électroniques",
-  "finance.einvoice_reconcile": "Réconcilier les factures électroniques", "finance.accounting_export_execute": "Exporter vers la comptabilité",
-  "finance.accounting_export_admin": "Configurer les exports comptables", "finance.reminder_send": "Envoyer les relances",
-  "finance.reminder_approve": "Approuver les relances", "finance.reminder_retry": "Relancer un envoi",
-  "finance.reminder_policy_manage": "Configurer les relances", "finance.reminder_job_run": "Exécuter les relances",
-  "finance.supplier_invoice_match": "Rapprocher les factures fournisseurs", "finance.supplier_invoice_approve": "Approuver les factures fournisseurs",
-  "finance.supplier_invoice_dispute": "Traiter un litige fournisseur", "finance.ereporting_submit": "Transmettre les données réglementaires",
-};
+/** Read-only comparison. Never feed roles back into effective rights. */
+async function roleComparison(userId: number) {
+  const { rows } = await pool.query<{ username: string; granted: string[] }>(
+    `WITH roles AS (
+       SELECT id AS user_id,role AS name FROM public.users
+       UNION SELECT user_id,role_key FROM public.user_role_assignments
+     )
+     SELECT CASE WHEN u.directory_profile_id IS NOT NULL THEN coalesce(nullif(u.directory_username,''),u.username)
+              ELSE u.username END AS username,
+            ARRAY(SELECT s.capability FROM public.app_user_sensitive_capabilities s
+                    WHERE s.user_id=u.id AND s.granted ORDER BY s.capability) AS granted
+       FROM public.users u
+      WHERE u.id<>$1 AND u.status='Active' AND NOT COALESCE(u.is_superadmin,false)
+        AND ${retiredAccountPredicate("u")}
+        AND EXISTS (SELECT 1 FROM roles a JOIN roles b USING(name)
+                     WHERE a.user_id=$1 AND b.user_id=u.id AND btrim(a.name)<>'')
+      ORDER BY username,u.id`,
+    [userId],
+  );
+  return rows.map(({ username, granted }) => ({ username, granted: granted.filter(isSensitiveCapability) }));
+}
+
 export const sensitiveCapabilityMutationSchema = z.object({
   params: z.object({ userId: z.coerce.number().int().positive(), capability: z.enum(SENSITIVE_CAPABILITIES) }),
   body: z.object({ granted: z.boolean(), expected_version: z.number().int().nonnegative().safe() }).strict(),
@@ -92,9 +100,10 @@ export async function getSensitiveCapabilityOverview(userId: number) {
     "SELECT capability, granted, version::text AS version FROM public.app_user_sensitive_capabilities WHERE user_id=$1", [userId],
   )).rows;
   return { user_id: userId, active: account.status === "Active", is_superadmin: account.is_superadmin,
+    role_peers: account.is_superadmin ? [] : await roleComparison(userId),
     capabilities: SENSITIVE_CAPABILITIES.map(capability => {
       const row = grants.find(entry => entry.capability === capability);
-      return { capability, label: labels[capability] ?? capability, granted: account.is_superadmin || row?.granted === true, version: row ? Number(row.version) : 0 };
+      return { capability, label: capabilityLabels[capability] ?? capability, granted: account.is_superadmin || row?.granted === true, version: row ? Number(row.version) : 0 };
     }) };
 }
 export async function setSensitiveCapability(input: z.infer<typeof sensitiveCapabilityMutationSchema>, audit: AccessAuditContext) {

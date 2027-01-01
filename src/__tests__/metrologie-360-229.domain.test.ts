@@ -8,6 +8,7 @@ import { describe, it, expect } from "vitest";
 
 import {
   assertEquipmentReleaseAllowed,
+  assertVerdictDecision,
   assertEquipmentTransition,
   assertImpactClosureAllowed,
   assertImpactDecision,
@@ -809,6 +810,15 @@ describe("#229 verdict d'exécution", () => {
     expect(verdictToLegacyCertificatResult("INCONCLU", "ETALONNAGE")).toBe("NON_CONFORME");
     expect(verdictToLegacyCertificatResult("CONFORME", "AJUSTAGE")).toBe("AJUSTAGE");
     expect(verdictToLegacyCertificatResult("CONFORME", "REPARATION")).toBe("AJUSTAGE");
+  });
+
+  it.each(["NON_CONFORME", "INCONCLU"] as const)("refuse une remise en service sur %s", (verdict) => {
+    expect(() => assertVerdictDecision(verdict, "REMISE_EN_SERVICE")).toThrowError(/contrôle conforme/);
+    expect(() => assertVerdictDecision(verdict, "QUARANTAINE")).not.toThrow();
+  });
+
+  it.each(["CONFORME", "CONFORME_AVEC_RESTRICTION"] as const)("accepte la décision sur %s", (verdict) => {
+    expect(() => assertVerdictDecision(verdict, "REMISE_EN_SERVICE")).not.toThrow();
   });
 
   it("distingue preuve admissible et déclencheur de quarantaine", () => {

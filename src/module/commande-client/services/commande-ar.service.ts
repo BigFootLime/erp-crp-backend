@@ -733,7 +733,8 @@ export async function svcListCommandeArVersions(params: {
 
   const contentSnapshot = buildCommandeArContentSnapshot(data);
   const recipientSuggestions = buildCommandeArRecipientSuggestions(data);
-  const versions = (await repoListCommandeArDrafts({ commande_id: params.commande_id })).map((draft) => ({
+  const drafts = await repoListCommandeArDrafts({ commande_id: params.commande_id });
+  const versions: CommandeArDraft[] = drafts.map((draft) => ({
     ar_id: draft.ar_id,
     commande_id: draft.commande_id,
     document_id: draft.document_id,
@@ -758,6 +759,16 @@ export async function svcListCommandeArVersions(params: {
     recipient_suggestions: recipientSuggestions,
   }));
   const current = versions.find((version) => version.status === "GENERATED" && !version.is_obsolete) ?? versions[0] ?? null;
+  // A reissued AR can be resumed after reload. Only attach the archive of the
+  // current unsent version. Dispatch still rechecks the commitment under lock.
+  if (current && !current.is_obsolete && (current.status === "GENERATED" || current.status === "FAILED")) {
+    const stored = drafts.find(draft => draft.ar_id === current.ar_id);
+    const proof = readArPromiseRevisionProof(stored?.content_snapshot);
+    if (proof) {
+      const archive = await repoFindCommandeArOfficialArchiveId(params.commande_id, current.ar_id, true);
+      if (archive) current.revision_archive = { archive_id: archive, revision_token: proof.token };
+    }
+  }
   return { current, versions };
 }
 

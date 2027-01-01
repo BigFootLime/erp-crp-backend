@@ -1,4 +1,17 @@
-# Planning central — première publication (#717)
+# Planning central
+
+## Suivi des pièces
+
+La lecture requiert la capacité de consultation du planning dans la base et la société actives. Les deux réponses indiquent `Cache-Control: no-store`.
+
+| Lecture | Paramètres | Résultat |
+|---|---|---|
+| `GET /api/v1/planning/v2/pieces` | `q` de 2 à 100 caractères, `page` de 1 à 5 000 | Jusqu’à 20 lignes en cours, indicateur `more` pour la page suivante |
+| `GET /api/v1/planning/v2/pieces/:lineId` | Identifiant de ligne, `ofId` facultatif | Ligne, OF associés et OF sélectionné, opérations, matière, stock, départs, échéances et heure de vérification |
+
+Le détail vérifie le rattachement de l’OF à la ligne avant de charger ses opérations. Une ligne soldée ou un OF étranger à la sélection renvoie `404 PIECE_NO_LONGER_OPEN`. Relancer la recherche. Les détails proviennent d’une même transaction en lecture seule avec isolation `REPEATABLE READ`.
+
+Les droits Commandes clients, Stock et Livraisons déterminent séparément les références visibles. Une référence masquée ne prouve pas l’absence du document. La consultation n’engage ni créneau ni réservation. Un lot rangé sur une piste reste distinct d’une sortie expédiée.
 
 ## États machines C-Pulse
 

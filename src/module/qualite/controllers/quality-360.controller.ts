@@ -33,6 +33,7 @@ import {
   executionPreviewSchema,
   ofOperationExecutionContextSchema,
   idParamSchema,
+  executionInstrumentsSchema,
   listDerogationsQuerySchema,
   listExecutionsQuerySchema,
   listPlansQuerySchema,
@@ -64,6 +65,7 @@ import {
   svcGetDeliveryPolicy,
   svcGetDerogation,
   svcGetExecution,
+  svcExecutionInstruments,
   svcGetNcAnalysis,
   svcGetPlan,
   svcListDerogations,
@@ -279,7 +281,13 @@ export const getExecution: RequestHandler = asyncHandler(async (req, res) => {
     && out.measurements?.length === 0 && out.ledger
     && Object.entries(out.ledger).filter(([key]) => key !== 'population').every(([,value]) => value === 0)
     && (requestHasElevatedAccountModuleAccess(req) || roleHasQualityCapability(req.user?.role, 'release_decide'));
-  res.json({ ...out, can_cancel_empty: Boolean(canCancel) });
+  const canRecord = requestHasElevatedAccountModuleAccess(req) || roleHasQualityCapability(req.user?.role, "measurement_write");
+  res.json({ ...out, can_cancel_empty: Boolean(canCancel), can_record_measurements: canRecord });
+});
+
+export const listExecutionInstruments: RequestHandler = asyncHandler(async (req, res) => {
+  const { params, query } = parseOrThrow(executionInstrumentsSchema, { params: req.params, query: req.query });
+  res.json(await svcExecutionInstruments(params.id, query.characteristic_key));
 });
 
 export const cancelEmptyExecution: RequestHandler = asyncHandler(async (req, res) => {

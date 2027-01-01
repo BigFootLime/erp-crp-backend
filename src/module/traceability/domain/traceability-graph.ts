@@ -430,6 +430,7 @@ export async function expandGraph(options: ExpandOptions): Promise<ExpandResult>
 const materialDependencies = new Set<GraphEdge["relation"]>([
   "BAR_OF_LOT", "BAR_REMAINDER", "BAR_CUT_FOR", "CONSUMED_BY", "MATERIAL_INPUT_OF",
   "PRODUCED_BY", "SPLIT_FROM", "MERGED_FROM", "TRANSFORMED_FROM", "CHILD_OF", "SEPARATED_LEFT", "SEPARATED_RIGHT",
+  "SHARED_BLANK_TRANSFER",
 ]);
 
 // Iterative directed DFS. A shared descendant is harmless, an edge back to

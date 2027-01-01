@@ -324,9 +324,17 @@ describe("commande creation mechanical seam proof", () => {
       expect(source.split(added)).toHaveLength(2);
       return source.replace(added, lot);
     };
-    const physicalComponents = normalizeReturnPosition(facade, "candidate", 10);
+    // The four locked writers must check cancellation before modifying the order.
+    // Compare every other line of their bodies against the same reviewed fixture.
+    const guard = "    await assertOrderNotCancelledTx(client, commandeId);\n";
+    const editGuard = "    await assertOrderNotCancelledTx(client, id);\n";
+    expect(facade.split(guard)).toHaveLength(4);
+    expect(facade.split(editGuard)).toHaveLength(2);
+    const beforeGuard = facade.split(guard).join("").replace(editGuard, "");
+    const physicalComponents = normalizeReturnPosition(beforeGuard, "candidate", 10);
     const actualStatements = statementTexts(normalizeReturnPosition(physicalComponents, "allocation", 8));
     const reviewed: Array<[string,string|null,string|null]> = [
+      ["async function assertOrderNotCancelledTx", null, "2cc45ae3b5c131589522a7702755b3d777d969ae7c72f329f501499107b97ffa"],
       // Pin the reviewed client plan migration (b9a26b86) and make-to-order assembly
       // (690e2988). Retired helpers are required in the original fixture only.
       ["import {\n  allocateCompatibleStock,\n} from \"../domain/stock-scope-allocation\";","42dbdc799117eb05dd48f371ddbd8d0c011c39d19c0bcc5e6b461bccb2be1298",null],

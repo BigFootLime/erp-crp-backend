@@ -527,8 +527,12 @@ describe("Vue d'ensemble /admin/access/overview", () => {
     );
     expect(superadminCell).toMatchObject({ effective: true, source: "SUPERADMIN" });
     expect(overview.users.find((u) => u.id === OPERATEUR_ID)).toMatchObject({
-      denied_count: 1,
+      denied_count: 2,
       allowed_count: 0,
+    });
+    expect(overview.users.find((u) => u.id === SUPERADMIN_ID)).toMatchObject({
+      denied_count: 0,
+      allowed_count: 2,
     });
   });
 });

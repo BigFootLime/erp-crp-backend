@@ -101,13 +101,13 @@ export const duplicateAsDraftSVC = (id: string, note: string | undefined, audit:
 
 const supplierPoOfficialBase = (id: string) => `/commandes-fournisseurs/${encodeURIComponent(id)}/official-documents`;
 
-export const queueSupplierPoOfficialDocumentSVC = async (id: string, idempotencyKey: string, audit: AuditContext, input: { source_revision: string; reissue_reason?: string | null }) => {
+export const queueSupplierPoOfficialDocumentSVC = async (id: string, idempotencyKey: string, audit: AuditContext, input: { source_revision: string; reissue_reason?: string | null }, includeOrderVersion = false) => {
   await repoQueueSupplierPoOfficialDocument(id, idempotencyKey, audit, input);
-  return getOfficialDocumentGenerationEnvelope({ tx: db, entityType: "commande-fournisseur", entityId: id, documentKind: "SUPPLIER_PURCHASE_ORDER", baseUrl: supplierPoOfficialBase(id) });
+  return getOfficialDocumentGenerationEnvelope({ includeOrderVersion, tx: db, entityType: "commande-fournisseur", entityId: id, documentKind: "SUPPLIER_PURCHASE_ORDER", baseUrl: supplierPoOfficialBase(id) });
 };
 
-export const listSupplierPoOfficialDocumentsSVC = (id: string) =>
-  getOfficialDocumentGenerationEnvelope({ tx: db, entityType: "commande-fournisseur", entityId: id, documentKind: "SUPPLIER_PURCHASE_ORDER", baseUrl: supplierPoOfficialBase(id) });
+export const listSupplierPoOfficialDocumentsSVC = (id: string, includeOrderVersion = false) =>
+  getOfficialDocumentGenerationEnvelope({ includeOrderVersion, tx: db, entityType: "commande-fournisseur", entityId: id, documentKind: "SUPPLIER_PURCHASE_ORDER", baseUrl: supplierPoOfficialBase(id) });
 
 export const getSupplierPoOfficialDocumentSVC = (id: string, archiveId: string) =>
   getOfficialPdfDto({ tx: db, entityType: "commande-fournisseur", entityId: id, documentKind: "SUPPLIER_PURCHASE_ORDER", archiveId, baseUrl: supplierPoOfficialBase(id) });

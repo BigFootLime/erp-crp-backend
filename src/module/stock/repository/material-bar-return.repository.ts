@@ -85,8 +85,18 @@ export async function findReturnLocation(input: BarReturnPlaceQuery) {
 }
 
 export async function findReturnBar(code: string) {
-  const { barId, batchId, expectedVersion, lengthMm, articleCode, lotCode, source, sourceId, cutEventId, code: canonical } = await lookup(pool, code);
-  return { barId, batchId, expectedVersion, lengthMm, articleCode, lotCode, source, sourceId, code: canonical, newLabel: Boolean(cutEventId) };
+  const source = await lookup(pool, code);
+  const stores = await pool.query<{ id: string; code: string; name: string }>(
+    `SELECT m.id::text AS id, COALESCE(m.code, m.code_magasin) AS code, COALESCE(m.name, m.libelle) AS name
+       FROM public.magasins m
+      WHERE m.stock_scope=$1 AND m.is_active AND EXISTS (
+        SELECT 1 FROM public.emplacements e WHERE e.magasin_id=m.id AND e.id<>$2
+          AND e.location_type='STORAGE' AND NOT e.is_scrap AND e.is_active AND e.allow_inbound
+      ) ORDER BY COALESCE(m.code, m.code_magasin), m.id`, [source.scope, source.sourceId]);
+  const { barId, batchId, expectedVersion, lengthMm, articleCode, lotCode, sourceId } = source;
+  return { barId, batchId, expectedVersion, lengthMm, articleCode, lotCode, sourceId,
+    source: source.source, code: source.code, newLabel: Boolean(source.cutEventId),
+    scope: source.scope, sourceStoreId: source.magasinId, returnStores: stores.rows };
 }
 
 // A remainder is already included in the physical balance after cutting.

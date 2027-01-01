@@ -24,6 +24,7 @@ export type CommandeArDraft = {
   sent_at: string | null;
   preview_path: string;
   is_obsolete: boolean;
+  revision_archive?: { archive_id: string; revision_token: string };
   reused_draft: boolean;
   recipient_suggestions: CommandeArRecipientSuggestion[];
   delivery_mode?: "ISOLATED" | "TEST_ACCOUNT" | "CUSTOMER";

@@ -96,7 +96,12 @@ export const postEvent = asyncHandler(async (req: Request, res: Response) => {
   const body = createTimeEventSchema.parse(req.body);
   const emp = await svc.resolveEmployeeFromUser(reqUser.id);
   const result = await svc.createTimeEvent(
-    { employee_id: emp.id, event_type: body.event_type, event_time: body.event_time, source: "WEB" },
+    {
+      employee_id: emp.id, event_type: body.event_type, event_time: body.event_time, source: "WEB",
+      ...(body.observed ? { observed: { date: body.observed.date, last_event_id: body.observed.last_event_id } } : {}),
+      // Horodatage indicatif du terminal. Seul l’instant de réception sert au calcul.
+      ...(body.observed?.pressed_at ? { raw_payload: { pressed_at: body.observed.pressed_at } } : {}),
+    },
     buildAuditContext(req)
   );
   res.status(201).json(result);
@@ -106,14 +111,14 @@ export const getMeToday = asyncHandler(async (req: Request, res: Response) => {
   const reqUser = requireUser(req);
   const { date } = meTodayQuerySchema.parse(req.query);
   const emp = await svc.resolveEmployeeFromUser(reqUser.id);
-  res.json(await svc.computeDailyTimesheet(emp.id, date ?? svc.todayParis()));
+  res.json(await svc.computeDailyTimesheet(emp.id, date ?? svc.todayParis(), true));
 });
 
 export const getMeWeek = asyncHandler(async (req: Request, res: Response) => {
   const reqUser = requireUser(req);
   const { week_start } = meWeekQuerySchema.parse(req.query);
   const emp = await svc.resolveEmployeeFromUser(reqUser.id);
-  res.json(await svc.computeWeeklyTimesheet(emp.id, week_start ?? mondayOf(svc.todayParis())));
+  res.json(await svc.computeWeeklyTimesheet(emp.id, week_start ?? mondayOf(svc.todayParis()), true));
 });
 
 export const getMeAnomalies = asyncHandler(async (req: Request, res: Response) => {

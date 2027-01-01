@@ -34,7 +34,7 @@ import {
   formatDateFr,
   formatNumberFr,
   formatQuantity,
-  hasWorkshopCutting, OF_WORKSHOP_TEMPLATE_VERSION,
+  hasWorkshopCutting, hasWorkshopTypography,
   type OfDocumentPayload,
 } from "../domain/of-document";
 
@@ -119,7 +119,7 @@ export async function renderOfDocument(payload: OfDocumentPayload): Promise<OfDo
 
   const buffer = await renderCerpDocument(
     {
-      legacyTypography: payload.templateVersion !== OF_WORKSHOP_TEMPLATE_VERSION,
+      legacyTypography: !hasWorkshopTypography(payload.templateVersion),
       appearance: payload.documentCharter ?? "legacy-v1",
       module: "production",
       designVersion: hasWorkshopCutting(payload.templateVersion) || payload.templateVersion === "of-ordre-fabrication/1.7" || payload.templateVersion === "of-ordre-fabrication/1.6" || payload.templateVersion === "of-ordre-fabrication/1.5" ? "workshop-v4" : payload.templateVersion === "of-ordre-fabrication/1.4" ? "workshop-v3" : payload.templateVersion === "of-ordre-fabrication/1.3" ? "editorial-v2" : "classic-v1",
@@ -137,7 +137,7 @@ export async function renderOfDocument(payload: OfDocumentPayload): Promise<OfDo
       // Le gabarit figure au pied : deux PDF de même contenu rendus par deux
       // gabarits différents ne sont pas le même document, et une réimpression
       // doit pouvoir le prouver sans ouvrir la base.
-      footerNote: payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION
+      footerNote: hasWorkshopTypography(payload.templateVersion)
         ? `${payload.ofNumero} ${payload.revisionCode} · Gabarit ${payload.templateVersion}`
         : payload.templateVersion === "of-ordre-fabrication/1.3" || payload.templateVersion === "of-ordre-fabrication/1.4" || payload.templateVersion === "of-ordre-fabrication/1.5" || payload.templateVersion === "of-ordre-fabrication/1.6" || payload.templateVersion === "of-ordre-fabrication/1.7" || hasWorkshopCutting(payload.templateVersion)
           ? `${payload.ofNumero} ${payload.revisionCode} — gabarit ${payload.templateVersion}`
@@ -189,7 +189,7 @@ function buildSubtitle(payload: OfDocumentPayload): string | null {
     (part): part is string => Boolean(part && part.trim())
   );
   if (payload.pieceIndice) parts.push(`Indice ${payload.pieceIndice}`);
-  return parts.length ? parts.join(payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION ? " · " : " — ") : null;
+  return parts.length ? parts.join(hasWorkshopTypography(payload.templateVersion) ? " · " : " — ") : null;
 }
 
 // ---------------------------------------------------------------------------

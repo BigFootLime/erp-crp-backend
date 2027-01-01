@@ -45,6 +45,8 @@ describe.skipIf(!isolated)('duration learning — isolated PostgreSQL',()=>{
     await tx.query(`INSERT INTO public.of_revisions(id,of_id,revision_rank,revision_code,snapshot,snapshot_sha256,author_user_id,statut) VALUES($1,$2,0,'R00',$3,$4,$5,'ACTIVE')`,[revision,of,snapshot,sha,actor]);
     await tx.query(`INSERT INTO public.of_operations(id,of_id,revision_id,phase,designation,machine_id,machine_family_code,tp,tf_unit,qte,coef)
       VALUES($1,$2,$3,10,'Learning operation',$4,'LEARN',1,0.2,1,1)`,[operation,of,revision,machine]);
+    // The historical run predates mandatory preparation receipts.
+    await tx.query("UPDATE public.ordres_fabrication SET technical_readiness='VALIDATED',preparation_rules_version=NULL WHERE id=$1",[of]);
     const pointage=randomUUID(),quantity=randomUUID(),date=`2026-08-${String(day++).padStart(2,'0')}`;
     if(done){
       await tx.query(`INSERT INTO public.production_pointages(id,of_id,operation_id,machine_id,operator_user_id,time_type,activity_code,start_ts,end_ts,status,validated_at,validated_by,created_by,updated_by)
@@ -83,6 +85,19 @@ describe.skipIf(!isolated)('duration learning — isolated PostgreSQL',()=>{
     expect(await repoCompensateQuantity({id:f.quantity,reason:'Quantity entered twice',idempotencyKey:key,audit:audit()})).toEqual(first);
     expect((await pool.query('SELECT validated_at FROM public.planning_estimation_observations WHERE operation_id=$1',[f.operation])).rows.every(r=>r.validated_at===null)).toBe(true);
     await drain();expect((await pool.query('SELECT excluded_reason FROM public.planning_estimation_observations WHERE operation_id=$1',[f.operation])).rows[0].excluded_reason).toBe('UNATTRIBUTABLE_QUANTITY_OR_TIME');
+  });
+  it('does not expire an open proposal when the worker only records an incomplete operation',async()=>{
+    await drain();
+    const f=await fixture();
+    const revision=async()=> (await pool.query('SELECT revision::text FROM public.planning_central_settings WHERE singleton')).rows[0].revision;
+    const before=await revision();
+    await drain();
+    expect((await pool.query('SELECT excluded_reason FROM public.planning_estimation_observations WHERE operation_id=$1',[f.operation])).rows[0]).toMatchObject({excluded_reason:'OPERATION_NOT_COMPLETE'});
+    expect(await revision()).toBe(before);
+    await fixture(true);
+    const queued=await revision();
+    await drain();
+    expect(await revision()).not.toBe(queued);
   });
   it('rejects stale simulations after an observation changes without writing commitments',async()=>{
     const f=await fixture();await drain();const snapshot=await readCentralSnapshot({from,to,limit:1000}),t=snapshot.tasks.find(t=>t.operationId===f.operation)!;

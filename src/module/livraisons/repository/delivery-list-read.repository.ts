@@ -26,6 +26,15 @@ function sortDirection(sortDir: ListLivraisonsQueryDTO["sortDir"]) {
 }
 
 type ListWhere = { whereSql: string; values: unknown[] }
+// Manual drafts can already reference order lines before any allocation.
+// Scope by customer as well as by line, including in the free-text filter.
+const directOrderLines = `
+  FROM public.bon_livraison_ligne draft_line
+  JOIN public.commande_ligne source_line ON source_line.id=draft_line.commande_ligne_id
+  JOIN public.commande_client source_order ON source_order.id=source_line.commande_id
+    AND source_order.client_id=bl.client_id AND source_order.order_type IS DISTINCT FROM 'INTERNE'
+  WHERE draft_line.bon_livraison_id=bl.id AND bl.statut IN ('DRAFT', 'CANCELLED')`
+
 function buildListWhere(filters: ListLivraisonsQueryDTO): ListWhere {
   const where: string[] = []
   const values: unknown[] = []
@@ -40,6 +49,7 @@ function buildListWhere(filters: ListLivraisonsQueryDTO): ListWhere {
       bl.numero ILIKE ${p}
       OR c.company_name ILIKE ${p}
       OR (cc.numero IS NOT NULL AND cc.numero ILIKE ${p})
+      OR EXISTS (SELECT 1 ${directOrderLines} AND source_order.numero ILIKE ${p})
       OR EXISTS (
         SELECT 1
         FROM public.bon_livraison_ligne scope_line
@@ -64,6 +74,7 @@ function buildListWhere(filters: ListLivraisonsQueryDTO): ListWhere {
     const p = push(filters.commande_id)
     where.push(`(
       bl.commande_id = ${p}::bigint
+      OR EXISTS (SELECT 1 ${directOrderLines} AND source_order.id = ${p}::bigint)
       OR EXISTS (
         SELECT 1
         FROM public.bon_livraison_ligne scope_line
@@ -191,6 +202,8 @@ export function createDeliveryListReadRepository(deps: {
           JOIN public.commande_client scope_commande
             ON scope_commande.id = scope_allocation.commande_id
           WHERE scope_line.bon_livraison_id = bl.id
+          UNION
+          SELECT source_order.numero ${directOrderLines}
           UNION
           SELECT cc.numero WHERE cc.numero IS NOT NULL
         ) commande_scope

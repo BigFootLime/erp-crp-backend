@@ -793,14 +793,16 @@ export async function repoGetEquipmentDetail(params: {
     at,
   });
 
-  const [executions, certificats, impacts] = await Promise.all([
+  const [executions, certificats, impacts, releaseProof] = await Promise.all([
     listRecentExecutions(params.id),
     listCertificates(params.id),
     listRecentImpacts(params.id),
+    transitionRequiresRelease(core.etat, "QUALIFIED") ? loadReleaseProof(db(), params.id, null) : null,
   ]);
 
   return {
     equipement: mapEquipment(core, due),
+    release_proof: releaseProof,
     due: mapDue(due),
     plans,
     executions,
@@ -1393,6 +1395,7 @@ export async function repoTransitionEquipment(params: {
 
     // Une remise en service après quarantaine / hors tolérance / réparation
     // n'est jamais un simple changement de statut.
+    let proofId = body.proof_execution_id ?? null;
     if (transitionRequiresRelease(current.etat, body.target_state)) {
       if (!roleHasMetrologyCapability(actor.role, "equipment_release")) {
         throw new HttpError(
@@ -1401,12 +1404,13 @@ export async function repoTransitionEquipment(params: {
           "La capacité Métrologie 'equipment_release' est requise pour remettre un instrument en service."
         );
       }
-      const proof = await loadReleaseProof(client, id, body.proof_execution_id ?? null);
+      const proof = await loadReleaseProof(client, id, proofId);
+      proofId = proof?.id ?? null;
       assertEquipmentReleaseAllowed({
-        hasValidConformeProof: proof.valid,
-        proofExecutionId: proof.executionId,
+        hasValidConformeProof: proof !== null,
+        proofExecutionId: proofId,
         repairRequired: current.etat === "UNDER_REPAIR" || current.etat === "OUT_OF_TOLERANCE",
-        repairDone: proof.repairDone,
+        repairDone: proof?.repair_done ?? false,
         reason: body.reason,
       });
     }
@@ -1433,7 +1437,7 @@ export async function repoTransitionEquipment(params: {
       event_type: `EQUIPEMENT_STATE_${body.target_state}`,
       actor,
       old_values: { etat: current.etat },
-      new_values: { etat: body.target_state, proof_execution_id: body.proof_execution_id ?? null },
+      new_values: { etat: body.target_state, proof_execution_id: proofId },
       correlation_id: correlationId,
       idempotency_key: claim.idempotencyKey,
       reason: body.reason,
@@ -1442,7 +1446,7 @@ export async function repoTransitionEquipment(params: {
       action: "metrologie.equipements.transition",
       entity_type: "metrologie_equipements",
       entity_id: id,
-      details: { from: current.etat, to: body.target_state, reason: body.reason },
+      details: { from: current.etat, to: body.target_state, reason: body.reason, proof_execution_id: proofId },
     });
 
     await saveReceipt({
@@ -1463,43 +1467,43 @@ export async function repoTransitionEquipment(params: {
   return detail;
 }
 
+// La fiche et la transition sous verrou utilisent la même fenêtre. Un contrôle
+// antidaté ou commencé avant le blocage ne peut pas justifier sa levée.
 async function loadReleaseProof(
-  client: PoolClient,
+  client: Pick<PoolClient, "query">,
   equipementId: string,
   requestedExecutionId: string | null
-): Promise<{ valid: boolean; executionId: string | null; repairDone: boolean }> {
-  const res = await client.query<{ id: string; verdict: string; ended_at: string; operation_type: string }>(
+) {
+  type Proof = NonNullable<MetrologyEquipmentDetailDTO["release_proof"]>;
+  const res = await client.query<Proof>(
     `
-      SELECT id::text AS id, verdict, ended_at::text AS ended_at, operation_type
-      FROM public.metrologie_execution
-      WHERE equipement_id = $1::uuid
-        AND status = 'VALIDATED'
-        AND verdict IN ('CONFORME', 'CONFORME_AVEC_RESTRICTION')
-        AND ($2::uuid IS NULL OR id = $2::uuid)
-      ORDER BY ended_at DESC NULLS LAST
+      WITH blockage AS (
+        SELECT GREATEST(e.etat_changed_at, e.quarantined_at, (
+          SELECT MAX(x.decided_at) FROM public.metrologie_execution x
+          WHERE x.equipement_id = e.id AND x.status = 'VALIDATED' AND x.verdict = 'NON_CONFORME'
+        )) AS since
+        FROM public.metrologie_equipements e WHERE e.id = $1::uuid
+      )
+      SELECT p.id::text AS id, p.code, p.ended_at::text AS ended_at,
+             EXISTS (
+               SELECT 1 FROM public.metrologie_execution r
+               WHERE r.equipement_id = p.equipement_id AND r.status = 'VALIDATED'
+                 AND r.operation_type IN ('AJUSTAGE', 'REPARATION')
+                 AND r.started_at > b.since AND r.decided_at > b.since
+                 AND r.decided_at <= p.decided_at AND r.ended_at <= p.ended_at
+             ) AS repair_done
+      FROM public.metrologie_execution p CROSS JOIN blockage b
+      WHERE p.equipement_id = $1::uuid AND p.status = 'VALIDATED'
+        AND p.verdict IN ('CONFORME', 'CONFORME_AVEC_RESTRICTION')
+        AND p.started_at > b.since AND p.ended_at > b.since AND p.decided_at > b.since
+        AND (p.next_due_date IS NULL OR p.next_due_date >= CURRENT_DATE)
+        AND ($2::uuid IS NULL OR p.id = $2::uuid)
+      ORDER BY p.decided_at DESC, p.id DESC
       LIMIT 1
     `,
     [equipementId, requestedExecutionId]
   );
-  const proof = res.rows[0] ?? null;
-
-  const repair = await client.query<{ total: string }>(
-    `
-      SELECT COUNT(*)::text AS total
-      FROM public.metrologie_execution
-      WHERE equipement_id = $1::uuid
-        AND status = 'VALIDATED'
-        AND operation_type IN ('AJUSTAGE', 'REPARATION')
-        AND ($2::timestamptz IS NULL OR ended_at >= $2::timestamptz)
-    `,
-    [equipementId, null]
-  );
-
-  return {
-    valid: Boolean(proof),
-    executionId: proof?.id ?? null,
-    repairDone: toInt(repair.rows[0]?.total, 0) > 0,
-  };
+  return res.rows[0] ?? null;
 }
 
 export async function repoQuarantineEquipment(params: {
@@ -2542,6 +2546,8 @@ export async function repoTimeline(params: {
       SELECT
         l.id::text AS id, l.entity_type, l.entity_id, l.event_type, l.reason, l.rule_code,
         l.correlation_id::text AS correlation_id, l.created_at::text AS created_at,
+        CASE WHEN l.event_type='EXECUTION_VALIDATED' THEN l.new_values->>'verdict' END AS verdict,
+        CASE WHEN l.event_type='EXECUTION_VALIDATED' THEN l.new_values->>'decision' END AS decision,
         u.id AS user_id, u.username, u.name, u.surname
       FROM public.metrologie_event_log l
       LEFT JOIN public.users u ON u.id = l.user_id
@@ -2558,6 +2564,10 @@ export async function repoTimeline(params: {
       entity_type: (row.entity_type ?? null) as string | null,
       entity_id: (row.entity_id ?? null) as string | null,
       event_type: String(row.event_type),
+      ...(row.event_type === "EXECUTION_VALIDATED" ? {
+        verdict: (row.verdict ?? null) as string | null,
+        decision: (row.decision ?? null) as string | null,
+      } : {}),
       reason: (row.reason ?? null) as string | null,
       rule_code: (row.rule_code ?? null) as string | null,
       correlation_id: (row.correlation_id ?? null) as string | null,

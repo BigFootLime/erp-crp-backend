@@ -350,6 +350,16 @@ export function verdictToLegacyCertificatResult(
   }
 }
 
+export function assertVerdictDecision(verdict: MetrologyVerdict, decision: string): void {
+  if (decision === "REMISE_EN_SERVICE" && !verdictIsAdmissibleProof(verdict)) {
+    throw new HttpError(
+      422,
+      "METROLOGY_DECISION_INCOMPATIBLE",
+      "La remise en service exige un contrôle conforme. Choisissez une autre décision."
+    );
+  }
+}
+
 /** Une exécution qui produit une preuve d'aptitude opposable. */
 export function verdictIsAdmissibleProof(verdict: MetrologyVerdict): boolean {
   return verdict === "CONFORME" || verdict === "CONFORME_AVEC_RESTRICTION";

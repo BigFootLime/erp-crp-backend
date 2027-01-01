@@ -624,7 +624,7 @@ export const getDocument: RequestHandler = async (req, res, next) => {
 export const listOfficialDocuments: RequestHandler = async (req, res, next) => {
   try {
     const { params } = commandeIdParamSchema.parse({ params: req.params });
-    res.json(await listSupplierPoOfficialDocumentsSVC(params.id));
+    res.json(await listSupplierPoOfficialDocumentsSVC(params.id, req.query.with_order_version === '1'));
   } catch (err) {
     next(err);
   }
@@ -649,6 +649,7 @@ export const queueOfficialDocument: RequestHandler = async (req, res, next) => {
       key,
       audit,
       body,
+      req.query.with_order_version === "1",
     );
     res.status(201).json(result);
   } catch (err) {

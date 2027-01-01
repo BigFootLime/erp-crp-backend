@@ -1,3 +1,4 @@
+import { readTrackedPiece, searchTrackedPieces } from "../controllers/piece-tracking.controller";
 import { getAssemblyPlanning, saveAssemblyPlanning } from "../controllers/assembly-planning.controller";
 import { centralMachineSignals } from "../controllers/planning-machine-signals.controller";
 import { Router } from "express";
@@ -17,6 +18,8 @@ router.use('/industrial',industrialRouter);
 router.get("/assembly", requirePlanningCapability("read"), getAssemblyPlanning);
 router.put("/assembly", requirePlanningCapability("manage_schedule"), saveAssemblyPlanning);
 router.get("/status",requirePlanningCapability("read"),centralStatus);
+router.get("/pieces", requirePlanningCapability("read"), searchTrackedPieces);
+router.get("/pieces/:lineId", requirePlanningCapability("read"), readTrackedPiece);
 router.get('/master-plan',requirePlanningCapability('read_capacity'),masterPlan);
 router.get("/workshop-calendar",requirePlanningCapability("read"),centralWorkshopCalendar);
 router.post("/workshop-calendar",requirePlanningCapability("manage_schedule"),centralSetWorkshopCalendar);

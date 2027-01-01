@@ -90,6 +90,8 @@ describe.skipIf(!isolated)("Firm draft against loopback PostgreSQL", () => {
     const created = await prepareFirmDraft(body, actor, intent);
     expect(created.replayed).toBe(false);
     expect(created.commande_id).toBeTypeOf("number");
+    const draft = await pool.query("SELECT code_client FROM public.commande_client WHERE id=$1", [created.commande_id]);
+    expect(draft.rows[0].code_client).toBe("ORDER-A");
     const replay = await prepareFirmDraft(body, actor, intent);
     expect(replay).toMatchObject({
       replayed: true,

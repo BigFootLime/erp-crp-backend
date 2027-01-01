@@ -7,6 +7,7 @@ export type ArticleMapping = {
   external_unit: string;
   article_id: string;
   units_per_external: number;
+  only_if_new?: boolean;
 };
 export async function saveArticleMapping(
   tx: PoolClient,
@@ -35,8 +36,10 @@ export async function saveArticleMapping(
   const saved = (
     await tx.query(
       `INSERT INTO public.demand_pilot_article_mappings(client_id,external_code,external_unit,article_id,units_per_external,actor_id)
- VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(client_id,external_code,external_unit) DO UPDATE SET article_id=excluded.article_id,
- units_per_external=excluded.units_per_external,actor_id=excluded.actor_id,updated_at=now() RETURNING *`,
+ VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(client_id,external_code,external_unit) DO ${m.only_if_new
+   ? "NOTHING"
+   : "UPDATE SET article_id=excluded.article_id, units_per_external=excluded.units_per_external,actor_id=excluded.actor_id,updated_at=now()"}
+ RETURNING *`,
       [
         m.client_id,
         m.external_code,
@@ -47,6 +50,8 @@ export async function saveArticleMapping(
       ],
     )
   ).rows[0];
+  if (!saved) throw new HttpError(409, "ARTICLE_MAPPING_ALREADY_EXISTS",
+    "Cette référence a déjà une correspondance. Relisez le relevé pour la vérifier.");
   await tx.query(
     "INSERT INTO public.industrial_policy_events(client_id,actor_id,snapshot) VALUES($1,$2,$3)",
     [m.client_id, actor, JSON.stringify({ before: old, after: saved })],

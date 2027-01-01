@@ -169,8 +169,10 @@ export function createCommandeListReadRepository(deps: {
       )
       SELECT page.*, commercial_lines.line_summary,
         ${filters.with_delivery_progress ? "delivery_balance.delivery_progress," : ""}
-        ARRAY(SELECT DISTINCT l.delai_client::date::text FROM public.commande_ligne l
-              WHERE l.commande_id=page.id::bigint AND l.delai_client IS NOT NULL ORDER BY 1) AS dates_besoin,
+        ARRAY(SELECT DISTINCT d.besoin::date::text
+              FROM public.commande_ligne l
+              CROSS JOIN LATERAL (VALUES (CASE WHEN page.order_type = 'INTERNE' THEN l.delai_interne ELSE l.delai_client END)) d(besoin)
+              WHERE l.commande_id=page.id::bigint AND d.besoin IS NOT NULL ORDER BY 1) AS dates_besoin,
         ARRAY(SELECT DISTINCT bl.date_livraison::date::text
               FROM (
                 SELECT b.id FROM public.bon_livraison b WHERE b.commande_id=page.id::bigint

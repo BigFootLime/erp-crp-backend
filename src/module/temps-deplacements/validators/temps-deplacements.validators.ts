@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DAY_FORMAT, dayProposal } from "../domain/day-correction";
 
 // Validateurs T2. Convention repo : parse contrôleur (schema.parse(req.body/query/params)),
 // DTOs via z.infer. ANTI-IDOR : les schémas salarié ne contiennent JAMAIS d'employee_id
@@ -18,13 +19,23 @@ const timezone = z.string().trim().min(1).max(100).refine((value) => {
 }, "Fuseau horaire IANA invalide");
 const decimalMoney = z.string().regex(/^\d{1,9}(?:\.\d{1,6})?$/, "Montant décimal positif attendu");
 
-// POST /time-clock/events (salarié) — aucun employee_id.
+const clockObservation = z.object({
+  date: z.iso.date(),
+  last_event_id: z.string().guid().nullable(),
+  pressed_at: z.string().datetime({ offset: true }).optional(),
+}).strict();
+
+// Le salarié est résolu à partir de la session uniquement.
 export const createTimeEventSchema = z
   .object({
     event_type: z.enum(HR_EVENT_TYPES, { error: () => ({ message: "event_type invalide" }) }),
     event_time: eventTime,
+    observed: clockObservation.optional(),
   })
-  .strict();
+  .strict()
+  .refine(body => !(body.observed && body.event_time), {
+    message: "Utilisez l'heure de la pointeuse pour cette action.", path: ["event_time"],
+  });
 export type CreateTimeEventBody = z.infer<typeof createTimeEventSchema>;
 
 // POST /time-clock/device-events (borne) — idempotency_key OBLIGATOIRE ; badge_uid brut (haché serveur, jamais loggé).
@@ -72,8 +83,13 @@ export const createAdjustmentSchema = z
     reason: z.string().trim().min(3, "Motif obligatoire (min 3 caractères)").max(2000),
     old_value: z.record(z.string(), z.unknown()).optional(),
     new_value: z.record(z.string(), z.unknown()).optional(),
+    daily: dayProposal.optional(),
   })
-  .strict();
+  .strict()
+  .refine(body => body.new_value?.format !== DAY_FORMAT &&
+    (!body.daily || (body.target_type === "DAY" && !body.new_value && !body.old_value)), {
+      message: "Utilisez le formulaire de correction de la journée pour modifier les horaires.",
+    });
 export type CreateAdjustmentBody = z.infer<typeof createAdjustmentSchema>;
 
 export const uuidParamsSchema = z.object({ id: z.string().guid("id (uuid) attendu") });
@@ -81,7 +97,12 @@ export const teamAnomaliesQuerySchema = z.object({ date: z.string().regex(/^\d{4
 
 // --- T5 : admin RH (règles / contrats / horaires) ---
 const nonNegInt = z.number().int().min(0);
-const timeOfDay = z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/, "Heure attendue HH:MM").nullable();
+const timeOfDay = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/, "Heure attendue HH:MM").nullable();
+
+function secondsOfDay(value: string) {
+  const [hours, minutes, seconds = 0] = value.split(":").map(Number);
+  return hours * 3600 + minutes * 60 + seconds;
+}
 
 export const HR_CONTRACT_TYPES = ["H35", "H39", "PARTIAL", "OTHER"] as const;
 export const HR_EMPLOYEE_STATUSES = ["ACTIVE", "SUSPENDED", "LEFT"] as const;
@@ -141,12 +162,21 @@ export const contractBodySchema = z
     contract_type: z.enum(HR_CONTRACT_TYPES),
     weekly_hours_target: z.number().min(0).max(168),
     daily_hours_target: z.number().min(0).max(24).nullable().default(null),
-    start_date: dateOnly,
-    end_date: dateOnly.nullable().default(null),
+    start_date: z.iso.date(),
+    end_date: z.iso.date().nullable().default(null),
     rule_set_id: z.string().guid().nullable().default(null),
     active: z.boolean().default(true),
   })
-  .strict();
+  .strict()
+  .superRefine((contract, ctx) => {
+    const hours = contract.contract_type === "H35" ? 35 : contract.contract_type === "H39" ? 39 : null;
+    if (hours !== null && contract.weekly_hours_target !== hours) {
+      ctx.addIssue({ code: "custom", path: ["weekly_hours_target"], message: `Ce contrat prévoit ${hours} h par semaine.` });
+    }
+    if (contract.end_date && contract.end_date < contract.start_date) {
+      ctx.addIssue({ code: "custom", path: ["end_date"], message: "La fin ne peut pas précéder le début du contrat." });
+    }
+  });
 export type ContractBody = z.infer<typeof contractBodySchema>;
 
 export const scheduleBodySchema = z
@@ -160,7 +190,16 @@ export const scheduleBodySchema = z
     flexible_end_window: nonNegInt.max(240).default(0),
     active: z.boolean().default(true),
   })
-  .strict();
+  .strict()
+  .superRefine((schedule, ctx) => {
+    const { expected_start: start, expected_end: end } = schedule;
+    if (!start && !end) return;
+    if (!start || !end || secondsOfDay(end) <= secondsOfDay(start)) {
+      ctx.addIssue({ code: "custom", path: [start ? "expected_end" : "expected_start"], message: "Renseignez une plage horaire avec une fin après le début." });
+    } else if (schedule.expected_break_minutes * 60 > secondsOfDay(end) - secondsOfDay(start)) {
+      ctx.addIssue({ code: "custom", path: ["expected_break_minutes"], message: "La pause dépasse la durée de présence." });
+    }
+  });
 export type ScheduleBody = z.infer<typeof scheduleBodySchema>;
 
 export const setActiveSchema = z.object({ active: z.boolean() }).strict();
@@ -262,6 +301,10 @@ export const createAbsenceSchema = z.object({
 export type CreateAbsenceBody = z.infer<typeof createAbsenceSchema>;
 
 export const absenceStatusQuerySchema = z.object({ status: z.enum(HR_ABSENCE_STATUSES).optional() }).strict();
+
+export const closureReviewQuery = z.object({
+  review:z.literal("1"),period_start:z.iso.date(),period_end:z.iso.date(),
+}).strict().refine(value=>value.period_start<=value.period_end, {path:["period_end"],message:"Vérifiez les dates de la période."});
 
 export const createPeriodClosureSchema = z.object({
   period_start: dateOnly,

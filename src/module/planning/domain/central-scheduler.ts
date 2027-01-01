@@ -1,6 +1,6 @@
 import { scheduleMachiningSeries } from "./machining-series-schedule";
 import type { CapacityBooking, CentralTask, Dependency, Interval, Resource, ScheduleResult } from "../types/planning-central.types";
-import {externalCompletion,projectableExternalOrders} from './external-schedule';
+import {externalCompletion,projectableExternalOrders,provisionalServiceReturn} from './external-schedule';
 import { dependencyClosure, dependencyIndex } from './central-dependencies';
 const ms = (v: string) => Date.parse(v);
 const iso = (v: number) => new Date(v).toISOString();
@@ -46,7 +46,7 @@ export function committedCapacityMinutes(resource: Resource, interval: Interval,
 
 /** Sweep shared opening intervals and reservations once; closed shifts may be bridged, reservations may not. */
 export function capacitySlot(resources: Resource[], occupied: Map<string, Interval[]>, earliest: number, minutes: number, finishBy?: number): Interval | null {
-  if (!resources.length || minutes <= 0 || !Number.isFinite(minutes) || !Number.isFinite(earliest)) return null;
+  if (!resources.length || resources.some(resource => resource.capacityEnabled === false) || minutes <= 0 || !Number.isFinite(minutes) || !Number.isFinite(earliest)) return null;
   let windows = calendarWindows(resources[0]);
   for (const r of resources.slice(1)) {
     const other = calendarWindows(r), shared: NumericInterval[] = [];
@@ -213,6 +213,9 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
   const result: ScheduleResult = { changes: [], forecasts: {}, conflicts: [], feasible: false, affected: [] };
   const byId = new Map(input.tasks.map(t => [t.id, t]));
   const resourceMap = new Map(input.resources.map(r => [r.id, r]));
+  // Les postes rattachés utilisent la même capacité physique que leur machine.
+  const enabled = (r: Resource) => r.capacityEnabled !== false &&
+    (!r.capacityId || resourceMap.get(r.capacityId)?.capacityEnabled !== false);
   const requests = new Map(input.requested.map(r => [r.taskId, r]));
   const isManualRoute = (edge: Dependency) => {
     if (!input.manualPlacement || !edge.routeSequence) return false;
@@ -337,7 +340,7 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
         if(unavailable)continue;
         const requested=requests.get(t.id),actual=t.external.packages.flatMap(p=>p.departedAt&&(!t.cycleStartedAt||ms(p.departedAt)>=ms(t.cycleStartedAt))?[p.departedAt]:[]).sort()[0];
         let projection=externalCompletion(projectableExternalOrders(t.external),t.quantity,iso(earliest),input.resources,input.from,t.external.preparations,t.external.preparationIssues);
-        const assumption=t.external.plannedReturnAt??(t.external.forecastLeadDays!==undefined?iso(earliest+t.external.forecastLeadDays*86400000):undefined);
+        const assumption=projection.fullReadyAt ? undefined : provisionalServiceReturn(iso(earliest),t.external);
         if(!projection.fullReadyAt&&assumption&&!t.external.supplierMaterialOrders?.length
           &&!t.external.acknowledgedServices?.length&&!t.external.packages.some(p=>p.promisedDate)
           &&!t.external.packages.some(p=>p.departedAt||p.issued>0||p.returned>0||p.released>0)){
@@ -373,6 +376,10 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
           resources.some(r => r.qualifiedTaskIds && !r.qualifiedTaskIds.includes(t.id))) {
         conflict(t.id, "RESOURCE_NOT_QUALIFIED", "La ressource n'est pas qualifiée pour cette opération."); continue;
       }
+      if (req?.autoAssign ? !resources.some(enabled) : !resources.every(enabled)) {
+        conflict(t.id, "NO_CAPACITY", "Ressource indisponible. Choisissez une autre machine qualifiée ou vérifiez l’arrêt dans le parc.");
+        continue;
+      }
       let earliest = Math.max(ms(input.from), t.earliestStart ? ms(t.earliestStart) : 0, req ? ms(req.earliestStart) : 0);
       if (!Number.isFinite(earliest)) { conflict(t.id, "DATE_INVALID", "Date de disponibilité manquante."); continue; }
       let blocked = false;
@@ -400,6 +407,7 @@ function scheduleByPriority(input: ScheduleInput, flexibleDates: boolean): Sched
       if (align) steps.push({task:t, earliest, resources});
       const alternatives = req?.autoAssign ? resources.flatMap(resource => {
         const minutes = operationCapacityMinutes(t, t.resourceEstimates?.[resource.id] ?? t.estimate!, margin);
+        if (!enabled(resource)) return [];
         const slot = capacitySlot([resource], occupied, earliest, minutes);
         return slot ? [{ slot, id: resource.id }] : [];
       }).sort((a,b) => ms(a.slot.end)-ms(b.slot.end) || ms(a.slot.start)-ms(b.slot.start) || a.id.localeCompare(b.id)) : [];

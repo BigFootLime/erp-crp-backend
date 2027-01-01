@@ -2,8 +2,7 @@
 
 const { Client } = require("pg");
 const crypto = require("node:crypto");
-const fs = require("node:fs/promises");
-const path = require("node:path");
+const { seedPlan } = require("./seed-ged-plan.cjs");
 
 const PASSWORD_HASH = "$2b$10$M6.b9HVIHwTCt3xOYQ9uJeIFFOSM5tkLY8m9pfHCUiMZDu9Fqilfe";
 const FINANCE_ISSUER_ID = "b7c1e5a2-3f4d-4e8b-9a06-380569012000";
@@ -61,10 +60,7 @@ const USERS = [
   ["E2E_OF_QUALITY", "Visa Qualité", "E2E", "of-quality.e2e@invalid.example", "Responsable Qualité", false, "Qualité"],
 ];
 
-const SOL20_PLAN_CONTENT = Buffer.from(
-  "%PDF-1.4\n% CERP SOL-20 isolated technical plan fixture\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n",
-  "utf8"
-);
+
 const SOL20_TECHNICAL_SNAPSHOT = {
   schema_version: 1,
   piece_technique_id: "21000000-0000-4000-8000-000000000001",
@@ -78,20 +74,7 @@ const SOL20_TECHNICAL_SNAPSHOT_SHA256 = crypto
   .update(SOL20_TECHNICAL_SNAPSHOT_JSON)
   .digest("hex");
 
-async function ensureIsolatedGedBlob(storageKey, content) {
-  const root = process.env.CERP_GED_VAULT_ROOT;
-  if (!root) throw new Error("CERP_GED_VAULT_ROOT is required for the isolated SOL-20 GED fixture");
-  const target = path.resolve(root, storageKey);
-  const resolvedRoot = path.resolve(root);
-  if (!target.startsWith(`${resolvedRoot}${path.sep}`)) throw new Error("SOL-20 GED fixture escaped its isolated root");
-  await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  const existing = await fs.readFile(target).catch(() => null);
-  if (existing) {
-    if (!existing.equals(content)) throw new Error("SOL-20 GED fixture hash path contains different content");
-    return;
-  }
-  await fs.writeFile(target, content, { flag: "wx", mode: 0o600 });
-}
+
 
 function assertIsolated() {
   if (process.env.CERP_E2E_ISOLATED !== "1") throw new Error("CERP_E2E_ISOLATED=1 is required");
@@ -556,63 +539,10 @@ async function main() {
         [SOL20_TECHNICAL_SNAPSHOT_JSON, SOL20_TECHNICAL_SNAPSHOT_SHA256]
       );
 
-      const planSha256 = crypto.createHash("sha256").update(SOL20_PLAN_CONTENT).digest("hex");
-      const planStorageKey = `vault/sha256/${planSha256.slice(0, 2)}/${planSha256.slice(2, 4)}/${planSha256}`;
-      await ensureIsolatedGedBlob(planStorageKey, SOL20_PLAN_CONTENT);
-      await client.query(
-        `INSERT INTO public.ged_blobs (id,sha256,size_bytes,mime_type,storage_key,created_by)
-         VALUES ('92000000-0000-4000-8000-000000000004',$1,$2,'application/pdf',$3,
-           (SELECT id FROM public.users WHERE username='KEENAN'))
-         ON CONFLICT (id) DO NOTHING`,
-        [planSha256, SOL20_PLAN_CONTENT.byteLength, planStorageKey]
-      );
-      await client.query(
-        `INSERT INTO public.ged_documents (id,code,class_key,title,description,created_by)
-         VALUES ('92000000-0000-4000-8000-000000000005','GED-E2E-SOL20-PLAN','PLAN_CLIENT',
-           'Plan applicable E2E SOL-20','Document synthétique strictement isolé',
-           (SELECT id FROM public.users WHERE username='KEENAN'))
-         ON CONFLICT (id) DO NOTHING`
-      );
-      await client.query(
-        `INSERT INTO public.ged_upload_sessions (
-           id,class_key,document_id,title,status,sha256,size_bytes,mime_type,original_name,
-           created_by,expires_at,scan_status,quarantine_status,scan_provider,signature_version,
-           scan_duration_ms,scan_attempts,scanned_at
-         ) VALUES (
-           '92000000-0000-4000-8000-000000000006','PLAN_CLIENT',
-           '92000000-0000-4000-8000-000000000005','Plan applicable E2E SOL-20','PUBLISHED',
-           $1,$2,'application/pdf','plan-sol20.pdf',(SELECT id FROM public.users WHERE username='KEENAN'),
-           '2099-01-01T00:00:00Z','clean','released','isolated-e2e-scanner','E2E-SIGNATURES-1',1,1,now()
-         ) ON CONFLICT (id) DO NOTHING`,
-        [planSha256, SOL20_PLAN_CONTENT.byteLength]
-      );
-      await client.query(
-        `INSERT INTO public.ged_document_versions (
-           id,document_id,version_number,status,blob_id,original_name,change_reason,created_by,
-           submitted_at,submitted_by,approved_at,approved_by,published_at,upload_session_id
-         ) VALUES (
-           '92000000-0000-4000-8000-000000000007','92000000-0000-4000-8000-000000000005',1,
-           'APPLICABLE','92000000-0000-4000-8000-000000000004','plan-sol20.pdf','Preuve E2E SOL-20',
-           (SELECT id FROM public.users WHERE username='KEENAN'),now(),
-           (SELECT id FROM public.users WHERE username='KEENAN'),now(),
-           (SELECT id FROM public.users WHERE username='E2E_QUALITY'),now(),
-           '92000000-0000-4000-8000-000000000006'
-         ) ON CONFLICT (id) DO NOTHING`
-      );
-      await client.query(
-        `UPDATE public.ged_documents
-            SET current_version_id='92000000-0000-4000-8000-000000000007',updated_at=now()
-          WHERE id='92000000-0000-4000-8000-000000000005'`
-      );
-      await client.query(
-        `INSERT INTO public.ged_document_links (
-           id,document_id,entity_type,entity_id,link_role,created_by
-         ) VALUES (
-           '92000000-0000-4000-8000-000000000008','92000000-0000-4000-8000-000000000005',
-           'PIECE_TECHNIQUE_VERSION','23000000-0000-4000-8000-000000000001','PLAN',
-           (SELECT id FROM public.users WHERE username='KEENAN')
-         ) ON CONFLICT (document_id,entity_type,entity_id,link_role) DO NOTHING`
-      );
+      await seedPlan(client, {
+        prefix: "92000000", label: "SOL-20", parentType: "PIECE_TECHNIQUE_VERSION",
+        parentId: "23000000-0000-4000-8000-000000000001", role: "PLAN",
+      });
     }
     await client.query(
       `INSERT INTO public.machines (

@@ -1,3 +1,5 @@
+import { independentBlankEdges, plannedBlankPartners } from "../../production/repository/shared-blank.repository";
+import { readPhysicalPhaseQuantities } from "../../production/repository/physical-route.repository";
 import { frozenManualReworkSql } from "../../production/domain/manual-rework";
 import { executionSources } from "../../commande-client/repository/commande-client-execution.sql";
 import { assemblyEdgesSql } from "./assembly-schedule-inputs";
@@ -197,6 +199,8 @@ export function taskFromRow(row: Row, observations: DurationObservation[] = []):
     clientDependencyTargetPct:row.client_dependency_target_pct == null ? null : num(row.client_dependency_target_pct),
     phase:row.source==="OPERATION" && row.phase != null ? num(row.phase) : null,
     view:row.view as CentralTask["view"],internal:row.internal===true,internalPurpose:str(row.internal_purpose),quantity,good,scrap,rework,
+    ...(row.blank === true ? { quantityUnit:"BLANK" as const } : {}),
+    ...(row.order_quantity != null ? { orderQuantity:num(row.order_quantity) } : {}),
     released:num(row.released),resourceIds,eligibleResourceIds:resourceIds,
     ...(row.source==='PROGRAMMING'?{progressPercent:Math.round(good/Math.max(quantity,1)*100)}:{}),
     forecastResourceIds:row.forecast_resource_ids == null ? null : strings(row.forecast_resource_ids),
@@ -255,7 +259,17 @@ export async function readCentralResources(
           OR EXISTS(SELECT 1 FROM public.erp_settings s WHERE s.key='production.workstation_defaults'
             AND s.value_json->'programmer_user_ids' @> jsonb_build_array(u.id))
     )
-    SELECT r.*, m.code AS machine_code, to_jsonb(m)->>'type' AS machine_type, c.timezone,c.working_days,c.day_start::text,c.day_end::text,c.id IS NOT NULL AS calendar_configured, c.updated_at::text AS calendar_updated_at,
+    SELECT r.*, m.code AS machine_code,
+      CASE WHEN r.capacity_id LIKE 'machine:%' THEN COALESCE(physical.capacity_enabled,false)
+           ELSE r.capacity_enabled END AS physical_enabled,
+      CASE WHEN m.status::text IN ('OUT_OF_SERVICE','IN_MAINTENANCE') OR incident.machine_id IS NOT NULL
+        THEN jsonb_build_object(
+           'state',CASE WHEN m.status::text='OUT_OF_SERVICE' THEN 'OUT_OF_SERVICE'
+                        WHEN m.status::text='IN_MAINTENANCE' THEN 'MAINTENANCE'
+                        WHEN incident.activity_code='BREAKDOWN' THEN 'BREAKDOWN' ELSE 'INCIDENT' END,
+           'since',CASE WHEN m.status::text IN ('OUT_OF_SERVICE','IN_MAINTENANCE') THEN m.updated_at ELSE incident.start_ts END,
+           'operationId',incident.operation_id)
+        END AS workshop_issue, to_jsonb(m)->>'type' AS machine_type, c.timezone,c.working_days,c.day_start::text,c.day_end::text,c.id IS NOT NULL AS calendar_configured, c.updated_at::text AS calendar_updated_at,
       (SELECT s.value_json FROM public.erp_settings s WHERE s.key=$3) AS working_hours,
       (SELECT (s.value_json->>'expectedPeople')::int FROM public.erp_settings s WHERE s.key=$4) AS expected_people,
       COALESCE(rc.version,mc.version,0)::text||':'||c.updated_at::text AS version,
@@ -277,6 +291,18 @@ export async function readCentralResources(
        COALESCE((SELECT jsonb_agg(jsonb_build_object('start',start_date::text,'end',end_date::text))
         FROM public.programmation_calendar_closures cl WHERE cl.calendar_id=c.id),'[]') AS closures
     FROM resources r LEFT JOIN public.machines m ON m.id::text=split_part(r.capacity_id,':',2) AND r.capacity_id LIKE 'machine:%'
+    LEFT JOIN resources physical ON physical.id=r.capacity_id AND physical.kind='MACHINE'
+    LEFT JOIN (
+      SELECT DISTINCT ON (p.machine_id) p.machine_id, p.activity_code, p.start_ts, p.operation_id
+      FROM public.production_pointages p
+      WHERE p.status='RUNNING' AND p.machine_id IS NOT NULL AND (
+        p.activity_code='BREAKDOWN' OR EXISTS (
+          SELECT 1 FROM public.production_pointage_events e
+          WHERE e.pointage_id=p.previous_segment_id AND e.event_type='INCIDENT'
+        )
+      )
+      ORDER BY p.machine_id, (p.activity_code='BREAKDOWN') DESC, p.start_ts DESC, p.id
+    ) incident ON incident.machine_id=m.id
     LEFT JOIN public.planning_resource_calendars rc ON rc.resource_id=r.id
     LEFT JOIN public.planning_resource_calendars mc ON mc.resource_id=r.capacity_id AND r.capacity_id<>r.id
     LEFT JOIN public.programmation_calendars c ON c.id=COALESCE(rc.calendar_id,mc.calendar_id,
@@ -340,7 +366,8 @@ export async function readCentralResources(
       closures: [],
     }) : undefined;
     return {id:String(row.id),kind:row.kind as Resource["kind"],label:String(row.label),timezone:calendar.timezone,
-       capacityId:String(row.capacity_id),calendarConfigured:row.calendar_configured===true,capacityEnabled:row.capacity_enabled===true,availability:intervals(calendar),
+       capacityId:String(row.capacity_id),calendarConfigured:row.calendar_configured===true,capacityEnabled:(row.physical_enabled ?? row.capacity_enabled)===true,availability:intervals(calendar),
+       ...(row.workshop_issue ? { workshopIssue:row.workshop_issue as Resource['workshopIssue'] } : {}),
        ...(machineCode && staffing ? { staffing } : {}),
        ...(row.kind === "MACHINE" ? {
          machineGroup, dailyWorkingMinutes: calendar.shifts.length ? dailyMinutes : undefined, displayAvailability: display,
@@ -389,7 +416,7 @@ export async function readCentralDependencies(tx: CentralQuery): Promise<Depende
     transferQuantity:r.transfer_quantity == null ? null : num(r.transfer_quantity),
     releasedQuantity:num(r.released_quantity),lagMinutes:num(r.lag_minutes), ...(r.route_sequence === true ? { routeSequence: true } : {}),
     ...(r.component_supply === true ? { componentSupply: true } : {}) }));
-  const symmetric = await readSymmetricPlanningLinksTx(tx);
+  const symmetric = [...await readSymmetricPlanningLinksTx(tx), ...await independentBlankEdges(tx)];
   if (!symmetric.length) return dependencies;
   const indexByPair = new Map(dependencies.map((link,index)=>[`${link.predecessorId}/${link.successorId}`,index]));
   for (const {predecessor, successor, quantity, released} of symmetric) {
@@ -429,7 +456,17 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
   const more = rows.length > query.limit;
   const visible = more ? rows.slice(0,query.limit) : rows;
   const targets=await readReplenishmentPlanningTargets(tx,visible.flatMap(row=>row.of_id==null?[]:[num(row.of_id)]));
+  const quantities = await readPhysicalPhaseQuantities(tx,visible.flatMap(row =>
+    row.source === "OPERATION" && row.of_id != null ? [num(row.of_id)] : []));
   for(const row of visible) {
+    const phase = row.operation_id ? quantities.get(String(row.operation_id)) : undefined;
+    if (phase) {
+      if (phase.blank) row.blank = true;
+      if (phase.target !== num(row.quantity)) {
+        row.order_quantity = row.quantity;
+        row.quantity = phase.target;
+      }
+    }
     const target=targets.get(num(row.of_id));
     if(target)row.commercial_due=earliestReplenishmentTarget(str(row.commercial_due??row.due),target);
   }
@@ -457,7 +494,9 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
           task.resourceIds=[task.eligibleResourceIds[0]];
         }
       } else if (!task.eligibleResourceIds.length) {
-        const message=!qualification?.family ? "Famille machine à définir dans la gamme." : `Aucune machine active qualifiée pour la famille ${qualification.family}.`;
+        const message = qualification?.restricted
+          ? "Aucune machine autorisée par cette gamme n’est disponible. Vérifiez le parc ou la liste des machines dans le dossier technique."
+          : !qualification?.family ? "Famille machine à définir dans la gamme." : `Aucune machine active qualifiée pour la famille ${qualification.family}.`;
         task.resourceIssues=[{code:"MACHINE_QUALIFICATION_MISSING",message,actionPath:"/production/machines"}];task.blockers.push(message);
       }
       task.version = createHash("sha256").update(task.version+JSON.stringify([task.eligibleResourceIds,task.operationType])).digest("hex");
@@ -492,14 +531,22 @@ export async function readCentralSnapshot(query: Omit<CentralWindow,'include_cov
   }
   if (query.placement === "placed" || query.placement === "board") {
     const placed = tasks.filter(task => task.source === "OPERATION" && task.committed && task.ofId !== null);
-    const confirmations = await readScheduleConfirmationStates(tx, [...new Set(placed.map(task => task.ofId!))]);
+    const placedIds = [...new Set(placed.map(task => task.ofId!))];
+    const partners = await plannedBlankPartners(tx, placedIds);
+    const confirmationIds = [...new Set([...placedIds, ...[...partners.values()].map(peer=>peer.id)])];
+    const confirmations = await readScheduleConfirmationStates(tx, confirmationIds);
     const pending = new Set((await tx.query<{ id:number }>(`
       SELECT DISTINCT src.producer_id::int AS id FROM (${executionSources}) src
       JOIN public.commande_client c ON c.id=src.order_id
       JOIN public.commande_client_workflow_checkpoint cp ON cp.commande_id=c.id AND cp.checkpoint_code='planning_validation'
       WHERE src.producer_id=ANY($1::bigint[]) AND c.planning_validated_at IS NULL AND cp.status='active'
-    `, [ofIds])).rows.map(row=>row.id));
-    for (const task of placed) task.requiresPlanningConfirmation = pending.has(task.ofId!) || (confirmations.get(task.ofId!)?.required ?? false);
+    `, [confirmationIds])).rows.map(row=>row.id));
+    const needsConfirmation = (id: number) => pending.has(id) || (confirmations.get(id)?.required ?? false);
+    for (const task of placed) {
+      task.requiresPlanningConfirmation = needsConfirmation(task.ofId!);
+      const peer = partners.get(task.ofId!);
+      if (peer && needsConfirmation(peer.id)) task.sharedBlankConfirmation = peer;
+    }
   }
   attachCuttingSurplus(tasks, await readCuttingSurplusProofs(tx, ofIds));
   const projection: SnapshotCoverage | undefined = includeCoverage && query.include_coverage !== false

@@ -40,7 +40,8 @@ describe("stock lot · current quantities and historical decision", () => {
     expect(sql).toContain("WITH lot_page AS MATERIALIZED");
     expect(sql).toContain("LIMIT $2");
     expect(sql.indexOf("OFFSET $3")).toBeLessThan(sql.indexOf(RETURN_AWARE_STOCK_SQL));
-    expect(sql.match(/ORDER BY l\.received_at ASC, l\.id/g)).toHaveLength(2);
+    expect(sql.match(/ORDER BY COALESCE\(l\.received_at, \(SELECT MIN\(rf\.reception_date\)/g)).toHaveLength(2);
+    expect(sql.match(/\)\) ASC, l\.id/g)).toHaveLength(2);
     checkSummary(sql);
   });
 

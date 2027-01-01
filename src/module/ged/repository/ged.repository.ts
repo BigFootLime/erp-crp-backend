@@ -1131,7 +1131,14 @@ export async function repoListDocuments(filters: GedListFilters): Promise<GedLis
       : `l.entity_type = ${push(filters.entity_type)}`);
   }
   if (filters.entity_id) linkWhere.push(`l.entity_id = ${push(filters.entity_id)}`);
-  if (filters.link_role) linkWhere.push(`l.link_role = ${push(filters.link_role)}`);
+  const revisionPlans = filters.entity_type === "PIECE_TECHNIQUE_VERSION" && filters.entity_id
+    && filters.class_key === "PLAN_CLIENT" && filters.link_role === "PLAN_CLIENT";
+  if (revisionPlans) {
+    // Match canonical-piece-plans.sql.ts, scoped to this revision and class.
+    linkWhere.push("l.link_role IN ('PLAN_CLIENT', 'PLAN', 'TECHNICAL_DRAWING')");
+  } else if (filters.link_role) {
+    linkWhere.push(`l.link_role = ${push(filters.link_role)}`);
+  }
   if (linkWhere.length) {
     where.push(
       `EXISTS (SELECT 1 FROM public.ged_document_links l

@@ -1,3 +1,6 @@
+import { readOfDocumentTechnical } from "./of-document-technical.repository";
+import type { OfRevisionRow } from "./of-versioning.repository";
+import { readPhysicalPhaseQuantities } from "./physical-route.repository";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -5,6 +8,9 @@ import pool from "../../../config/database";
 import { repoFindEntity } from "../../identification/identification.repository";
 import { postBarHold } from "../../stock/repository/bar-hold.repository";
 import { repoReleaseStockReservation } from "../../stock/repository/stock-reservation.repository";
+import { repoCreateMovement, repoGetMovement, repoPostMovement } from "../../stock/repository/stock-movement-core.repository";
+import { repoPreviewMovement, repoCompensateMovement } from "../../stock/repository/stock-movement-corrections.repository";
+import { compensateMovementSchema } from "../../stock/validators/stock.validators";
 import { proposedBarInventory, readMaterialBarInventoryTx } from "../../stock/repository/material-bar-inventory.repository";
 import { postBarIsolation } from "../../stock/repository/bar-isolation.repository";
 import { readBarIsolation } from "../../stock/repository/bar-isolation-read.repository";
@@ -66,6 +72,47 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
   afterAll(async () => {
     await owner?.end();
     await pool.end();
+  });
+
+  it.each([true, false])("corrige une sortie de 1 250,5 mm une seule fois (réception directe %s)", async directReceipt => {
+    const fixture = await createCuttingFixture(owner, { directReceipt });
+    const f = await fixture.receiveBar(600, 4, false, 32);
+    const line = { article_id: f.raw, lot_id: f.lot, qty: 1250.5, unite: "mm",
+      src_magasin_id: f.place.magasin, src_emplacement_id: f.place.emplacement };
+    const request = { movement_type: "OUT" as const, lines: [line], idempotency_key: randomUUID() };
+    expect(await repoPreviewMovement(request)).toMatchObject({
+      can_post: false, can_draft_with_bars: true, blockers: [{ code: "MATERIAL_BAR_MOVEMENT_REQUIRED" }],
+    });
+    const id = (await repoCreateMovement(request, fixture.audit)).movement.id;
+    const selection = (await repoGetMovement(id, pool, true))!.bar_selection!;
+    expect(selection).toMatchObject({ kind: "ISSUE", quantity_mm: 1250.5 });
+    const read = () => readMaterialBarInventoryTx(pool, selection.batch_id);
+    const inventory = await read();
+    const [bar] = inventory.bars;
+    const post = { material_bars: { kind: "ISSUE" as const, expectedVersion: inventory.version,
+      bars: [{ barId: bar.id, quantityMm: 1250.5, expectedVersion: bar.version }] } };
+    await expect(repoPostMovement(id, {}, fixture.audit, randomUUID())).rejects.toMatchObject({ code: "MATERIAL_BAR_MOVEMENT_REQUIRED" });
+    expect((await read()).version).toBe(inventory.version);
+    const key = randomUUID();
+    const result = await repoPostMovement(id, post, fixture.audit, key);
+    await repoPostMovement(id, post, fixture.audit, key);
+    expect((await read()).bars).toMatchObject([{ id: bar.id, lengthMm: 4749.5 }]);
+    const correction = compensateMovementSchema.parse({ body: {
+      reason: "Retour de la matière intacte", expected_posted_at: result!.movement.posted_at,
+    } }).body;
+    const restoreKey = randomUUID();
+    const reverse = (await repoCompensateMovement(id, correction, fixture.audit, restoreKey))!;
+    expect((await repoCompensateMovement(id, correction, fixture.audit, restoreKey))?.movement.id).toBe(reverse.movement.id);
+    expect(reverse.movement.reversal_of_id).toBe(id);
+    expect((await repoGetMovement(reverse.movement.id, pool, true))?.bar_selection).toBeUndefined();
+    const inverseKey = randomUUID();
+    await repoPostMovement(reverse.movement.id, {}, fixture.audit, inverseKey);
+    await repoPostMovement(reverse.movement.id, {}, fixture.audit, inverseKey);
+    expect((await read()).bars).toMatchObject([{ id: bar.id, lengthMm: 6000 }]);
+    expect(await repoPreviewMovement({ ...request, lines: [{ ...line, qty: 6000 }] }))
+      .toMatchObject({ can_draft_with_bars: true });
+    const consumption = await owner.query("SELECT qty_consumed::float8 AS qty FROM public.quality_control WHERE lot_id=$1", [f.lot]);
+    expect(consumption.rows).toEqual(directReceipt ? [] : [{ qty: 0 }]);
   });
 
   it("réceptionne deux barres sans contrôle, en écarte une, déplace sa protection puis la libère seule", async () => {
@@ -288,6 +335,15 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
     const need = (await readMaterialTx(pool, f.ofId)).needs[0];
     expect(need.consumed).toBe(stockLength);
     expect(need.shortfallAccepted).toBe(good === 42);
+    const revision = (await pool.query<OfRevisionRow>(
+      "SELECT * FROM public.of_revisions WHERE of_id=$1 AND statut='ACTIVE'", [f.ofId])).rows[0];
+    const { evidence } = await readOfDocumentTechnical(pool, f.ofId, revision);
+    expect(evidence.debits).toMatchObject([{ actual: stockLength, cut: quantity, discarded: discardedQuantity }]);
+    const chain = await svcGetTraceabilityChain({ actorId: actor, role: audit.user_role, moduleGranted: true,
+      seed: {type:"material_bar", id:bar.id}, maxDepth: 2 });
+    expect(chain.edges.filter(edge => edge.relation === "BAR_CUT_FOR")).toMatchObject([{
+      qty: stockLength, unit:"mm", meta: { cut_mm: quantity, discarded_mm: discardedQuantity },
+    }]);
     expect(need.missing).toBe(good === 42 ? 0 : (43-good)*length);
     const ready = await readOperationReadinessTx(pool,f.ofId);
     const cut = ready.operations.find(o=>o.id===f.operation)!;
@@ -600,6 +656,9 @@ describe.skipIf(!enabled)("Découpe multi-pièces et transfert vers le tournage"
       const ready=await readOperationReadinessTx(pool,f.ofId);
       const cutting=ready.operations.find(o=>o.id===f.operation)!;
       expect(cutting).toMatchObject({targetQuantity:blanks,availableQuantity:blanks,canStart:true,blockers:[]});
+      const planned=await readPhysicalPhaseQuantities(pool,[f.ofId, f.ofId]);
+      expect(planned.get(f.operation)).toEqual({target:blanks,blank:true});
+      expect(planned.get(f.turning)).toEqual({target:finished,blank:false});
       expect(ready.operations.find(o=>o.id===f.turning)?.availableQuantity).toBe(0);
       const started=await repoStartExecution({body:{of_id:f.ofId,operation_id:f.operation,activity_code:"PRODUCTION"},
         operatorUserId:actor,idempotencyKey:randomUUID(),audit,source:"ADAPTER"});

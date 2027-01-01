@@ -77,6 +77,10 @@ export const paginationSchema = z.object({
 });
 
 export const idParamSchema = z.object({ params: z.object({ id: uuid }) });
+export const executionInstrumentsSchema = z.object({
+  params: idParamSchema.shape.params,
+  query: z.object({ characteristic_key: shortText(40) }).strict(),
+});
 
 /* -------------------------------------------------------------------------- */
 /* Plans de contrôle                                                          */

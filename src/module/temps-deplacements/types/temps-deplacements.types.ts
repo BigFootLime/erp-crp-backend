@@ -1,3 +1,16 @@
+import type { DayEvidence } from "../domain/day-correction";
+import type { DayBenefits } from "../domain/workday-benefits";
+
+export type HrAdjustmentStatus = "REQUESTED" | "APPROVED" | "REJECTED";
+export type HrValidationStatus = "DRAFT" | "TO_REVIEW" | "VALIDATED" | "EXPORTED";
+export type DayReview = {
+  day_id: string;
+  week_locked?: boolean;
+  validation_status: HrValidationStatus;
+  latest?: { id: string; status: HrAdjustmentStatus; reason: string; reply?: string; daily: DayEvidence };
+  approved?: { id: string; daily: DayEvidence };
+  recorded?: DayBenefits;
+};
 // Module « Temps & Déplacements » — T2 backend pointage. Types du domaine.
 // hr_time_events est append-only : jamais d'UPDATE/DELETE (corrections via hr_time_adjustments, T4).
 
@@ -28,6 +41,7 @@ export interface HrTimeEvent {
   device_id: string | null;
   event_type: HrEventType;
   event_time: string;
+  pressed_at?: string;
   source: HrEventSource;
   created_at: string;
 }
@@ -47,7 +61,12 @@ export interface HrTimeAnomaly {
 // Relevé journalier calculé à partir des événements bruts (jamais persisté comme source de vérité :
 // les événements le sont ; ceci est un agrégat recalculable — hr_work_sessions / hr_timesheet_days).
 export interface HrDailyTimesheet {
+  clock_change?: import("../domain/day-clock").ClockChange;
   employee_id: string;
+  punches?: Array<Pick<HrTimeEvent, "id" | "event_type" | "event_time" | "pressed_at" | "source">>;
+  review?: DayReview;
+  benefits?: DayBenefits;
+  period_closed?: boolean;
   date: string;
   first_in: string | null;
   last_out: string | null;

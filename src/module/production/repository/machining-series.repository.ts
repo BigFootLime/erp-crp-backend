@@ -1,3 +1,4 @@
+import { ACTIVE_SERIES_PAIRS } from "./machining-series.sql"
 import type { PoolClient } from "pg"
 import { HttpError } from "../../../utils/httpError"
 import type { CommonMachiningOperation } from "../domain/machining-group"
@@ -50,10 +51,12 @@ export async function readSeriesPhases(tx:Db, ofIds:number[]):Promise<SeriesPhas
       g.base_of_id::int AS "baseOfId",g.additional_of_id::int AS "additionalOfId",
       g.evidence->>'base_number' AS "baseNumber",g.evidence->>'additional_number' AS "additionalNumber",
       (g.evidence->>'base_quantity')::float8 AS "baseQuantity",(g.evidence->>'additional_quantity')::float8 AS "additionalQuantity",
-      (pair->>'phase')::int AS phase
-    FROM public.production_machining_groups g
-    CROSS JOIN LATERAL jsonb_array_elements(g.evidence->'operations') pair
-    WHERE g.unlinked_at IS NULL AND g.evidence->>'mode'='SERIES'
+      (pair->>'phase')::int AS phase,
+      CASE WHEN g.evidence->>'mode'='SHARED_CYCLE' THEN jsonb_build_object(
+        'blanks',(g.evidence #>> '{shared_blank,blanks}')::int,
+        'base_per_blank',(g.evidence #>> '{shared_blank,base_per_blank}')::int,
+        'additional_per_blank',(g.evidence #>> '{shared_blank,additional_per_blank}')::int) END AS "sharedBlank"
+    ${ACTIVE_SERIES_PAIRS}
       AND g.id IN (SELECT m.group_id FROM public.production_machining_group_members m WHERE m.active AND m.of_id=ANY($1::bigint[]))
     ORDER BY g.id,(pair->>'phase')::int`,[ofIds])).rows
 }
@@ -68,9 +71,7 @@ export async function activeSeriesLinks(tx:Db):Promise<Array<{leader:string;foll
   if (!available.rows[0]?.available) return []
   return (await tx.query<{leader:string;follower:string}>(`
     SELECT 'op:'||(pair->>'base_operation_id') AS leader,'op:'||(pair->>'additional_operation_id') AS follower
-    FROM public.production_machining_groups g
-    CROSS JOIN LATERAL jsonb_array_elements(g.evidence->'operations') pair
-    WHERE g.unlinked_at IS NULL AND g.evidence->>'mode'='SERIES'`)).rows
+    ${ACTIVE_SERIES_PAIRS}`)).rows
 }
 
 export async function guardIndividualPlanning(tx:Db, ...ids:Array<string|null|undefined>) {

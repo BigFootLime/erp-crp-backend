@@ -1,3 +1,5 @@
+import { blankOrigin, readSharedFeed, readSharedLink } from "./shared-blank.repository";
+import type { BlankOrigin } from "../domain/shared-blank";
 import { compatibleSubcontractVersionsSql } from "../../subcontract/subcontract-version.sql";
 import { readReworkSheet, reworkRoute, verifyRework, type ReworkTicket } from "./index-rework-route";
 import { readIndexStock, readIndexDestinations } from "./index-stock.repository";
@@ -124,6 +126,7 @@ export const TECHNICAL_PURCHASE_SNAPSHOT_SQL = `
 type TechnicalSources = {
   supplier_manufacturing_exclusions?: {purchases:string[];operations:string[]};
   symmetric_finishing?: { common_of_id:number; common_number:string };
+  shared_blank_from?: BlankOrigin;
   improvement_returns?: number;
   version: {
     id: string;
@@ -404,6 +407,10 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
   );
   const improvementReturns = await readImprovementReturns(tx, id);
   const frozenSources = of.technical_snapshot?.preparation_evidence;
+  const sourceLink = !frozenSources || frozenSources.shared_blank_from ? await readSharedLink(tx,id) : null;
+  const sharedLink = sourceLink?.additional_of_id === id ? sourceLink : null;
+  const sourceProof = frozenSources?.shared_blank_from ?? (sharedLink ? blankOrigin(sharedLink) : null);
+  const feed = sharedLink && sourceProof?.group_id === sharedLink.group_id ? await readSharedFeed(tx,sharedLink) : null;
   const member = !frozenSources || frozenSources.symmetric_finishing ? await readSymmetricOfMemberTx(tx, id) : null;
   const finishing = member && member.member_role !== "COMMON" ? {
     common_of_id:member.common_of_id, common_number:member.common_number,
@@ -418,7 +425,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
       })}
     : frozenSources ?? projectSupplierManufacturingPreparation(rows[0].sources);
   const evidence = ticket && !frozenSources ? reworkRoute(initialEvidence,ticket) : initialEvidence;
-  const {symmetric_finishing: _frozenFinishing, ...sharedSources} = evidence;
+  const {symmetric_finishing: _frozenFinishing, shared_blank_from: _blank, ...sharedSources} = evidence;
   const sharedHash = sourceHash({
     rules: rulesVersion,
     sources: sharedSources,
@@ -427,6 +434,10 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
   });
   // Keep the historical signature input unchanged. The normalized shape is for reading only.
   const sources = frozenSources ? frozenPreparationCollections(evidence, of.technical_snapshot) : evidence;
+  // Compare the same OF-specific evidence on both sides of publication.
+  // The shared PT hash above intentionally remains independent of the OF pair.
+  const dossierSources = sourceProof ? {...sources,shared_blank_from:sourceProof}
+    : finishing ? {...sources,symmetric_finishing:finishing} : sources;
   const candidates = await loadStockCandidates(tx, of);
   const stockHashForQuantity = (quantity: number) => sourceHash({
     version: of.version_id,
@@ -473,7 +484,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     const saved = of.technical_preparation?.self_inspection_publication;
     const link = of.technical_snapshot_sha256 && saved?.id === of.technical_preparation?.self_inspection_sheet_id
       ? saved
-      : linkPublishedInspection(beforePublication, { of, sources, decisions, rules_version: rulesVersion }, sheetHash);
+      : linkPublishedInspection(beforePublication, { of, sources: dossierSources, decisions, rules_version: rulesVersion }, sheetHash);
     if (link && link.published_hash === sheetHash) {
       const match = await tx.query<{ id: string; state: string; error_code: string | null }>(
         `SELECT id::text,state,error_code FROM public.of_self_inspection_sheets
@@ -506,6 +517,8 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     ),
     manufacturing_mode: sources.version?.manufacturing_mode ?? "SIMPLE",
     symmetric_finishing: finishing && {...finishing, route_current:member?.common_route_current === true},
+    shared_blank: sourceProof ? { source:sourceProof.base_number, pieces_per_blank:sourceProof.shared_blank.additional_per_blank,
+      valid:feed?.source_current === true && !ticket && !finishing } : undefined,
     decisions,
     purchases: sources.purchases,
     operations: routingOperations,
@@ -682,7 +695,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
   items.push({key:'resources',label:'Ressources de fabrication',scope:'OF',required:!of.technical_snapshot_sha256,
     status:resourceIssues.length?'MISSING':'READY',detail:resourceIssues.length?resourceIssues.map(operation=>`${operation.label} : ${operation.issue}`).join(' · '):'Postes habituels et familles de machines disponibles. Le choix des créneaux reste à faire dans le planning.'});
   return {
-    precut_candidate: of.statut === "BROUILLON" && !of.technical_snapshot_sha256 && !finishing && !f.index_rework
+    precut_candidate: of.statut === "BROUILLON" && !of.technical_snapshot_sha256 && !finishing && !sourceProof && !f.index_rework
       ? precutPreparationCandidate(routingOperations) : null,
     resource_preparation:resourcePreparation,
     gamme_id: sources.gamme?.id ?? null,
@@ -717,7 +730,7 @@ export async function evaluateOfPreparation(tx: Db, id: number, beforePublicatio
     imported_inspection: importedSheet,
     inspection_conflict: inspectionConflict,
     improvement_returns: improvementReturns,
-    sources: finishing ? {...sources, symmetric_finishing:finishing} : sources,
+    sources: dossierSources,
     programming_task: programmingTask,
     programming_assignment_allowed: Boolean(of.technical_snapshot_sha256 && !programmingDecisionDefined(decisions.programming)
       && ['BROUILLON','PLANIFIE','EN_COURS','EN_PAUSE'].includes(of.statut)),

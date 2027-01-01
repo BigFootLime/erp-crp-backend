@@ -248,6 +248,23 @@ describe("authoritative PDF archive foundation (#612)", () => {
     expect(staleClaimQueries[0]).toContain("FOR UPDATE");
   });
 
+  it("distingue la version figée du bon et l'édition PDF, uniquement à la demande", () => {
+    const record = {
+      ...archiveItem({
+        entityType: "commande-fournisseur", documentKind: "SUPPLIER_PURCHASE_ORDER",
+        documentVersion: 2, sourceSnapshot: { frozen_document: { id: "gel-bon", version: 1 } },
+        pdfSha256: "b".repeat(64), pdfSizeBytes: 1234, archivedAt: "2026-08-23T10:01:00.000Z",
+      }).archive,
+      state: "ARCHIVED" as const,
+    };
+    expect(officialDocumentGenerationEnvelope([record], "/test").latest_document).not.toHaveProperty("supplier_order_version");
+    const result = officialDocumentGenerationEnvelope([record], "/test", true);
+    expect(result.latest_document).toMatchObject({ version: 2, supplier_order_version: 1 });
+    expect(JSON.stringify(result)).not.toContain("gel-bon");
+    const legacy = { ...record, sourceSnapshot: {} };
+    expect(officialDocumentGenerationEnvelope([legacy], "/test", true).latest_document).not.toHaveProperty("supplier_order_version");
+  });
+
   it("exposes a browser-safe envelope while a newer attempt is still pending", () => {
     const issued = archiveItem({
       pdfSha256: "b".repeat(64), pdfSizeBytes: 1234, gedDocumentId: "33333333-3333-4333-8333-333333333333",

@@ -590,6 +590,30 @@ describe("/api/v1/commandes", () => {
     expect(pieceCreateCalls[0]?.[1]?.[9]).toBe(0);
   });
 
+  it("PATCH refuse la commande annulée depuis l’ouverture du formulaire et ne change aucune ligne", async () => {
+    mocks.clientQuery
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ numero: "CC-123", client_id: "001", order_type: "FERME", ar_sent_at: null }] })
+      .mockResolvedValueOnce({ rows: [{ cancelled: true }] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    const res = await request(app)
+      .patch("/api/v1/commandes/123")
+      .field("data", JSON.stringify({
+        numero: "CC-123", client_id: "001", code_client: "PO-TEST-004", date_commande: "2026-02-01",
+        lignes: [{
+          id: 501, article_id: "11111111-1111-1111-1111-111111111111", designation: "Rond",
+          quantite: 2, prix_unitaire_ht: 100, delai_client: "2026-02-15",
+        }],
+      }));
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: "COMMANDE_CANCELLED" });
+    expect(mocks.clientQuery.mock.calls.map(([sql]) => String(sql).trim())).toEqual([
+      "BEGIN", expect.stringContaining("FOR UPDATE"), expect.stringContaining("commercial_order_cancellations"), "ROLLBACK",
+    ]);
+  });
+
   it("PATCH /api/v1/commandes/:id updates existing lignes without replacing their ids", async () => {
     const ARTICLE_ID = "11111111-1111-1111-1111-111111111111";
     const PIECE_ID = "22222222-2222-2222-2222-222222222222";
@@ -611,6 +635,7 @@ describe("/api/v1/commandes", () => {
           },
         ],
       }) // SELECT existing commande_client
+      .mockResolvedValueOnce({ rows: [{ cancelled: false }] }) // cancellation check under lock
       .mockResolvedValueOnce({ rows: [] }) // no converted forecast quantity
       .mockResolvedValueOnce({ rows: [] }) // no firm contract call
       .mockResolvedValueOnce({ rows: [] }) // no historical contract association
@@ -696,6 +721,7 @@ describe("/api/v1/commandes", () => {
           creation_flow_version: 1,
         }],
       })
+      .mockResolvedValueOnce({ rows: [{ cancelled: false }] }) // cancellation check under lock
       .mockResolvedValueOnce({ rows: [] }) // no converted forecast quantity
       .mockResolvedValueOnce({ rows: [] }) // no firm contract call
       .mockResolvedValueOnce({ rows: [] }) // no historical contract association

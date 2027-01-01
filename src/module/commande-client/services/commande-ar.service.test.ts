@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   readArchived: vi.fn(),
   findArchive: vi.fn(),
   findRevisionReplay: vi.fn(),
+  listArDrafts: vi.fn(),
   resolveOfficialArchive: vi.fn(),
   generationEnvelope: vi.fn(),
   readGeneralTerms: vi.fn().mockResolvedValue(null),
@@ -60,6 +61,7 @@ vi.mock("../repository/commande-ar.repository", () => ({
   repoCreateCommandeArDraft: mocks.createDraft,
   repoFinalizeCommandeArSend: mocks.finalizeSend,
   repoFindCommandeArOfficialArchiveId: mocks.findArchive,
+  repoListCommandeArDrafts: mocks.listArDrafts,
   repoFindCommandeArRevisionReplay: mocks.findRevisionReplay,
   repoResolveCommandeArOfficialArchive: mocks.resolveOfficialArchive,
   repoGetCommandeArDraft: vi.fn(),
@@ -67,7 +69,8 @@ vi.mock("../repository/commande-ar.repository", () => ({
   repoMarkCommandeArFailed: mocks.markFailed,
 }));
 
-import { buildCommandeArPdfBuffer, renderCommandeArOfficialPdf, svcCreateCommandeArOfficial, svcGenerateCommandeAr, svcSendCommandeAr, svcSendCommandeArOfficial } from "./commande-ar.service";
+import { buildCommandeArPdfBuffer, renderCommandeArOfficialPdf, svcCreateCommandeArOfficial, svcGenerateCommandeAr, svcListCommandeArVersions, svcSendCommandeAr, svcSendCommandeArOfficial } from "./commande-ar.service";
+import { buildCommandeArContentSnapshot } from "../domain/commande-ar-fingerprint";
 import { sendAcknowledgementSchema, sendCommandeArSchema } from "../validators/commande-ar.validators";
 import type { AuthoritativePdfArchiveRecord } from "../../../shared/authoritative-documents/authoritative-document.types";
 
@@ -129,6 +132,35 @@ const GENERATED_DRAFT = {
   send_payload_fingerprint: null,
   preview_path: "/commandes/123/documents/22222222-2222-4222-8222-222222222222/file",
 };
+
+describe("Reprise des accusés de réception", () => {
+  it.each(["GENERATED", "FAILED", "SENT", "SENDING", "OBSOLETE"])("ne joint que les archives des AR actuels à expédier (%s)", async status => {
+    const data = {
+      header: { numero: "CMD-123", customer_reference: "PO-123", statut: "EN_PRODUCTION", total_ht: 120, total_ttc: 144 },
+      lines: [{ designation: "Bague", quantite: 1, delai_client: "2027-01-18" }], contacts: [], general_terms: null,
+    };
+    const token = "d".repeat(64);
+    const snapshot = buildCommandeArContentSnapshot(data as unknown as Parameters<typeof buildCommandeArContentSnapshot>[0]);
+    mocks.listArDrafts.mockResolvedValueOnce([{
+      ...GENERATED_DRAFT, status: status === "OBSOLETE" ? "GENERATED" : status,
+      content_snapshot: {
+        ...snapshot, ar_promise_revision: { kind: "DELIVERY_PROMISE_REVISION", previous_ar_id: "first", token,
+          roots: [{ id: "p", version: "2", revision_event_id: "event" }] },
+      },
+    }]);
+    mocks.loadGeneration.mockResolvedValueOnce(status === "OBSOLETE" ? { ...data, lines: [{ ...data.lines[0], delai_client: "2027-01-19" }] } : data);
+    mocks.suggestions.mockReturnValue([]);
+    mocks.findArchive.mockClear().mockResolvedValue("archived-id");
+    const result = await svcListCommandeArVersions({ commande_id: 123, user_id: 7, user_role: "secretariat" });
+    if (status === "GENERATED" || status === "FAILED") {
+      expect(mocks.findArchive).toHaveBeenCalledWith(123, GENERATED_DRAFT.ar_id, true);
+      expect(result.current?.revision_archive).toEqual({ archive_id: "archived-id", revision_token: token });
+    } else {
+      expect(result.current?.revision_archive).toBeUndefined();
+      expect(mocks.findArchive).not.toHaveBeenCalled();
+    }
+  });
+});
 
 describe("new AR customer notes and immutable archived snapshots", () => {
   const raw = "Note publique.\n\n[Commande operations]\nPriorite: CRITIQUE\nContraintes client: Certificat matière obligatoire.\nLivraison au quai 2.\n[/Commande operations]";

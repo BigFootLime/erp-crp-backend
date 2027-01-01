@@ -66,6 +66,12 @@ describe("GED : rattachement contrôlé", () => {
     expect((await reuseRevisionDocument(actor, "doc", body)).created).toBe(false);
     expect(mocks.audit).toHaveBeenCalledTimes(1);
   });
+  it.each(["PLAN_CLIENT", "PLAN", "TECHNICAL_DRAWING"])("respecte le lien de plan existant %s sans doublon", async link_role => {
+    mocks.lock.mockResolvedValue({ ...state(), links: [link(source), { ...link(target), link_role }] });
+    expect((await reuseRevisionDocument(actor, "doc", body)).created).toBe(false);
+    expect(mocks.add).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
   it.each(["scan", "obsolete", "archive", "class", "version", "mixed"])("refuse une source %s et n’ajoute aucun lien", async problem => {
     const value = state();
     if (problem === "scan") value.version.scan_status = "infected";
