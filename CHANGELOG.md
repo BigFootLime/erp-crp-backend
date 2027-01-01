@@ -1,6 +1,6 @@
 # Changelog
 
-## En préparation · Flux atelier, livraison et temps
+## 3.0.15 · 1 janvier 2027
 
 - Le suivi de pièce du planning relie la ligne de commande aux OF et aux opérations actives, à la couverture matière et aux sorties. Les droits de consultation limitent les informations renvoyées. Les simulations de panne et de sous-traitance conservent les engagements jusqu’à validation.
 - La charge de découpe suit les bruts nécessaires. Le partage d’un brut entre deux OF impose des rendements entiers, des opérations compatibles et un cycle unique. La capacité du poste suit les transferts. Les rebuts et les lots finis restent propres à chaque OF.
