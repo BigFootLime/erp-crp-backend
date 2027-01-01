@@ -185,14 +185,14 @@ export async function svcRenderPackCofcPdf(args: {
       const nameHeight = ctx.doc.font(documentFont(ctx.doc, true)).fontSize(11).heightOfString(signatory ?? "", { width: half })
       const signerHeight = Math.max(40, nameHeight + 24)
       const keepVisa = 48 + signerHeight
-      ctx.section(shipped ? "Pièces et lots expédiés" : "Pièces et lots à expédier", { cohesion: 104 })
+      ctx.section(shipped ? "Pièces et lots expédiés" : "Pièces et lots avant expédition", { cohesion: 104 })
       ctx.linesTable({
         columns: [
           { key: "designation", label: "Désignation", flex: 4.3 },
           { key: "code_piece", label: "Code pièce", flex: 1.8 },
           { key: "quantite", label: "Quantité", flex: 1.35, align: "right" },
           { key: "unite", label: "Unité", flex: 1, align: "right" },
-          { key: "lots", label: shipped ? "Lots expédiés" : "Lots à expédier", flex: 2.55 },
+          { key: "lots", label: shipped ? "Lots expédiés" : "Lots du BL", flex: 2.55 },
         ],
         rows,
         emptyLabel: "Aucune pièce sur ce certificat.",

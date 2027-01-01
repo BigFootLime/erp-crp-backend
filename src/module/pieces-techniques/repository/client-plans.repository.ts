@@ -145,7 +145,7 @@ export async function checkPlanReview(tx:PoolClient,v:PieceTechniqueVersionRow) 
     JOIN public.ged_documents d ON d.id=l.document_id AND d.archived_at IS NULL AND d.class_key='PLAN_CLIENT'
     JOIN public.ged_document_versions g ON g.id=d.current_version_id AND g.status='APPLICABLE'
     JOIN public.ged_upload_sessions u ON u.id=g.upload_session_id AND u.scan_status='clean' AND u.quarantine_status='released'
-    WHERE l.entity_type='PIECE_TECHNIQUE_VERSION' AND l.entity_id=$1 AND l.link_role='PLAN_CLIENT'`,[v.id])
+    WHERE l.entity_type='PIECE_TECHNIQUE_VERSION' AND l.entity_id=$1 AND l.link_role IN ('PLAN_CLIENT','PLAN','TECHNICAL_DRAWING')`,[v.id])
   if(!clean.rowCount) conflict("Importez et validez le plan client de cette version avant publication.")
   const state=await planBalance(tx,v.piece_technique_id,v.id)
   if (state.definition.source_status === "BROUILLON") {

@@ -1,10 +1,16 @@
+import { dayBenefits } from "../domain/workday-benefits";
+import { repoDefaults } from "../repository/workday-benefits.repository";
+import { repoFindActivePeriodClosure } from "../repository/temps-deplacements-operations.repository";
 import crypto from "node:crypto";
 import { HttpError } from "../../../utils/httpError";
 import * as repo from "../repository/temps-deplacements.repository";
 import type { AuditContext } from "../repository/temps-deplacements.repository";
-import { repoGetEffectiveRuleSet, repoUpsertTimesheetWeek } from "../repository/temps-deplacements-rules.repository";
-import { effectiveDailyWorked, weeklyAggregate } from "./temps-deplacements-rules";
+import { repoGetEffectiveRuleSet, repoReadClosedWeek, repoUpsertTimesheetWeek } from "../repository/temps-deplacements-rules.repository";
+import { effectiveDailyWorked, targetForPeriod, weeklyAggregate } from "./temps-deplacements-rules";
 import { assertPeriodOpen } from "../domain/temps-deplacements-policy";
+import { repoDayReview } from "../repository/temps-deplacements-corrections.repository";
+import { closedRanges, rangeTotals, snapshotMatches } from "../domain/day-correction";
+import { parisClockChange } from "../domain/day-clock";
 import { repoSumApprovedAbsenceMinutes } from "../repository/temps-deplacements-operations.repository";
 import type {
   CreateTimeEventInput,
@@ -19,6 +25,7 @@ import type {
 
 type CreateTimeEventRequestInput = Omit<CreateTimeEventInput, "event_type"> & {
   event_type: HrEventType | "AUTO";
+  observed?: { date: string; last_event_id: string | null };
 };
 
 // Seuils d'anomalie = défauts MVP (déplaçables dans hr_time_rule_sets en T5).
@@ -71,6 +78,30 @@ export function resolveAutomaticEventType(last: HrTimeEvent | null, eventTime: s
   return last.event_type === "IN" ? "OUT" : "IN";
 }
 
+const punchTypes: ReadonlySet<HrEventType> = new Set(["IN", "BREAK_START", "BREAK_END", "OUT"]);
+
+export function checkWebPunch(
+  observed: NonNullable<CreateTimeEventRequestInput["observed"]>, date: string,
+  action: CreateTimeEventRequestInput["event_type"], events: HrTimeEvent[],
+): HrTimeEvent | null {
+  const relevant = events.filter(event => punchTypes.has(event.event_type));
+  const last = relevant[relevant.length - 1];
+  if (date !== observed.date) {
+    throw new HttpError(409, "HR_DAY_CHANGED", "La journée a changé. Actualisez le pointage.");
+  }
+  if ((last?.id ?? null) !== observed.last_event_id) {
+    // Réponse perdue ou double appui sur deux écrans. Ne rejouer que le geste qui suit exactement la vue lue.
+    const previous = relevant[relevant.length - 2];
+    if (last?.event_type === action && (previous?.id ?? null) === observed.last_event_id) return last;
+    throw new HttpError(409, "HR_CLOCK_CHANGED", "Un autre pointage a été enregistré. Vérifiez le dernier passage.");
+  }
+  const allowed = !last || last.event_type === "OUT" ? action === "IN"
+    : last.event_type === "BREAK_START" ? action === "BREAK_END"
+    : action === "OUT" || action === "BREAK_START";
+  if (!allowed) throw new HttpError(409, "HR_CLOCK_STATE", "Cette action ne correspond plus au dernier passage. Actualisez le pointage.");
+  return null;
+}
+
 export async function createTimeEvent(input: CreateTimeEventRequestInput, audit: AuditContext): Promise<CreateTimeEventResult> {
   const eventDate = parisDay(input.event_time ?? Date.now());
   const repairedDates = new Set<string>();
@@ -81,14 +112,26 @@ export async function createTimeEvent(input: CreateTimeEventRequestInput, audit:
     // Un retry réseau avec la même clé renvoie strictement le premier événement.
     if (input.idempotency_key) {
       const existing = await repo.repoFindEventByIdempotencyKey(input.idempotency_key, client);
+      if (existing && existing.employee_id !== input.employee_id) {
+        throw new HttpError(409, "HR_EVENT_KEY_CONFLICT", "Ce passage ne peut pas être repris. Relisez le dernier pointage.");
+      }
       if (existing) return { event: existing, deduplicated: true, double_badge: false };
     }
 
     await repo.repoLockEmployeeTimeEvents(input.employee_id, client);
+    if (input.source === "WEB" && input.observed) {
+      if (todayParis() !== eventDate) throw new HttpError(409, "HR_DAY_CHANGED", "La journée a changé. Actualisez le pointage.");
+      const events = await repo.repoListEventsForDay(input.employee_id, eventDate, client);
+      const replay = checkWebPunch(input.observed, eventDate, input.event_type, events);
+      if (replay) return { event: replay, deduplicated: true, double_badge: false };
+    }
 
     // Another terminal may have committed this same request while we waited.
     if (input.idempotency_key) {
       const existing = await repo.repoFindEventByIdempotencyKey(input.idempotency_key, client);
+      if (existing && existing.employee_id !== input.employee_id) {
+        throw new HttpError(409, "HR_EVENT_KEY_CONFLICT", "Ce passage ne peut pas être repris. Relisez le dernier pointage.");
+      }
       if (existing) return { event: existing, deduplicated: true, double_badge: false };
     }
 
@@ -188,7 +231,7 @@ export async function createTimeEvent(input: CreateTimeEventRequestInput, audit:
   });
 
   // Recalcul du jour (best-effort ; ne doit jamais faire échouer l'enregistrement de l'événement).
-  repairedDates.add(parisDay(result.event.event_time));
+  if (!result.deduplicated) repairedDates.add(parisDay(result.event.event_time));
   for (const date of repairedDates) try {
     await computeDailyTimesheet(input.employee_id, date);
   } catch (error) {
@@ -209,11 +252,20 @@ export function detectTimeAnomalies(
   ctx: { openBreak: boolean; workedMinutes: number; totalBreak: number; isPastDay: boolean }
 ): Array<{ anomaly_type: HrTimeAnomaly["anomaly_type"]; severity: HrTimeAnomaly["severity"]; message: string }> {
   const out: Array<{ anomaly_type: HrTimeAnomaly["anomaly_type"]; severity: HrTimeAnomaly["severity"]; message: string }> = [];
-  const hasIn = events.some((e) => e.event_type === "IN");
-  const hasOut = events.some((e) => e.event_type === "OUT");
-  if (hasOut && !hasIn) out.push({ anomaly_type: "MISSING_IN", severity: "WARNING", message: "Sortie sans entrée" });
-  // MISSING_OUT / MISSING_BREAK_END : uniquement sur un jour passé (aujourd'hui, une session ouverte est normale).
-  if (ctx.isPastDay && hasIn && !hasOut) out.push({ anomaly_type: "MISSING_OUT", severity: "WARNING", message: "Entrée sans sortie" });
+  let present = false;
+  let missingIn = false;
+  let missingOut = false;
+  for (const event of events) {
+    if (event.event_type === "IN") {
+      if (present) missingOut = true;
+      present = true;
+    } else if (event.event_type === "OUT") {
+      if (!present) missingIn = true;
+      present = false;
+    }
+  }
+  if (missingIn) out.push({ anomaly_type: "MISSING_IN", severity: "WARNING", message: "Sortie sans entrée" });
+  if (missingOut || (ctx.isPastDay && present)) out.push({ anomaly_type: "MISSING_OUT", severity: "WARNING", message: "Entrée sans sortie" });
   if (ctx.isPastDay && ctx.openBreak) out.push({ anomaly_type: "MISSING_BREAK_END", severity: "WARNING", message: "Pause non terminée" });
   if (ctx.workedMinutes > TOO_LONG_DAY_MINUTES) out.push({ anomaly_type: "TOO_LONG_DAY", severity: "WARNING", message: "Journée trop longue" });
   if (ctx.workedMinutes >= LONG_DAY_MINUTES && ctx.totalBreak > 0 && ctx.totalBreak < MIN_BREAK_MINUTES) {
@@ -232,73 +284,116 @@ export function summarizeDay(events: HrTimeEvent[]): {
 } {
   let firstIn: string | null = null;
   let lastOut: string | null = null;
-  let totalBreak = 0;
-  let openBreakStart: number | null = null;
-  for (const e of events) {
-    const t = new Date(e.event_time).getTime();
-    switch (e.event_type) {
+  let entry: number | null = null;
+  let breakStart: number | null = null;
+  let shiftBreak = 0;
+  let closedBreak = 0;
+  let worked = 0;
+  let unfinishedBreak = false;
+  for (const event of events) {
+    const time = Date.parse(event.event_time);
+    switch (event.event_type) {
       case "IN":
-        if (firstIn === null) firstIn = e.event_time;
-        break;
-      case "OUT":
-        lastOut = e.event_time;
+        firstIn ??= event.event_time;
+        if (breakStart !== null) unfinishedBreak = true;
+        entry = time;
+        shiftBreak = 0;
+        breakStart = null;
         break;
       case "BREAK_START":
-        openBreakStart = t;
+        if (entry !== null) breakStart ??= time;
         break;
       case "BREAK_END":
-        if (openBreakStart !== null) {
-          totalBreak += Math.max(0, Math.round((t - openBreakStart) / 60000));
-          openBreakStart = null;
+        if (breakStart !== null) {
+          shiftBreak += Math.max(0, time - breakStart);
+          breakStart = null;
         }
         break;
-      default:
-        break; // MISSION_* : hors calcul de présence en T2 (traité en T6)
+      case "OUT":
+        lastOut = event.event_time;
+        if (entry !== null) {
+          worked += Math.max(0, time - entry - shiftBreak);
+          closedBreak += shiftBreak;
+        }
+        if (breakStart !== null) unfinishedBreak = true;
+        entry = null;
+        breakStart = null;
+        shiftBreak = 0;
+        break;
     }
   }
-  const openBreak = openBreakStart !== null;
-  const workedMinutes =
-    firstIn && lastOut
-      ? Math.max(0, Math.round((new Date(lastOut).getTime() - new Date(firstIn).getTime()) / 60000) - totalBreak)
-      : 0;
-  return { firstIn, lastOut, breakMinutes: totalBreak, workedMinutes, openBreak };
+  // Arrondir une seule fois après addition des plages fermées.
+  return {
+    firstIn, lastOut,
+    breakMinutes: Math.round((closedBreak + shiftBreak) / 60_000),
+    workedMinutes: Math.round(worked / 60_000),
+    openBreak: unfinishedBreak || breakStart !== null,
+  };
 }
 
 // -------------------------------------------------------------- Relevé journalier
-export async function computeDailyTimesheet(employeeId: string, date: string): Promise<HrDailyTimesheet> {
-  const events = await repo.repoListEventsForDay(employeeId, date);
-  const { firstIn, lastOut, breakMinutes: totalBreak, workedMinutes: workedRaw, openBreak } = summarizeDay(events);
+export async function computeDailyTimesheet(employeeId: string, date: string, includePunches = false): Promise<HrDailyTimesheet> {
+  return repo.withTransaction(client => refreshDailyTimesheet(client, employeeId, date, includePunches));
+}
 
-  // Règles effectives (contrat couvrant la date + rule_set éventuel) — jamais 35/39 en dur.
-  const ruleSet = await repoGetEffectiveRuleSet(employeeId, date);
-  const expected = ruleSet ? ruleSet.daily_target_minutes : 0;
+export async function refreshDailyTimesheet(
+  client: repo.DbQueryer, employeeId: string, date: string, includePunches = false,
+): Promise<HrDailyTimesheet> {
+  await repo.repoLockEmployeeTimeEvents(employeeId, client);
+  const review = await repoDayReview(client, employeeId, date);
+  const events = await repo.repoListEventsForDay(employeeId, date, client);
+  const raw = summarizeDay(events);
+  const { firstIn, lastOut } = raw;
+  const approved = review?.approved?.daily.proposal;
+  const evidence = review?.approved?.daily;
+  // Conserver les minutes validées. Les anciennes corrections n’enregistraient pas la pause.
+  const periods = approved && evidence && snapshotMatches(approved, events)
+    ? { work: evidence.minutes, pause: evidence.pause_minutes ?? rangeTotals(approved.ranges).pause }
+    : null;
+  const totalBreak = periods?.pause ?? raw.breakMinutes;
+  const workedRaw = periods?.work ?? raw.workedMinutes;
+
+  // Règles effectives (contrat couvrant la date + rule_set éventuel) · jamais 35/39 en dur.
+  const ruleSet = await repoGetEffectiveRuleSet(employeeId, date, client);
+  const expected = review?.saved?.expected_minutes ?? ruleSet?.daily_target_minutes ?? 0;
   // Pause minimale imposée + arrondi selon la règle (sinon temps brut).
-  const workedMinutes = ruleSet ? effectiveDailyWorked(workedRaw, totalBreak, ruleSet) : workedRaw;
-  const overtime = expected > 0 ? Math.max(0, workedMinutes - expected) : 0;
-  const approvedAbsence = await repoSumApprovedAbsenceMinutes(employeeId, date, date);
+  const workedMinutes = review?.saved?.worked_minutes ?? (ruleSet ? effectiveDailyWorked(workedRaw, totalBreak, ruleSet) : workedRaw);
+  const overtime = review?.saved?.overtime_minutes ?? (expected > 0 ? Math.max(0, workedMinutes - expected) : 0);
+  const approvedAbsence = await repoSumApprovedAbsenceMinutes(employeeId, date, date, client);
   const absenceMinutes = Math.min(expected, approvedAbsence);
-  const missing = expected > 0 ? Math.max(0, expected - workedMinutes - absenceMinutes) : 0;
   const isPastDay = date < todayParis();
+  const missing = review?.saved?.missing_minutes ??
+    (isPastDay && expected > 0 ? Math.max(0, expected - workedMinutes - absenceMinutes) : 0);
 
-  const descriptors = detectTimeAnomalies(events, { openBreak, workedMinutes, totalBreak, isPastDay });
-
-  await repo.withTransaction(async (client) => {
-    await repo.repoRefreshDayAnomalies(client, employeeId, date, descriptors);
-    await repo.repoUpsertTimesheetDay(client, {
-      employee_id: employeeId,
-      date,
-      expected_minutes: expected,
-      worked_minutes: workedMinutes,
-      overtime_minutes: overtime,
-      missing_minutes: missing,
-      anomaly_count: descriptors.length,
-    });
+  const descriptors = detectTimeAnomalies(periods ? [] : events, {
+    openBreak: periods ? false : raw.openBreak, workedMinutes, totalBreak, isPastDay,
   });
-
-  const anomalies = await repo.repoListAnomalies(employeeId, { date });
-  const status: HrDailyTimesheet["status"] = anomalies.some((a) => a.resolved_at === null) ? "ANOMALY" : "OK";
+  const editable = !review || (review.validation_status === "DRAFT" && !review.week_locked);
+  if (editable) await repo.repoRefreshDayAnomalies(client, employeeId, date, descriptors);
+  const dayId = editable ? await repo.repoUpsertTimesheetDay(client, {
+    employee_id: employeeId, date, expected_minutes: expected, worked_minutes: workedMinutes,
+    overtime_minutes: overtime, missing_minutes: missing, anomaly_count: descriptors.length,
+  }) : review.day_id;
+  const anomalies = await repo.repoListAnomalies(employeeId, { date }, client);
+  const status: HrDailyTimesheet["status"] =
+    review?.validation_status === "VALIDATED" || review?.validation_status === "EXPORTED" ? "VALIDATED" :
+    review?.validation_status === "TO_REVIEW" ? "MANUAL_REVIEW" :
+    anomalies.some(a => a.resolved_at === null) ? "ANOMALY" : "OK";
+  const benefits = includePunches
+    ? review?.recorded ?? dayBenefits(editable ? await repoDefaults(employeeId, date, client) : null,
+      workedMinutes, periods ? approved?.choices : undefined, periods && approved ? approved.ranges : closedRanges(events, date))
+    : undefined;
   return {
     employee_id: employeeId,
+    ...(includePunches ? {
+      clock_change: parisClockChange(date),
+      benefits, period_closed: !!(await repoFindActivePeriodClosure(employeeId,date,date,client)),
+      review: review ? {
+        day_id: review.day_id, validation_status: review.validation_status, week_locked: review.week_locked, latest: review.latest, approved: review.approved,
+      } : dayId ? { day_id: dayId, validation_status: "DRAFT" } : undefined,
+      punches: events.filter(event => punchTypes.has(event.event_type))
+        .map(({id, event_time, pressed_at, event_type, source}) => ({id, event_time, pressed_at, event_type, source})),
+    } : {}),
     date,
     first_in: firstIn,
     last_out: lastOut,
@@ -314,24 +409,35 @@ export async function computeDailyTimesheet(employeeId: string, date: string): P
 }
 
 // -------------------------------------------------------------- Relevé hebdomadaire
-export async function computeWeeklyTimesheet(employeeId: string, weekStart: string): Promise<HrWeeklyTimesheet> {
+export function mondayForDate(day: string) {
+  return addDays(day, -(new Date(day + "T12:00:00Z").getUTCDay()+6)%7);
+}
+
+export async function computeWeeklyTimesheet(employeeId:string, weekStart:string, includePunches=false):Promise<HrWeeklyTimesheet> {
+  return repo.withTransaction(tx=>refreshWeeklyTimesheet(tx,employeeId,weekStart,includePunches));
+}
+
+export async function refreshWeeklyTimesheet(
+  client:repo.DbQueryer, employeeId:string, weekStart:string, includePunches=false,
+): Promise<HrWeeklyTimesheet> {
   const days: HrDailyTimesheet[] = [];
   for (let i = 0; i < 7; i++) {
-    days.push(await computeDailyTimesheet(employeeId, addDays(weekStart, i)));
+    days.push(await refreshDailyTimesheet(client, employeeId, addDays(weekStart, i), includePunches));
   }
   const worked = days.reduce((s, d) => s + d.worked_minutes, 0);
   const weekEnd = addDays(weekStart, 6);
 
-  // Règles effectives de la semaine (contrat au lundi) → cible hebdo + découpe HS 25/50 configurable.
-  const ruleSet = await repoGetEffectiveRuleSet(employeeId, weekStart);
-  const agg = weeklyAggregate(worked, ruleSet);
-  const absenceMinutes = days.reduce((sum, day) => sum + day.absence_minutes, 0);
+  // Le contrat applicable peut commencer après le lundi ou changer en cours de semaine.
+  const firstWorkedDate = days.find(day => day.expected_minutes > 0)?.date ?? weekStart;
+  const ruleSet = await repoGetEffectiveRuleSet(employeeId, firstWorkedDate, client);
+  const closed = await repoReadClosedWeek(employeeId, weekStart, client);
+  const current = weeklyAggregate(worked, targetForPeriod(ruleSet, days));
+  const agg = closed ? { ...current, ...closed } : current;
+  const absenceMinutes = closed?.absence_minutes ?? days.reduce((sum, day) => sum + day.absence_minutes, 0);
   const unclassifiedMissingMinutes = days.reduce((sum, day) => sum + day.missing_minutes, 0);
 
   // Persistance de l'agrégat hebdo (nécessaire à la validation T4 ; DRAFT uniquement).
-  try {
-    await repo.withTransaction((client) =>
-      repoUpsertTimesheetWeek(client, {
+  if (!closed) await repoUpsertTimesheetWeek(client, {
         employee_id: employeeId,
         week_start: weekStart,
         week_end: weekEnd,
@@ -340,23 +446,13 @@ export async function computeWeeklyTimesheet(employeeId: string, weekStart: stri
         overtime_25_minutes: agg.overtime_25_minutes,
         overtime_50_minutes: agg.overtime_50_minutes,
         absence_minutes: absenceMinutes,
-      })
-    );
-  } catch (error) {
-    console.error(JSON.stringify({
-      type: "hr_timesheet_week_persist_failed",
-      employeeId,
-      weekStart,
-      error: error instanceof Error ? error.message : String(error),
-    }));
-    /* best-effort : ne bloque jamais la lecture du relevé */
-  }
+  });
 
   return {
     employee_id: employeeId,
     week_start: weekStart,
     week_end: weekEnd,
-    worked_minutes: worked,
+    worked_minutes: closed?.worked_minutes ?? worked,
     contract_minutes: agg.contract_minutes,
     overtime_minutes: agg.overtime_25_minutes + agg.overtime_50_minutes,
     overtime_25_minutes: agg.overtime_25_minutes,

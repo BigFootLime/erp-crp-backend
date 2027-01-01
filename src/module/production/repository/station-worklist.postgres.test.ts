@@ -59,10 +59,14 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
       );
       CREATE TABLE planning_events(of_operation_id uuid, archived_at timestamptz, status text, start_ts timestamptz,
         end_ts timestamptz, machine_id uuid, poste_id uuid);
-      CREATE TABLE of_material_needs(of_id bigint, operation_id uuid, need_kind text, superseded_at timestamptz, technical_version_id uuid);
-      CREATE TABLE production_pointages(operation_id uuid, operator_user_id integer, status text, start_ts timestamptz);
+      CREATE TABLE of_material_needs(of_id bigint, operation_id uuid, need_kind text, superseded_at timestamptz, technical_version_id uuid, debit_rule jsonb);
+      CREATE TABLE production_pointages(id uuid PRIMARY KEY, operation_id uuid, operator_user_id integer,
+        status text, start_ts timestamptz, previous_segment_id uuid);
+      CREATE TABLE production_pointage_events(pointage_id uuid, event_type text);
+      CREATE TABLE planning_operation_dependencies(predecessor_id text, successor_id text);
       CREATE TABLE production_quantity_declarations(operation_id uuid);
-      CREATE TABLE production_transfer_batches(operation_id uuid);
+      CREATE TABLE production_transfer_batches(operation_id uuid, successor_operation_id uuid,
+        released_quantity numeric, material_debit_id uuid);
       CREATE TABLE of_receipts(of_id bigint);
       CREATE TABLE production_operation_quantities(operation_id uuid PRIMARY KEY, good numeric, scrap numeric, rework numeric, pending numeric);
       CREATE TABLE quality_control_plan(status text, trigger_type text, piece_version_id uuid, piece_technique_id uuid);
@@ -252,6 +256,22 @@ describe.skipIf(!isolated)("Tablette — file atelier et découpe sur PostgreSQL
     expect((await repoWorklist(filters)).map(row => row.of_id).sort()).toEqual(ids);
     expect(await repoResolveScan("801/10", true)).toMatchObject({operation_id:source.operation_id});
     expect(await assertCuttingTarget(pool, 801, source.operation_id)).toBe(machine);
+  });
+
+  it("réserve les bruts prédécoupés au poste d’usinage dans la file et au scan", async () => {
+    const id = 924;
+    await seed(id, { status: "EN_COURS" });
+    await owner.query("UPDATE ordres_fabrication SET technical_snapshot=$2::jsonb WHERE id=$1",
+      [id, JSON.stringify({operations:[{phase:10, type_operation:"FRAISAGE"}]})]);
+    await owner.query("UPDATE of_operations SET designation='Fraisage' WHERE of_id=$1", [id]);
+    await owner.query("UPDATE of_material_needs SET debit_rule=$2::jsonb WHERE of_id=$1",
+      [id, JSON.stringify({form:"UNIT", unitsPerBlank:1, kerfPerBlank:0})]);
+    const filter = {machineId:null, workshopZone:"USINAGE", q:"OF-STATION-924", machineOnly:false, includeBlocked:true};
+    expect(await repoWorklist({...filter, materialOnly:true})).toEqual([]);
+    expect(await repoResolveScan("924/10", true)).toMatchObject({of_id:id, operation_id:null});
+    const rows = await repoWorklist({...filter, materialOnly:false});
+    expect(rows).toMatchObject([{of_id:id, phase:10, designation:"Fraisage"}]);
+    expect(await repoResolveScan("924/10", false)).toMatchObject({of_id:id, operation_id:rows[0].operation_id});
   });
 
   it("épingle le plan de l’OF visé et conserve la PT sur l’OF voisin du même indice", async()=>{

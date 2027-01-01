@@ -5,6 +5,8 @@ import { planningOwner } from "./machining-series.sql";
 import { resumablePauseSql } from "./execution-pause.sql";
 import { INDEPENDENT_OF_SQL } from "./independent-of.sql";
 import { subcontractOperationSql } from "../../subcontract/subcontract-operation.sql";
+import { retiredAccountPredicate } from "../../auth/domain/account-retirement";
+import { directoryRosterFilter, directoryUsernameSql } from "../../../shared-directory/display";
 // Repository du poste opérateur tablette (#159).
 //
 // Règles structurantes appliquées ici et nulle part ailleurs :
@@ -1197,6 +1199,8 @@ export type WorklistRow = {
   machine_name: string | null;
   machine_is_available: boolean;
   has_pending_predecessor: boolean;
+  transferred_blanks?: number;
+  active_incident?: boolean;
   active_by_user_id: number | null;
   has_technical_snapshot: boolean;
   has_plan_document: boolean;
@@ -1243,6 +1247,7 @@ export async function repoWorklist(params: {
     `
     WITH candidate_ops AS (
       SELECT op.id AS operation_id, op.phase, op.designation, op.status::text AS operation_status,
+             to_jsonb(op)->>'conversion_input_qty' AS conversion_input,
              ${PLANNED_OPERATION_HOURS_SQL} AS temps_total_planned, op.temps_total_real, COALESCE(planned.machine_id, op.machine_id) AS machine_id,
              o.id AS of_id, o.numero AS of_numero, o.statut::text AS of_statut,
              pa.message AS plan_alert,pa.decision<>'continue' AS plan_blocked,
@@ -1330,6 +1335,30 @@ export async function repoWorklist(params: {
        ORDER BY (o.id = $6::bigint) DESC, o.date_fin_prevue NULLS LAST, op.phase, op.id
        LIMIT CASE WHEN $5::boolean THEN 500 END
     ),
+    -- Only a released material transfer to this exact operation proves that
+    -- blanks have arrived. Conversions and multiple routes need the dossier.
+    transferred_input AS (
+      SELECT t.successor_operation_id, t.operation_id,
+             LEAST(sum(t.released_quantity),src.good) AS received
+        FROM public.production_transfer_batches t
+        JOIN public.production_operation_quantities src ON src.operation_id=t.operation_id
+        JOIN candidate_ops dest ON dest.operation_id=t.successor_operation_id
+        JOIN public.of_operations prev ON prev.id=t.operation_id AND prev.of_id=dest.of_id
+       WHERE t.material_debit_id IS NOT NULL AND t.released_quantity>0
+         AND prev.phase < dest.phase AND prev.status::text NOT IN ('DONE','CANCELLED')
+         AND (prev.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions rv
+                WHERE rv.id=prev.revision_id AND rv.statut='ACTIVE'))
+         AND dest.conversion_input IS NULL
+         AND NOT EXISTS (SELECT 1 FROM public.planning_operation_dependencies edge
+            WHERE edge.successor_id='op:'||dest.operation_id::text AND edge.predecessor_id LIKE 'op:%'
+              AND edge.predecessor_id<>'op:'||prev.id::text)
+         AND NOT EXISTS (SELECT 1 FROM public.of_operations other
+            WHERE other.of_id=dest.of_id AND other.phase<dest.phase AND other.id<>prev.id
+              AND (other.phase>prev.phase OR other.status::text NOT IN ('DONE','CANCELLED'))
+              AND (other.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions rv
+                   WHERE rv.id=other.revision_id AND rv.statut='ACTIVE')))
+       GROUP BY t.successor_operation_id,t.operation_id,src.good
+    ),
     prepared_dossiers AS (
       SELECT c.of_id, jsonb_agg(jsonb_build_object(
                'id', op.id::text, 'phase', op.phase, 'label', op.designation,
@@ -1362,13 +1391,11 @@ export async function repoWorklist(params: {
                 AND prev.phase < c.phase
                 AND prev.status::text NOT IN ('DONE', 'CANCELLED')
            ) AS has_pending_predecessor,
-           (
-             SELECT p.operator_user_id
-               FROM public.production_pointages p
-              WHERE p.operation_id = c.operation_id AND p.status = 'RUNNING'
-              ORDER BY p.start_ts DESC
-              LIMIT 1
-           ) AS active_by_user_id,
+           GREATEST(0,LEAST(COALESCE(incoming.received,0),c.quantite_lancee) - COALESCE(qc.good,0) -
+             COALESCE(qc.scrap,0) - COALESCE(qc.rework,0) - COALESCE(qc.pending,0) -
+             ${openingProcessed}) AS transferred_blanks,
+           execution.operator_user_id AS active_by_user_id,
+           execution.incident AS active_incident,
            (c.technical_snapshot_sha256 IS NOT NULL) AS has_technical_snapshot,
             EXISTS (${frozenStationPlansSql("c")}) AS has_plan_document,
            EXISTS (
@@ -1402,6 +1429,16 @@ export async function repoWorklist(params: {
       LEFT JOIN public.pieces_techniques pt ON pt.id = c.piece_technique_id
       LEFT JOIN public.affaire a ON a.id = c.affaire_id
       LEFT JOIN public.machines m ON m.id = c.machine_id
+      LEFT JOIN transferred_input incoming ON incoming.successor_operation_id=c.operation_id
+      LEFT JOIN LATERAL (
+        SELECT p.operator_user_id, EXISTS (
+          SELECT 1 FROM public.production_pointage_events event
+           WHERE event.pointage_id=p.previous_segment_id AND event.event_type='INCIDENT'
+        ) AS incident
+        FROM public.production_pointages p
+        WHERE p.operation_id=c.operation_id AND p.status='RUNNING'
+        ORDER BY p.start_ts DESC, p.id LIMIT 1
+      ) execution ON true
       LEFT JOIN public.production_operation_quantities qc ON qc.operation_id=c.operation_id
      ORDER BY (c.of_id = $6::bigint) DESC, c.date_fin_prevue NULLS LAST, c.phase, c.operation_id
     `,
@@ -1461,6 +1498,8 @@ export async function repoWorklist(params: {
     machine_name: (r.machine_name as string | null) ?? null,
     machine_is_available: Boolean(r.machine_is_available),
     has_pending_predecessor: Boolean(r.has_pending_predecessor),
+    transferred_blanks: num(r.transferred_blanks),
+    active_incident: Boolean(r.active_incident),
     active_by_user_id:
       r.active_by_user_id === null || r.active_by_user_id === undefined ? null : Number(r.active_by_user_id),
     has_technical_snapshot: Boolean(r.has_technical_snapshot),
@@ -1746,10 +1785,23 @@ export async function repoDossier(params: {
       (
         SELECT jsonb_build_object(
                  'id', p.id, 'activity_code', p.activity_code, 'start_ts', p.start_ts,
+                 'incident', EXISTS (SELECT 1 FROM public.production_pointage_events event
+                   WHERE event.pointage_id=p.previous_segment_id AND event.event_type='INCIDENT'),
+                 'machine_status', m.status::text, 'machine_name', COALESCE(NULLIF(m.name,''),m.code),
+                 'resume_activity_code', (
+                   SELECT prior.activity_code FROM public.production_pointages prior
+                    WHERE prior.of_id=p.of_id AND prior.operation_id=p.operation_id
+                      AND prior.operator_user_id=p.operator_user_id
+                      AND (prior.session_id=p.session_id OR prior.id=p.session_id)
+                      AND prior.segment_index<p.segment_index
+                      AND prior.status='DONE' AND prior.activity_code IN ('SETUP','CONTROL','PRODUCTION')
+                    ORDER BY prior.segment_index DESC, prior.id LIMIT 1
+                 ),
                  'operator_user_id', p.operator_user_id, 'machine_id', p.machine_id, 'poste_id', p.poste_id,
                  'elapsed_minutes', floor(EXTRACT(EPOCH FROM (now() - p.start_ts)) / 60)
                )
           FROM public.production_pointages p
+          LEFT JOIN public.machines m ON m.id=p.machine_id
          WHERE p.operation_id = b.operation_id AND p.of_id = b.of_id AND p.status = 'RUNNING'
          ORDER BY (p.operator_user_id = $3) DESC, p.start_ts DESC, p.id
          LIMIT 1
@@ -1757,8 +1809,10 @@ export async function repoDossier(params: {
       (
         SELECT jsonb_build_object(
           'id', p.id, 'activity_code', p.activity_code, 'end_ts', p.end_ts,
+          'machine_status', m.status::text, 'machine_name', COALESCE(NULLIF(m.name,''),m.code),
           'operator_user_id', p.operator_user_id, 'machine_id', p.machine_id, 'poste_id', p.poste_id
         ) FROM public.production_pointages p
+        LEFT JOIN public.machines m ON m.id=p.machine_id
         WHERE p.operation_id=b.operation_id AND p.of_id=b.of_id AND p.operator_user_id=$3
           AND ${resumablePauseSql}
         ORDER BY p.end_ts DESC, p.id LIMIT 1
@@ -1960,6 +2014,32 @@ function mapHandover(r: Record<string, unknown>): HandoverRow {
   };
 }
 
+// Même règle que requireStationCapability pour lire et reprendre un poste.
+// La liste et la vérification à l'envoi ne dépendent jamais du libellé de rôle.
+const handoverOperatorsSql = `
+  FROM public.users u
+  WHERE u.status='Active'
+    AND ${retiredAccountPredicate("u")}
+    ${directoryRosterFilter("u")}
+    AND (u.is_superadmin IS TRUE OR EXISTS (
+      SELECT 1 FROM public.app_module_user_access a
+      JOIN public.app_modules m ON m.module_key=a.module_key
+      WHERE a.user_id=u.id AND a.module_key='production' AND a.access='GRANTED'
+        AND m.is_active AND NOT m.is_protected
+    ))`;
+
+export async function repoListHandoverOperators(outgoingUserId: number) {
+  const { rows } = await pool.query<{ id: number; label: string }>(
+    `SELECT u.id::int AS id,
+            COALESCE(NULLIF(btrim(concat_ws(' ', u.name, u.surname)), ''), ${directoryUsernameSql("u")}) AS label
+       ${handoverOperatorsSql}
+        AND u.id<>$1
+      ORDER BY label, u.id`,
+    [outgoingUserId]
+  );
+  return rows;
+}
+
 export async function repoCreateHandover(params: {
   device_id: string | null;
   machine_id: string | null;
@@ -1982,22 +2062,42 @@ export async function repoCreateHandover(params: {
 
     // Rejeu : la même clé renvoie la même transmission, pas une seconde.
     const existing = await client.query(
-      `SELECT id FROM public.production_shift_handovers WHERE idempotency_key = $1`,
+      `SELECT id, outgoing_user_id FROM public.production_shift_handovers WHERE idempotency_key = $1`,
       [params.idempotency_key]
     );
     if (existing.rows[0]) {
+      if (Number(existing.rows[0].outgoing_user_id) !== params.outgoing_user_id) {
+        throw new HttpError(409, "STATION_HANDOVER_KEY_CONFLICT", "Cette transmission appartient à une autre session. Rouvrez la relève.");
+      }
       await client.query("ROLLBACK");
       const replayed = await repoGetHandover(existing.rows[0].id as string);
       if (!replayed) throw new HttpError(500, "STATION_HANDOVER_REPLAY_FAILED", "Transmission introuvable au rejeu.");
       return replayed;
     }
 
+    // Une tablette mobile peut consulter toutes les machines. La relève suit le pointage réel.
+    let machineId = params.machine_id;
+    if (params.pointage_id) {
+      const current = await client.query<{ machine_id: string | null }>(
+        `SELECT p.machine_id FROM public.production_pointages p
+          WHERE p.id=$1 AND p.operator_user_id=$2 AND p.of_id=$3 AND p.operation_id=$4
+            AND (p.status='RUNNING' OR (${resumablePauseSql}))
+          FOR SHARE OF p`,
+        [params.pointage_id, params.outgoing_user_id, params.of_id, params.operation_id]
+      );
+      if (!current.rows[0]) {
+        throw new HttpError(409, "STATION_HANDOVER_EXECUTION_CHANGED", "Le pointage a changé. Rechargez la phase avant de transmettre le poste.");
+      }
+      machineId = current.rows[0].machine_id;
+    }
+
     const { rowCount: incomingExists } = await client.query(
-      `SELECT 1 FROM public.users WHERE id = $1`,
+      `SELECT 1 ${handoverOperatorsSql} AND u.id=$1`,
       [params.incoming_user_id]
     );
     if (!incomingExists) {
-      throw new HttpError(404, "STATION_USER_UNKNOWN", "Opérateur entrant introuvable.");
+      throw new HttpError(409, "STATION_HANDOVER_RECIPIENT_UNAVAILABLE",
+        "Cette personne ne peut plus accéder au poste. Actualisez la liste et choisissez un autre opérateur.");
     }
 
     const { rows } = await client.query(
@@ -2009,7 +2109,7 @@ export async function repoCreateHandover(params: {
        RETURNING id`,
       [
         params.device_id,
-        params.machine_id,
+        machineId,
         params.of_id,
         params.operation_id,
         params.pointage_id,
@@ -2031,7 +2131,7 @@ export async function repoCreateHandover(params: {
         event_type: "HANDOVER_CREATED",
         device_id: params.device_id,
         user_id: params.outgoing_user_id,
-        machine_id: params.machine_id,
+        machine_id: machineId,
         of_id: params.of_id,
         operation_id: params.operation_id,
         detail: { handover_id: id, incoming_user_id: params.incoming_user_id },

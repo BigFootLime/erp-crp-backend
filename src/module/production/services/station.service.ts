@@ -70,6 +70,7 @@ import {
   repoListCredentials,
   repoListDevices,
   repoListHandoversForUser,
+  repoListHandoverOperators,
   repoListSelectableMachines,
   repoListStationAudit,
   repoOpenSession,
@@ -721,6 +722,8 @@ export async function svcWorklist(params: {
       operation_status: row.operation_status,
       empty_cut_candidate: params.query.material_only && row.operation_status === "DONE",
       has_pending_predecessor: row.has_pending_predecessor,
+      transferred_blanks: row.transferred_blanks,
+      active_incident: row.active_incident,
       has_active_execution_by_other:
         row.active_by_user_id !== null && row.active_by_user_id !== params.station.user.id,
       // Découpe : l'OF fournit son affectation, aucune machine à choisir sur le poste.
@@ -741,6 +744,7 @@ export async function svcWorklist(params: {
         designation: row.designation,
         operation_status: row.operation_status,
         operation_remaining: row.operation_remaining,
+        ...(row.transferred_blanks ? { transferred_blanks: row.transferred_blanks } : {}),
         of: {
           id: row.of_id,
           numero: row.of_numero,
@@ -773,12 +777,12 @@ export async function svcWorklist(params: {
             : readiness.level === "READY"
               ? "NEXT_READY"
               : "BLOCKED",
-        next_action: row.material_preparation_required ? readiness.headline : row.active_by_user_id === params.station.user.id
+        next_action: row.active_incident || row.material_preparation_required ? readiness.headline : row.active_by_user_id === params.station.user.id
           ? "Reprendre l'exécution en cours et terminer les saisies attendues."
           : row.qty_pending_control > 0
             ? "Faire statuer la Qualité sur les quantités en attente."
             : readiness.level === "READY"
-              ? "Ouvrir le dossier puis démarrer avec une clé d'idempotence."
+              ? "Ouvrir le dossier pour démarrer."
               : readiness.headline,
         scan_identifier: buildStationOperationScanIdentifier(row.of_numero, row.phase),
         hierarchy: {
@@ -1119,7 +1123,7 @@ export async function svcDossier(params: {
           : null,
         affaire: r.affaire ? { id: Number(r.affaire.id), reference: r.affaire.reference } : null,
         machine: r.machine
-          ? { id: r.machine.id, code: r.machine.code, name: r.machine.name }
+          ? { id: r.machine.id, code: r.machine.code, name: r.machine.name, status: r.machine.status }
           : null,
         poste: r.poste ? { id: r.poste.id, code: r.poste.code, label: r.poste.label } : null,
       },
@@ -1363,13 +1367,15 @@ export async function svcCreateHandover(params: {
 export async function svcListHandovers(params: {
   station: StationContext;
   onlyPending: boolean;
+  includeOperators?: boolean;
 }): Promise<Record<string, unknown>> {
   const items = await repoListHandoversForUser({
     userId: params.station.user.id,
     onlyPending: params.onlyPending,
     limit: 50,
   });
-  return { total: items.length, items };
+  const operators = params.includeOperators ? await repoListHandoverOperators(params.station.user.id) : undefined;
+  return { total: items.length, items, ...(operators ? { operators } : {}) };
 }
 
 export async function svcAcknowledgeHandover(params: {

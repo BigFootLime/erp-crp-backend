@@ -125,6 +125,7 @@ export async function svcReleaseLock(params: {
   entity_type: string;
   entity_id: string;
   user_id: number;
+  expected_version?: string;
 }): Promise<{ ok: true } | { ok: false; lock: EntityLock }> {
   const entity = await authorizeLockEntity(params);
   const result = await repoReleaseLock({

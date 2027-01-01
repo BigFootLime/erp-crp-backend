@@ -1,7 +1,7 @@
 // src/module/clients/repository/clients.read.repository.ts
 import pool from "../../../config/database";
 import { maskIban } from "../client.permissions";
-import { CLIENT_CODE_ORDER_SQL, CLIENT_CODE_SQL } from "./client-code.sql";
+import { CLIENT_CODE_SQL, CLIENT_EXACT_KEY_SQL, CLIENT_SEARCH_ORDER_SQL, exactClientCodeQuery } from "./client-code.sql";
 
 export type ClientReadOptions = {
   /**
@@ -314,7 +314,7 @@ export async function repoListClientAddresses(clientId: string) {
  * Supports ?q= and ?limit=
  */
 export async function repoListClients(q: string, limit = 25) {
-  const like = `%${q.trim().toLowerCase()}%`;
+  const search = q.trim();
 
   const { rows } = await pool.query(
     `
@@ -372,19 +372,19 @@ export async function repoListClients(q: string, limit = 25) {
     LEFT JOIN client_payment_modes cpm ON cpm.client_id = c.client_id
 
     WHERE
-      ($1 = '%%')
-      OR (LOWER(c.company_name) LIKE $1
-          OR LOWER(${CLIENT_CODE_SQL}) LIKE $1
-          OR LOWER(COALESCE(c.email,'')) LIKE $1
-          OR COALESCE(c.siret,'') LIKE replace($1,'%',''))
+      $1 = '' OR ${CLIENT_EXACT_KEY_SQL} OR ($3::text IS NULL AND (
+          LOWER(c.company_name) LIKE $4
+          OR LOWER(${CLIENT_CODE_SQL}) LIKE $4
+          OR LOWER(COALESCE(c.email,'')) LIKE $4
+          OR COALESCE(c.siret,'') LIKE replace($4,'%','')))
 
     GROUP BY
       c.client_id, af.bill_address_id, al.delivery_address_id, ib.bank_info_id, ct.contact_id
 
-    ORDER BY ${CLIENT_CODE_ORDER_SQL}
+    ORDER BY ${CLIENT_SEARCH_ORDER_SQL}
     LIMIT $2
     `,
-    [like, limit]
+    [search, limit, exactClientCodeQuery(search), `%${search.toLowerCase()}%`]
   );
 
   return rows as Array<{

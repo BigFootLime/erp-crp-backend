@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from "express"
 import { getCustomerReturns, postCustomerReturn } from "../controllers/customer-return.controller"
-import { listDeliveryAffairs } from "../controllers/delivery-affairs.controller"
+import { deliveryCustomers, listDeliveryAffairs } from "../controllers/delivery-affairs.controller"
 import { previewDeliveryStockRecovery, reserveDeliveryStockRecovery } from "../controllers/delivery-stock-recovery.controller"
 import { previewDeliveryUrgency, createDeliveryUrgencyRequest, listDeliveryUrgencyRequests, cancelDeliveryUrgencyRequest, previewDeliveryUrgencyCancellation, previewUrgencyWithdrawal, withdrawDeliveryUrgency } from "../controllers/delivery-urgency.controller"
 import { requestHasGrantedAccountModuleAccess } from "../../access-control/context/account-module-access.context";
@@ -102,6 +102,7 @@ const requireStatusCapability: RequestHandler = (req, _res, next) => {
 const requireStockCorrectionPermission = requireLivraisonCapability("allocate")
 
 router.get("/", requireLivraisonCapability("read"), listLivraisons)
+router.get("/clients", requireLivraisonCapability("read"), deliveryCustomers)
 router.get("/affaires", requireLivraisonCapability("read"), listDeliveryAffairs)
 router.get("/affaires/allocations/:allocationId/reservation-preview", requireLivraisonCapability("read"), previewDeliveryStockRecovery)
 router.get("/affaires/allocations/:allocationId/urgency-preview", requireLivraisonCapability("read"), previewDeliveryUrgency)

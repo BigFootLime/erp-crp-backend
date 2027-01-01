@@ -10,7 +10,7 @@ describe("Bruts et engagement de livraison",()=>{
   it("affiche les six pièces à risque avant de clore à deux bruts sur trois",()=>{
     const c=blankCoverage(sample)!
     expect(c).toMatchObject({fromGood:20,coveredPieces:26,missingPieces:0,missingIfClosed:6,availableBlanks:1})
-    expect(previewCutClosure(c)).toContain("6 pièce(s)")
+    expect(previewCutClosure(c)).toContain("1 brut pour 6 pièces")
     expect(blankCoverage({...sample,cutClosed:true})).toMatchObject({availableBlanks:0,missingPieces:6,coveredPieces:20})
   })
   it("prend le minimum utilisable et ne compte pas les rebuts",()=>{

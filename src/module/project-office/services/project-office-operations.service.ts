@@ -13,7 +13,8 @@ import {
   repoCreateProjectAffaireLink,
   repoCreateProjectBudgetVersion,
   repoDeleteProjectAffaireLink,
-  repoGetCurrentProjectBudget,
+  repoLockLatestProjectBudget,
+  repoReadProjectBudgetSchedule,
   repoGetProjectBurnUp,
   repoGetProjectRiskMatrix,
   repoGetProjectTimeBudget,
@@ -31,8 +32,8 @@ function addMoney(values: string[]): string {
 
 export async function getProjectOperations(actor: Actor, projectId: string) {
   const access = await requireProjectAccess(actor, projectId, "read");
-  const [budget, links, timeBudget, overdueMilestones, blockingDependencies, burnUp, riskMatrix] = await Promise.all([
-    repoGetCurrentProjectBudget(projectId),
+  const [{ active: budget, scheduled }, links, timeBudget, overdueMilestones, blockingDependencies, burnUp, riskMatrix] = await Promise.all([
+    repoReadProjectBudgetSchedule(projectId),
     repoListProjectAffaireLinks(projectId),
     repoGetProjectTimeBudget(projectId),
     repoListOverdueMilestones(projectId),
@@ -78,6 +79,7 @@ export async function getProjectOperations(actor: Actor, projectId: string) {
     permissions: { can_manage: canManage(access) },
     financial: {
       budget,
+      scheduled_budgets: scheduled,
       consumed_ht: consumed,
       partial_consumed_ht: partialConsumed,
       remaining_ht: remaining,
@@ -126,9 +128,9 @@ export async function createProjectBudget(
 ) {
   await requireProjectAccess(actor, projectId, "manage");
   return withTransaction(async (tx) => {
-    const current = await repoGetCurrentProjectBudget(projectId, tx);
+    const current = await repoLockLatestProjectBudget(projectId, tx);
     if (current && input.effective_from <= current.effective_from) {
-      throw new HttpError(409, "PO_BUDGET_EFFECTIVE_DATE_INVALID", "La nouvelle version doit commencer après la version courante.");
+      throw new HttpError(409, "PO_BUDGET_EFFECTIVE_DATE_INVALID", "La nouvelle version doit commencer après la dernière date enregistrée.");
     }
     const created = await repoCreateProjectBudgetVersion(tx, {
       project_id: projectId,

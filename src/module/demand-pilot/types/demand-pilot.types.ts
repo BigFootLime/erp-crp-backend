@@ -9,6 +9,10 @@ export type DemandStatus =
 export type DemandDiffType = "NEW" | "CHANGED" | "UNCHANGED" | "REMOVED";
 export type DemandRow = {
   firm_bound?: boolean;
+  firm_order?: {
+    id: number; numero: string;
+    review?: { remaining: number; requested: number; issue: "SHIPPED" | "AMENDMENT" };
+  } | null;
   id: string;
   import_id: string;
   client_id: string;

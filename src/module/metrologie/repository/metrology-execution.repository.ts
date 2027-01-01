@@ -23,6 +23,7 @@ import {
   assertManualVerdictOverride,
   assertOptimisticVersion,
   assertPlanSelectableForExecution,
+  assertVerdictDecision,
   assertVerdictSeparation,
   metrologySha256,
   verdictIsAdmissibleProof,
@@ -730,6 +731,8 @@ export async function repoValidateExecution(params: {
       evidenceCount,
       requireEvidence: true,
     });
+
+    assertVerdictDecision(body.verdict, body.decision);
 
     if (plan?.exige_certificat && verdictIsAdmissibleProof(body.verdict) && evidenceCount === 0) {
       throw new HttpError(

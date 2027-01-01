@@ -5,6 +5,7 @@ import { asyncHandler } from "../../../utils/asyncHandler";
 import { HttpError } from "../../../utils/httpError";
 import { getClientIp, parseDevice } from "../../../utils/requestMeta";
 import * as service from "../services/access-control.service";
+import { commonRightsReadOnly } from "../services/common-rights";
 import * as reviewService from "../services/access-review.service";
 import { AUTHENTICATED_MATIERE_REFERENTIAL_MODULE_KEY } from "../domain/module-catalog";
 import { getSensitiveCapabilityOverview, setSensitiveCapability, sensitiveCapabilityMutationSchema } from "../services/sensitive-capabilities.service";
@@ -67,7 +68,8 @@ export const getAccessProfile: RequestHandler = asyncHandler(async (req, res) =>
 });
 
 export const getOverview: RequestHandler = asyncHandler(async (_req, res) => {
-  res.json(await service.buildOverview());
+  const overview = await service.buildOverview();
+  res.json(commonRightsReadOnly() ? { ...overview, common_rights_read_only: true } : overview);
 });
 
 export const getSensitiveCapabilities: RequestHandler = asyncHandler(async (req, res) => {

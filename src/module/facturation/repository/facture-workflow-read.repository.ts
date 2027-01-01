@@ -16,6 +16,7 @@ type SavedFactureWorkflow = {
   total_ex_tax: string;
   total_tax: string;
   total_incl_tax: string;
+  proformas: Array<{ id: string; reference: string | null }>;
   lines: Array<{ id: string; designation: string; code_piece: string | null; quantity: string; unit: string | null; total_ex_tax: string }>;
   due_dates: Array<{ due_date: string; label: string; amount: string; remaining_amount: string | null }>;
 };
@@ -28,6 +29,26 @@ export async function repoGetFactureWorkflow(factureId: number, queryer: DbQuery
            COALESCE(f.client_snapshot->>'company_name', c.company_name, '') AS client_name,
            f.currency, f.total_ht::text AS total_ex_tax,
            f.total_tax::text, f.total_ttc::text AS total_incl_tax,
+           COALESCE((
+             SELECT jsonb_agg(jsonb_build_object('id', origin.id::text, 'reference', origin.reference)
+               ORDER BY origin.reference, origin.id)
+             FROM (
+               SELECT DISTINCT pf.id, pf.reference
+               FROM public.facture_source_allocations alloc
+               JOIN LATERAL (
+                 SELECT dep.proforma_billing_part_id FROM public.proforma_deposit_sources dep
+                 WHERE dep.facture_source_allocation_id=alloc.id AND alloc.source_type='DEPOSIT'
+                 UNION ALL
+                 SELECT fin.proforma_billing_part_id FROM public.proforma_final_invoice_sources fin
+                 WHERE fin.facture_source_allocation_id=alloc.id AND alloc.source_type='DELIVERY_LINE'
+               ) source ON true
+               JOIN public.proforma_billing_parts part ON part.id=source.proforma_billing_part_id
+               JOIN public.proforma_affair_lines line ON line.id=part.proforma_line_id
+               JOIN public.proforma_client pf ON pf.id=line.proforma_id
+               WHERE alloc.facture_id=f.id AND alloc.allocation_status IN ('DRAFT','CONSUMED')
+                 AND part.billed_client_id=f.client_id
+             ) origin
+           ), '[]'::jsonb) AS proformas,
            COALESCE((
              SELECT jsonb_agg(jsonb_build_object(
                'id', l.id::text, 'designation', l.designation, 'code_piece', l.code_piece,

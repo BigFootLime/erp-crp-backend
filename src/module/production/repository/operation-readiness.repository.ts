@@ -1,3 +1,5 @@
+import { readSharedFeed, readSharedLink } from "./shared-blank.repository";
+import { sharedCapacity } from "../domain/shared-blank";
 import { isPrecutUnitRule } from "../domain/material-configuration-proposal";
 import { OPERATION_IDENTITY_SQL, OPERATION_IDENTITY_JOINS, phaseIdentity, type OperationIdentity } from "./operation-identity.sql";
 import { frozenManualReworkSql } from "../domain/manual-rework";
@@ -75,6 +77,10 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
   const dossier=await readOfDossierTx(tx,ofId);
   const symmetricMember = await readSymmetricOfMemberTx(tx, ofId);
   const finishingMember = symmetricMember?.member_role !== "COMMON" ? symmetricMember : null;
+  const sharedLink = await readSharedLink(tx, ofId);
+  const sharedFeed = sharedLink ? await readSharedFeed(tx,sharedLink) : null;
+  const sharedValid = Boolean(sharedFeed?.source_current && sharedFeed.follower_current &&
+    (sharedLink?.mode !== "SHARED_CYCLE" || sharedFeed.joint));
   const coverage=material??await readMaterialTx(tx,ofId);
   // Cutover checkpoints are opening facts, not operator declarations.  They
   // make an evidenced predecessor available without manufacturing a time log
@@ -294,6 +300,20 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
     const estimate = proposedYield && proposedYield.cutId === op.id
       ? { piecesPerBlank: proposedYield.conversion.output, blanks: Math.ceil(finishingQuantity / proposedYield.conversion.output) }
       : null;
+    if (sharedLink) {
+      const rule = sharedLink.shared_blank;
+      if (!sharedValid || (ofId === sharedLink.additional_of_id &&
+        (physicalRoute[0]?.id !== sharedFeed?.follower || coverage.needs.length || physicalRoute.some(o=>o.conversion)))) {
+        facts.sharedBlankBlocked = sharedLink.additional_number;
+      } else if (ofId === sharedLink.additional_of_id && op.id === sharedFeed?.follower) {
+        const label = "Découpe de " + sharedLink.base_number;
+        const supplied = sharedCapacity(rule, sharedFeed.source_good, sharedFeed.released);
+        predecessorGoods.push({id:rule.source_cut,label,good:sharedFeed.source_good});
+        facts.predecessors.push({id:rule.source_cut,label,done:sharedFeed.source_done,
+          good:sharedCapacity(rule, sharedFeed.source_good, sharedFeed.source_good),
+          transferred:supplied,partial:true,minimum:1,requireTransfer:"conversion"});
+      }
+    }
     const readiness = evaluateOperationReadiness(facts);
     if (evidence?.operationId === op.id) evidence.observe({
       upstream: facts.predecessors, dependencies, operations: dossier.operations,
@@ -315,6 +335,8 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       && ['EN_COURS','EN_PAUSE'].includes(dossier.executionStatus)
       && readiness.blockers.every(b => b.code === 'OPERATION_UNAVAILABLE'));
     return {...readiness,...phaseIdentity(row),programme_ponctuel:row?.programme_ponctuel??null,
+      ...(scrapAdjustedTargets.has(op.id) && targetQuantity > scrapAdjustedTargets.get(op.id)!
+        ? {upstreamScrapGap: targetQuantity - scrapAdjustedTargets.get(op.id)!} : {}),
       predecessorGoods,predecessorGoodQuantity: predecessorGoods.length===1 ? predecessorGoods[0].good : null,
       ...(blanks?{blanks:pendingRule ? {...blanks,pendingRule:true,estimate} : blanks}:{}),canReopenEmpty,cuttingOperation:row?.kind==='DECOUPE',machineId:row?.machine_id??null,materialOperation:operationNeeds.some(n=>n.debitRule?.form!=='UNIT'||n.consumed<n.required),
       ...(precutUnits ? { precutUnits: true as const } : {}),
@@ -323,7 +345,7 @@ export async function readOperationReadinessTx(tx:DossierDb,ofId:number,material
       ...(opening?{openingCheckpoint:{...opening}}:{}),
       successors:dependencies.filter(d=>d.predecessor===op.id).flatMap(d=>{const next=dossier.operations.find(o=>o.id===d.successor);return next?[{id:next.id,label:next.label,minimum:d.minimum??1}]:[]})};
   });
-  return {enabled:true as const,ofId,number:dossier.number,missingMaterial,originPolicy:coverage.originPolicy,version:materialPropertiesFingerprint({coverage:coverage.version,operations,dependencies,external,...(supplier.returns.length?{supplier}:{}),...(finishingMember?{finishingMember}:{}),componentCoverageVersion:componentCoverage?.version??null,materialAvailability:[...availableReservations].map(([key,a])=>[key,a.usable,a.blockers]),results}),operations:results};
+  return {enabled:true as const,ofId,number:dossier.number,missingMaterial,originPolicy:coverage.originPolicy,version:materialPropertiesFingerprint({coverage:coverage.version,operations,dependencies,external,...(supplier.returns.length?{supplier}:{}),...(sharedLink?{sharedLink,sharedFeed}:{}),...(finishingMember?{finishingMember}:{}),componentCoverageVersion:componentCoverage?.version??null,materialAvailability:[...availableReservations].map(([key,a])=>[key,a.usable,a.blockers]),results}),operations:results};
 }
 
 export async function getOperationReadiness(ofId:number){
@@ -340,7 +362,8 @@ export async function getOperationReadiness(ofId:number){
 
 /** Called before OF/pointage locks. The canonical gate rechecks quality under
  * lot locks so a concurrent quarantine cannot race a successful start. */
-export async function assertMaterialOperationStartTx(tx:PoolClient,ofId:number,operationId:string|null|undefined,expectedVersion?:string,machineId?:string|null,acknowledgedWarnings?:string[],reopenEmpty=false,evidence?:OperationInputEvidence){
+export async function assertMaterialOperationStartTx(tx:PoolClient,ofId:number,operationId:string|null|undefined,expectedVersion?:string,machineId?:string|null,acknowledgedWarnings?:string[],reopenEmpty=false,evidence?:OperationInputEvidence,
+  station?: { operatorId: number; sessionId: string | null; workstation: string | null; expected?: string }){
   if(!await usesOperationReadiness(tx,ofId))return null;
   await tx.query('SELECT revision FROM public.planning_central_settings WHERE singleton FOR UPDATE');
   await assertUrgencyRecoveryStartTx(tx,ofId);
@@ -371,7 +394,15 @@ export async function assertMaterialOperationStartTx(tx:PoolClient,ofId:number,o
     for(const lot of rows)externalLots.add(lot.id);
   }
   for(const id of [...externalLots].sort())await tx.query('SELECT id FROM public.lots WHERE id=$1::uuid FOR UPDATE',[id]);
-  const current=await readOperationReadinessTx(tx,ofId,undefined,undefined,evidence);
+  // SETUP changes the segment and the operation status. Only a strictly
+  // identical upstream transfer can keep its acknowledgement for PRODUCTION.
+  let inputs: Pick<Parameters<OperationInputEvidence["observe"]>[0], "upstream" | "route"> | undefined;
+  const current=await readOperationReadinessTx(tx,ofId,undefined,undefined, station ? {
+    operationId, observe: facts => {
+      inputs = { upstream: facts.upstream, route: facts.route.map(({ id, kind, conversion }) => ({ id, kind, conversion })) };
+      evidence?.observe(facts);
+    },
+  } : evidence);
   if(expectedVersion&&expectedVersion!==current.version)throw new HttpError(409,'OPERATION_READINESS_CHANGED','La matière, le programme ou le planning a changé. Relisez les disponibilités avant de démarrer.');
   const operation=current.operations.find(o=>o.id===operationId);
   if(!operation)throw new HttpError(404,'OF_OPERATION_NOT_FOUND','Opération introuvable dans cet OF.');
@@ -379,8 +410,20 @@ export async function assertMaterialOperationStartTx(tx:PoolClient,ofId:number,o
   if (reopenEmpty && (!expectedVersion || !operation.canReopenEmpty))
     throw new HttpError(409,'OPERATION_REOPEN_UNAVAILABLE','Cette découpe ne peut plus être reprise. Actualisez le dossier et vérifiez les déclarations et les opérations suivantes.');
   if(!operation.canStart && !reopenEmpty)throw new HttpError(409,'OPERATION_NOT_READY','Cette opération ne peut pas encore démarrer.',{operation});
-  if(operation.warnings.some(w=>(acknowledgedWarnings!==undefined || w.code==='BLANK_SHORTFALL') && !acknowledgedWarnings?.includes(w.code)))
-    throw new HttpError(409,'OPERATION_WARNINGS_REQUIRED','Prenez connaissance des alertes de passage partiel avant de démarrer.',{operation});
+  const partialVersion = station && inputs && !operation.cuttingOperation && operation.warnings.length &&
+    operation.warnings.every(w => w.code.startsWith("PREDECESSOR_PARTIAL:"))
+    ? materialPropertiesFingerprint({
+        ofId, operationId, machineId: operation.machineId, requestedMachine: machineId ?? null,
+        operatorId: station.operatorId, sessionId: station.sessionId, workstation: station.workstation, inputs,
+        target: operation.targetQuantity, available: operation.availableQuantity, processed: operation.processedQuantity,
+        declarable: operation.declarableQuantity, warnings: operation.warnings,
+      }) : undefined;
+  const stale = station?.expected && station.expected !== partialVersion;
+  if(operation.warnings.some(w => stale ||
+    ((acknowledgedWarnings !== undefined || w.code === "BLANK_SHORTFALL") && !acknowledgedWarnings?.includes(w.code))))
+    throw new HttpError(409,"OPERATION_WARNINGS_REQUIRED","Vérifiez les quantités disponibles avant de démarrer.",{
+      operation, ...(partialVersion ? {partial_warning_version: partialVersion} : {}),
+    });
   return {version:current.version,operation,acknowledgedWarnings:acknowledgedWarnings??[],reopenEmpty};
 }
 

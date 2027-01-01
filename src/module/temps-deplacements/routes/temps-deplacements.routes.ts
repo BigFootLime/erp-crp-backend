@@ -6,6 +6,7 @@ import * as exp from "../controllers/temps-deplacements-exports.controller";
 import * as km from "../controllers/temps-deplacements-km.controller";
 import * as c from "../controllers/temps-deplacements.controller";
 import * as ops from "../controllers/temps-deplacements-operations.controller";
+import * as benefits from "../controllers/workday-benefits.controller";
 import { requireHrSensitiveRead, requireHrSensitiveWrite } from "../middlewares/hr-sensitive-authorization.middleware";
 
 // Monté après le socle authenticateToken (v1.routes.ts) → JWT requis d'office.
@@ -18,6 +19,9 @@ const router = Router();
 router.post("/events", c.postEvent);
 router.get("/me/today", c.getMeToday);
 router.get("/me/week", c.getMeWeek);
+router.get("/me/statement", benefits.getMonth);
+router.get("/me/day-note", benefits.getNote);
+router.put("/me/day-note", benefits.putNote);
 router.get("/me/anomalies", c.getMeAnomalies);
 router.get("/permissions", c.getPermissions);
 
@@ -50,6 +54,8 @@ router.get("/team/operations-queue", requireHrSensitiveRead, ops.getOperationsQu
 router.get("/admin/employees", requireHrSensitiveRead, adm.getEmployees);
 router.get("/admin/employee-candidates", requireHrSensitiveRead, adm.getEmployeeCandidates);
 router.post("/admin/employees", requireHrSensitiveWrite, adm.postEmployee);
+router.get("/admin/employees/:id/work-defaults", requireHrSensitiveRead, benefits.getDefaults);
+router.put("/admin/employees/:id/work-defaults", requireHrSensitiveWrite, benefits.putDefaults);
 router.get("/admin/rule-sets", requireHrSensitiveRead, adm.getRuleSets);
 router.post("/admin/rule-sets", requireHrSensitiveWrite, adm.postRuleSet);
 router.put("/admin/rule-sets/:id", requireHrSensitiveWrite, adm.putRuleSet);

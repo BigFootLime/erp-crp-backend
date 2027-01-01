@@ -2654,6 +2654,24 @@ async function queueCommandeCreationPdf(
   });
 }
 
+// The cancellation writer holds this same commande_client row lock. Read its
+// decision in a separate statement after acquiring the lock, including for a
+// form opened before the cancellation. Older cancellations only have history.
+async function assertOrderNotCancelledTx(client: PoolClient, id: number | string) {
+  const { rows } = await client.query<{ cancelled: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM public.commercial_order_cancellations WHERE commande_id = $1::bigint
+     ) OR COALESCE((
+       SELECT nouveau_statut::text FROM public.commande_historique
+       WHERE commande_id = $1::bigint ORDER BY date_action DESC, id DESC LIMIT 1
+     ) = 'ANNULE', false) AS cancelled`,
+    [id],
+  );
+  if (rows[0]?.cancelled) {
+    throw new HttpError(409, "COMMANDE_CANCELLED", "Cette commande est annulée. Ouvrez sa fiche pour consulter l’historique.");
+  }
+}
+
 export async function repoUpdateCommande(
   id: string,
   input: CreateCommandeInput,
@@ -2721,6 +2739,7 @@ export async function repoUpdateCommande(
     if (!existing) {
       return null;
     }
+    await assertOrderNotCancelledTx(client, id);
     // Compare the opaque token under the header lock, before any changes to lines or documents.
     if (input.expected_updated_at !== undefined && input.expected_updated_at !== existing.updated_at) {
       throw new HttpError(409, "COMMANDE_PREVIEW_STALE",
@@ -3281,6 +3300,7 @@ export async function repoGenerateAffairesFromOrderTx(
     if (!commande) {
       return null;
     }
+    await assertOrderNotCancelledTx(client, commandeId);
     assertCommercialOnlyDropship(commande.fulfilment_mode);
     const assemblyFeatureEnabled = commande.order_type !== "INTERNE"
       && await isCommandAssemblyFlowEnabled(client, audit.user_id);
@@ -5800,6 +5820,7 @@ export async function repoGenerateAffairesFromCommande(id: string, body: Generat
       await client.query("ROLLBACK");
       return null;
     }
+    await assertOrderNotCancelledTx(client, commandeId);
     assertCommercialOnlyDropship(commande.fulfilment_mode);
 
     if (!commande.client_id) {
@@ -5923,6 +5944,7 @@ export async function repoConfirmGenerateAffaires(id: string, body: ConfirmGener
       await client.query("ROLLBACK");
       return null;
     }
+    await assertOrderNotCancelledTx(client, commandeId);
     assertCommercialOnlyDropship(commande.fulfilment_mode);
 
     if (!commande.client_id) {

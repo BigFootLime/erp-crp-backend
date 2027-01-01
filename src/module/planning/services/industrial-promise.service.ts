@@ -132,16 +132,19 @@ export async function assessDemandStock(
   }
   for (const [lineId, balance] of balances)
     if (!eligible.has(lineId)) free -= balance;
-  if (input.orderLineId) {
+  if (input.orderLineId && input.allocationId) {
     const reserved = sources
       .filter(
         (s) =>
+          s.kind === "RESERVED" &&
           s.order_line_id === input.orderLineId &&
           s.allocation_id === input.allocationId &&
           s.unit === unit,
       )
       .reduce((t, s) => t + parseCumpDecimal(s.quantity), 0n);
-    free += reserved;
+    // Les besoins non couverts portent sur le stock commun uniquement.
+    // La part déjà attribuée à cette livraison n'est pas partageable.
+    free = (free > 0n ? free : 0n) + reserved;
   }
   const date = (
     await db.query<{
@@ -182,6 +185,8 @@ export async function assessDemandStock(
     firm: firm.map((f) => [f.id, f.quantity, f.delivered]),
     balances: [...balances],
     available: formatCumpDecimal(available),
+    transit: date.transit,
+    dispatch: date.dispatch,
     blockers,
   };
   const hash = createHash("sha256")
@@ -195,7 +200,7 @@ export async function assessDemandStock(
   return {
     scenario_code: proven
       ? "PHYSICAL_STOCK"
-      : available > 0n
+      : available > 0n && available < qty
         ? "PARTIAL_STOCK"
         : "CAPACITY_REVIEW",
     input_revision: hash,
@@ -203,11 +208,13 @@ export async function assessDemandStock(
     cost_state: proven ? ("PROVEN" as const) : ("UNKNOWN" as const),
     feasible_need_date: proven ? input.needDate : null,
     latest_dispatch: date.dispatch,
+    transit_missing: date.transit === null,
+    shortfall_quantity: formatCumpDecimal(qty > available ? qty - available : 0n),
     blockers: [...new Set(blockers)],
     available_quantity: formatCumpDecimal(available),
     options: proven
       ? ["SERVE_STOCK"]
-      : available > 0n
+      : available > 0n && available < qty
         ? ["PARTIAL_DELIVERY", "SIMULATE_FINITE_CAPACITY"]
         : ["SIMULATE_FINITE_CAPACITY"],
     stock_issues: issues.map((i) => i.code),

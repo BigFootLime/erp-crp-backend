@@ -1,43 +1,7 @@
-// Read projection only. Keep the 225 view's physical counts and column names.
-// Filter and paginate AFTER applying the lot ceiling. A scoped request must still
-// count commitments and stock in every other warehouse of this same return.
-// The operational quality gate and the posting locks remain authoritative.
-export const RETURN_AWARE_STOCK_SQL = `(
-  SELECT availability.id, availability.availability_id, availability.stock_level_id,
-    availability.stock_batch_id, availability.article_id, availability.warehouse_id,
-    availability.location_id, availability.unit_id, availability.managed_in_stock,
-    availability.lot_id, availability.lot_code, availability.lot_status,
-    availability.qty_total, availability.qty_on_hand, availability.qty_reserved, availability.qty_depreciated,
-    CASE WHEN cr.lot_id IS NULL THEN availability.qty_quarantine
-         ELSE availability.qty_quarantine + availability.qty_available - COALESCE(eligible.free_qty,0)
-    END AS qty_quarantine,
-    availability.qty_blocked,
-    CASE WHEN cr.lot_id IS NULL THEN availability.qty_available
-         ELSE COALESCE(eligible.free_qty,0) END AS qty_available,
-    availability.qty_scrap_recorded, availability.updated_at
-  FROM public.v_stock_availability_225 availability
-${returnCeilingSql(false)}
-)`;
+import { currentPartialRecheck } from "./lot-recheck.sql";
 
-// Both queries use exactly the same release, hold, consumption and placement
-// rules. A preview substitutes the two in-memory sets of physical positions
-// and the proposed direct issue. No request parameter is interpolated.
-export const RETURN_MOVEMENT_CEILING_SQL = returnCeilingSql(true);
-
-function returnCeilingSql(preview: boolean): string {
-  const positions = preview ? `preview_positions b
-      LEFT JOIN public.emplacements e ON e.location_id=b.location_id` : `public.stock_batches b
-      JOIN public.stock_levels s ON s.id=b.stock_level_id
-      LEFT JOIN public.emplacements e ON e.location_id=s.location_id`;
-  const matchPosition = preview
-    ? "(p.id=availability.stock_batch_id OR (p.id IS NULL AND p.location_id=availability.location_id))"
-    : "p.id=availability.stock_batch_id";
-  return `  LEFT JOIN public.delivery_customer_returns cr
-    ON cr.lot_id=availability.lot_id AND availability.lot_status='LIBERE' AND availability.qty_available>0
-  LEFT JOIN LATERAL (
-    -- Only a return with free physical stock needs this calculation. A missing
-    -- control, decision or placement never falls back to the gross quantity.
-    WITH commitments AS (
+function lotCommitments(lot: "cr.lot_id" | "checked.lot_id") {
+  return `
       SELECT r.stock_batch_id,
         SUM(CASE WHEN r.status='ACTIVE' AND (r.expires_at IS NULL OR r.expires_at>now())
                  THEN GREATEST(0,r.qty_reserved-r.qty_consumed) ELSE 0 END) AS active_hold,
@@ -62,8 +26,71 @@ function returnCeilingSql(preview: boolean): string {
           WHEN r.status='CONSUMED' OR (r.status='ACTIVE' AND (r.expires_at IS NULL OR r.expires_at>now())) THEN r.qty_reserved
           ELSE r.qty_consumed END) AS committed
       FROM public.stock_reservations r
-      WHERE r.lot_id=cr.lot_id AND (r.status IN ('ACTIVE','CONSUMED') OR r.qty_consumed>0)
-      GROUP BY r.stock_batch_id
+      WHERE r.lot_id=${lot} AND (r.status IN ('ACTIVE','CONSUMED') OR r.qty_consumed>0)
+      GROUP BY r.stock_batch_id`;
+}
+
+// Read projection only. Keep the 225 view's physical counts and column names.
+// Filter and paginate AFTER applying the lot ceiling. A scoped request must still
+// count commitments and stock in every other warehouse of this same return.
+// The operational quality gate and the posting locks remain authoritative.
+export const RETURN_AWARE_STOCK_SQL = `(
+  SELECT availability.id, availability.availability_id, availability.stock_level_id,
+    availability.stock_batch_id, availability.article_id, availability.warehouse_id,
+    availability.location_id, availability.unit_id, availability.managed_in_stock,
+    availability.lot_id, availability.lot_code, availability.lot_status,
+    availability.qty_total, availability.qty_on_hand, availability.qty_reserved, availability.qty_depreciated,
+    availability.qty_quarantine + availability.qty_available -
+      CASE WHEN cr.lot_id IS NOT NULL THEN COALESCE(eligible.free_qty,0)
+           WHEN checked.id IS NOT NULL THEN COALESCE(remaining.free_qty,0)
+           ELSE availability.qty_available END AS qty_quarantine,
+    availability.qty_blocked,
+    CASE WHEN cr.lot_id IS NOT NULL THEN COALESCE(eligible.free_qty,0)
+         WHEN checked.id IS NOT NULL THEN COALESCE(remaining.free_qty,0)
+         ELSE availability.qty_available END AS qty_available,
+    availability.qty_scrap_recorded, availability.updated_at
+  FROM public.v_stock_availability_225 availability
+${returnCeilingSql(false)}
+  LEFT JOIN LATERAL (${currentPartialRecheck("availability.lot_id")}) checked
+    ON cr.lot_id IS NULL AND availability.lot_status='LIBERE' AND availability.qty_available>0
+  LEFT JOIN LATERAL (
+    -- Deduct the same reservations as the operational gate, then allocate
+    -- the lot ceiling once across positions before the warehouse filter.
+    WITH commitments AS (${lotCommitments("checked.lot_id")})
+    SELECT LEAST(availability.qty_available, GREATEST(0, checked.qty_released
+      - COALESCE(checked.qty_consumed,0) - COALESCE((SELECT SUM(committed) FROM commitments),0)
+      - COALESCE((SELECT SUM(GREATEST(0,b.qty_total-b.qty_reserved-b.qty_depreciated))
+          FROM public.stock_batches b
+          WHERE b.lot_id=checked.lot_id AND b.id<availability.stock_batch_id),0))) AS free_qty
+    WHERE checked.id IS NOT NULL AND EXISTS (
+      SELECT 1 FROM public.quality_release_decision d
+      WHERE d.quality_control_id=checked.id AND d.object_type='LOT'
+        AND d.object_id=checked.lot_id::text AND d.decision='PARTIAL'
+        AND upper(trim(d.unite))=upper(trim(checked.unite))
+    )
+  ) remaining ON true
+)`;
+
+// Both queries use exactly the same release, hold, consumption and placement
+// rules. A preview substitutes the two in-memory sets of physical positions
+// and the proposed direct issue. No request parameter is interpolated.
+export const RETURN_MOVEMENT_CEILING_SQL = returnCeilingSql(true);
+
+function returnCeilingSql(preview: boolean): string {
+  const positions = preview ? `preview_positions b
+      LEFT JOIN public.emplacements e ON e.location_id=b.location_id` : `public.stock_batches b
+      JOIN public.stock_levels s ON s.id=b.stock_level_id
+      LEFT JOIN public.emplacements e ON e.location_id=s.location_id`;
+  const matchPosition = preview
+    ? "(p.id=availability.stock_batch_id OR (p.id IS NULL AND p.location_id=availability.location_id))"
+    : "p.id=availability.stock_batch_id";
+  return `  LEFT JOIN public.delivery_customer_returns cr
+    ON cr.lot_id=availability.lot_id AND availability.lot_status='LIBERE' AND availability.qty_available>0
+  LEFT JOIN LATERAL (
+    -- Only a return with free physical stock needs this calculation. A missing
+    -- control, decision or placement never falls back to the gross quantity.
+    WITH commitments AS (
+      ${lotCommitments("cr.lot_id")}
     ), positions AS (
       -- A piece already outside quarantine has priority. Only a live reservation
       -- on that same batch can offset its physical presence. Break ties once by

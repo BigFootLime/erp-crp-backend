@@ -32,6 +32,16 @@ describe('canonical saved supplier selections for planning',()=>{
     const tx=db([],false);expect((await readExternalPreparationsTx(tx,[id])).size).toBe(0);expect(tx.query).toHaveBeenCalledOnce();
     tx.query.mockClear();expect((await readExternalPreparationsTx(tx,[])).size).toBe(0);expect(tx.query).not.toHaveBeenCalled();
   });
+  it('only estimates an unassigned operation from its single linked article', async()=>{
+    const tx=db([]);const original=tx.query.getMockImplementation()!;
+    const needs=[{operation_id:id,required_purchase:purchase,covered:false,delay:3,basis:'WORKING'}];
+    tx.query.mockImplementation(async(sql:string)=>sql.includes('AS required_purchase')?{rows:needs}:original(sql));
+    const service=(await readExternalPreparationsTx(tx,[id])).get(id)!;
+    expect(service).toMatchObject({preparations:[],articleLead:{days:3,basis:'WORKING'}});
+    expect(service.issues).toHaveLength(1);
+    needs.push({...needs[0],required_purchase:'other',delay:9});
+    expect((await readExternalPreparationsTx(tx,[id])).get(id)?.articleLead).toBeUndefined();
+  });
   it('does not hide an unprepared second service behind the first selected supplier',async()=>{
     const tx=db();const original=tx.query.getMockImplementation()!;
     tx.query.mockImplementation(async(sql:string)=>sql.includes('AS required_purchase')?{rows:[{operation_id:id,required_purchase:'second',covered:false}]}:original(sql));

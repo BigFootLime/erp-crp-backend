@@ -37,12 +37,16 @@ export const OF_DOCUMENT_SCHEMA = "of-document/1" as const;
  * une gamme de fabrication. Le libellé du document a changé, donc le binaire aussi.
  */
 export const OF_DOCUMENT_TEMPLATE_VERSION = "of-ordre-fabrication/1.3" as const;
-/** Opt-in while the modern commercial/material read models are being corrected. */
-export const OF_WORKSHOP_TEMPLATE_VERSION = "of-ordre-fabrication/1.10" as const;
+/** Freeze the quantity and unit used to calculate each workshop phase. */
+export const OF_WORKSHOP_TEMPLATE_VERSION = "of-ordre-fabrication/1.11" as const;
+
+export function hasWorkshopTypography(version: string): boolean {
+  return version === OF_WORKSHOP_TEMPLATE_VERSION || version === "of-ordre-fabrication/1.10";
+}
 
 /** Keep published PDFs byte-identical on reprint, including historical empty values. */
 export function hasWorkshopColor(version: string): boolean {
-  return version === OF_WORKSHOP_TEMPLATE_VERSION || version === "of-ordre-fabrication/1.9";
+  return hasWorkshopTypography(version) || version === "of-ordre-fabrication/1.9";
 }
 
 export function hasWorkshopCutting(version: string): boolean {
@@ -284,6 +288,7 @@ export type OfDocumentVisa = {
 };
 
 export type OfDocumentPhase = {
+  productionTarget?: { target: number; blank: boolean };
   phase: number;
   family: OfPhaseFamily | null;
   familyLabel: string | null;
@@ -468,6 +473,7 @@ export type OfDocumentBuildInput = {
   cadenceLivraison: OfDocumentCadence[];
   quantites: OfQuantityInput;
   quantiteLancee?: number;
+  phaseTargets?: Record<number, { target: number; blank: boolean } | undefined>;
   executions?: Record<number, OfDocumentOperationExecution | undefined>;
   technicalEvidence?: WorkshopDocumentTechnicalEvidence;
   commercialScope?: "CUSTOMER" | "ASSEMBLY" | "INTERNAL";
@@ -514,7 +520,9 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
   const workshop = hasWorkshopCutting(templateVersion) || templateVersion === "of-ordre-fabrication/1.7" || templateVersion === "of-ordre-fabrication/1.6" || templateVersion === "of-ordre-fabrication/1.5" || templateVersion === "of-ordre-fabrication/1.4";
 
   const phases = operations.map<OfDocumentPhase>((operation) => {
-    const { fabricationHours: fabrication, finalHours: final } = documentOperationLoad(operation, workshop ? input.quantiteLancee : undefined);
+    const target = templateVersion === OF_WORKSHOP_TEMPLATE_VERSION ? input.phaseTargets?.[operation.phase] : undefined;
+    const { fabricationHours: fabrication, finalHours: final } = documentOperationLoad(
+      operation, workshop ? target?.target ?? input.quantiteLancee : undefined);
     const visa = input.visas[operation.phase] ?? {};
 
     // Le n° de programme n'est obligatoire que sur les familles qui l'exigent
@@ -546,6 +554,7 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
     return {
       phase: operation.phase,
       family: operation.family,
+      ...(target ? { productionTarget: { ...target } } : {}),
       familyLabel: familyLabel(operation.family, familles),
       centre: operation.cfCode,
       machine: operation.machineLabel,
@@ -559,7 +568,7 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
       quantiteBase: operation.quantiteBase,
       coefficient: operation.coefficient,
       tempsUnitaireLabel: workshop
-        ? `${formatWorkshopDuration(operation.tempsUnitaire)} / pièce`
+        ? `${formatWorkshopDuration(operation.tempsUnitaire)} / ${target?.blank ? "brut" : "pièce"}`
         : formatDuration(operation.tempsUnitaire),
       preparationLabel: hasWorkshopColor(templateVersion)
         ? formatWorkshopDuration(operation.preparation)
@@ -617,7 +626,9 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
 
   // La méthode est imprimée sous le tableau : un magasinier doit pouvoir refaire
   // le calcul, pas le croire sur parole.
-  const methodeCalcul = input.decoupeNotRequired === true
+  const methodeCalcul = input.technicalEvidence?.sharedCut?.primary === false
+    ? `Bruts fournis par la découpe de ${input.technicalEvidence.sharedCut.source}.`
+    : input.decoupeNotRequired === true
     ? input.technicalEvidence?.commonMachiningOf
       ? `Pièce fournie par l’usinage commun ${input.technicalEvidence.commonMachiningOf}.`
       : "Non applicable : montage sans matière première directe."
@@ -702,7 +713,7 @@ export function buildOfDocumentPayload(input: OfDocumentBuildInput): OfDocumentP
     matiere: input.matiere,
     decoupe: { ...input.decoupe, longueurTotaleMm, methodeCalcul },
     sequenceMachines,
-    sequenceMachinesLabel: !sequenceMachines.length && templateVersion === OF_WORKSHOP_TEMPLATE_VERSION
+    sequenceMachinesLabel: !sequenceMachines.length && hasWorkshopTypography(templateVersion)
       ? "Sans machine" : formatMachineSequence(sequenceMachines),
 
     phases,

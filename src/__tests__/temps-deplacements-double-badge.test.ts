@@ -8,6 +8,9 @@ vi.mock("../module/temps-deplacements/repository/temps-deplacements-rules.reposi
 vi.mock("../module/temps-deplacements/repository/temps-deplacements-operations.repository", () => ({
   repoSumApprovedAbsenceMinutes: vi.fn().mockResolvedValue(0),
 }));
+vi.mock("../module/temps-deplacements/repository/temps-deplacements-corrections.repository", () => ({
+  repoDayReview: vi.fn().mockResolvedValue(null),
+}));
 vi.mock("../module/temps-deplacements/repository/temps-deplacements.repository", () => ({
   withTransaction: vi.fn(async (fn: (client: unknown) => unknown) => fn({ query: vi.fn() })),
   repoFindEventByIdempotencyKey: vi.fn(),
@@ -64,8 +67,8 @@ describe("rectification au prochain badge avec horaires obligatoires", () => {
       ["OUT", "2026-09-11T15:00:00.000Z", "ADMIN"],
       ["IN", "2026-09-14T06:02:00.000Z", "BADGE"],
     ]);
-    expect(mockedRepo.repoListEventsForDay).toHaveBeenCalledWith(employeeId, "2026-09-11");
-    expect(mockedRepo.repoListEventsForDay).toHaveBeenCalledWith(employeeId, "2026-09-14");
+    expect(mockedRepo.repoListEventsForDay).toHaveBeenCalledWith(employeeId, "2026-09-11", expect.objectContaining({ query: expect.any(Function) }));
+    expect(mockedRepo.repoListEventsForDay).toHaveBeenCalledWith(employeeId, "2026-09-14", expect.objectContaining({ query: expect.any(Function) }));
   });
 
   it("rétablit l’arrivée aux horaires configurés lors du premier badge le soir", async () => {
@@ -99,6 +102,13 @@ describe("pointage — anti-double scan physique", () => {
 
     expect(result).toMatchObject({ event: previous, deduplicated: true, double_badge: true });
     expect(mockedRepo.repoLockEmployeeTimeEvents).toHaveBeenCalledWith(employeeId, expect.anything());
+    expect(mockedRepo.repoInsertTimeEvent).not.toHaveBeenCalled();
+  });
+
+  it("ne renvoie pas le passage d'un autre salarié avec la même clé", async () => {
+    mockedRepo.repoFindEventByIdempotencyKey.mockResolvedValue({...previous, employee_id: "other"});
+    await expect(createTimeEvent({employee_id:employeeId,event_type:"IN",source:"BADGE",
+      idempotency_key:"same-scan-id"},audit)).rejects.toMatchObject({code:"HR_EVENT_KEY_CONFLICT"});
     expect(mockedRepo.repoInsertTimeEvent).not.toHaveBeenCalled();
   });
 

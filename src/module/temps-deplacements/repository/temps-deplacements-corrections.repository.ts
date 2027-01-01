@@ -1,19 +1,20 @@
 import pool from "../../../config/database";
-import type { HrEmployeeLite, HrTimeAnomaly } from "../types/temps-deplacements.types";
+import { DAY_FORMAT, parseDayEvidence, type DayEvidence } from "../domain/day-correction";
+import type { DayReview, HrEmployeeLite, HrTimeAnomaly, HrValidationStatus, HrAdjustmentStatus } from "../types/temps-deplacements.types";
 import type { DbQueryer } from "./temps-deplacements.repository";
 
 // -------------------------------------------------------------- T4 : corrections + validation
 // Réutilise DbQueryer / withTransaction / insertAuditLog du repository T2.
 
 export type HrAdjustmentTarget = "EVENT" | "DAY" | "WEEK";
-export type HrAdjustmentStatus = "REQUESTED" | "APPROVED" | "REJECTED";
-export type HrValidationStatus = "DRAFT" | "TO_REVIEW" | "VALIDATED" | "EXPORTED";
+export type { DayReview, HrValidationStatus, HrAdjustmentStatus } from "../types/temps-deplacements.types";
 
 export type HrAdjustment = {
   id: string;
   target_type: HrAdjustmentTarget;
   target_id: string;
   reason: string;
+  daily?: DayEvidence;
   status: HrAdjustmentStatus;
   requested_by: number;
   approved_by: number | null;
@@ -21,21 +22,24 @@ export type HrAdjustment = {
   approved_at: string | null;
 };
 export type HrAdjustmentWithEmployee = HrAdjustment & {
+  period_closed?: boolean;
   employee_id: string;
   matricule: string;
   service: string | null;
 };
 
 const ADJ_COLS =
-  `id::text, target_type::text, target_id::text, reason, status::text, requested_by, approved_by, created_at::text, approved_at::text`;
+  `id::text, target_type::text, target_id::text, reason, status::text, requested_by, approved_by, created_at::text, approved_at::text, new_value_json`;
 const EMP_COLS = `id::text, user_id, matricule, service, manager_user_id, status::text`;
 
 function mapAdj(r: Record<string, unknown>): HrAdjustment {
+  const daily = parseDayEvidence(r.new_value_json);
   return {
     id: String(r.id),
     target_type: r.target_type as HrAdjustmentTarget,
     target_id: String(r.target_id),
     reason: String(r.reason),
+    ...(daily ? {daily} : {}),
     status: r.status as HrAdjustmentStatus,
     requested_by: Number(r.requested_by),
     approved_by: r.approved_by === null || r.approved_by === undefined ? null : Number(r.approved_by),
@@ -128,33 +132,97 @@ export async function repoDecideAdjustment(
 
 // Demandes en attente : périmètre manager, OU toutes si privilégié (RH/Direction/Admin).
 export async function repoListTeamAdjustments(
-  filters: { managerUserId: number; isPrivileged: boolean; status?: HrAdjustmentStatus },
+  filters: { managerUserId: number; isPrivileged: boolean; status?: HrAdjustmentStatus; awaitingValidation?: boolean },
   q: DbQueryer = pool
 ): Promise<HrAdjustmentWithEmployee[]> {
   const res = await q.query(
     `SELECT a.id::text, a.target_type::text, a.target_id::text, a.reason, a.status::text,
-            a.requested_by, a.approved_by, a.created_at::text, a.approved_at::text,
-            emp.id::text AS employee_id, emp.matricule, emp.service
+            a.requested_by, a.approved_by, a.created_at::text, a.approved_at::text, a.new_value_json,
+            emp.id::text AS employee_id, emp.matricule, emp.service,
+            td.id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM public.hr_period_closures c WHERE c.status='CLOSED'
+                AND (c.employee_id IS NULL OR c.employee_id=emp.id)
+                AND td.date BETWEEN c.period_start AND c.period_end
+            ) AS period_closed
        FROM public.hr_time_adjustments a
        LEFT JOIN public.hr_time_events ev     ON a.target_type = 'EVENT' AND ev.id = a.target_id
        LEFT JOIN public.hr_timesheet_days td  ON a.target_type = 'DAY'   AND td.id = a.target_id
        LEFT JOIN public.hr_timesheet_weeks tw ON a.target_type = 'WEEK'  AND tw.id = a.target_id
        JOIN public.hr_employees emp ON emp.id = COALESCE(ev.employee_id, td.employee_id, tw.employee_id)
       WHERE a.status = $1::hr_adjustment_status
+        AND (NOT $4::boolean OR (
+          td.validation_status='DRAFT' AND a.new_value_json->>'format'=$5 AND emp.user_id<>$3::int
+          AND NOT EXISTS (SELECT 1 FROM public.hr_timesheet_weeks w WHERE w.employee_id=td.employee_id
+            AND td.date BETWEEN w.week_start AND w.week_end AND w.validation_status<>'DRAFT')
+          AND NOT EXISTS (SELECT 1 FROM public.hr_time_adjustments other
+            WHERE other.target_type='DAY' AND other.target_id=td.id
+              AND (other.status='REQUESTED' OR (other.status='APPROVED'
+                AND other.new_value_json->>'format'=$5 AND (other.created_at,other.id)>(a.created_at,a.id))))
+        ))
         AND ($2::boolean OR emp.manager_user_id = $3::int)
       ORDER BY a.created_at DESC
       LIMIT 500`,
-    [filters.status ?? "REQUESTED", filters.isPrivileged, filters.managerUserId]
+    [filters.status ?? "REQUESTED",filters.isPrivileged,filters.managerUserId,!!filters.awaitingValidation,DAY_FORMAT]
   );
   return res.rows.map((r) => ({
     ...mapAdj(r),
     employee_id: String(r.employee_id),
+    ...(r.period_closed ? {period_closed:true} : {}),
     matricule: String(r.matricule),
     service: (r.service as string | null) ?? null,
   }));
 }
 
 // -------------------------------------------------------------- Validation jour / semaine
+type DaySnapshot = {
+  expected_minutes: number; worked_minutes: number; overtime_minutes: number; missing_minutes: number;
+};
+
+export async function repoDayReview(q: DbQueryer, employeeId: string, date: string): Promise<(DayReview & { saved?: DaySnapshot }) | null> {
+  const result = await q.query<DaySnapshot & {
+    day_id:string; validation_status:HrValidationStatus; id:string|null;
+    reason:string; status:HrAdjustmentStatus; new_value_json:unknown;
+    decision_reply:string|null; allowance:DayReview["recorded"];
+    week_locked:boolean;
+  }>(
+    `SELECT d.id::text AS day_id, d.validation_status::text, d.expected_minutes, d.worked_minutes,
+            d.overtime_minutes, d.missing_minutes, a.id::text, a.reason, a.status::text, a.new_value_json, response.reply AS decision_reply, da.snapshot AS allowance,
+            EXISTS (SELECT 1 FROM public.hr_timesheet_weeks w WHERE w.employee_id=d.employee_id
+                  AND d.date BETWEEN w.week_start AND w.week_end AND w.validation_status <> 'DRAFT') AS week_locked
+       FROM public.hr_timesheet_days d
+       LEFT JOIN LATERAL (
+          SELECT DISTINCT ON (ad.status) ad.id, ad.status, ad.reason, ad.new_value_json, ad.created_at
+            FROM public.hr_time_adjustments ad
+           WHERE ad.target_type='DAY' AND ad.target_id=d.id AND ad.new_value_json->>'format'=$3
+           ORDER BY ad.status, ad.created_at DESC, ad.id DESC
+       ) a ON true
+       LEFT JOIN public.hr_day_allowances da ON da.day_id=d.id
+       LEFT JOIN public.hr_day_decisions response ON response.adjustment_id=a.id
+      WHERE d.employee_id=$1::uuid AND d.date=$2::date
+      ORDER BY a.created_at DESC, a.id DESC
+      FOR UPDATE OF d`,
+    [employeeId, date, DAY_FORMAT],
+  );
+  const first = result.rows[0];
+  if (!first) return null;
+  const review: DayReview & { saved?: DaySnapshot } = {day_id:first.day_id, validation_status:first.validation_status};
+  if (first.allowance) review.recorded = first.allowance;
+  if (first.week_locked) review.week_locked = true;
+  if (first.validation_status !== "DRAFT" || first.week_locked) review.saved = {
+    expected_minutes: first.expected_minutes, worked_minutes: first.worked_minutes,
+    overtime_minutes: first.overtime_minutes, missing_minutes: first.missing_minutes,
+  };
+  for (const row of result.rows) {
+    const daily = parseDayEvidence(row.new_value_json);
+    if (!daily || daily.proposal.date !== date || !row.id) continue;
+    if (!review.latest || row.status === "REQUESTED") {
+      review.latest = {id:row.id,status:row.status,reason:row.reason,daily,...(row.decision_reply ? {reply:row.decision_reply} : {})};
+    }
+    if (row.status === "APPROVED") review.approved = {id:row.id,daily};
+  }
+  return review;
+}
+
 export type TimesheetRef = { id: string; employee_id: string; validation_status: HrValidationStatus };
 
 export async function repoGetTimesheetDayById(id: string, q: DbQueryer = pool): Promise<TimesheetRef | null> {

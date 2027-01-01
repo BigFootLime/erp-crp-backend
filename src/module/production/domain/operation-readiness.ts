@@ -10,6 +10,7 @@ export type OperationReadinessFacts = {
   planningConfirmationRequired?: boolean;
   conversionBlocked?: boolean;
   symmetricSplit?: { commonNumber: string; waiting: boolean; routeMatches: boolean; quantityCeiling?: number };
+  sharedBlankBlocked?: string;
   preparationMissing: boolean; programRequired: boolean; programReady: boolean; qualityBlocked: boolean;
    componentsMissing: boolean; inspectionMissing?: boolean; wholeOfMaterialBlockers?: string[];
   permitCoveredBlanks?: boolean;
@@ -36,6 +37,11 @@ export function evaluateOperationReadiness(f: OperationReadinessFacts) {
   let ceiling = f.conversionBlocked ? 0 : Math.min(f.targetQuantity + workshopQuantityTolerance(f.targetQuantity),
     f.componentCeiling ?? Infinity, f.symmetricSplit?.quantityCeiling ?? Infinity);
   if (!["BROUILLON", "PLANIFIE", "EN_COURS", "EN_PAUSE"].includes(f.executionStatus)) block("OF_CLOSED", "Cet OF est clôturé ou annulé.", "Consulter son historique", "dossier");
+  if (f.sharedBlankBlocked) {
+    ceiling = 0;
+    block("SHARED_BLANK_INCOMPLETE", `Brut partagé avec ${f.sharedBlankBlocked}. Vérifiez les deux dossiers et leur liaison matière.`,
+      "Vérifier le brut partagé", "dossier");
+  }
   if (!f.dossierComplete) block("DOSSIER_INCOMPLETE", "Le dossier doit être Complet avant le démarrage.", "Compléter ou revalider le dossier", "dossier");
   if (!f.planned) block("OPERATION_NOT_PLANNED", "Cette opération ne possède pas de créneau engagé.", "Planifier cette opération", "planning");
   else if (f.planningConfirmationRequired && f.executionStatus === "BROUILLON") block("PLANNING_CONFIRMATION_REQUIRED",

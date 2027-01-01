@@ -11,10 +11,17 @@ import { dossierSourceHash } from "../domain/of-dossier";
 import type { CreateMachiningGroup, MachiningGroupPair } from "../validators/machining-group.validators";
 import { insertAuditLog, type AuditContext } from "./production.repository";
 import { assertNoActiveMachiningGroups, machiningGroupingInstalled } from "./machining-group-guards.repository";
+import { commonCycleTarget, sharedBlankYield, type BlankRun, type SharedBlank } from "../domain/shared-blank";
+import { readSharedLink, readSharedFeed, sharedMode, sharedOperation } from "./shared-blank.repository";
+import { readPhysicalPhaseQuantities } from "./physical-route.repository";
 
 type Db = Pick<PoolClient, "query">;
 
-type GroupEvidence = MachiningGroupPair & {
+// A previously recorded link keeps its original execution mode when reopened.
+type GroupEvidence = Omit<MachiningGroupPair, "mode"> & {
+  mode?: MachiningGroupPair["mode"] | BlankRun;
+  shared_blank?: SharedBlank;
+  cycle_target?: number;
   base_number: string;
   base_quantity?: number;
   additional_number: string;
@@ -82,7 +89,7 @@ function present(row: GroupRow) {
   };
 }
 
-async function readPair(tx: Db, pair: MachiningGroupPair) {
+async function readPair(tx: Db, pair: Pick<MachiningGroupPair, 'base_of_id' | 'additional_of_id'>) {
   if (pair.base_of_id === pair.additional_of_id)
     throw new HttpError(422, "MACHINING_GROUP_SAME_OF", "Choisissez deux OF distincts.");
 
@@ -183,12 +190,65 @@ function isDossierValidated(order: Order, operations: MachiningGroupOperation[])
   });
 }
 
+async function previewSharedBlank(tx: Db, base: Order, additional: Order) {
+  if (!base.article || !additional.article || !base.client || base.client !== additional.client ||
+    !base.piece || !additional.piece || base.piece === additional.piece || base.article === additional.article)
+    throw new HttpError(422, "SHARED_BLANK_REFERENCES", "Choisissez deux références distinctes du même client.");
+  if (base.status !== "BROUILLON" || additional.status !== "BROUILLON" || additional.snapshot_hash ||
+    base.execution || additional.execution || base.dispatched || additional.dispatched || additional.rules_version < 2)
+    throw new HttpError(409,"SHARED_BLANK_STARTED","Sélectionnez le dossier de découpe validé puis le second OF en préparation, avant planification et pointage.");
+  const ids = [base.id, additional.id];
+  await assertNoActiveMachiningGroups(tx, ids);
+  const operations = await readOperations(tx, [base.id]);
+  if (!isDossierValidated(base, operations))
+    throw new HttpError(409,"SHARED_BLANK_BASE_INCOMPLETE","Validez le dossier du premier OF et confirmez sa matière avant de lier le second.");
+  const [cut, lead] = operations.filter(op => op.active && op.available);
+  if (cut?.type !== "DECOUPE" || !["FRAISAGE","TOURNAGE","REPRISE"].includes(lead?.type ?? ""))
+    throw new HttpError(422,"SHARED_BLANK_ROUTE","Commencez le premier OF par la découpe puis une phase d’usinage.");
+  const source = (await tx.query<{ rule: Record<string, unknown>; base_ref:string; additional_ref:string }>(`
+    SELECT n.debit_rule AS rule,art.code AS base_ref,second.code AS additional_ref
+    FROM public.ordres_fabrication a JOIN public.ordres_fabrication b ON b.id=$2
+    JOIN public.articles art ON art.id=a.article_id JOIN public.articles second ON second.id=b.article_id
+    JOIN public.of_material_needs n ON n.of_id=a.id AND n.operation_id=$3 AND n.superseded_at IS NULL
+      AND n.need_kind='MATIERE' AND n.debit_rule->>'form'='BAR'
+    WHERE a.id=$1 AND a.parent_of_id IS NULL AND b.parent_of_id IS NULL
+      AND b.technical_preparation->'index_rework' IS NULL
+      AND NOT EXISTS(SELECT 1 FROM public.of_material_needs other WHERE other.of_id=ANY($4::bigint[])
+        AND other.need_kind='MATIERE' AND other.superseded_at IS NULL AND other.id<>n.id)
+      AND NOT EXISTS(SELECT 1 FROM public.of_symmetric_split_members s WHERE s.of_id=ANY($4::bigint[]))
+      AND NOT EXISTS(SELECT 1 FROM public.of_operations op WHERE op.of_id=a.id AND op.conversion_input_qty IS NOT NULL
+        AND (op.revision_id IS NULL OR EXISTS (SELECT 1 FROM public.of_revisions r WHERE r.id=op.revision_id AND r.statut='ACTIVE')))
+      AND NOT EXISTS(SELECT 1 FROM public.planning_events e JOIN public.of_operations op ON op.id=e.of_operation_id
+        WHERE op.of_id=ANY($4::bigint[]) AND e.archived_at IS NULL AND e.status<>'CANCELLED')
+  `, [base.id, additional.id, cut.id, ids])).rows[0];
+  if (!source) throw new HttpError(409,"SHARED_BLANK_SOURCE","Confirmez une seule matière en barre sur le premier OF. Retirez tout autre débit, conversion, paire ou créneau.");
+  const counts = sharedBlankYield(base.quantity, additional.quantity, Number(source.rule.piecesPerBlank));
+  const targets = await readPhysicalPhaseQuantities(tx, [base.id]);
+  if (targets.get(cut.id)?.target !== counts.blanks)
+    throw new HttpError(409,"SHARED_BLANK_YIELD","Vérifiez le rendement par brut et la liaison entre découpe et usinage.");
+  const program = String(lead.definition?.numero_programme ?? "").trim() || null;
+  if (!program)
+    throw new HttpError(409,"SHARED_BLANK_PROGRAM","Renseignez le programme du premier OF pour partager son cycle.");
+  const shared_blank: SharedBlank = {
+    ...counts, source_cut: cut.id, source_operation: lead.id, source_type: lead.type!, source_program: program,
+    source_phase: lead.phase, source_rule: source.rule, base_reference: source.base_ref, additional_reference: source.additional_ref,
+  };
+  const evidence: GroupEvidence = {
+    mode: 'SHARED_CYCLE', shared_blank, base_of_id:base.id, additional_of_id:additional.id, base_number:base.numero,
+    additional_number:additional.numero, base_quantity:base.quantity, additional_quantity:additional.quantity,
+    base_machining_started:false, base_subcontract_dispatched:false, base_dispatch_uncertain:false,
+    base_machining_uncertain:false, operations:[],
+  };
+  return { ...evidence, expected_version: createHash("sha256").update(JSON.stringify([base,additional,evidence])).digest("hex") };
+}
+
 async function previewTx(tx: Db, pair: MachiningGroupPair) {
   const { base, additional } = await readPair(tx, pair);
   if ([base, additional].some(order => ["ANNULE", "TERMINE", "CLOTURE"].includes(order.status)))
     throw new HttpError(409, "MACHINING_GROUP_OF_CLOSED", "Un OF annulé, terminé ou clôturé ne peut pas être regroupé.");
   if (base.consolidated || additional.consolidated)
     throw new HttpError(409, "MACHINING_GROUP_CONSOLIDATION_CONFLICT", "Un OF appartient à une consolidation de production active.");
+  if (pair.mode === "SHARED_CYCLE") return previewSharedBlank(tx, base, additional);
   if (!base.piece || !base.article || !base.indice || base.piece !== additional.piece || base.article !== additional.article ||
     base.client !== additional.client || base.indice !== additional.indice || base.plan_reference !== additional.plan_reference)
     throw new HttpError(409, "MACHINING_GROUP_PIECE_MISMATCH", "Les deux OF doivent concerner le même article, client, plan et indice client.");
@@ -253,6 +313,16 @@ export async function repoGetMachiningGroup(ofId: number) {
       WHERE m.of_id = $1 AND m.active AND g.unlinked_at IS NULL`,
     [ofId],
   );
+  const record = rows[0];
+  if (record && sharedMode(record.evidence.mode)) {
+    const link = await readSharedLink(pool, ofId);
+    if (!link || link.group_id !== record.id) return { group:null };
+    const feed = await readSharedFeed(pool, link);
+    if (link.mode === "SHARED_CYCLE" && feed?.source_current && feed.follower_current && feed.joint)
+      record.evidence.cycle_target = commonCycleTarget(link.shared_blank.blanks, feed);
+    if (feed?.follower_current && feed.follower)
+      record.evidence.operations = [sharedOperation(link.shared_blank,feed)];
+  }
   return { group: rows[0] ? present(rows[0]) : null };
 }
 
@@ -313,6 +383,23 @@ export async function repoUnlinkMachiningGroup(groupId: string, audit: AuditCont
     )).rows[0];
     if (!previous) throw new HttpError(404, "MACHINING_GROUP_NOT_FOUND", "Regroupement d’usinage introuvable.");
     if (previous.unlinked_at) return { group: present(previous) };
+    if (sharedMode(previous.evidence.mode)) {
+      const pair = previous.evidence;
+      await lockOrders(tx,[pair.base_of_id,pair.additional_of_id]);
+      const {base,additional}=await readPair(tx,pair);
+      if (base.execution || additional.execution || base.status !== "BROUILLON" || additional.status !== "BROUILLON")
+        throw new HttpError(409,"SHARED_BLANK_USED","Les OF sont planifiés ou démarrés. Conservez le lien pour la traçabilité du brut.");
+      const link = await readSharedLink(tx, pair.additional_of_id);
+      if (!link || link.group_id !== groupId) throw new HttpError(409,"SHARED_BLANK_CHANGED","Actualisez le lien matière.");
+      const feed = await readSharedFeed(tx, link);
+      if (feed?.joint) {
+        const operations=[sharedOperation(link.shared_blank,feed)];
+        await assertSeriesEditable(tx,operations);
+        await linkSeriesOperations(tx,operations,false);
+      }
+      if (additional.snapshot_hash)
+        throw new HttpError(409,"SHARED_BLANK_VALIDATED","Reprenez la préparation du second OF avant de délier ses bruts.");
+    }
     if (previous.evidence.mode === "SERIES") {
       await lockOrders(tx, [previous.evidence.base_of_id,previous.evidence.additional_of_id]);
       await assertSeriesEditable(tx, previous.evidence.operations);

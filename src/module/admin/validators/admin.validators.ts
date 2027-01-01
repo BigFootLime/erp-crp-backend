@@ -56,8 +56,8 @@ export const adminAdministrativeLevelSchema = z.object({
 const userCoreObject = z
   .object({
     username: usernameSchema,
-    name: trimString(2, "Nom requis (min 2 caractères)"),
-    surname: trimString(2, "Prénom requis (min 2 caractères)"),
+    name: trimString(2, "Prénom requis (min 2 caractères)"),
+    surname: trimString(2, "Nom de famille requis (min 2 caractères)"),
     email: strictEmail,
     tel_no: phoneFR.optional().nullable(),
     role: z.enum(PRIMARY_USER_ROLES, { error: () => ({ message: "Rôle principal non autorisé" }) }),

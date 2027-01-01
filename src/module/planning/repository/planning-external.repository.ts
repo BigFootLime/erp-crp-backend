@@ -152,6 +152,8 @@ export async function hydrateExternalPlanning(
       ...(promises.length ? {acknowledgedServices:promises} : {}),
       preparations:preparation?.preparations,
       preparationIssues:preparation?.issues,
+      ...(preparation?.articleLead && !projectionOrders.length && !preparation.preparations.length
+        ? {forecastLeadDays:preparation.articleLead.days,forecastLeadBasis:preparation.articleLead.basis} : {}),
       ...projection,
       firstBatchReadyAt: firstTransfer ?? null,
     };

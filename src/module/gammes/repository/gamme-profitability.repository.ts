@@ -4,6 +4,7 @@ import { HttpError } from '../../../utils/httpError';
 import { findGammeEconomicQuantity, profitability } from '../domain/gamme-profitability';
 import { catalogueNetHt } from '../../commande-fournisseur/domain/catalogue-line-pricing';
 import { ofDocumentMaterialCutting } from '../../production/domain/of-document-technical-source';
+import { purchaseMaterialBasisSql, type MaterialCostBasis } from '../../pieces-techniques/repository/purchase-material-basis.sql';
 
 const money=(value:number)=>Math.round(value*100)/100;
 const numeric=(value:unknown):number|null=>value===null||value===undefined?null:Number.isFinite(Number(value))?Number(value):null;
@@ -16,13 +17,14 @@ type OperationCost = {
 type PurchaseCost = {
  id: string; designation: string | null; type_achat: string; quantite: Amount; unite_prix: string | null;
  longueur_mm: Amount; quantite_pieces: Amount; unit_price: Amount; forfait_ht: Amount; minimum_facturation_ht: Amount;
+ material_cost_basis?: MaterialCostBasis | null;
 };
 
 async function readGammeProfitabilityDataTx(tx: Pick<PoolClient, 'query'>, gammeId: string) {
   const context=(await tx.query<{piece_id:string;version_id:string;prix_unitaire:string|null;ensemble:boolean}>(`SELECT p.id::text AS piece_id,g.piece_technique_version_id::text AS version_id,p.prix_unitaire,p.ensemble FROM public.gammes g JOIN public.piece_technique_versions v ON v.id=g.piece_technique_version_id JOIN public.pieces_techniques p ON p.id=v.piece_technique_id WHERE g.id=$1::uuid`,[gammeId])).rows[0];
   if(!context)throw new HttpError(404,'NOT_FOUND','Gamme introuvable.');
   const operations=(await tx.query<OperationCost>(`SELECT o.id::text,o.phase,o.type_operation,o.tp,o.tf_unit,o.qte,o.coef,o.taux_horaire,o.taux_horaire_source,o.prix_vente_horaire,COALESCE(cf.devise,'EUR') AS devise FROM public.pieces_techniques_operations o LEFT JOIN public.centres_frais cf ON cf.id=o.cf_id WHERE o.gamme_id=$1::uuid ORDER BY o.ordre,o.id`,[gammeId])).rows;
-  const purchases=(await tx.query<PurchaseCost>(`SELECT id::text,designation,type_achat,quantite,unite_prix,longueur_mm,quantite_pieces,CASE WHEN minimum_facturation_ht IS NOT NULL THEN COALESCE(prix,pu_achat) ELSE COALESCE(pu_achat,prix) END AS unit_price,forfait_ht,minimum_facturation_ht FROM public.pieces_techniques_achats WHERE piece_technique_id=$1::uuid AND piece_technique_version_id=$2::uuid ORDER BY id`,[context.piece_id,context.version_id])).rows;
+  const purchases=(await tx.query<PurchaseCost>(`SELECT id::text,designation,type_achat,${purchaseMaterialBasisSql} AS material_cost_basis,quantite,unite_prix,longueur_mm,quantite_pieces,CASE WHEN minimum_facturation_ht IS NOT NULL THEN COALESCE(prix,pu_achat) ELSE COALESCE(pu_achat,prix) END AS unit_price,forfait_ht,minimum_facturation_ht FROM public.pieces_techniques_achats WHERE piece_technique_id=$1::uuid AND piece_technique_version_id=$2::uuid ORDER BY id`,[context.piece_id,context.version_id])).rows;
   return { context, operations, purchases };
 }
 
@@ -47,15 +49,33 @@ function evaluateGammeProfitability<GammeId extends string | null>(
    return {operation_id:op.id,quantity,hours,cost_rate:rate,selling_rate:selling,currency:op.devise,...profitability(selling===null?null:money(hours*selling),cost)};
   });
   const purchaseCosts=purchases.map(p=>{
-   const cutting=p.type_achat==='MATIERE'?ofDocumentMaterialCutting(p,quantity):null;
+   // PostgreSQL may return NUMERIC as text. Use the same dimensions as the frozen OF.
+   const cutting = p.type_achat === 'MATIERE' ? ofDocumentMaterialCutting({
+     longueur_mm: frozenAmount(p.longueur_mm),
+     quantite_pieces: frozenAmount(p.quantite_pieces),
+   }, quantity) : null;
    const unit=String(p.unite_prix??'').toUpperCase();
    let need=Number(p.quantite??0)*quantity;
-   if(cutting&&['MM','M','U'].includes(unit)){
-    if(unit==='U')need=cutting.nombreBruts;
-    else if(cutting.longueurTotaleMm!==null)need=cutting.longueurTotaleMm/(unit==='M'?1000:1);
-    else {missing.push(`Longueur de coupe manquante · ${p.designation??p.id}`);need=NaN;}
+   if (p.type_achat === 'MATIERE' && (unit === 'MM' || unit === 'M')) {
+     if (cutting?.longueurTotaleMm == null) {
+       missing.push(`Longueur ou rendement de coupe manquant · ${p.designation ?? p.id}`);
+       need = NaN;
+     } else {
+       need = cutting.longueurTotaleMm / (unit === 'M' ? 1000 : 1);
+     }
+   } else if (unit === 'U' && cutting) {
+     need = cutting.nombreBruts;
    }
    const price=numeric(p.unit_price);
+   const basis = p.type_achat === 'MATIERE' ? p.material_cost_basis : null;
+   if (basis) {
+     const validNeed = Number.isFinite(need) && need > 0;
+     if (!validNeed) missing.push(`Besoin de matière à vérifier · ${p.designation ?? p.id}`);
+     if (basis === 'CHECK_OWNERSHIP') missing.push(`Vérifiez le client propriétaire du brut · ${p.designation ?? p.id}`);
+     if (basis === 'CHECK_VALUE') missing.push(`Distinguez le prix d’achat de la valeur du brut confié · ${p.designation ?? p.id}`);
+     return { purchase_id: p.id, quantity: validNeed ? need : null, unit, cutting, material_cost_basis: basis,
+       cost: validNeed && basis === 'CUSTOMER_SUPPLIED' ? 0 : null };
+   }
    const forfait = numeric(p.forfait_ht);
    const minimum = numeric(p.minimum_facturation_ht);
    const specialProcess = p.type_achat === 'TRAITEMENT';
@@ -77,7 +97,7 @@ function evaluateGammeProfitability<GammeId extends string | null>(
   const allCostsKnown=missing.every(reason=>reason==='Prix de vente de la pièce non renseigné');
   return {gamme_id:gammeId,piece_id:context.piece_id,quantity,currency:'EUR',part_unit_price:partPrice,operation_cost:labour,purchase_cost:purchasesTotal,known_cost:money(labour+purchasesTotal),missing,
    global:profitability(partPrice===null?null:money(partPrice*quantity),allCostsKnown?money(labour+purchasesTotal):null),operations:opMargins,purchases:purchaseCosts,
-   basis:'Réglage compté une fois pour le lot ; temps unitaire et achats appliqués à la quantité. Marge sur prix de vente HT. Hors frais non présents dans le dossier.'};
+   basis:'Réglage compté une fois pour le lot. Temps unitaire et achats appliqués à la quantité. Marge sur prix de vente HT. Hors frais non présents dans le dossier.'};
 }
 
 function costIsNonDecreasing({ operations, purchases }: GammeProfitabilityData): boolean {

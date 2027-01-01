@@ -150,5 +150,3 @@ INSERT INTO gammes(id,piece_technique_version_id,code,designation,statut,is_curr
 SELECT gamme,version,code,libelle,'APPLICABLE',true,u.id,u.id FROM recette_ensembles CROSS JOIN users u WHERE u.username='KEENAN';
 INSERT INTO pieces_techniques_operations(piece_technique_id,gamme_id,phase,ordre,designation,type_operation,cf_id,machine_family_code,coef,tp,tf_unit,qte,taux_horaire,temps_fabrication,temps_total,cout_mo)
 SELECT piece,gamme,10,10,'Monter les composants','ASSEMBLAGE',cf.id,NULL,1,0,0.10,1,50,0.10,0.10,5 FROM recette_ensembles CROSS JOIN centres_frais cf WHERE cf.code='CF-MAIN-OEUVRE';
-INSERT INTO ged_document_links(document_id,entity_type,entity_id,link_role,created_by)
-SELECT '92000000-0000-4000-8000-000000000005','PIECE_TECHNIQUE_VERSION',version,'PLAN_CLIENT',u.id FROM recette_ensembles CROSS JOIN users u WHERE u.username='KEENAN';

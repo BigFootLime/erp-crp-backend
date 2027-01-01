@@ -1,6 +1,6 @@
 import { CERP_DOC_COLORS, CONTENT_WIDTH, type CerpDocumentContext } from "../../../shared/pdf/cerp-document";
 import { renderWorkshopBoxes, renderWorkshopTable, type WorkshopFieldBox } from "../../../shared/pdf/workshop-document-blocks";
-import { formatDateFr, formatNumberFr, formatQuantity, hasWorkshopColor, hasWorkshopCutting, OF_WORKSHOP_TEMPLATE_VERSION, type OfDocumentPayload } from "../domain/of-document";
+import { formatDateFr, formatNumberFr, formatQuantity, hasWorkshopColor, hasWorkshopCutting, hasWorkshopTypography, type OfDocumentPayload } from "../domain/of-document";
 import type { WorkshopDocumentTechnicalEvidence } from "../domain/of-document-technical-source";
 import { formatWorkshopDuration } from "../../../shared/pdf/workshop-duration";
 
@@ -20,8 +20,16 @@ type WorkshopFormats = ReturnType<typeof workshopFormats>;
 const executionStates: Record<string, string> = { DONE: "Terminée", RUNNING: "En cours", IN_PROGRESS: "En cours", TODO: "À réaliser", READY: "Prête", BLOCKED: "Bloquée", CANCELLED: "Annulée" };
 
 function materialHeader(payload: OfDocumentPayload, { number, componentQuantity, mm }: WorkshopFormats): WorkshopFieldBox {
-  const current = payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION;
+  const current = hasWorkshopTypography(payload.templateVersion);
   const evidence = payload.technicalEvidence;
+  if (evidence?.sharedCut?.primary === false) {
+    const cut = evidence.sharedCut;
+    return { title: "Matière et débit", fields: [
+      { label: "Découpe sur", value: cut.source, prominent: true },
+      { label: "Bruts partagés", value: number(cut.blanks) },
+      { label: "Pour cet OF", value: `${number(cut.companionYield)} pièce${cut.companionYield > 1 ? "s" : ""} par brut` },
+    ] };
+  }
   if (evidence?.commonMachiningOf) return { title: "Matière et débit", fields: [
     { label: "Provenance de la pièce à finir", value: `Usinage commun ${evidence.commonMachiningOf}` },
   ] };
@@ -35,7 +43,7 @@ function materialHeader(payload: OfDocumentPayload, { number, componentQuantity,
     const lines = (read: (material: typeof materials[number]) => string | null) => materials.map(material => read(material) ?? "À compléter").join("\n");
     const cuttingFields = hasWorkshopCutting(payload.templateVersion) ? [{
       label: "Calcul de débit OF", span: 2 as const, value: lines(material => material.cutting
-        ? `${[material.reference, material.designation].filter(Boolean).join(current ? " · " : " — ")}\nLongueur de coupe : ${material.cutting.longueurCoupeMm === null ? "Non renseignée" : `${number(material.cutting.longueurCoupeMm)} mm`}\n${material.cutting.piecesParBrut >= 1 ? `Pièces / brut : ${number(material.cutting.piecesParBrut)}` : `Bruts / pièce : ${number(material.cutting.brutsParPiece)}`}\nNombre de bruts : ${number(material.cutting.nombreBruts)}\nLinéaire total : ${material.cutting.longueurTotaleMm === null ? "Non renseigné" : `${number(material.cutting.longueurTotaleMm)} mm`}`
+        ? `${[material.reference, material.designation].filter(Boolean).join(current ? " · " : " — ")}\nLongueur de coupe : ${material.cutting.longueurCoupeMm === null ? "Non renseignée" : `${number(material.cutting.longueurCoupeMm)} mm`}\n${material.cutting.piecesParBrut >= 1 ? `Pièces / brut : ${number(material.cutting.piecesParBrut)}` : `Bruts / pièce : ${number(material.cutting.brutsParPiece)}`}\nNombre de bruts : ${number(material.cutting.nombreBruts)}\n${material.kerfMm ? `Trait de scie : ${number(material.kerfMm)} mm par brut\nLongueur hors scie` : "Linéaire total"} : ${material.cutting.longueurTotaleMm === null ? "Non renseigné" : `${number(material.cutting.longueurTotaleMm)} mm`}`
         : null),
     }] : [];
     return { title: "Matière et débit", columns: 2, fields: [
@@ -74,7 +82,8 @@ function visaText(phase: OfDocumentPayload["phases"][number], { number, date }: 
 
 /** Clear workshop zones and a wide operation column. Every instruction is retained, however many pages it needs. */
 export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDocumentPayload): void {
-  const current = payload.templateVersion === OF_WORKSHOP_TEMPLATE_VERSION;
+  const current = hasWorkshopTypography(payload.templateVersion);
+  const usesBlanks = payload.phases.some(phase => phase.productionTarget?.blank);
   const formats = workshopFormats(current);
   const { number, componentQuantity, mm, date } = formats;
   const commercial = payload.commercialScope ? payload.commercialScope === "CUSTOMER" : Boolean(payload.commandeNumero || payload.affaires.length);
@@ -133,6 +142,16 @@ export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDo
     rows: payload.affaires.map(affaire => ({ cells: { ref: affaire.numero ?? `#${affaire.affaireId}`, ar: date(affaire.delaiClient), qty: number(affaire.quantite) } })),
   });
   ctx.section("Nomenclature", { cohesion: payload.technicalEvidence?.materials.length ? 180 : 130 });
+  const shared = payload.technicalEvidence?.sharedCut;
+  if (shared) {
+    ctx.notes([
+      plannedUnits(shared.blanks, true, formats) + ". Découpe sur " + shared.source + ".",
+      "Par brut, " + plannedUnits(shared.sourceYield, false, formats) + " pour " + shared.source
+        + " et " + plannedUnits(shared.companionYield, false, formats) + " pour " + shared.companion + ".",
+      shared.joint ? "Un seul pointage pour le cycle commun. Déclarez les pièces et les rebuts par OF."
+        : "Pointez chaque usinage sur son OF.",
+    ].join("\n"));
+  }
   if (payload.technicalEvidence?.materials.length) renderWorkshopTable(ctx, {
     columns: [
       { key: "phase", label: "Phase", flex: 0.8 },
@@ -160,7 +179,7 @@ export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDo
     } })),
   });
   if (payload.technicalEvidence?.materials.length) {
-    renderDocumentMaterialEvidence(ctx, payload.technicalEvidence, formats);
+    renderDocumentMaterialEvidence(ctx, payload.technicalEvidence, formats, payload.phases);
   } else if (!payload.technicalEvidence?.materialNotRequired) {
   const details = [
     payload.decoupe.longueurUtileMm !== null ? `Longueur utile : ${mm(payload.decoupe.longueurUtileMm)}` : null,
@@ -187,7 +206,7 @@ export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDo
     columns: [
       { key: "phase", label: "Phase", flex: 1.1, bold: true },
       { key: "operation", label: "Opération / machine / programme", flex: 4.1, firstLineBold: true },
-      { key: "unit", label: "T/P\npar pièce", flex: 1.3, align: "right" },
+      { key: "unit", label: usesBlanks ? "Temps\nunitaire" : "T/P\npar pièce", flex: 1.3, align: "right" },
       { key: "setup", label: "Réglage", flex: 1.3, align: "right" },
       { key: "load", label: "Charge\nprévue", flex: 1.45, align: "right" },
       { key: "visa", label: "Visas", flex: 1.65 },
@@ -201,11 +220,13 @@ export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDo
           phase.machine ? `Machine : ${phase.machine}` : null,
           [phase.familyLabel, phase.centre ? `Centre : ${phase.centre}` : null].filter(Boolean).join(" / ") || null,
           phase.programme ? `Programme : ${phase.programme}` : phase.programmeManquant ? "Programme à obtenir avant lancement" : null,
+          phase.productionTarget && (phase.productionTarget.blank || phase.productionTarget.target !== payload.quantiteLancee)
+            ? "À traiter : " + plannedUnits(phase.productionTarget.target, phase.productionTarget.blank, formats) : null,
           phase.quantiteBase !== 1 ? `Quantité de base : ${number(phase.quantiteBase)}` : null,
           phase.coefficient !== 1 ? `Coefficient : ${number(phase.coefficient)}` : null,
-          phase.execution ? `Production : ${executionStates[phase.execution.statut] ?? phase.execution.statut}\n${number(phase.execution.bonnes)} bonnes / ${number(phase.execution.rebuts)} rebuts${phase.execution.attenteControle ? ` / ${number(phase.execution.attenteControle)} en contrôle` : ""}${phase.execution.reprises ? ` / ${number(phase.execution.reprises)} reprises` : ""}` : null,
+          phase.execution ? `Production : ${executionStates[phase.execution.statut] ?? phase.execution.statut}\n${phase.productionTarget?.blank ? plannedUnits(phase.execution.bonnes, true, formats) : number(phase.execution.bonnes) + " bonnes"} / ${number(phase.execution.rebuts)} rebuts${phase.execution.attenteControle ? ` / ${number(phase.execution.attenteControle)} en contrôle` : ""}${phase.execution.reprises ? ` / ${number(phase.execution.reprises)} reprises` : ""}` : null,
         ].filter(Boolean).join("\n"),
-        unit: formatWorkshopDuration(phase.tempsUnitaireH, current ? "-" : undefined),
+        unit: usesBlanks ? phase.tempsUnitaireLabel : formatWorkshopDuration(phase.tempsUnitaireH, current ? "-" : undefined),
         setup: phase.preparationH > 0 && phase.preparationLabel === "0 min" ? formatWorkshopDuration(phase.preparationH, current ? "-" : undefined) : phase.preparationLabel,
         load: phase.finalLabel,
         visa: visaText(phase, formats),
@@ -213,7 +234,7 @@ export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDo
     })),
     emptyLabel: "Aucune opération enregistrée dans cette révision.",
   });
-  renderWorkshopBoxes(ctx, [{ title: "Temps prévus", fields: [
+  renderWorkshopBoxes(ctx, [{ title: shared?.joint ? "Temps de cet OF, cycle commun inclus" : "Temps prévus", fields: [
     { label: "Quantité prise en compte", value: payload.quantiteLancee === undefined ? "Calcul historique de la gamme" : `${number(payload.quantiteLancee)} pièces lancées` },
     { label: "Réglage / fabrication / charge totale", value: `${payload.totaux.preparationLabel} / ${payload.totaux.fabricationLabel} / ${payload.totaux.finalLabel}` },
   ] }]);
@@ -238,7 +259,13 @@ export function renderWorkshopOfDocument(ctx: CerpDocumentContext, payload: OfDo
   ctx.signatureBox("Visas complémentaires sur papier", ["Nom", "Date", "Signature"]);
 }
 
-function renderDocumentMaterialEvidence(ctx: CerpDocumentContext, evidence: WorkshopDocumentTechnicalEvidence, { number, date }: WorkshopFormats): void {
+function plannedUnits(quantity: number, blank: boolean, { number }: WorkshopFormats) {
+  return number(quantity) + (blank ? " brut" : " pièce") + (quantity > 1 ? "s" : "");
+}
+
+function renderDocumentMaterialEvidence(ctx: CerpDocumentContext, evidence: WorkshopDocumentTechnicalEvidence, formats: WorkshopFormats, phases: OfDocumentPayload["phases"]): void {
+  const { number, date } = formats;
+  const blankPhases = new Set(phases.filter(phase => phase.productionTarget?.blank).map(phase => phase.phase));
   for (const material of evidence.materials) {
     if (material.certificates.length || material.manualChecks.length) ctx.notes([
       material.certificates.length ? `Certificats requis : ${material.certificates.join(", ")}` : null,
@@ -260,7 +287,9 @@ function renderDocumentMaterialEvidence(ctx: CerpDocumentContext, evidence: Work
       actual: `${number(debit.actual)} ${debit.unit ?? ""}`,
       cut: `${number(debit.cut)} ${debit.unit ?? ""}`, discarded: `${number(debit.discarded)} ${debit.unit ?? ""}`,
       remaining: debit.closed ? "Soldée" : debit.remaining === null ? "Non renseigné" : `${number(debit.remaining)} mm`,
-      quantity: debit.quantityGood === null ? "Non répartie par barre" : `${number(debit.quantityGood)}${debit.quantityKind === "POTENTIAL" ? "\npotentiels" : ""}`,
+      quantity: debit.quantityGood === null ? "Non répartie par barre" : blankPhases.has(debit.phase)
+        ? plannedUnits(debit.quantityGood, true, formats)
+        : `${number(debit.quantityGood)}${debit.quantityKind === "POTENTIAL" ? "\npotentiels" : ""}`,
     } })),
   });
   if (evidence.correctionCount) ctx.notes(`${evidence.correctionCount} correction(s) de débit enregistrée(s). Le tableau présente les sorties encore valides ; l’historique complet reste dans l’OF.`);

@@ -168,6 +168,7 @@ async function inspectOperationalLotQualityEligibility(params: {
       COALESCE((SELECT sum(abs(sl.qty)) FROM public.stock_movement_lines sl JOIN public.stock_movements sm ON sm.id=sl.movement_id
         WHERE sl.lot_id=p.stock_lot_id AND sm.status='POSTED' AND sm.movement_type='OUT'
         AND sm.doc_type IS DISTINCT FROM 'STOCK_TRANSFER_INTERNAL'
+        AND NOT EXISTS(SELECT 1 FROM public.stock_movements rev WHERE rev.reversal_of_id=sm.id AND rev.status='POSTED')
         AND NOT EXISTS(SELECT 1 FROM public.of_material_consumptions mc WHERE mc.stock_movement_line_id=sl.id AND mc.reservation_id IS NOT NULL)),0)::float8 AS direct_consumed
     FROM public.reception_stock_portions p JOIN public.stock_movements m ON m.id=p.stock_movement_id
     JOIN public.reception_fournisseur_lignes l ON l.id=p.receipt_line_id JOIN public.reception_packaging k ON k.id=p.packaging_id
@@ -185,6 +186,7 @@ async function inspectOperationalLotQualityEligibility(params: {
       COALESCE((SELECT sum(abs(sl.qty)) FROM public.stock_movement_lines sl JOIN public.stock_movements sm ON sm.id=sl.movement_id
         WHERE sl.lot_id=d.lot_id AND sm.status='POSTED' AND sm.movement_type='OUT'
           AND sm.doc_type IS DISTINCT FROM 'STOCK_TRANSFER_INTERNAL'
+          AND NOT EXISTS(SELECT 1 FROM public.stock_movements rev WHERE rev.reversal_of_id=sm.id AND rev.status='POSTED')
           AND NOT EXISTS(SELECT 1 FROM public.of_material_consumptions mc WHERE mc.stock_movement_line_id=sl.id AND mc.reservation_id IS NOT NULL)),0)::float8 AS direct_consumed
     FROM public.consumable_receipt_admissions d JOIN public.reception_fournisseur_lignes rl ON rl.id=d.receipt_line_id
     WHERE d.lot_id=$1::uuid AND rl.lot_id=d.lot_id AND NOT rl.receipt_quality_required`,[params.lotId])).rows[0]:null;
@@ -406,7 +408,7 @@ export async function lockFinishedPackagingQuality(client: Queryable, lotId: str
   };
 }
 
-export async function readOperationalLotQualityEligibility(params:{client:Queryable;lotId:string;qty:number;unit?:string|null;purpose:QualityEligibilityPurpose}){
+export async function readOperationalLotQualityEligibility(params:{client:Queryable;lotId:string;qty:number;stockBatchId?:string|null;unit?:string|null;purpose:QualityEligibilityPurpose}){
   return inspectOperationalLotQualityEligibility({...params,lockRows:false});
 }
 export async function assertOperationalLotQualityEligibility(params:{client:Queryable;lotId:string;qty:number;stockBatchId?:string|null;unit?:string|null;purpose:QualityEligibilityPurpose}):Promise<OperationalQualityDecision>{

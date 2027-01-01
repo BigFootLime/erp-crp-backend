@@ -1,3 +1,4 @@
+import {readSharedBlankSummary, readSharedLink} from './shared-blank.repository';
 import { openingOperation } from '../domain/material-opening-operation';
 import {mixedBarStep} from '../domain/mixed-bar-cut';
 import {cutShortfallWithinTolerance} from '../domain/operation-readiness';
@@ -381,12 +382,13 @@ export async function readMaterialTx(tx:DossierDb,ofId:number,previewConfigurati
     destinations:(await tx.query("SELECT id::text,COALESCE(code,code_magasin) AS name FROM public.magasins ORDER BY COALESCE(code,code_magasin)")).rows};
 }
 type MaterialPhysicalCoverage={ready:boolean;checkedAt:string;blockers:string[];needs:ReturnType<typeof missingPhysicalMaterial>};
-export async function getOfMaterial(ofId:number):Promise<(Awaited<ReturnType<typeof readMaterialTx>>&{physicalCoverage?:MaterialPhysicalCoverage})|{enabled:false}>{
+export async function getOfMaterial(ofId:number):Promise<(Awaited<ReturnType<typeof readMaterialTx>>&{physicalCoverage?:MaterialPhysicalCoverage;sharedBlank?:Awaited<ReturnType<typeof readSharedBlankSummary>>})|{enabled:false}>{
   const tx=await pool.connect();
   try{
     await tx.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     if(!await materialWorkflowEnabled(tx)){await tx.query("COMMIT");return {enabled:false as const};}
     const material=await readMaterialTx(tx,ofId);
+    const sharedBlank=await readSharedBlankSummary(tx,ofId);
     const availability=await readMaterialReservationAvailabilityTx(tx,material);
     const needs=missingPhysicalMaterial(material.needs.map(need=>({...need,
       usableReserved:availability.get(need.key)?.usable??0,
@@ -397,7 +399,7 @@ export async function getOfMaterial(ofId:number):Promise<(Awaited<ReturnType<typ
     catch(error){if(!(error instanceof HttpError)||error.status>=500)throw error;blockers.push(error.message);}
     const physicalCoverage={ready:needs.length===0&&blockers.length===0,needs,blockers,checkedAt:new Date().toISOString()};
     await tx.query("COMMIT");
-    return {...material,physicalCoverage};
+    return {...material,physicalCoverage,...(sharedBlank ? {sharedBlank} : {})};
   }
   catch(error){await tx.query("ROLLBACK");throw error;}finally{tx.release();}
 }
@@ -467,6 +469,11 @@ export async function configureOfMaterial(ofId:number,sourceRef:string,body:{exp
     const need=current.needs.find(n=>n.key===sourceRef),c=body.configuration;
     if(!need||!current.technicalVersion||!current.technicalHash)throw new HttpError(409,"MATERIAL_DEFINITION_REQUIRED","La matière doit être définie dans la version technique figée.");
     if(!current.operations.some(o=>o.id===c.operationId))throw new HttpError(422,"MATERIAL_OPERATION_INVALID","Choisissez une opération de cet OF.");
+    const shared = await readSharedLink(tx, ofId);
+    if (shared && (ofId !== shared.base_of_id || c.operationId !== shared.shared_blank.source_cut ||
+        materialPropertiesFingerprint(c.debitRule) !== materialPropertiesFingerprint(shared.shared_blank.source_rule)))
+      throw new HttpError(409, "SHARED_BLANK_RULE_CHANGED",
+        "Cette découpe alimente deux OF. Conservez sa phase et son rendement ou revoyez le lien entre les OF avant de les planifier.");
     const hasDebit=need.consumed>0||current.debits.some(d=>d.sources.some((s:{reservationId:string})=>need.reservations.some(r=>r.id===s.reservationId)));
     if(hasDebit&&need.id&&(c.operationId!==need.operationId||materialPropertiesFingerprint(c.debitRule)!==materialPropertiesFingerprint(need.debitRule)||c.supplyMode!==need.supplyMode||materialPropertiesFingerprint(c.requirements)!==materialPropertiesFingerprint(need.requirements)))
       throw new HttpError(409,'MATERIAL_DEBIT_DEFINITION_FROZEN','Un débit est déjà tracé : son opération, sa conversion, ses exigences et son origine sont conservées. Faites traiter la modification des pièces déjà fabriquées par les méthodes et la qualité.');

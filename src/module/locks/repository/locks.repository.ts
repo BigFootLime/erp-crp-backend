@@ -164,6 +164,7 @@ export async function repoReleaseLock(params: {
   entity_type: LockableEntityType;
   entity_id: string;
   user_id: number;
+  expected_version?: string;
 }): Promise<{ entityExists: boolean; released: boolean }> {
   const client = await pool.connect();
   return withRealtimeOutboxTransaction(client, async (tx) => {
@@ -176,9 +177,10 @@ export async function repoReleaseLock(params: {
       WHERE entity_type = $1
         AND entity_id = $2
         AND locked_by = $3
+        AND ($4::text IS NULL OR (id::text || '/' || locked_at::text) = $4)
       RETURNING id::text AS id
     `,
-    [params.entity_type, params.entity_id, params.user_id]
+    [params.entity_type, params.entity_id, params.user_id, params.expected_version ?? null]
   );
 
     if ((del.rowCount ?? 0) > 0) {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  checkWebPunch,
   detectTimeAnomalies,
   hashBadgeUid,
   hashDeviceToken,
@@ -13,6 +14,8 @@ import {
 } from "../module/temps-deplacements/controllers/temps-deplacements.controller";
 import {
   createTimeEventSchema,
+  contractBodySchema,
+  scheduleBodySchema,
   deviceEventSchema,
 } from "../module/temps-deplacements/validators/temps-deplacements.validators";
 import type { HrEmployeeLite, HrEventType, HrTimeEvent } from "../module/temps-deplacements/types/temps-deplacements.types";
@@ -31,7 +34,43 @@ const emp = (over: Partial<HrEmployeeLite> = {}): HrEmployeeLite => ({
   ...over,
 });
 
+describe("Contrats et horaires types", () => {
+  const contract = { employee_id: emp().id, contract_type: "H39", weekly_hours_target: 39, start_date: "2027-01-02" };
+  it("vérifie la durée contractuelle et autorise la fin le jour du début", () => {
+    expect(contractBodySchema.safeParse({ ...contract, end_date: contract.start_date }).success).toBe(true);
+    for (const patch of [{ weekly_hours_target: 35 }, { contract_type: "H35" }, { end_date: "2027-01-01" }, { start_date: "2027-02-31" }]) {
+      expect(contractBodySchema.safeParse({ ...contract, ...patch }).success).toBe(false);
+    }
+    expect(contractBodySchema.safeParse({ ...contract, contract_type: "PARTIAL", weekly_hours_target: 24.5 }).success).toBe(true);
+  });
+  it("borne la pause à la plage du jour", () => {
+    const slot = { employee_id: emp().id, day_of_week: 1, expected_start: "08:00", expected_end: "08:30" };
+    expect(scheduleBodySchema.safeParse({ ...slot, expected_break_minutes: 5 }).success).toBe(true);
+    for (const patch of [{ expected_break_minutes: 75 }, { expected_end: "07:59" }, { expected_end: "08:60" }]) {
+      expect(scheduleBodySchema.safeParse({ ...slot, ...patch }).success).toBe(false);
+    }
+  });
+});
+
 describe("T2 — summarizeDay (moteur journée, pur)", () => {
+  it("additionne les présences sans compter les sorties intermédiaires", () => {
+    const day = summarizeDay([ev("IN", T(8)), ev("OUT", T(12)), ev("IN", T(14)), ev("OUT", T(17))]);
+    expect(day).toMatchObject({ firstIn: T(8), lastOut: T(17), workedMinutes: 420, breakMinutes: 0 });
+  });
+  it("ne reporte pas la pause de la plage ouverte sur celle qui est terminée", () => {
+    const events = [ev("IN", T(8)), ev("BREAK_START", T(10)), ev("BREAK_END", T(10, 15)), ev("OUT", T(12)),
+      ev("IN", T(14)), ev("BREAK_START", T(15)), ev("BREAK_END", T(15, 5))];
+    const day = summarizeDay(events);
+    expect(day.workedMinutes).toBe(225);
+    expect(summarizeDay([...events, ev("OUT", T(17))]).workedMinutes).toBe(400);
+    expect(detectTimeAnomalies(events, { ...day, totalBreak: day.breakMinutes, isPastDay: true }))
+      .toContainEqual(expect.objectContaining({ anomaly_type: "MISSING_OUT" }));
+  });
+  it("arrondit après addition de deux pointages de vingt secondes", () => {
+    const plus20 = (hour: number) => T(hour).replace(":00+", ":20+");
+    expect(summarizeDay([ev("IN", T(8)), ev("OUT", plus20(8)), ev("IN", T(10)), ev("OUT", plus20(10))]).workedMinutes).toBe(1);
+  });
+
   it("IN/OUT normal → temps travaillé", () => {
     const r = summarizeDay([ev("IN", T(9)), ev("OUT", T(17))]);
     expect(r.firstIn).toBe(T(9));
@@ -94,6 +133,31 @@ describe("T2 — hachage badge/token (jamais en clair)", () => {
   it("device token haché aussi", () => {
     expect(hashDeviceToken("secret-token")).toMatch(/^[0-9a-f]{64}$/);
     expect(hashDeviceToken("secret-token")).not.toBe("secret-token");
+  });
+});
+
+describe("Pointage web à partir du dernier événement affiché", () => {
+  const date = "2026-12-31";
+  const entry = ev("IN", date + "T08:00:00+01:00");
+  const pause = { ...ev("BREAK_START", date + "T12:00:00+01:00"), id: "p" };
+  const blank = {date, last_event_id: null};
+  const arrived = {date, last_event_id: entry.id};
+  it("retrouve le même événement quand la réponse est perdue", () => {
+    expect(checkWebPunch(blank, date, "IN", [entry])).toBe(entry);
+    expect(checkWebPunch(arrived, date, "BREAK_START", [entry, pause])).toBe(pause);
+  });
+  it("refuse un écran en retard ou le changement de jour", () => {
+    expect(() => checkWebPunch(arrived, date, "OUT", [entry, pause])).toThrow(/autre pointage/);
+    expect(() => checkWebPunch(blank, "2027-01-01", "IN", [])).toThrow(/journée/);
+    expect(() => checkWebPunch(blank, date, "OUT", [])).toThrow(/dernier passage/);
+    expect(() => checkWebPunch(blank, date, "IN", [entry, pause, {...entry,id:"next"}])).toThrow(/autre pointage/);
+  });
+  it("propose arrivée, pause, reprise puis départ", () => {
+    expect(checkWebPunch(blank, date, "IN", [])).toBeNull();
+    expect(checkWebPunch(arrived, date, "BREAK_START", [entry])).toBeNull();
+    expect(checkWebPunch({date, last_event_id:"p"}, date, "BREAK_END", [entry,pause])).toBeNull();
+    expect(checkWebPunch(arrived, date, "OUT", [entry])).toBeNull();
+    expect(() => createTimeEventSchema.parse({event_type:"IN",observed:blank,event_time:entry.event_time})).toThrow();
   });
 });
 

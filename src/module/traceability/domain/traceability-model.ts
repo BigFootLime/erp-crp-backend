@@ -114,7 +114,7 @@ export const NODE_TYPE_LABELS: Readonly<Record<TraceabilityNodeType, string>> = 
   non_conformity: "Non-conformité",
   quality_action: "Action / CAPA",
   derogation: "Dérogation",
-  release_decision: "Décision de libération",
+  release_decision: "Décision qualité",
   metrology_equipment: "Instrument de mesure",
   metrology_certificate: "Certificat métrologique",
   devis: "Devis",
@@ -213,6 +213,8 @@ export const TRACEABILITY_RELATION_TYPES = [
   "PAIRED_RIGHT",
   "SEPARATED_LEFT",
   "SEPARATED_RIGHT",
+  "SHARED_BLANK_PLANNED",
+  "SHARED_BLANK_TRANSFER",
   "USES_VERSION",
   "OF_OPERATION_OF",
   "EXECUTED_ON",
@@ -287,6 +289,8 @@ export const RELATION_LABELS: Readonly<
   PAIRED_RIGHT: { label: "finition droite prévue", inverse: "usinage commun prévu · droite" },
   SEPARATED_LEFT: { label: "a fourni les pièces gauches", inverse: "pièces gauches issues de" },
   SEPARATED_RIGHT: { label: "a fourni les pièces droites", inverse: "pièces droites issues de" },
+  SHARED_BLANK_PLANNED: { label: "brut prévu en commun avec", inverse: "brut prévu sur" },
+  SHARED_BLANK_TRANSFER: { label: "a partagé les bruts avec", inverse: "bruts issus de la découpe de" },
   USES_VERSION: { label: "utilise la version", inverse: "version utilisée par" },
   OF_OPERATION_OF: { label: "comporte l'opération", inverse: "opération de" },
   EXECUTED_ON: { label: "exécuté sur", inverse: "a exécuté" },
@@ -298,7 +302,7 @@ export const RELATION_LABELS: Readonly<
   AFFECTED_BY_NC: { label: "concerné par une NC", inverse: "concerne" },
   CORRECTED_BY: { label: "traité par", inverse: "action de" },
   COVERED_BY_DEROGATION: { label: "couvert par la dérogation", inverse: "couvre" },
-  RELEASED_BY: { label: "libéré par", inverse: "a libéré" },
+  RELEASED_BY: { label: "décision qualité", inverse: "concerne le contrôle" },
   BLOCKED_BY: { label: "bloqué par", inverse: "a bloqué" },
   BAR_OF_LOT: { label: "contient la barre", inverse: "appartient au lot" },
   BAR_REMAINDER: { label: "a donné le reste", inverse: "reste de la barre" },
@@ -326,15 +330,62 @@ export const RELATION_LABELS: Readonly<
   LEGACY_LINK: { label: "lien historique", inverse: "lien historique" },
 };
 
-export function relationLabel(relation: TraceabilityRelationType): string {
-  return RELATION_LABELS[relation]?.label ?? relation;
+function decisionLabels(relation: TraceabilityRelationType, status?: string | null) {
+  if (relation !== "RELEASED_BY") return undefined;
+  switch (status) {
+    case "FULL": return { label: "libéré par", inverse: "a libéré" };
+    case "PARTIAL": return { label: "libéré en partie par", inverse: "a libéré en partie" };
+    case "HOLD": return { label: "ajourné par", inverse: "a ajourné" };
+    case "REJECT": return { label: "refusé par", inverse: "a refusé" };
+    default: return undefined;
+  }
 }
 
-export function relationInverseLabel(relation: TraceabilityRelationType): string {
-  return RELATION_LABELS[relation]?.inverse ?? relation;
+export function relationLabel(relation: TraceabilityRelationType, status?: string | null): string {
+  return decisionLabels(relation, status)?.label ?? RELATION_LABELS[relation]?.label ?? relation;
 }
 
-/* -------------------------------------------------------------------------- */
+export function relationInverseLabel(relation: TraceabilityRelationType, status?: string | null): string {
+  return decisionLabels(relation, status)?.inverse ?? RELATION_LABELS[relation]?.inverse ?? relation;
+}
+
+/** Read from the actual source to the target, independent of the direction used to discover the edge. */
+export function orientedLabels(relation: TraceabilityRelationType, source: string, target: string, status?: string | null) {
+  const from = parseNodeKey(source)?.type
+  const to = parseNodeKey(target)?.type
+  switch (relation) {
+    case "ORDERED_BY":
+      if (from === "client" && to === "commande") return { label: "a passé la commande", inverse: "commandée par" }
+      if (from === "commande" && to === "affaire") return { label: "relève de l’affaire", inverse: "regroupe la commande" }
+      if (from === "commande" && to === "bon_livraison") return { label: "livrée sur le BL", inverse: "livre la commande" }
+      break
+    case "BELONGS_TO_AFFAIRE":
+      if (from === "affaire") return { label: "regroupe", inverse: "rattaché à l’affaire" }
+      break
+    case "ORDER_LINE_OF":
+      if (to === "of") return { label: "fabriquée sur", inverse: "fabrique pour la commande" }
+      break
+    case "USES_VERSION":
+      if (from === "piece_version") return { label: "version utilisée par", inverse: "utilise la version" }
+      break
+    case "QUOTED_BY":
+      if (from === "devis") return { label: "chiffre", inverse: "chiffrée par" }
+      break
+    case "RECEIVED_IN":
+      if (from === "reception_ligne") return { label: "a généré le mouvement", inverse: "issu de la ligne de réception" }
+      if (from === "commande_fournisseur") return { label: "reçue sur", inverse: "réception de la commande" }
+      break
+    case "MOVED_BY":
+      if (from === "stock_movement" && to === "lot") return { label: "a alimenté le lot", inverse: "alimenté par" }
+      if (from === "material_bar") return { label: "déplacée par", inverse: "a déplacé la barre" }
+      if (from === "reservation" || from === "of_receipt" || from === "non_conformity") {
+        return { label: "liée au mouvement", inverse: "concerne" }
+      }
+      break
+  }
+  return { label: relationLabel(relation, status), inverse: relationInverseLabel(relation, status) }
+}
+
 /* 3) Niveaux de preuve                                                       */
 /* -------------------------------------------------------------------------- */
 

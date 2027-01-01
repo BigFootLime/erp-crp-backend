@@ -132,6 +132,7 @@ export type TypeAchat =
   | "DIVERS"
 
 export type Achat = {
+  material_cost_basis?: import("../repository/purchase-material-basis.sql").MaterialCostBasis | null
   alternative_article_ids?: string[]
   traceability?: import("../../stock/validators/traceability").MaterialTraceability | null
   gamme_operation_id?: string | null

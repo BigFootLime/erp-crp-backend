@@ -9,6 +9,32 @@ import { renderWorkshopTable } from "../shared/pdf/workshop-document-blocks";
 const content = (bytes: Buffer): string => pdfPageTexts(bytes).join("").replace(/\s/g, "");
 
 describe("Workshop OF layout and source boundaries", () => {
+  it("réimprime le gabarit 1.10 à l’identique", async () => {
+    const payload = buildOfDocumentPayload(buildFixtureInput({ templateVersion: "of-ordre-fabrication/1.10" }));
+    expect((await renderOfDocument(payload)).sha256).toBe("8b8aa8fb747aa630ac025ae3b62addaf65108291e841e7a8abc90db0bc11cf2f");
+  });
+
+  it("chiffre 300 bruts pour 600 pièces et conserve les unités par phase dans le PDF", async () => {
+    const phase = { ...FIXTURE_OPERATIONS_TFT[0], preparation: 0, quantiteBase: 1, coefficient: 1 };
+    const input = buildFixtureInput({
+      templateVersion: OF_WORKSHOP_TEMPLATE_VERSION, quantiteLancee: 600,
+      operations: [{ ...phase, phase: 10, tempsUnitaire: 0.1 }, { ...phase, phase: 20, tempsUnitaire: 0.25, preparation: 0.1 },
+        { ...phase, phase: 30, tempsUnitaire: 0.05 }],
+      phaseTargets: { 10: { target: 300, blank: true }, 20: { target: 600, blank: false } },
+    });
+    const payload = buildOfDocumentPayload(input);
+    expect(payload.phases.map(p => p.finalH)).toEqual([30, 150.1, 30]);
+    expect(payload.totaux.finalLabel).toBe("210 h 6 min");
+    const text = content((await renderOfDocument(payload)).buffer);
+    expect(text).toContain("300bruts");
+    expect(text).toContain("6min/brut");
+    expect(text).toContain("15min/pièce");
+    expect(text).toContain("210h6min");
+    const previous = buildOfDocumentPayload({ ...input, templateVersion: "of-ordre-fabrication/1.10" });
+    expect(previous.phases[0]).not.toHaveProperty("productionTarget");
+    expect(previous.phases[0].finalH).toBe(60);
+  });
+
   it("keeps the saved 1.7 rendering byte-identical", async () => {
     const payload = buildOfDocumentPayload(buildFixtureInput({ templateVersion: "of-ordre-fabrication/1.7" }));
     expect((await renderOfDocument(payload)).sha256).toBe("1a216613415712dd5763a97ed02aa3d6d87f5f5cffbaba8c938ef2647cff99aa");
@@ -50,6 +76,22 @@ describe("Workshop OF layout and source boundaries", () => {
     expect(text).not.toContain("pertesincluses");
     expect(text.split("Nomenclature")[0]).not.toContain("Gammeapplicable");
     expect(text).toContain("Gammeapplicable-opérations");
+  });
+  it.each([true, false])("indique la provenance des bruts sur le second OF, cycle commun %s", async joint => {
+    const payload = buildOfDocumentPayload(buildFixtureInput({
+      templateVersion: OF_WORKSHOP_TEMPLATE_VERSION, quantiteLancee: 600, decoupeNotRequired: true,
+      technicalEvidence: {
+        source: { kind: "REVISION_SNAPSHOT", hash: "group", technicalVersionId: null },
+        materialNotRequired: true, materials: [], debits: [], documents: [], purchases: [], correctionCount: 0,
+        sharedCut: { source: "OF-A", companion: "OF-B", primary: false, joint, blanks: 300, sourceYield: 2, companionYield: 2 },
+      },
+    }));
+    expect(payload.decoupe.methodeCalcul).toContain("OF-A");
+    const text = content((await renderOfDocument(payload)).buffer);
+    expect(text).toContain("300bruts");
+    expect(text).toContain("2piècespourOF-Aet2piècespourOF-B");
+    expect(text).toContain(joint ? "Unseulpointage" : "Pointezchaqueusinage");
+    expect(text).not.toContain("Montagesansmatière");
   });
   it("prints the frozen per-material cutting calculation with whole raw blanks", async () => {
     const payload = buildOfDocumentPayload(buildFixtureInput({ templateVersion: OF_WORKSHOP_TEMPLATE_VERSION, quantiteLancee: 101,

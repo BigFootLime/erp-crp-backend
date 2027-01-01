@@ -55,9 +55,20 @@ describe("customer returns · stock read contract", () => {
   it("keeps the original physical view for unrelated stock, without writes or binds", () => {
     expect(relation).not.toMatch(/\b(?:INSERT|DELETE|UPDATE|FOR SHARE)\b|\$\d+/i);
     expect(relation).toContain("cr.lot_id=availability.lot_id AND availability.lot_status='LIBERE'");
-    expect(relation).toContain("WHEN cr.lot_id IS NULL THEN availability.qty_available");
-    expect(relation).toContain("availability.qty_quarantine + availability.qty_available - COALESCE(eligible.free_qty,0)");
-    expect(relation).toContain("ELSE COALESCE(eligible.free_qty,0) END AS qty_available");
+    expect(relation).toContain("WHEN cr.lot_id IS NOT NULL THEN COALESCE(eligible.free_qty,0)");
+    expect(relation).toContain("availability.qty_quarantine + availability.qty_available -");
+    expect(relation).toContain("ELSE availability.qty_available END AS qty_available");
+  });
+
+  it("counts a voluntary partial recheck once, net of reservations across every batch", () => {
+    expect(relation).toContain("qc.delivery_allocation_id IS NULL");
+    expect(relation).toContain("ORDER BY qc.control_date DESC,qc.id DESC LIMIT 1");
+    expect(relation).toContain("latest.trigger_type='RECHECK'");
+    expect(relation).toContain("d.decision='PARTIAL'");
+    expect(relation).toContain("b.lot_id=checked.lot_id AND b.id<availability.stock_batch_id");
+    expect(relation).toContain("r.lot_id=checked.lot_id");
+    expect(relation).toContain("COALESCE(checked.qty_consumed,0)");
+    expect(relation.match(/WHEN checked.id IS NOT NULL THEN COALESCE\(remaining.free_qty,0\)/g)).toHaveLength(2);
   });
 
   it("counts each release only once across warehouses, ordinary stock before quarantine", () => {

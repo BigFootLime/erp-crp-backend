@@ -248,6 +248,9 @@ export const updateMachine = asyncHandler(async (req, res) => {
   const raw = parseBody(req);
   const patch = updateMachineSchema.parse({ body: raw }).body;
   assertMachineRateProvenance(patch);
+  if (patch.breakdown && !requestHasMachineCapability(req, "availability")) {
+    throw new HttpError(403, "MACHINE_AVAILABILITY_FORBIDDEN", "La gestion des arrêts est requise.");
+  }
   if (hasMachineCostMutation(patch) && !requestHasMachineCapability(req, "costs")) {
     throw new HttpError(403, "MACHINE_COST_FORBIDDEN", "Machine cost capability required.");
   }

@@ -1,3 +1,4 @@
+import { breakdownChange } from "../domain/breakdown-review";
 import { OBSERVED_OPERATOR_SECONDS_SQL } from "./operation-observed-time.sql";
 import { applyReworkEstimate } from "./index-rework-route";
 import { OPERATION_IDENTITY_SQL, OPERATION_IDENTITY_JOINS, phaseIdentity } from "./operation-identity.sql";
@@ -86,7 +87,8 @@ import {
 import { reconcileCommandeForOf } from "../../commande-client/repository/commande-production-milestone.repository";
 import { activeOfOperationSql } from "./active-of-operation.sql";
 import { lockOf } from "./of-versioning.repository";
-import { PLANNED_OPERATION_DURATION_MINUTES_SQL, PLANNED_OPERATION_HOURS_SQL } from "../domain/planned-operation-duration";
+import { phaseDurationSql } from "../domain/planned-operation-duration";
+import { readPhysicalPhaseQuantities } from "./physical-route.repository";
 import { enqueueProductionOfChanged, productionRealtimeActionFromAudit } from "./production-realtime.repository";
 import { findAssetIdsByStorageKeys } from "../../operational-media/repository/operational-media.repository";
 import { promoteOperationalImage } from "../../operational-media/services/operational-media-promotion.service";
@@ -96,6 +98,7 @@ import { releaseOfCancellationCommitmentsTx } from "./of-prelaunch-cancellation.
 import {assertUrgencyRecoveryStartTx} from './urgency-recovery-gate.repository';
 import { assertMachiningGroupAdditionalQuantityEditable } from './machining-group-guards.repository';
 import { readSymmetricOfMemberTx, registerSymmetricFinishingOperationTx, symmetricSplitInstalled } from "./symmetric-of-split.repository";
+import { readSharedLink, registerSharedOperation } from "./shared-blank.repository";
 
 export type AuditContext = {
   user_id: number;
@@ -2045,8 +2048,8 @@ export async function repoUpdateMachine(params: {
       context: "production.machines.update",
       work: async () => {
 
-    const before = await client.query<{ id: string; image_path: string | null; archived_at: string | null; updated_at: string; version_matches: boolean }>(
-      `SELECT id::text AS id, image_path, archived_at::text AS archived_at, updated_at::text AS updated_at, updated_at = $2::timestamptz AS version_matches FROM machines WHERE id = $1::uuid FOR UPDATE`,
+    const before = await client.query<{ id: string; status: string; image_path: string | null; archived_at: string | null; updated_at: string; version_matches: boolean }>(
+      `SELECT id::text AS id, status::text AS status, image_path, archived_at::text AS archived_at, updated_at::text AS updated_at, updated_at = $2::timestamptz AS version_matches FROM machines WHERE id = $1::uuid FOR UPDATE`,
       [params.id, params.patch.expected_updated_at]
     );
     const existing = before.rows[0];
@@ -2059,6 +2062,7 @@ export async function repoUpdateMachine(params: {
     if (!existing.version_matches) {
       throw new HttpError(409, "CONCURRENT_MODIFICATION", "Machine has been modified by another user.");
     }
+    const breakdown = breakdownChange(existing.status, params.patch);
 
     const imagePath = params.image_file
       ? await promoteSecureUpload(params.image_file, ensureImagesSubdir())
@@ -2207,6 +2211,7 @@ export async function repoUpdateMachine(params: {
       details: {
         code: row.code,
         name: row.name,
+        ...(breakdown ? { breakdown } : {}),
       },
     });
 
@@ -2978,6 +2983,9 @@ async function selectOfOperation(q: DbQueryer, params: {
   };
 
   const userId = typeof params.user_id === "number" ? params.user_id : null;
+  const targets = await readPhysicalPhaseQuantities(q, [params.of_id]);
+  const duration = phaseDurationSql("$4");
+  const quantities = Object.fromEntries([...targets].map(([id, phase]) => [id, phase.target]));
 
   const res = await q.query<Row>(
     `
@@ -2998,8 +3006,7 @@ async function selectOfOperation(q: DbQueryer, params: {
         op.tf_unit::float8 AS tf_unit,
         op.qte::float8 AS qte,
         op.coef::float8 AS coef,
-        ${PLANNED_OPERATION_HOURS_SQL}::float8 AS temps_total_planned,
-        ${PLANNED_OPERATION_DURATION_MINUTES_SQL} AS planned_duration_minutes,
+        ${duration.columns},
         op.temps_total_real::float8 AS temps_total_real,
         ${OBSERVED_OPERATOR_SECONDS_SQL} AS observed_operator_seconds,
         op.status::text AS status,
@@ -3019,6 +3026,7 @@ async function selectOfOperation(q: DbQueryer, params: {
         open_log.created_at::text AS open_log_created_at
       FROM of_operations op
       JOIN ordres_fabrication o ON o.id = op.of_id
+      ${duration.join}
       LEFT JOIN postes p ON p.id = op.poste_id
       LEFT JOIN machines m ON m.id = op.machine_id
       LEFT JOIN LATERAL (
@@ -3041,7 +3049,7 @@ async function selectOfOperation(q: DbQueryer, params: {
       WHERE op.of_id = $1::bigint AND op.id = $2::uuid
       LIMIT 1
     `,
-    [params.of_id, params.op_id, userId]
+    [params.of_id, params.op_id, userId, quantities]
   );
 
   const row = res.rows[0];
@@ -3129,6 +3137,9 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
   };
 
   const userId = typeof params.user_id === "number" ? params.user_id : null;
+  const targets = await readPhysicalPhaseQuantities(q, [params.of_id]);
+  const duration = phaseDurationSql("$3");
+  const quantities = Object.fromEntries([...targets].map(([id, phase]) => [id, phase.target]));
 
   const res = await q.query<Row>(
     `
@@ -3155,8 +3166,7 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
         op.tf_unit::float8 AS tf_unit,
         op.qte::float8 AS qte,
         op.coef::float8 AS coef,
-        ${PLANNED_OPERATION_HOURS_SQL}::float8 AS temps_total_planned,
-        ${PLANNED_OPERATION_DURATION_MINUTES_SQL} AS planned_duration_minutes,
+        ${duration.columns},
         op.temps_total_real::float8 AS temps_total_real,
         ${OBSERVED_OPERATOR_SECONDS_SQL} AS observed_operator_seconds,
         op.status::text AS status,
@@ -3176,6 +3186,7 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
         open_log.created_at::text AS open_log_created_at
       FROM of_operations op
       JOIN ordres_fabrication o ON o.id = op.of_id
+      ${duration.join}
       LEFT JOIN public.pieces_techniques_operations source ON source.id=op.source_piece_operation_id
       ${OPERATION_IDENTITY_JOINS}
       ${WORKSHOP_INSTRUCTION_JOINS}
@@ -3206,7 +3217,7 @@ async function selectOfOperations(q: DbQueryer, params: { of_id: number; user_id
         AND ${activeOfOperationSql("op")} AND NOT EXISTS(SELECT 1 FROM public.of_preplan_dossier_revisions h WHERE h.revision_id=op.revision_id)
       ORDER BY op.phase ASC, op.id ASC
     `,
-    [params.of_id, userId]
+    [params.of_id, userId, quantities]
   );
 
   return res.rows.map((row) => ({
@@ -4025,6 +4036,8 @@ export async function repoUpdateOrdreFabrication(params: {
       }
     }
 
+    if (params.patch.statut === "ANNULE" && await readSharedLink(client, params.id))
+      throw new HttpError(409,"SHARED_BLANK_LINKED","Déliez le brut partagé avant d’annuler cet OF.");
     if (params.patch.quantite_lancee !== undefined) {
       if (Number(params.patch.quantite_lancee) < Number(ofRow.quantite_bonne))
         throw new HttpError(422, "OF_QUANTITY_BELOW_PRODUCED", "La quantité ne peut pas être inférieure aux pièces déjà déclarées.");
@@ -4822,6 +4835,7 @@ export async function repoValidateOfTechnicalPreparation(params: {
     }
     const finishValidation = async () => {
       await registerSymmetricFinishingOperationTx(tx, params.id);
+      await registerSharedOperation(tx,params.id);
       const state = (await tx.query<{statut:string}>('SELECT statut::text FROM public.ordres_fabrication WHERE id=$1',[params.id])).rows[0];
       if (state?.statut === 'BROUILLON' && await usesPreparationRules(tx,params.id)) {
         await confirmDraftCutPlanTx(tx, params.id, params.audit);

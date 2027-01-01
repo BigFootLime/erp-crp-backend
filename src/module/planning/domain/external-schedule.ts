@@ -15,6 +15,27 @@ export function projectableExternalOrders(external: Pick<NonNullable<CentralTask
   ];
 }
 
+/** No supplier is selected yet. Only estimate the lead on the linked article.
+ * A supplier calendar, a purchase order or an acknowledged return takes precedence. */
+export function provisionalServiceReturn(start: string, external: NonNullable<CentralTask["external"]>) {
+  if (external.plannedReturnAt) return external.plannedReturnAt;
+  const days = external.forecastLeadDays;
+  if (days == null || !Number.isInteger(days) || days < 0 || days > 3660) return undefined;
+  if (!external.forecastLeadBasis) return new Date(Date.parse(start) + days * 86400000).toISOString();
+  const zone = "Europe/Paris";
+  const first = civilDate(start, zone);
+  const target = new Date(first + "T00:00:00Z");
+  if (external.forecastLeadBasis === "CALENDAR") {
+    target.setUTCDate(target.getUTCDate() + days);
+  } else {
+    for (let remaining = days; remaining > 0;) {
+      target.setUTCDate(target.getUTCDate() + 1);
+      if (target.getUTCDay() !== 0 && target.getUTCDay() !== 6) remaining--;
+    }
+  }
+  return promiseEnd(target.toISOString().slice(0,10), zone);
+}
+
 function latest(dates: string[]) {
   return dates.reduce((a,b) => Date.parse(a) >= Date.parse(b) ? a : b);
 }

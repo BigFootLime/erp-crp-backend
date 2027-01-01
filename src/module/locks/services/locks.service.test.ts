@@ -48,6 +48,15 @@ describe("HTTP entity-lock ACL", () => {
     vi.clearAllMocks();
   });
 
+  it("forwards the closing form's version without overriding the current user", async () => {
+    mocks.resolveAccessProfile.mockResolvedValue(profile(true));
+    mocks.repoReleaseLock.mockResolvedValue({ entityExists: true, released: false });
+    mocks.repoGetActiveLock.mockResolvedValue(LOCK);
+    const request = { entity_type: "OF", entity_id: "42", user_id: 7, expected_version: "old-version" };
+    await expect(svcReleaseLock(request)).resolves.toEqual({ ok: true });
+    expect(mocks.repoReleaseLock).toHaveBeenCalledWith(request);
+  });
+
   it("does not reveal, create, heartbeat, release, or block a lock for a denied account", async () => {
     mocks.resolveAccessProfile.mockImplementation(async (userId: number) => profile(userId === 7));
     mocks.repoAcquireLock.mockResolvedValue({ entityExists: true, acquired: true, lock: LOCK });

@@ -55,10 +55,30 @@ function mapBudget(row: Record<string, unknown>): ProjectBudgetVersion {
   };
 }
 
-export async function repoGetCurrentProjectBudget(
+/** A future revision closes the preceding period but must not change today's margin. */
+export async function repoReadProjectBudgetSchedule(projectId: string, q: DbQueryer = pool) {
+  const result = await q.query(
+    `SELECT ${BUDGET_COLUMNS}, effective_from <= (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Paris')::date AS in_force
+       FROM public.project_budget_versions
+      WHERE project_id=$1::uuid
+        AND (effective_to IS NULL OR effective_to >= (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Paris')::date)
+      ORDER BY effective_from, created_at`,
+    [projectId],
+  );
+  const current = result.rows.find(row => row.in_force);
+  return {
+    active: current ? mapBudget(current) : null,
+    scheduled: result.rows.filter(row => !row.in_force).map(mapBudget),
+  };
+}
+
+// Lock the project before reading the newest revision, including a scheduled one.
+// This also serializes two concurrent attempts to create the very first budget.
+export async function repoLockLatestProjectBudget(
   projectId: string,
-  q: DbQueryer = pool,
+  q: DbQueryer,
 ): Promise<ProjectBudgetVersion | null> {
+  await q.query("SELECT id FROM public.project_projects WHERE id=$1::uuid FOR NO KEY UPDATE", [projectId]);
   const result = await q.query(
     `SELECT ${BUDGET_COLUMNS}
        FROM public.project_budget_versions

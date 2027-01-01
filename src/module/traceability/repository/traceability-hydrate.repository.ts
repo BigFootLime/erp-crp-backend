@@ -10,6 +10,7 @@
 // donnée métier et n'a rien à faire dans un DTO public.
 
 import { affaireIdentitySql } from "../../../shared/affaire-identity.sql";
+import { traceLotStatus } from "../../stock/repository/lot-recheck.sql";
 import pool from "../../../config/database";
 import { PLANNED_OPERATION_HOURS_SQL } from "../../production/domain/planned-operation-duration";
 
@@ -98,7 +99,7 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
     cast: "uuid",
     sql: `SELECT l.id::text AS id, l.lot_code AS code,
                  (l.lot_code || ' · ' || COALESCE(a.designation, a.code, '')) AS label,
-                 l.lot_status AS status,
+                 ${traceLotStatus} AS status,
                  COALESCE(l.manufactured_at::text, l.received_at::text, l.created_at::text) AS date,
                  NULL::float8 AS qty, a.unite AS unit,
                  a.code AS meta_article_code, a.designation AS meta_article_designation,
@@ -225,10 +226,10 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
                WHEN EXISTS (SELECT 1 FROM public.stock_material_bar_reservations h
                  JOIN public.stock_reservations r ON r.id=h.reservation_id
                  WHERE h.bar_id=bar.id AND h.remaining_length_mm>0 AND r.status='ACTIVE' AND r.source_type='BAR_QUARANTINE') THEN 'En quarantaine'
-               WHEN bar.depreciated_length_mm>0 THEN 'Bloquée' ELSE l.lot_status::text END AS status,
+               WHEN bar.depreciated_length_mm>0 THEN 'Bloquée' ELSE ${traceLotStatus} END AS status,
           bar.updated_at::text AS date,bar.remaining_length_mm::float8 AS qty,'mm'::text AS unit,
           bar.initial_length_mm::float8 AS meta_initial_mm, l.lot_code AS meta_lot_code, l.id::text AS meta_lot_id,
-          l.lot_status::text AS meta_lot_status
+          ${traceLotStatus} AS meta_lot_status
        FROM public.stock_material_bars bar JOIN public.stock_batches batch ON batch.id=bar.stock_batch_id
        JOIN public.lots l ON l.id=batch.lot_id JOIN public.articles a ON a.id=l.article_id
        JOIN public.stock_levels s ON s.id=batch.stock_level_id
@@ -377,7 +378,9 @@ const QUERIES: Partial<Record<TraceabilityNodeType, HydrateQuery>> = {
   release_decision: {
     cast: "uuid",
     sql: `SELECT d.id::text AS id, ('LIB-' || SUBSTRING(d.id::text, 1, 8)) AS code,
-                 ('Décision ' || COALESCE(d.decision, '')) AS label,
+                 CASE d.decision WHEN 'REJECT' THEN 'Refusé' WHEN 'HOLD' THEN 'Ajourné'
+                   WHEN 'FULL' THEN 'Libéré' WHEN 'PARTIAL' THEN 'Libéré en partie'
+                   ELSE 'Décision qualité' END AS label,
                  d.decision AS status, d.decided_at::text AS date,
                  d.qty::float8 AS qty, d.unite AS unit,
                  d.verdict AS meta_verdict, d.object_type AS meta_object_type

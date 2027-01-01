@@ -150,6 +150,8 @@ export type OfficialPdfDto = {
   kind: string;
   /** Monotonic business document edition, never a renderer implementation label. */
   version: number;
+  /** Optional commercial version of the frozen supplier order behind this PDF edition. */
+  supplier_order_version?: number;
   /** Browser vocabulary; GED outbox states are intentionally hidden here. */
   state: "ISSUED" | "SUPERSEDED" | "REVOKED";
   safe_filename: string;
@@ -224,14 +226,25 @@ function newestIssued(records: readonly AuthoritativePdfListedRecord[]): Authori
  */
 export function officialDocumentGenerationEnvelope(
   records: readonly AuthoritativePdfListedRecord[],
-  baseUrl: string
+  baseUrl: string,
+  includeOrderVersion = false
 ): OfficialDocumentGenerationEnvelope {
   const attempts = [...records].sort(compareArchiveAttempts);
   const state = generationState(attempts[0]);
   const issued = newestIssued(attempts);
+  const document = issued ? asOfficialDto(issued, baseUrl, "ISSUED") : null;
+  if (includeOrderVersion && document && issued?.entityType === "commande-fournisseur" &&
+      issued.documentKind === "SUPPLIER_PURCHASE_ORDER") {
+    const frozen = issued.sourceSnapshot?.frozen_document;
+    if (frozen && typeof frozen === "object" && "version" in frozen && "id" in frozen &&
+        typeof frozen.id === "string" && frozen.id.trim() && typeof frozen.version === "number" &&
+        Number.isSafeInteger(frozen.version) && frozen.version > 0) {
+      document.supplier_order_version = frozen.version;
+    }
+  }
   return {
     state,
-    latest_document: issued ? asOfficialDto(issued, baseUrl, "ISSUED") : null,
+    latest_document: document,
     retryable: state === "FAILED",
     // A detailed worker error can contain data from an external renderer. It is
     // intentionally held in the operator outbox, not returned to a browser.
@@ -242,10 +255,11 @@ export function officialDocumentGenerationEnvelope(
 /** Metadata only. Authorization belongs to the entity adapter before this call. */
 export async function getOfficialDocumentGenerationEnvelope(params: {
   tx: Pick<PoolClient, "query">; entityType: string; entityId: string; documentKind: string; baseUrl: string;
+  includeOrderVersion?: boolean;
 }): Promise<OfficialDocumentGenerationEnvelope> {
   return officialDocumentGenerationEnvelope(
     await repoListAuthoritativePdfs(params.tx, params.entityType, params.entityId, params.documentKind),
-    params.baseUrl
+    params.baseUrl, params.includeOrderVersion
   );
 }
 

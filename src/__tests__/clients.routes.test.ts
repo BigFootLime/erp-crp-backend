@@ -136,6 +136,7 @@ describe("/api/v1/clients", () => {
   it.each([
     ["1", "CLI-001"],
     ["001", "CLI-001"],
+    ["901", "CLI-901"],
     ["CLI-001", "CLI-001"],
   ])("GET /api/v1/clients uses an exact normalized code lookup for %s", async (q, expectedCode) => {
     const res = await request(app).get("/api/v1/clients").query({ q });
@@ -144,8 +145,10 @@ describe("/api/v1/clients", () => {
     expect(mocks.poolQuery).toHaveBeenCalledOnce();
     const [sql, values] = mocks.poolQuery.mock.calls[0] as [string, [string, number, string | null]];
     expect(values).toEqual([q, 2000, expectedCode]);
-    expect(sql).toContain("WHEN $3::text IS NOT NULL THEN");
-    expect(sql).toContain("REGEXP_REPLACE");
+    expect(sql).toContain("LOWER(c.client_id::text) = LOWER($1)");
+    expect(sql).toContain("^(CLI[- ]?)?[0-9]{1,3}$");
+    expect(sql).toContain("FROM '[0-9]+$'), 3, '0') = $3");
+    expect(sql).toContain("$3::text IS NULL AND (");
   });
 
   it("GET /api/v1/clients keeps generic text search for a non-code query", async () => {

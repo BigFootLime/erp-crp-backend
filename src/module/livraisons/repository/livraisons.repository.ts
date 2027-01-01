@@ -1,3 +1,4 @@
+import { verifyReceiptBag } from "./delivery-receipt-bag"
 import { matchManualOrderReservation } from "./manual-order-reservation.repository"
 import { executionSources } from "../../commande-client/repository/commande-client-execution.sql"
 import { completedDeliveryLine, noOpenDeliveryProduction, partialDeliveryReservation, physicalDeliveryReservation } from "./urgent-reservation.sql"
@@ -39,7 +40,7 @@ import {
 import { isLivraisonTransitionAllowed } from "../domain/livraisons-policy"
 import { deliveryContractBoundary, deliveryContractGroupKey } from "../domain/delivery-contract-boundary"
 import { assertDeliveryContractBoundary } from "./delivery-contract-boundary.repository"
-import { assertDeliveryDraftSources, missingDeliverySource } from "./delivery-draft-sources.repository"
+import { assertDeliveryDraftQuantities, assertDeliveryDraftSources, missingDeliverySource } from "./delivery-draft-sources.repository"
 import { departureMatchesScan, isCurrentLotScan } from "../domain/delivery-lot-verification"
 import {
   assertDeliveryCustomerAcknowledgement,
@@ -478,6 +479,7 @@ export async function repoCreateLivraison(input: CreateLivraisonBodyDTO, userId:
   const db = await pool.connect()
   return withRealtimeOutboxTransaction(db, async (db) => {
     await assertDeliveryDraftSources(db, input)
+    await assertDeliveryDraftQuantities(db, input.lignes ?? [])
     const numero = await generateBlCode(db)
     const statut: BonLivraisonStatut = "DRAFT"
 
@@ -670,6 +672,7 @@ export async function repoAddLivraisonLine(
     }
 
     await assertDeliveryDraftSources(db, { client_id: current.client_id, lignes: [input] })
+    await assertDeliveryDraftQuantities(db, [input])
 
     const ordreRes = await db.query<{ next_ordre: number }>(
       `SELECT COALESCE(MAX(ordre), 0)::int + 1 AS next_ordre FROM bon_livraison_ligne WHERE bon_livraison_id = $1::uuid`,
@@ -776,6 +779,14 @@ export async function repoUpdateLivraisonLine(
         throw new HttpError(409, "DELIVERY_ALLOCATION_SOURCE_LOCKED", "Retirez les allocations de cette ligne avant de modifier sa provenance.")
       }
       await assertDeliveryDraftSources(db, { client_id: header.client_id, lignes: [patch] })
+    }
+
+    const sourceId = patch.commande_ligne_id ?? (current.commande_ligne_id ? Number(current.commande_ligne_id) : null)
+    if (sourceId && (String(sourceId) !== current.commande_ligne_id ||
+        (patch.quantite !== undefined && patch.quantite > Number(current.quantite)))) {
+      await assertDeliveryDraftQuantities(db, [{
+        commande_ligne_id: sourceId, quantite: patch.quantite ?? Number(current.quantite),
+      }], lineId)
     }
 
     const fields: string[] = []
@@ -2606,6 +2617,9 @@ export async function repoVerifyPreparationLot(
       delivery_address_id: string | null
       lot_code: string | null
       lot_id: string | null
+      stock_batch_id: string | null
+      location_id: string | null
+      delivery_affair_id: number | null
       of_numero: string | null
       mp_reference: string | null
       tr_reference: string | null
@@ -2621,6 +2635,9 @@ export async function repoVerifyPreparationLot(
           COALESCE(cc.destinataire_id,c.delivery_address_id)::text AS delivery_address_id,
           l.lot_code,
           l.id::text AS lot_id,
+          r.stock_batch_id::text AS stock_batch_id,
+          r.location_id::text AS location_id,
+          r.livraison_affaire_id::int AS delivery_affair_id,
           COALESCE(produced.numero, NULLIF(ofa.numero, ''), lot_trace.of_reference) AS of_numero,
           COALESCE(lot_trace.mp_reference, NULLIF(l.mp_reference, '')) AS mp_reference,
           COALESCE(lot_trace.tr_reference, NULLIF(l.tr_reference, '')) AS tr_reference,
@@ -2684,12 +2701,17 @@ export async function repoVerifyPreparationLot(
     if (!main || locked.rows.length !== selected.size) {
       throw new HttpError(404, "RESERVATION_NOT_FOUND", "Réservation active introuvable.")
     }
+    if (!main.lot_code || !main.lot_id) throw new HttpError(409, "LOT_SCAN_MISMATCH", "Le lot réservé est introuvable.")
+    const bag = main.lot_code === body.scanned_lot_code ? null : await verifyReceiptBag(
+      db, main.lot_id, main.lot_code, body.scanned_lot_code, locked.rows,
+      [...selected.values()].reduce((sum, qty) => sum + qty, 0),
+    )
     const pickId = crypto.randomUUID()
     const verifiedAt = new Date().toISOString()
     const reservationIds = [...selected.keys()].sort()
     let receipt: Record<string, unknown> | null = null
     for (const reservation of locked.rows) {
-      if (!reservation.lot_code || reservation.lot_code !== body.scanned_lot_code) {
+      if (!reservation.lot_code || reservation.lot_code !== main.lot_code) {
         throw new HttpError(409, "LOT_SCAN_MISMATCH", "Le code lu ne correspond pas au lot réservé.")
       }
       if (reservation.lot_id !== main.lot_id || reservation.article_id !== main.article_id ||
@@ -2714,6 +2736,7 @@ export async function repoVerifyPreparationLot(
         reservation_id: reservation.reservation_id,
         lot_id: reservation.lot_id,
         lot_code: reservation.lot_code,
+        ...(bag && { receipt_bag: { ...bag, scanned_code: body.scanned_lot_code } }),
         article_id: reservation.article_id,
         of_number: reservation.of_numero,
         mp_reference: reservation.mp_reference,
@@ -3774,6 +3797,10 @@ export async function repoCreateLivraisonFromReservations(params: {
       .map((item) => ({ reservation_id: item.reservation_id, qty: Number(item.qty) }))
       .sort((left, right) => left.reservation_id.localeCompare(right.reservation_id)),
     commentaire_interne: body.commentaire_interne ?? null,
+    // Preserve replay of requests created before these optional fields existed.
+    ...(body.commentaire_client ? { commentaire_client: body.commentaire_client } : {}),
+    ...(body.transporteur ? { transporteur: body.transporteur } : {}),
+    ...(body.tracking_number ? { tracking_number: body.tracking_number } : {}),
   }
   const requestHash = crypto.createHash("sha256").update(JSON.stringify(canonicalPayload)).digest("hex")
 
@@ -3957,9 +3984,15 @@ export async function repoCreateLivraisonFromReservations(params: {
       throw new HttpError(
         409,
         "RESERVATION_ALREADY_PREPARED",
-        "A DRAFT or READY BL already holds one of the selected reservations"
+        "Un bon en cours utilise déjà cette réservation. Ouvrez-le pour vérifier les quantités."
       )
     }
+
+    // Une ligne manuelle sans allocation peut déjà occuper le solde de la commande.
+    await assertDeliveryDraftQuantities(db, locked.rows.map(row => ({
+      commande_ligne_id: row.commande_ligne_id,
+      quantite: Number(requestedById.get(row.reservation_id)),
+    })))
 
     // The counter is a second line of defence if a legacy writer bypasses the
     // preparation command and attempts to over-hold a reservation directly.
@@ -3979,7 +4012,7 @@ export async function repoCreateLivraisonFromReservations(params: {
         [row.reservation_id, requested, userId]
       )
       if ((prepared.rowCount ?? 0) !== 1) {
-        throw new HttpError(409, "RESERVATION_ALREADY_PREPARED", "The reserved quantity was already prepared by another BL")
+        throw new HttpError(409, "RESERVATION_ALREADY_PREPARED", "Un autre bon utilise déjà cette quantité. Actualisez les réservations.")
       }
     }
 
@@ -3992,8 +4025,9 @@ export async function repoCreateLivraisonFromReservations(params: {
       `
         INSERT INTO public.bon_livraison (
           numero, client_id, commande_id, affaire_id, adresse_livraison_id, statut,
-          date_creation, commentaire_interne, created_by, updated_by
-        ) VALUES ($1,$2,$3,$4,$5::uuid,'DRAFT',CURRENT_DATE,$6,$7,$7)
+          date_creation, commentaire_interne, created_by, updated_by,
+          commentaire_client, transporteur, tracking_number
+        ) VALUES ($1,$2,$3,$4,$5::uuid,'DRAFT',CURRENT_DATE,$6,$7,$7,$8,$9,$10)
         RETURNING id::text AS id
       `,
       [
@@ -4004,6 +4038,9 @@ export async function repoCreateLivraisonFromReservations(params: {
         first.delivery_address_id,
         body.commentaire_interne ?? null,
         userId,
+        body.commentaire_client ?? null,
+        body.transporteur ?? null,
+        body.tracking_number ?? null,
       ]
     )
     const bonLivraisonId = headerIns.rows[0]?.id

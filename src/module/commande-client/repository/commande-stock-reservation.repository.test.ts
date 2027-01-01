@@ -117,7 +117,11 @@ describe("reserveCommandeStockForLaterDelivery", () => {
     expect(reservationInsert?.[1]).toEqual(expect.arrayContaining([ids.article, ids.location, 4, 1, 7, ids.lot]));
     expect(String(reservationInsert?.[0])).toContain("$4::bigint::text,$4::bigint");
     expect(String(reservationInsert?.[0])).not.toContain("'COMMANDE_LIGNE',$4,$4::bigint");
-    expect(query.mock.calls.some(([sql]) => String(sql).includes("FROM public.quality_control qc"))).toBe(false);
+    // The availability projection includes controlled lots. Reserving an ordinary
+    // item still does not launch a separate control or a release operation.
+    const qualityReads = query.mock.calls.filter(([sql]) => String(sql).includes("FROM public.quality_control qc"));
+    expect(qualityReads.length).toBeGreaterThan(0);
+    for (const [sql] of qualityReads) expect(String(sql)).toContain("FROM public.v_stock_availability_225 availability");
     expect(query.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO bon_livraison"))).toBe(false);
   });
 
